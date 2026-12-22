@@ -17,6 +17,11 @@ pub(crate) fn real() -> file_system::Os {
         .expect("the manifest directory is absolute")
 }
 
+/// [`real`], as a test gives it to a host.
+pub(crate) fn given() -> std::sync::Arc<dyn Fs> {
+    std::sync::Arc::new(real())
+}
+
 /// `bytes` written whole at `path`.
 pub(crate) fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     real().write_atomic(path.as_ref(), bytes.as_ref(), Perms::Exact(Mode::FILE))

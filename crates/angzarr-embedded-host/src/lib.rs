@@ -58,6 +58,13 @@
 //! a host that also launches through `tokio::process`, not with one that
 //! reaps every child itself (`waitpid(-1)`).
 //!
+//! Every file it touches is on the filesystem the application gives it
+//! ([`run`], [`Host::launcher`], [`probe`]), required, with no default: the
+//! config it reads, the backup of the store [`run`] opens, its children's
+//! socket files. An [`App`] built from its parts ([`App::builder`]) touches
+//! none. SQLite's database and a child's socket are opened by SQLite, and
+//! by the child and tokio, at the path that filesystem places them at.
+//!
 //! **Delivery on a bus.** An [`App`] hosts the bus its bus-run
 //! projectors, policies and process managers are served on: the host hands
 //! a transport in one builder call, every receiver of the registry is
@@ -127,6 +134,11 @@ pub use remote::{
 pub use spawn::TokioSpawn;
 pub use stores::Stores;
 pub use time::TokioTime;
+/// rust-support's filesystem seam and the operating system's calls it is
+/// made with, whose [`Fs`](file_system::Fs) the host gives ([`run`],
+/// [`Host::launcher`]): re-exported, so an application makes one of the
+/// same crates.
+pub use {file_system, os};
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's diagnostics. The text of

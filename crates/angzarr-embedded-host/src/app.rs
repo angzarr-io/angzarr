@@ -10,9 +10,12 @@
 //!     // The host's choice of socket directory: the runtime directory, else /tmp.
 //!     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
 //!     let sockets = angzarr_embedded_host::runtime_socket_dir(xdg).unwrap_or_else(|| "/tmp".into());
+//!     // The host's filesystem: every file angzarr touches is on it.
+//!     let cwd = std::env::current_dir().expect("a working directory");
+//!     let fs = std::sync::Arc::new(file_system::Os::new(os::host(), &cwd).expect("absolute"));
 //!     // The host's executor: every task angzarr starts is handed to it.
 //!     let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
-//!     let app = angzarr_embedded_host::run("angzarr.yaml", sockets, spawn, register).await?;
+//!     let app = angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, register).await?;
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.kernel(), ...
 //!     app.shutdown().await; // the App, then the store run opened; or drop it
@@ -21,7 +24,7 @@
 //!
 //! // A host that owns its executor, store, bus and output: the config's
 //! // checks and settings, everything else its own.
-//! let host = Host::launcher(config.clone(), sockets)  // its socket directory
+//! let host = Host::launcher(config.clone(), sockets, fs) // its socket directory, its filesystem
 //!     .spawn_on(spawn.clone())                  // its executor
 //!     .output(Arc::new(MyLog))                  // its children's output
 //!     .start()
@@ -99,8 +102,9 @@ use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
-use angzarr_store_sqlite::SqliteStore;
+use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
+use file_system::Fs;
 
 use crate::config::{
     handler_failures, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
@@ -115,15 +119,18 @@ use crate::time::TokioTime;
 /// (`angzarr.yaml`, strictly: [`crate::config::parse`]), starts its remote
 /// components ([`Host::start`], their sockets in the directory the config
 /// names, else in `socket_dir`, the one the application's host chooses:
-/// this crate reads no environment and knows no default for it),
-/// registers them by kind and calls
-/// `register` to register the in-process ones (a registration it refuses
+/// this crate reads no environment and knows no default for it), each file
+/// it touches on `fs`, the host's filesystem, which it has no default for
+/// either: the config, the store's backup before a migration, its
+/// children's socket files; and SQLite opens the store, and a child serves,
+/// where `fs` places them ([`Fs::real_path`]). It registers them by kind
+/// and calls `register` to register the in-process ones (a registration it refuses
 /// is [`HostError::Register`]), holding what it registers
 /// to the in-process `component` entries, by name and kind (one listed and
 /// not registered, [`HostError::NotRegistered`]; one registered and not
 /// listed, [`HostError::NotListed`]), opens
 /// its store (SQLite, `store`; a relative `store.path`, as the default
-/// `angzarr.db` is, resolves against the process's working directory, so a
+/// `angzarr.db` is, resolves against `fs`'s working directory, so a
 /// daemon whose working directory is `/` sets it absolute or brings its own
 /// store through [`App::from_config`]) on the caller's runtime, and starts
 /// the [`App`] on it ([`AppBuilder::start`]: resuming the policy work the
@@ -143,10 +150,19 @@ use crate::time::TokioTime;
 pub async fn run(
     config: impl AsRef<Path>,
     socket_dir: impl Into<PathBuf>,
+    fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<RunApp, HostError> {
-    run_with_languages(config, socket_dir, Languages::builtin(), spawn, register).await
+    run_with_languages(
+        config,
+        socket_dir,
+        Languages::builtin(),
+        fs,
+        spawn,
+        register,
+    )
+    .await
 }
 
 /// [`run`], its components' `language` one of `languages`: the built-in
@@ -159,12 +175,14 @@ pub async fn run_with_languages(
     config: impl AsRef<Path>,
     socket_dir: impl Into<PathBuf>,
     languages: Languages,
+    fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<RunApp, HostError> {
     let path = config.as_ref().to_path_buf();
-    let config = blocking(&*spawn, move || crate::config::read(&path)).await??;
-    run_with(config, socket_dir, languages, spawn, register).await
+    let reading = Arc::clone(&fs);
+    let config = blocking(&*spawn, move || crate::config::read(&*reading, &path)).await??;
+    run_with(config, socket_dir, languages, fs, spawn, register).await
 }
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
@@ -182,10 +200,11 @@ pub async fn run_with(
     config: HostConfig,
     socket_dir: impl Into<PathBuf>,
     languages: Languages,
+    fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<RunApp, HostError> {
-    let host = Host::launcher(config.clone(), socket_dir)
+    let host = Host::launcher(config.clone(), socket_dir, Arc::clone(&fs))
         .languages(languages.clone())
         .spawn_on(spawn.clone())
         .start()
@@ -193,10 +212,7 @@ pub async fn run_with(
     let configured = App::from_config(&config, &languages, host, register).await?;
     let opened = match config.store.in_memory {
         true => angzarr_store_sqlite::connect::in_memory(&Default::default()).await,
-        false => {
-            let settings = backed_up();
-            angzarr_store_sqlite::connect::to_write(&config.store.path, &settings).await
-        }
+        false => open_store(&config.store.path, fs).await,
     }
     .map(SqliteStore::over);
     let store = match opened {
@@ -291,33 +307,29 @@ impl Configured {
     }
 }
 
-/// The settings `run` opens its store with: the store's defaults, its
-/// backup before a migration taken on the host's time (tokio's,
-/// [`TokioTime`]) and the operating system's filesystem, whose relative
-/// paths (a config's store path) are the process's, as SQLite's are.
-fn backed_up() -> angzarr_store_sqlite::connect::Settings {
-    let backer = angzarr_store_sqlite::connect::Backer {
-        time: Arc::new(TokioTime::new()),
-        fs: Arc::new(host_fs()),
-    };
-    angzarr_store_sqlite::connect::Settings {
-        backer: Some(backer),
-        ..Default::default()
+/// The settings `run` opens its store at `path` with: the store's
+/// defaults, its backup before a migration named by the host's time
+/// (tokio's, [`TokioTime`]) and made on `fs`, the host's filesystem, beside
+/// the store there. Its directory is named, not `Backup::Beside`, which is
+/// beside the file SQLite opens: where `fs` places it, a path of the disk's
+/// and not one of `fs`'s.
+fn store_settings(path: &Path, fs: Arc<dyn Fs>) -> angzarr_store_sqlite::connect::Settings {
+    use angzarr_store_sqlite::connect::{Backer, Backup, Settings};
+    Settings {
+        backups: Backup::Into(path.parent().unwrap_or(path).to_path_buf()),
+        backer: Some(Backer {
+            time: Arc::new(TokioTime::new()),
+            fs,
+        }),
+        ..Settings::default()
     }
 }
 
-/// The operating system's filesystem, its relative paths the process's
-/// working directory's, as `std::fs`'s and SQLite's are: what `run` reads
-/// its config file and takes its store's backups on, and the host removes
-/// its children's socket files on. A working directory that cannot be
-/// read leaves it none: a relative path then fails, an absolute one is
-/// unaffected.
-pub(crate) fn host_fs() -> file_system::Os {
-    let fs = match std::env::current_dir() {
-        Ok(cwd) => file_system::Os::new(os::host(), &cwd),
-        Err(why) => Ok(file_system::Os::without_cwd(os::host(), why)),
-    };
-    fs.unwrap_or_else(|why| file_system::Os::without_cwd(os::host(), why))
+/// The connections to the SQLite store at `path` on `fs`, the host's
+/// filesystem, which SQLite opens where `fs` places it.
+async fn open_store(path: &Path, fs: Arc<dyn Fs>) -> Result<SqliteConnections, StoreError> {
+    let real = angzarr_store_sqlite::connect::placed(&*fs, path)?;
+    angzarr_store_sqlite::connect::to_write(&real, &store_settings(path, fs)).await
 }
 
 /// The `kind` a process manager is refused exposure under: not a

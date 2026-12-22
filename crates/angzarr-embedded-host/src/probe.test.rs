@@ -67,6 +67,7 @@ fn probed_on(
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         (
+            crate::disk::given(),
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             time,
         ),
@@ -148,6 +149,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         (
+            crate::disk::given(),
             std::sync::Arc::new(crate::TokioSpawn::current()),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),
@@ -179,6 +181,7 @@ fn the_probe_waits_on_its_callers_time() {
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         (
+            crate::disk::given(),
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             time.clone(),
         ),
@@ -295,6 +298,7 @@ fn a_child_not_serving_fails_the_serving_step() {
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         (
+            crate::disk::given(),
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),
@@ -498,6 +502,7 @@ fn client_pythons_child_shim_passes_every_step() {
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         (
+            crate::disk::given(),
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),

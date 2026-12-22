@@ -101,12 +101,21 @@ fn socket_dir() -> std::path::PathBuf {
     angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
 }
 
+/// The filesystem the application's files are on: the operating system's, a
+/// relative path the working directory's.
+fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
+    use angzarr_embedded_host::{file_system::Os, os};
+    let cwd = std::env::current_dir().expect("a working directory");
+    std::sync::Arc::new(Os::new(os::host(), &cwd).expect("an absolute working directory"))
+}
+
 #[tokio::main]
 async fn main() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
     let app = angzarr_embedded_host::run(
         config,
         socket_dir(),
+        files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
         register,
     )

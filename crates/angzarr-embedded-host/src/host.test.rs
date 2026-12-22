@@ -378,9 +378,12 @@ fn stdout_ending_is_not_the_child_ending() {
 #[test]
 fn the_sockets_go_in_the_configured_directory_else_the_given_one() {
     let (configured, given) = (Path::new("/run/a"), Path::new("/run/b"));
-    assert_eq!(socket_dir(None, given), Ok(given.to_path_buf()));
     assert_eq!(
-        socket_dir(Some(configured), given),
+        socket_dir(&crate::disk::real(), None, given),
+        Ok(given.to_path_buf())
+    );
+    assert_eq!(
+        socket_dir(&crate::disk::real(), Some(configured), given),
         Ok(configured.to_path_buf())
     );
 }
@@ -401,7 +404,7 @@ fn a_runtime_directory_too_deep_for_a_socket_is_passed_over() {
     );
     let deep = PathBuf::from(format!("/{}", "d".repeat(80)));
     assert_eq!(runtime_socket_dir(Some(deep)), None);
-    let path = SocketFile::fresh(Path::new("/tmp"));
+    let path = SocketFile::fresh(crate::disk::given(), Path::new("/tmp")).unwrap();
     assert!(path.as_os_str().len() <= MAX_SOCKET_PATH);
 }
 
@@ -411,8 +414,14 @@ fn a_runtime_directory_too_deep_for_a_socket_is_passed_over() {
 fn a_socket_dir_too_long_is_refused() {
     let max = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
     let fits = PathBuf::from(format!("/{}", "d".repeat(max - 1)));
-    assert_eq!(socket_dir(Some(&fits), Path::new("/run")), Ok(fits.clone()));
-    assert_eq!(socket_dir(None, &fits), Ok(fits.clone()));
+    assert_eq!(
+        socket_dir(&crate::disk::real(), Some(&fits), Path::new("/run")),
+        Ok(fits.clone())
+    );
+    assert_eq!(
+        socket_dir(&crate::disk::real(), None, &fits),
+        Ok(fits.clone())
+    );
     let worst = fits.join(format!("angzarr-{}-{}.sock", 4_194_304, u64::MAX));
     assert!(worst.as_os_str().len() <= MAX_SOCKET_PATH);
     let long = PathBuf::from(format!("/{}", "d".repeat(max)));
@@ -420,8 +429,11 @@ fn a_socket_dir_too_long_is_refused() {
         dir: long.display().to_string(),
         max_bytes: max as u64,
     });
-    assert_eq!(socket_dir(Some(&long), Path::new("/run")), too_long);
-    assert_eq!(socket_dir(None, &long), too_long);
+    assert_eq!(
+        socket_dir(&crate::disk::real(), Some(&long), Path::new("/run")),
+        too_long
+    );
+    assert_eq!(socket_dir(&crate::disk::real(), None, &long), too_long);
 }
 
 /// The refusal comes at start, before any child is launched, whether the
@@ -436,8 +448,41 @@ fn start_refuses_a_socket_dir_too_long() {
     let mut configured = config(vec![player(mode::SERVE)]);
     configured.supervision.socket_dir = Some(long.clone());
     assert_eq!(Host::start_blocking(configured).err(), too_long);
-    let given = Host::launcher(config(vec![player(mode::SERVE)]), &long).start();
+    let given = Host::launcher(
+        config(vec![player(mode::SERVE)]),
+        &long,
+        crate::disk::given(),
+    )
+    .start();
     assert_eq!(fake_child::runtime().block_on(given).err(), too_long);
+}
+
+/// Why: a socket's path must fit where the child binds it, which is where
+/// the host's filesystem places it, not how the host named it: a short
+/// relative directory under a deep working directory is refused at start,
+/// never left to a child that cannot serve. One the filesystem cannot place
+/// at all (relative, with no working directory) fails its child's launch,
+/// with the system's words, and no child is started.
+#[test]
+fn a_socket_dir_is_judged_where_the_hosts_filesystem_places_it() {
+    let start = |fs: file_system::Os| {
+        let launcher = Host::launcher(config(vec![player(mode::SERVE)]), "run", Arc::new(fs));
+        fake_child::runtime().block_on(launcher.start()).err()
+    };
+    let deep = PathBuf::from(format!("/{}", "d".repeat(MAX_SOCKET_DIR)));
+    assert_eq!(
+        start(file_system::Os::new(os::host(), &deep).unwrap()),
+        Some(HostError::SocketDirTooLong {
+            dir: "run".to_string(),
+            max_bytes: MAX_SOCKET_DIR as u64,
+        })
+    );
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let refused = start(file_system::Os::without_cwd(os::host(), gone));
+    assert!(
+        matches!(&refused, Some(HostError::Spawn { aggregate, .. }) if aggregate == "player"),
+        "{refused:?}"
+    );
 }
 
 /// A child's socket is made in the directory the host was given, when its
@@ -445,7 +490,12 @@ fn start_refuses_a_socket_dir_too_long() {
 #[test]
 fn a_childs_socket_is_in_the_directory_the_host_was_given() {
     let given = for_sockets("angzarr-given");
-    let started = Host::launcher(config(vec![player(mode::SERVE)]), &*given).start();
+    let started = Host::launcher(
+        config(vec![player(mode::SERVE)]),
+        &*given,
+        crate::disk::given(),
+    )
+    .start();
     let host = fake_child::runtime()
         .block_on(started)
         .expect("the host starts");
@@ -460,7 +510,7 @@ fn a_configured_socket_dir_overrides_the_given_one() {
     let (configured, given) = (for_sockets("angzarr-conf"), for_sockets("angzarr-given"));
     let mut config = config(vec![player(mode::SERVE)]);
     config.supervision.socket_dir = Some(configured.to_path_buf());
-    let started = Host::launcher(config, &*given).start();
+    let started = Host::launcher(config, &*given, crate::disk::given()).start();
     let host = fake_child::runtime()
         .block_on(started)
         .expect("the host starts");
@@ -726,7 +776,7 @@ fn dropping_the_host_does_not_wait_for_its_children() {
         .build()
         .unwrap();
     let host = runtime
-        .block_on(Host::start(config, SOCKETS))
+        .block_on(Host::start(config, SOCKETS, crate::disk::given()))
         .expect("the host starts");
     let pid = pid_of(&host.handler("player").unwrap());
     let dropping = Instant::now();
@@ -771,11 +821,15 @@ fn host_on_the_callers_runtime() {
         .unwrap();
     let threads_before = threads();
     let exits = runtime.block_on(async {
-        let host = Host::launcher(config(vec![player(mode::SERVE)]), SOCKETS)
-            .spawn_on(Arc::new(crate::TokioSpawn::current()))
-            .start()
-            .await
-            .expect("the host starts on the caller's runtime");
+        let host = Host::launcher(
+            config(vec![player(mode::SERVE)]),
+            SOCKETS,
+            crate::disk::given(),
+        )
+        .spawn_on(Arc::new(crate::TokioSpawn::current()))
+        .start()
+        .await
+        .expect("the host starts on the caller's runtime");
         let answered = host
             .handler("player")
             .unwrap()
@@ -796,7 +850,11 @@ fn host_on_the_callers_runtime() {
 /// nowhere to run its supervisors: refused, before any child starts.
 #[test]
 fn a_host_with_no_runtime_is_refused() {
-    let refused = polled_outside_tokio(Host::start(config(vec![player(mode::SERVE)]), SOCKETS));
+    let refused = polled_outside_tokio(Host::start(
+        config(vec![player(mode::SERVE)]),
+        SOCKETS,
+        crate::disk::given(),
+    ));
     assert_eq!(refused.err(), Some(HostError::NoRuntime));
 }
 
@@ -857,10 +915,14 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
     let output = fake_child::Captured::default();
     let host = runtime
         .block_on(
-            Host::launcher(config(vec![player(mode::NOISY)]), SOCKETS)
-                .spawn_on(counting.clone())
-                .output(Arc::new(output.clone()))
-                .start(),
+            Host::launcher(
+                config(vec![player(mode::NOISY)]),
+                SOCKETS,
+                crate::disk::given(),
+            )
+            .spawn_on(counting.clone())
+            .output(Arc::new(output.clone()))
+            .start(),
         )
         .expect("the host starts");
     let (supervision, connection, calls) = (3, 3, 4 * 2);
@@ -887,9 +949,13 @@ fn a_childs_output_goes_where_the_host_routes_it() {
     let output = fake_child::Captured::default();
     let host = fake_child::runtime()
         .block_on(
-            Host::launcher(config(vec![player(mode::NOISY)]), SOCKETS)
-                .output(Arc::new(output.clone()))
-                .start(),
+            Host::launcher(
+                config(vec![player(mode::NOISY)]),
+                SOCKETS,
+                crate::disk::given(),
+            )
+            .output(Arc::new(output.clone()))
+            .start(),
         )
         .expect("the host starts");
     host.shutdown_blocking();
@@ -971,6 +1037,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         },
         supervision: config(Vec::new()).supervision,
         socket_dir: sockets.to_path_buf(),
+        fs: crate::disk::given(),
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
@@ -1302,6 +1369,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         },
         supervision: Supervision::default(),
         socket_dir: PathBuf::from("/tmp"),
+        fs: crate::disk::given(),
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),

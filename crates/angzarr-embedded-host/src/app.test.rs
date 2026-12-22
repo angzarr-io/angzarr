@@ -29,6 +29,7 @@ async fn run_config(
         config.clone(),
         SOCKETS,
         Languages::builtin(),
+        crate::disk::given(),
         crate::counted::current(),
         register,
     )
@@ -320,6 +321,70 @@ async fn the_store_is_the_configured_sqlite_file() {
     drop(app);
 }
 
+/// Why: the host is in control: every file an application touches is on the
+/// one filesystem it is given, so a host, or a test, sees and replaces each.
+/// Here a re-rooted one, whose paths are nowhere on the real disk: the
+/// config is read there, SQLite opens the store and the child serves on its
+/// socket where it places them, the socket's file is removed there, and the
+/// backup before a migration is made there, beside the store. Guards a
+/// filesystem of the crate's own at any of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
+    use crate::fake_child::{launch, AGGREGATE_ENV, MODE_ENV, NAME_ENV};
+    use angzarr_store_sqlite::connect::Backup;
+    use file_system::{Call, Fs, Perms, Recording, Rooted};
+    use os::Mode;
+    let rooted = Arc::new(Rooted::temp().unwrap());
+    let fs = Arc::new(Recording::over(Arc::clone(&rooted) as Arc<dyn Fs>));
+    let given = || Arc::clone(&fs) as Arc<dyn Fs>;
+    let (dir, sockets) = (Path::new("/angzarr-app"), Path::new("/angzarr-run"));
+    for made in [dir, sockets] {
+        rooted.create_dir_all(made, Mode::DIR).unwrap();
+    }
+    let (config, store) = (dir.join("angzarr.yaml"), dir.join("app.db"));
+    let body = crate::config::stamped(&format!(
+        "component:\n  - name: player\n    kind: aggregate\n    language: python\n    \
+         launch: {:?}\n    env:\n      {MODE_ENV}: {:?}\n      {NAME_ENV}: PlayerAggregate\n      \
+         {AGGREGATE_ENV}: player\nstore:\n  path: {}\n",
+        launch(),
+        mode::SERVE,
+        store.display(),
+    ));
+    rooted
+        .write_atomic(&config, body.as_bytes(), Perms::Exact(Mode::FILE))
+        .unwrap();
+
+    let app = run(
+        &config,
+        sockets,
+        given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .expect("the app runs on the filesystem it is given");
+    assert!(rooted.exists(&store).unwrap(), "its store there");
+    let found = rooted.read_dir(sockets).unwrap();
+    assert_eq!(found.len(), 1, "its child's socket there: {found:?}");
+    let socket = sockets.join(&found[0].name);
+    let answer = app.handle(sit_down(1), &sampled(1)).await;
+    assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
+    app.shutdown().await;
+    assert_eq!(rooted.read_dir(sockets).unwrap().len(), 0, "and removed");
+    let removed = Call::RemoveFile(socket);
+    assert_eq!(fs.calls(), [removed.clone(), removed]);
+
+    // The backup of an older store: on that filesystem, beside the store.
+    let settings = store_settings(&store, given());
+    let backer = settings.backer.expect("a store is backed up");
+    assert!(Arc::ptr_eq(&backer.fs, &given()), "the given one");
+    assert_eq!(settings.backups, Backup::Into(dir.to_path_buf()));
+
+    for path in [dir, sockets] {
+        assert!(!crate::disk::exists(path), "nothing on the real disk");
+    }
+}
+
 /// The kernel the app hands out does with an event handler's failure what
 /// the config's `handlers` mapping says (decision 14.163), its defaults
 /// (PARK, a bound of 100) when it is left out: a host's config is where
@@ -329,9 +394,15 @@ async fn the_kernel_follows_the_configs_failure_setting() {
     use angzarr_embedded::OnHandlerFailure;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
+    let app = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .unwrap();
     let setting = app.kernel().failure_setting("any");
     assert_eq!(setting.mode, OnHandlerFailure::Park);
     assert_eq!(setting.park_bound.get(), 100);
@@ -339,9 +410,15 @@ async fn the_kernel_follows_the_configs_failure_setting() {
     let body =
         "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: halt\n  park_bound: 3\n";
     let path = written(&dir, body);
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
+    let app = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .unwrap();
     let setting = app.kernel().failure_setting("any");
     assert_eq!(setting.mode, OnHandlerFailure::Halt);
     assert_eq!(setting.park_bound.get(), 3);
@@ -357,9 +434,15 @@ async fn the_kernel_follows_the_configs_retry_setting() {
     use std::time::Duration;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
+    let app = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .unwrap();
     assert_eq!(app.kernel().retryable(), OnRetryable::default());
     drop(app);
     let path = written(
@@ -367,9 +450,15 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         "store:\n  in_memory: true\nretry:\n  max_retries: 5\n  max_race_runs: 4\n  \
          initial_backoff_ms: 50\n  multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n",
     );
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
+    let app = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         app.kernel().retryable(),
         OnRetryable {
@@ -394,9 +483,15 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
     use std::num::NonZeroU64;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
+    let app = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .unwrap();
     assert_eq!(app.kernel().snapshots(), &SnapshotPolicy::default());
     drop(app);
     let path = written(
@@ -404,9 +499,15 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
         "store:\n  in_memory: true\n  snapshots:\n    every: 3\n    aggregate:\n      \
          table:\n        every: 7\n",
     );
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
+    let app = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .unwrap();
     let n = |events: u64| NonZeroU64::new(events).unwrap();
     assert_eq!(
         app.kernel().snapshots(),
@@ -420,9 +521,15 @@ async fn a_missing_config_is_unreadable() {
     let dir = TestDir::new("angzarr-host-app");
     let path = dir.join("angzarr.yaml");
     assert_eq!(
-        run(&path, SOCKETS, crate::counted::current(), nothing)
-            .await
-            .err(),
+        run(
+            &path,
+            SOCKETS,
+            crate::disk::given(),
+            crate::counted::current(),
+            nothing
+        )
+        .await
+        .err(),
         Some(HostError::ConfigUnreadable {
             path: path.display().to_string(),
             kind: "NotFound".to_string(),
@@ -438,9 +545,15 @@ async fn a_missing_config_is_unreadable() {
 async fn an_invalid_config_is_refused_where_it_goes_wrong() {
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n  lanuch: 1\n");
-    let refused = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .err();
+    let refused = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .err();
     assert!(
         matches!(
             &refused,
@@ -455,9 +568,15 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         crate::disk::write(&path, text).unwrap();
         assert!(
             matches!(
-                run(&path, SOCKETS, crate::counted::current(), nothing)
-                    .await
-                    .err(),
+                run(
+                    &path,
+                    SOCKETS,
+                    crate::disk::given(),
+                    crate::counted::current(),
+                    nothing
+                )
+                .await
+                .err(),
                 Some(HostError::ConfigInvalid { .. })
             ),
             "{text:?}"
@@ -474,9 +593,15 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     let path = written(&dir, body);
     let text = crate::disk::read_to_string(&path).unwrap();
     let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
-    let from_file = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
+    let from_file = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
     let mode = |app: &App<_>| app.kernel().failure_setting("any").mode;
     assert_eq!(mode(&in_hand), OnHandlerFailure::Skip);
@@ -497,9 +622,15 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         "component:\n  - name: table\n    kind: aggregate\n    language: rustacean\n\
          store:\n  in_memory: true\n",
     );
-    let refused = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .err();
+    let refused = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        nothing,
+    )
+    .await
+    .err();
     assert_eq!(
         refused,
         Some(HostError::UnknownLanguage {
@@ -513,6 +644,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         &path,
         SOCKETS,
         languages,
+        crate::disk::given(),
         crate::counted::current(),
         |registry: &mut Registry| {
             registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
@@ -564,6 +696,7 @@ async fn run_hands_its_config_read_to_the_hosts_spawner() {
     let app = run(
         &path,
         SOCKETS,
+        crate::disk::given(),
         counting.clone(),
         |registry: &mut Registry| {
             registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
@@ -907,6 +1040,7 @@ mod concurrency {
         let app = run(
             in_memory(&dir, &["left", "right"]),
             SOCKETS,
+            crate::disk::given(),
             crate::counted::current(),
             move |registry: &mut Registry| {
                 for aggregate in ["left", "right"] {
@@ -956,6 +1090,7 @@ mod concurrency {
         let app = run(
             in_memory(&dir, &["left"]),
             SOCKETS,
+            crate::disk::given(),
             crate::counted::current(),
             move |registry: &mut Registry| {
                 registry.command_handler("left", Meeting(meeting), descriptor("left"))?;
@@ -2750,7 +2885,9 @@ mod hosted {
     async fn a_host_bringing_its_own_store_keeps_the_configs_checks() {
         let listed =
             configured("component:\n  - name: table\n    kind: aggregate\n    language: rust\n");
-        let host = Host::start(listed.clone(), SOCKETS).await.unwrap();
+        let host = Host::start(listed.clone(), SOCKETS, crate::disk::given())
+            .await
+            .unwrap();
         let refused = App::from_config(&listed, &Languages::builtin(), host, nothing).await;
         assert_eq!(
             refused.err().map(|e| e.to_string()),
@@ -2763,7 +2900,9 @@ mod hosted {
             )
         );
         let retrying = configured("retry:\n  max_retries: 5\n");
-        let host = Host::start(retrying.clone(), SOCKETS).await.unwrap();
+        let host = Host::start(retrying.clone(), SOCKETS, crate::disk::given())
+            .await
+            .unwrap();
         let app = App::from_config(&retrying, &Languages::builtin(), host, nothing)
             .await
             .expect("the config holds")
@@ -2782,7 +2921,9 @@ mod hosted {
     #[tokio::test(flavor = "multi_thread")]
     async fn every_kernel_seam_reaches_the_apps_kernel() {
         let config = player_config();
-        let host = Host::start(config.clone(), SOCKETS).await.unwrap();
+        let host = Host::start(config.clone(), SOCKETS, crate::disk::given())
+            .await
+            .unwrap();
         let published = Arc::new(Published::default());
         let metrics = Arc::new(Recorder::new());
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
@@ -2830,7 +2971,7 @@ mod hosted {
             .unwrap();
         let config = player_config();
         let app = runtime.block_on(async {
-            let host = Host::launcher(config.clone(), SOCKETS)
+            let host = Host::launcher(config.clone(), SOCKETS, crate::disk::given())
                 .output(Arc::new(Silent))
                 .start()
                 .await
@@ -2879,7 +3020,9 @@ mod hosted {
             mark.display().to_string(),
         );
         let config = config(vec![player]);
-        let host = Host::start(config.clone(), SOCKETS).await.unwrap();
+        let host = Host::start(config.clone(), SOCKETS, crate::disk::given())
+            .await
+            .unwrap();
         let child_gone_first = Arc::new(AtomicBool::new(false));
         let (gone, eof) = (child_gone_first.clone(), mark.to_path_buf());
         let stores = crate::stores::tests::Opening::on_close(move || {

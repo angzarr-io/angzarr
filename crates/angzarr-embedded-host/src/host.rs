@@ -61,7 +61,7 @@
 //!
 //! ```ignore
 //! let config = config::parse(include_str!("angzarr.yaml"), "angzarr.yaml")?;
-//! let host = Host::launcher(config, socket_dir).start().await?;
+//! let host = Host::launcher(config, socket_dir, fs).start().await?;
 //! let mut registry = Registry::new();
 //! register(&mut registry)?; // the generated in-process components
 //! host.register(&mut registry)?; // every remote component, by its kind
@@ -167,13 +167,15 @@ pub struct Host {
 }
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
-/// directory its host gave for the children's sockets, the languages it
-/// knows, the spawner its tasks are handed to, the host's time its
+/// directory its host gave for the children's sockets and the filesystem
+/// it gave for their files, the languages it knows, the spawner its tasks
+/// are handed to, the host's time its
 /// restart backoff waits on and draws its jitter from, and what its
 /// supervisors measure through, each the default until set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
+    fs: Arc<dyn Fs>,
     languages: Languages,
     spawn: Option<Arc<dyn Spawn>>,
     output: Arc<dyn ChildOutput>,
@@ -254,6 +256,7 @@ impl Launcher {
             }
         };
         let launched = Launched {
+            fs: self.fs,
             spawn,
             output: self.output,
             time: self.time,
@@ -315,6 +318,7 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
 
 /// What a [`Launcher`] starts its host with, beside the config.
 struct Launched {
+    fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     output: Arc<dyn ChildOutput>,
     time: Arc<dyn Time>,
@@ -362,14 +366,16 @@ impl Host {
     /// when any aggregate's config is refused or any child fails to come up
     /// the first time. Its children's sockets go in `config`'s
     /// `supervision.socket_dir` when it names one, else in `socket_dir`,
-    /// the directory its host gives ([`Host::launcher`]). Its supervisors
+    /// the directory its host gives, on `fs`, the host's filesystem
+    /// ([`Host::launcher`]). Its supervisors
     /// run on a [`TokioSpawn`] of the runtime it is awaited on, its
     /// languages the built-in ones: [`Host::launcher`] sets either.
     pub async fn start(
         config: HostConfig,
         socket_dir: impl Into<PathBuf>,
+        fs: Arc<dyn Fs>,
     ) -> Result<Host, HostError> {
-        Host::launcher(config, socket_dir).start().await
+        Host::launcher(config, socket_dir, fs).start().await
     }
 
     /// A host of `config` to start ([`Launcher::start`]), its languages,
@@ -378,12 +384,20 @@ impl Host {
     /// names (`supervision.socket_dir`), else in `socket_dir`: the
     /// application's host chooses it (the generated `main.rs`, the runtime
     /// directory or `/tmp`), as the library reads no environment and knows
-    /// no well-known path. Either is refused at start when too long to
+    /// no well-known path. `fs` is the host's filesystem, which its
+    /// children's socket files are on: each child is told to serve, and is
+    /// reached, where `fs` places its socket, and its file is removed
+    /// there. Either directory is refused at start when too long to
     /// hold the socket names ([`HostError::SocketDirTooLong`]).
-    pub fn launcher(config: HostConfig, socket_dir: impl Into<PathBuf>) -> Launcher {
+    pub fn launcher(
+        config: HostConfig,
+        socket_dir: impl Into<PathBuf>,
+        fs: Arc<dyn Fs>,
+    ) -> Launcher {
         Launcher {
             config,
             socket_dir: socket_dir.into(),
+            fs,
             languages: Languages::builtin(),
             spawn: None,
             output: Arc::new(ToStderr),
@@ -411,6 +425,7 @@ impl Host {
         launched: Launched,
     ) -> Result<Host, HostError> {
         let Launched {
+            fs,
             spawn,
             output,
             time,
@@ -418,7 +433,7 @@ impl Host {
             metrics,
         } = launched;
         let remote = remote_components(&config, languages)?;
-        let socket_dir = socket_dir(config.supervision.socket_dir.as_deref(), given)?;
+        let socket_dir = socket_dir(&*fs, config.supervision.socket_dir.as_deref(), given)?;
         // Dropped part-way (its caller gone), the host tells every
         // supervisor it has to stop, and one it has not taken yet sees its
         // stop dropped: either way every child started is stopped.
@@ -440,6 +455,7 @@ impl Host {
                 launch,
                 supervision: config.supervision.clone(),
                 socket_dir: socket_dir.clone(),
+                fs: fs.clone(),
                 link: link.clone(),
                 output: output.clone(),
                 spawn: spawn.clone(),
@@ -797,12 +813,20 @@ const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
 
 /// Where the host puts its sockets: the directory its config names
 /// (`configured`), else the one its host gave (`given`); refused when too
-/// long to hold the socket names. One rule: the config, when it names a
+/// long to hold the socket names where `fs`, the host's filesystem, places
+/// it (one it cannot place is refused as its child is launched). One rule:
+/// the config, when it names a
 /// directory, is the operator's word for this deployment, and the host's
 /// is the application's choice for every deployment that names none.
-pub(crate) fn socket_dir(configured: Option<&Path>, given: &Path) -> Result<PathBuf, HostError> {
+pub(crate) fn socket_dir(
+    fs: &dyn Fs,
+    configured: Option<&Path>,
+    given: &Path,
+) -> Result<PathBuf, HostError> {
     let dir = configured.unwrap_or(given);
-    match dir.as_os_str().len() <= MAX_SOCKET_DIR {
+    let placed = fs.real_path(dir);
+    let measured = placed.as_deref().unwrap_or(dir);
+    match measured.as_os_str().len() <= MAX_SOCKET_DIR {
         true => Ok(dir.to_path_buf()),
         false => Err(HostError::SocketDirTooLong {
             dir: dir.display().to_string(),
@@ -825,22 +849,27 @@ pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
 /// up, or cancelled with the runtime it ran on, it leaves no socket file
 /// behind (only a host killed outright does).
 struct SocketFile {
+    /// Its path on `fs`.
     path: PathBuf,
-    /// The filesystem the file is removed on.
-    fs: file_system::Os,
+    /// Where `fs` places it on disk: what the child serves on, and the
+    /// host connects to.
+    real: PathBuf,
+    /// The host's filesystem, which the file is removed on.
+    fs: Arc<dyn Fs>,
 }
 
 impl SocketFile {
-    /// A fresh path in `dir`, the host's pid and a counter, kept short (at
+    /// A fresh path in `dir` on `fs`, the host's pid and a counter, kept
+    /// short (at
     /// most [`MAX_SOCKET_NAME`] bytes after `dir`); a leftover file there
-    /// is removed.
-    fn fresh(dir: &Path) -> SocketFile {
+    /// is removed. Refused when `fs` cannot place it on disk.
+    fn fresh(fs: Arc<dyn Fs>, dir: &Path) -> std::io::Result<SocketFile> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("angzarr-{}-{n}.sock", std::process::id()));
-        let fs = crate::app::host_fs();
+        let real = fs.real_path(&path)?;
         let _ = fs.remove_file(&path);
-        SocketFile { path, fs }
+        Ok(SocketFile { path, real, fs })
     }
 }
 
@@ -848,7 +877,7 @@ impl Deref for SocketFile {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        &self.path
+        &self.real
     }
 }
 
@@ -1110,6 +1139,8 @@ pub(crate) struct Supervisor {
     pub(crate) launch: Launch,
     pub(crate) supervision: Supervision,
     pub(crate) socket_dir: PathBuf,
+    /// The host's filesystem, its children's socket files' ([`Host::launcher`]).
+    pub(crate) fs: Arc<dyn Fs>,
     pub(crate) link: Arc<Link>,
     pub(crate) output: Arc<dyn ChildOutput>,
     /// The host's spawner, which runs the copies of the child's output.
@@ -1513,7 +1544,14 @@ impl Supervisor {
     /// its socket file removed, before the error is returned.
     pub(crate) async fn come_up(&self) -> Result<Up, HostError> {
         let aggregate = || self.aggregate.clone();
-        let socket = SocketFile::fresh(&self.socket_dir);
+        let unstarted = |e: std::io::Error| HostError::Spawn {
+            aggregate: aggregate(),
+            program: self.launch.program.clone(),
+            kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
+        };
+        let socket =
+            SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
         let (stderr, stderr_into) = stdio(self.output.route(&self.aggregate, Stream::Stderr));
         let mut command = Command::new(&self.launch.program);
@@ -1531,12 +1569,7 @@ impl Supervisor {
         if let Some(dir) = &self.launch.dir {
             command.current_dir(dir);
         }
-        let mut child = spawn(&mut command).map_err(|e| HostError::Spawn {
-            aggregate: aggregate(),
-            program: self.launch.program.clone(),
-            kind: format!("{:?}", e.kind()),
-            ext_err_txt: e.to_string(),
-        })?;
+        let mut child = spawn(&mut command).map_err(unstarted)?;
         self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
         let stdout_of = (self.aggregate.as_str(), Stream::Stdout);

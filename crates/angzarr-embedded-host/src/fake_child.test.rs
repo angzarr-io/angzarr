@@ -345,7 +345,11 @@ impl crate::host::Host {
     pub(crate) fn start_blocking(
         config: HostConfig,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        runtime().block_on(crate::host::Host::start(config, SOCKETS))
+        runtime().block_on(crate::host::Host::start(
+            config,
+            SOCKETS,
+            crate::disk::given(),
+        ))
     }
 
     /// [`Host::start_blocking`], its sockets in `sockets` and its
@@ -355,7 +359,7 @@ impl crate::host::Host {
         sockets: &std::path::Path,
         hooks: crate::hooks::Hooks,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        let launcher = crate::host::Host::launcher(config, sockets);
+        let launcher = crate::host::Host::launcher(config, sockets, crate::disk::given());
         runtime().block_on(hooks.on(launcher).start())
     }
 

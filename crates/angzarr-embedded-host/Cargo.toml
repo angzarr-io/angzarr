@@ -34,9 +34,9 @@ angzarr-embedded-host-config = { path = "../angzarr-embedded-host-config" }
 coded-diagnostic = { workspace = true }
 # The store `run` opens: SQLite, at the config's [store] path or in memory.
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
-# What `run` backs that store up with before a migration
-# (`angzarr_store_sqlite::connect::Backer`): the operating system's
-# filesystem, rust-support's seam over it.
+# The host's filesystem, which every file `run` and a `Host` touch is on
+# (`Fs`, rust-support's seam), and the system calls the host makes it with:
+# both re-exported, so an application makes one of the same crates.
 file-system.workspace = true
 os.workspace = true
 angzarr-proto = { path = "../angzarr-proto" }

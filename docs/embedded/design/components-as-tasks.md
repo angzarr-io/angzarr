@@ -152,9 +152,13 @@ angzarr code starts its own runtime.
     `CommandHandlerCoordinatorService.Handle` answer.
 - **The host's children** (`host.rs`, `remote.rs`):
   - **The host gives the socket directory**: `Host::launcher(config,
-    socket_dir)` and `run(config, socket_dir, spawn, register)`.
+    socket_dir, fs)` and `run(config, socket_dir, fs, spawn, register)`.
     `runtime_socket_dir` takes the `XDG_RUNTIME_DIR` value the host read;
     the crate reads no environment variable and has no default directory.
+  - **The host gives the filesystem** (`fs`, rust-support's
+    `file_system::Fs`), required, with no default: the config's read, the
+    store's backup before a migration and the children's socket files are
+    on it, and SQLite and a child open theirs where it places them.
   - **Every task is the host's** (S1). The spawner is
     `Launcher::spawn_on(Arc<dyn Spawn>)`, else a `TokioSpawn` on the runtime
     `Launcher::start` is awaited on, else `HostError::NoRuntime`; the App

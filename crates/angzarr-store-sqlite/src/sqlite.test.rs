@@ -3992,6 +3992,33 @@ async fn a_ledger_is_read_at_a_path_migrating_nothing() {
     );
 }
 
+/// Why: a host with one filesystem for everything (a re-rooted one, whose
+/// paths are not the disk's) opens its store where that filesystem places
+/// it, and names the directory of its backups as that filesystem does:
+/// the backup is then beside the store. Guards the way angzarr-embedded-host's
+/// `run` opens its store.
+#[tokio::test]
+async fn a_backup_into_the_stores_directory_is_beside_it_on_a_re_rooted_filesystem() {
+    use crate::connect::{placed, to_write, Backer, Backup, Settings};
+    use file_system::Rooted;
+    use std::sync::Arc;
+    let rooted = Arc::new(Rooted::temp().unwrap());
+    let dir = Path::new("/stores");
+    rooted.create_dir_all(dir, os::Mode::DIR).unwrap();
+    let on_disk = placed(&*rooted, &dir.join("state.db")).unwrap();
+    released_database(&on_disk).await;
+    let settings = Settings {
+        backups: Backup::Into(dir.to_path_buf()),
+        backer: Some(Backer {
+            fs: Arc::clone(&rooted) as Arc<dyn Fs>,
+            ..crate::test_database::backer()
+        }),
+        ..Settings::default()
+    };
+    to_write(&on_disk, &settings).await.unwrap().close().await;
+    assert_eq!(backups_of(&on_disk).len(), 1);
+}
+
 /// Why: the host is in control of every file the store touches: it, or a
 /// test, sees and replaces each by the filesystem it hands in. Guards a
 /// path form that looks on the real disk instead (it would find a store

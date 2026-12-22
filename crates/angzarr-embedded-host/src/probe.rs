@@ -29,6 +29,7 @@ use angzarr_router::router::{
     CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
 };
 use coded_diagnostic::Report;
+use file_system::Fs;
 
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision};
 use crate::error::HostError;
@@ -169,7 +170,8 @@ const STEPS: [Step; 5] = [
 /// (its `launch`, else its language's default and its `entry`), under
 /// `supervision`'s time limits (its socket in `supervision`'s
 /// `socket_dir` when it names one, else in `socket_dir`, as the host's
-/// are: [`crate::Host::launcher`]), its output routed by `output`, a
+/// are: [`crate::Host::launcher`]; its file on `fs`, the host's
+/// filesystem, given beside its spawner), its output routed by `output`, a
 /// copied stream copied on a task handed to `spawn`, the host's spawner,
 /// handing it `input`. Its child brought up and stopped on `time`, the
 /// host's, given beside its spawner (its start limit, checks and stop
@@ -182,7 +184,7 @@ pub async fn probe(
     supervision: &Supervision,
     socket_dir: &Path,
     output: Arc<dyn ChildOutput>,
-    (spawn, time): (Arc<dyn Spawn>, Arc<dyn Time>),
+    (fs, spawn, time): (Arc<dyn Fs>, Arc<dyn Spawn>, Arc<dyn Time>),
     input: Input,
 ) -> Probed {
     let mut steps = Vec::new();
@@ -194,7 +196,8 @@ pub async fn probe(
         languages,
         supervision,
         socket_dir,
-        (output, spawn, time),
+        output,
+        (fs, spawn, time),
     );
     let supervisor = match routed {
         Ok(supervisor) => supervisor,
@@ -303,7 +306,8 @@ fn supervisor(
     languages: &Languages,
     supervision: &Supervision,
     given: &Path,
-    (output, spawn, time): (Arc<dyn ChildOutput>, Arc<dyn Spawn>, Arc<dyn Time>),
+    output: Arc<dyn ChildOutput>,
+    (fs, spawn, time): (Arc<dyn Fs>, Arc<dyn Spawn>, Arc<dyn Time>),
 ) -> Result<Supervisor, HostError> {
     let language =
         languages
@@ -319,13 +323,14 @@ fn supervisor(
             language: component.language.clone(),
         });
     };
-    let socket_dir = socket_dir(supervision.socket_dir.as_deref(), given)?;
+    let socket_dir = socket_dir(&*fs, supervision.socket_dir.as_deref(), given)?;
     Ok(Supervisor {
         aggregate: component.name.clone(),
         kind: component.kind,
         launch,
         supervision: supervision.clone(),
         socket_dir,
+        fs,
         link: Default::default(),
         output,
         spawn,

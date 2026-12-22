@@ -42,6 +42,7 @@ pub use angzarr_embedded_host_config::{
     Supervision, CURRENT, FILE_NAME, FIXTURES, KEY, KIND,
 };
 use coded_diagnostic::Report;
+use file_system::Fs;
 
 use crate::error::HostError;
 
@@ -103,13 +104,13 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>>
     vec![Box::new(WedgedWriteFactorTooSmall { factor: 1 })]
 }
 
-/// The config file at `path`, read strictly ([`parse`]) on the operating
-/// system's filesystem, a relative path the working directory's: refused as
-/// [`HostError::ConfigUnreadable`] when it cannot be read.
-pub fn read(path: &std::path::Path) -> Result<HostConfig, HostError> {
-    let fs = crate::app::host_fs();
-    let text =
-        file_system::Fs::read_to_string(&fs, path).map_err(|e| HostError::ConfigUnreadable {
+/// The config file at `path`, read strictly ([`parse`]) on `fs`, the
+/// host's filesystem: refused as [`HostError::ConfigUnreadable`] when it
+/// cannot be read.
+pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError> {
+    let text = fs
+        .read_to_string(path)
+        .map_err(|e| HostError::ConfigUnreadable {
             path: path.display().to_string(),
             kind: format!("{:?}", e.kind()),
             ext_err_txt: e.to_string(),
