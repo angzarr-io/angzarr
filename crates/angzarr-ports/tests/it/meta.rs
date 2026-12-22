@@ -35,9 +35,9 @@ use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
     Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Replay, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Unlanded,
-    Uuid, Watch, Write, Written,
+    OutboxEntry, PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation, ReadStore,
+    ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError, StreamChange,
+    StreamRef, Unlanded, Uuid, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -125,6 +125,8 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge takes the reactors' states on every stream.
     PurgeTakesEveryStreamsStates,
+    /// A reactor's state lands over whatever version is stored: no condition.
+    ReactorStateUnconditional,
     /// Ending an edition takes the reactors' states.
     EndTakesReactorStates,
     // ---- the change feed
@@ -730,7 +732,7 @@ struct Bent<'a> {
     parks: Vec<angzarr_ports::Park<'a>>,
     feed_parks: Vec<angzarr_ports::FeedPark<'a>>,
     snapshot: Option<&'a Snapshot>,
-    reactor_state: Option<(StreamRef<'a>, &'a Snapshot)>,
+    reactor_state: Option<StateWrite<'a>>,
 }
 
 impl Bent<'_> {
@@ -1091,7 +1093,7 @@ impl Broken {
     /// `bent`'s reactor state kept where the bug keeps it, if elsewhere
     /// than the store underneath.
     async fn keep_state(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
-        let Some((stream, state)) = bent.reactor_state else {
+        let Some(StateWrite { stream, state, .. }) = bent.reactor_state else {
             return Ok(());
         };
         if self.is(Bug::ReactorStateIsTheSnapshot) {
@@ -1105,6 +1107,30 @@ impl Broken {
             states.push((handler, stream, state.clone()));
         }
         Ok(())
+    }
+
+    /// The reactor's state a write carries, as the bug bends it: dropped,
+    /// or landed over whatever version is stored.
+    async fn bent_state<'a>(
+        &self,
+        write: &Write<'a>,
+    ) -> Result<Option<StateWrite<'a>>, StoreError> {
+        let Some(state) = write.reactor_state else {
+            return Ok(None);
+        };
+        let key = PositionKey {
+            handler: write.owner,
+            stream: state.stream,
+        };
+        Ok(match self.bug {
+            Bug::ReactorStateDropped => None,
+            Bug::ReactorStateNeedsAMark if write.marks.is_empty() => None,
+            Bug::ReactorStateUnconditional => Some(StateWrite {
+                expected: self.inner.read_reactor_state(key).await?.version,
+                ..state
+            }),
+            _ => Some(state),
+        })
     }
 
     /// The snapshot a write carries, as the bug bends it: dropped, or only
@@ -1272,11 +1298,7 @@ impl EventStore for Broken {
             parks,
             feed_parks,
             snapshot: self.bent_snapshot(&write).await?,
-            reactor_state: (write.reactor_state).filter(|_| match self.bug {
-                Bug::ReactorStateDropped => false,
-                Bug::ReactorStateNeedsAMark => !write.marks.is_empty(),
-                _ => true,
-            }),
+            reactor_state: self.bent_state(&write).await?,
         };
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
             return Ok(Written::default());
@@ -1408,22 +1430,23 @@ impl SnapshotStore for Broken {
         Ok(own)
     }
 
-    async fn read_reactor_state(
-        &self,
-        key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
+        let kept = self.inner.read_reactor_state(key).await?;
+        let version = kept.version;
         if self.is(Bug::ReactorStateIsTheSnapshot) {
-            return self.inner.read_snapshot(key.stream).await;
+            let state = self.inner.read_snapshot(key.stream).await?;
+            return Ok(ReactorState { version, state });
         }
         if !self.keeps_states() {
-            return self.inner.read_reactor_state(key).await;
+            return Ok(kept);
         }
         let (handler, stream) = self.state_key(key);
         let states = self.shared.states.lock().unwrap();
         let kept = states
             .iter()
             .find(|(h, s, _)| (h, s) == (&handler, &stream));
-        Ok(kept.map(|(_, _, state)| state.clone()))
+        let state = kept.map(|(_, _, state)| state.clone());
+        Ok(ReactorState { version, state })
     }
 }
 
@@ -3060,6 +3083,49 @@ fn the_reactor_state_checks_catch_a_state_tied_to_a_mark_or_in_no_edition() {
     );
 }
 
+/// Why: a store that lands a state over whatever version it holds loses
+/// one of two copies' records, or brings back a state removed, and passes
+/// every check that writes one state at a time.
+#[test]
+fn the_reactor_state_checks_catch_a_state_landed_over_one_it_did_not_read() {
+    catches!(
+        a_reactor_alone_writes_its_state_time_after_time,
+        broken,
+        ReactorStateDropped,
+    );
+    catches!(
+        two_writers_of_one_state_land_the_first_alone,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        two_first_states_of_a_reactor_land_the_first_alone,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        a_state_read_before_a_reset_is_not_put_back_after_it,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        a_state_written_after_a_reset_is_not_taken_for_the_one_before,
+        broken,
+        ReactorStateUnconditional,
+    );
+    #[cfg(feature = "purge")]
+    catches!(
+        a_state_read_before_a_purge_is_not_put_back_after_it,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        a_stale_state_refuses_everything_in_its_write,
+        broken,
+        ReactorStateUnconditional,
+    );
+}
+
 /// Why: whatever deletes a reactor's position or its stream's history
 /// deletes its state, that reactor's and that stream's alone, and what
 /// deletes neither deletes none.
@@ -4185,7 +4251,7 @@ mod migrations {
         async fn read_reactor_state(
             &self,
             key: PositionKey<'_>,
-        ) -> Result<Option<Snapshot>, StoreError> {
+        ) -> Result<angzarr_ports::ReactorState, StoreError> {
             self.data.read_reactor_state(key).await
         }
     }

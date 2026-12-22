@@ -228,7 +228,7 @@ impl angzarr_ports::SnapshotStore for Kept {
     async fn read_reactor_state(
         &self,
         key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<Option<angzarr_ports::angzarr_proto::v1::Snapshot>, StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, StoreError> {
         self.events.read_reactor_state(key).await
     }
 }

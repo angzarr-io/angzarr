@@ -54,7 +54,7 @@ impl SnapshotStore for RcStore {
     async fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, StoreError> {
         self.0.read_reactor_state(key).await
     }
 }

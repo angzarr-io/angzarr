@@ -727,7 +727,7 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
     async fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    ) -> Result<crate::ReactorState, StoreError> {
         self.inner.read_reactor_state(key).await
     }
 }

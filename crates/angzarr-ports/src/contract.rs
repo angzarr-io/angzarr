@@ -135,9 +135,9 @@ use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
     ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId,
-    ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Processed, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning, Store, Unlanded,
-    Watch, Write, Written, NO_ORIGIN,
+    ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Processed, ReactorState,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning,
+    StateWrite, Store, Unlanded, Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -421,11 +421,64 @@ async fn put_state<S: Store>(
     state: &Snapshot,
 ) -> Result<Written, StoreError> {
     let marks = [mark(key, store.position(key).await?, next)];
+    let expected = version_of(store, key).await;
     let write = Write {
-        reactor_state: Some((key.stream, state)),
+        reactor_state: Some(StateWrite {
+            stream: key.stream,
+            expected,
+            state,
+        }),
         ..Write::marks(key.handler, &marks)
     };
     store.write(write).await
+}
+
+/// `key`'s reactor's state alone, its version apart.
+async fn state_of<S: Store>(
+    store: &S,
+    key: PositionKey<'_>,
+) -> Result<Option<Snapshot>, StoreError> {
+    Ok(store.read_reactor_state(key).await?.state)
+}
+
+/// The version `key`'s reactor's state is at.
+async fn version_of<S: Store>(store: &S, key: PositionKey<'_>) -> u64 {
+    store.read_reactor_state(key).await.unwrap().version
+}
+
+/// A refusal's answer of `key`'s reactor: `state` over the version it
+/// `read`, and no position moved.
+async fn answer<S: Store>(
+    store: &S,
+    key: PositionKey<'_>,
+    read: &ReactorState,
+    state: &Snapshot,
+) -> Result<Written, StoreError> {
+    let write = Write {
+        reactor_state: Some(StateWrite {
+            stream: key.stream,
+            expected: read.version,
+            state,
+        }),
+        ..Write::by(key.handler)
+    };
+    store.write(write).await
+}
+
+/// The refusal of a write of `key`'s reactor's state over the version it
+/// `read`, the store holding it as `now`.
+fn state_moved(
+    key: PositionKey<'_>,
+    read: &ReactorState,
+    now: &ReactorState,
+) -> Result<Written, StoreError> {
+    let (read, now) = (read.version, now.version);
+    Err(StoreError::reactor_state_moved(
+        key.handler,
+        key.stream,
+        read,
+        now,
+    ))
 }
 
 /// `key`'s handler's mark on its stream, from `expected` to `next`.
@@ -1260,7 +1313,7 @@ pub async fn a_reactors_state_and_its_source_streams_snapshot_never_meet<S: Stor
     let (own, state) = (snapshot(0, "order"), snapshot(0, "mailer"));
     put_state(&store, k, 1, &state).await.unwrap();
     assert_eq!(
-        store.read_reactor_state(k).await,
+        state_of(&store, k).await,
         Ok(Some(state.clone())),
         "the state is kept"
     );
@@ -1273,13 +1326,13 @@ pub async fn a_reactors_state_and_its_source_streams_snapshot_never_meet<S: Stor
         .await
         .unwrap();
     assert_eq!(
-        store.read_reactor_state(k).await,
+        state_of(&store, k).await,
         Ok(Some(state)),
         "the stream's own snapshot leaves the state"
     );
     let next = snapshot(1, "mailer");
     put_state(&store, k, 2, &next).await.unwrap();
-    assert_eq!(store.read_reactor_state(k).await, Ok(Some(next)));
+    assert_eq!(state_of(&store, k).await, Ok(Some(next)));
     assert_eq!(
         store.read_snapshot(s).await,
         Ok(Some(own)),
@@ -1295,13 +1348,13 @@ pub async fn two_reactors_on_one_stream_keep_their_own_state<S: Store>(store: S)
     let (mails, bills) = (snapshot(0, "mailer"), snapshot(0, "biller"));
     put_state(&store, mailer, 1, &mails).await.unwrap();
     assert_eq!(
-        store.read_reactor_state(biller).await,
+        state_of(&store, biller).await,
         Ok(None),
         "the other reactor wrote none yet"
     );
     put_state(&store, biller, 1, &bills).await.unwrap();
-    assert_eq!(store.read_reactor_state(mailer).await, Ok(Some(mails)));
-    assert_eq!(store.read_reactor_state(biller).await, Ok(Some(bills)));
+    assert_eq!(state_of(&store, mailer).await, Ok(Some(mails)));
+    assert_eq!(state_of(&store, biller).await, Ok(Some(bills)));
 }
 
 /// Why: a reactor's state is of what it did on one stream. Another root's,
@@ -1316,23 +1369,19 @@ pub async fn a_reactors_state_is_per_stream_and_edition<S: Store>(store: S) {
     let states = [snapshot(0, "a"), snapshot(0, "b"), snapshot(0, "c")];
     put_state(&store, of(first), 1, &states[0]).await.unwrap();
     assert_eq!(
-        store.read_reactor_state(of(second)).await,
+        state_of(&store, of(second)).await,
         Ok(None),
         "another root's is its own"
     );
     assert_eq!(
-        store.read_reactor_state(of(forked)).await,
+        state_of(&store, of(forked)).await,
         Ok(None),
         "main's never shows in an edition"
     );
     put_state(&store, of(second), 1, &states[1]).await.unwrap();
     put_state(&store, of(forked), 1, &states[2]).await.unwrap();
     for (s, state) in [first, second, forked].into_iter().zip(states) {
-        assert_eq!(
-            store.read_reactor_state(of(s)).await,
-            Ok(Some(state)),
-            "{s:?}"
-        );
+        assert_eq!(state_of(&store, of(s)).await, Ok(Some(state)), "{s:?}");
     }
 }
 
@@ -1345,11 +1394,15 @@ pub async fn a_reactors_state_lands_with_no_mark<S: Store>(store: S) {
     put_state(&store, k, 1, &snapshot(0, "one")).await.unwrap();
     let next = snapshot(0, "two");
     let alone = Write {
-        reactor_state: Some((k.stream, &next)),
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected: version_of(&store, k).await,
+            state: &next,
+        }),
         ..Write::by(k.handler)
     };
     assert_eq!(store.write(alone).await, Ok(Written::default()));
-    assert_eq!(store.read_reactor_state(k).await, Ok(Some(next)));
+    assert_eq!(state_of(&store, k).await, Ok(Some(next)));
     assert_eq!(store.position(k).await, Ok(1), "its position untouched");
 }
 
@@ -1360,7 +1413,11 @@ pub async fn a_reactors_state_makes_no_edition<S: Store>(store: S) {
     let k = key("order-mailer", edition_stream("order", 1, "what-if"));
     let state = snapshot(0, "v1");
     let write = Write {
-        reactor_state: Some((k.stream, &state)),
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected: 0,
+            state: &state,
+        }),
         ..Write::by(k.handler)
     };
     assert_eq!(
@@ -1369,7 +1426,7 @@ pub async fn a_reactors_state_makes_no_edition<S: Store>(store: S) {
             name: "what-if".to_string(),
         })
     );
-    assert_eq!(store.read_reactor_state(k).await, Ok(None), "nothing kept");
+    assert_eq!(state_of(&store, k).await, Ok(None), "nothing kept");
 }
 
 /// Why: a reactor's state is of what it did below its position. A position
@@ -1388,17 +1445,134 @@ pub async fn a_forgotten_position_takes_its_reactors_state_with_it<S: Store>(sto
     put(&store, mailer, 0).await.unwrap();
     assert_eq!(store.position(mailer).await, Ok(0));
     assert_eq!(
-        store.read_reactor_state(mailer).await,
+        state_of(&store, mailer).await,
         Ok(None),
         "it starts again, from nothing"
     );
     for k in [biller, elsewhere] {
-        assert_eq!(
-            store.read_reactor_state(k).await,
-            Ok(Some(state.clone())),
-            "{k:?}"
-        );
+        assert_eq!(state_of(&store, k).await, Ok(Some(state.clone())), "{k:?}");
     }
+}
+
+/// Why: the condition is for a race; a reactor alone never meets it. Each
+/// of its writes lands over what it read: the first, over none, the next,
+/// and one after its position, and with it its state, was forgotten.
+pub async fn a_reactor_alone_writes_its_state_time_after_time<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    for rules in ["one", "two", "three"] {
+        let read = store.read_reactor_state(k).await.unwrap();
+        let next = snapshot(0, rules);
+        assert_eq!(
+            answer(&store, k, &read, &next).await,
+            Ok(Written::default())
+        );
+        assert_eq!(state_of(&store, k).await, Ok(Some(next)), "{rules}");
+    }
+    put(&store, k, 0).await.unwrap();
+    let read = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(read.state, None, "forgotten");
+    let anew = snapshot(0, "anew");
+    assert_eq!(
+        answer(&store, k, &read, &anew).await,
+        Ok(Written::default())
+    );
+    assert_eq!(state_of(&store, k).await, Ok(Some(anew)));
+}
+
+/// Why: two live copies of a reactor each answer a refusal of another
+/// command, both from one read of its state. Neither moves a position, so
+/// only the state's version tells them apart: without it the second write
+/// silently drops what the first recorded. The second is refused, and lands
+/// once made again on the state the first left.
+pub async fn two_writers_of_one_state_land_the_first_alone<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    put_state(&store, k, 1, &snapshot(0, "asked"))
+        .await
+        .unwrap();
+    let read = store.read_reactor_state(k).await.unwrap();
+    let (first, second) = (snapshot(0, "first"), snapshot(0, "second"));
+    answer(&store, k, &read, &first).await.unwrap();
+    let now = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(
+        answer(&store, k, &read, &second).await,
+        state_moved(k, &read, &now),
+        "the second write is of a state no longer kept"
+    );
+    assert_eq!(
+        state_of(&store, k).await,
+        Ok(Some(first)),
+        "the first's stays"
+    );
+    answer(&store, k, &now, &second).await.unwrap();
+    assert_eq!(state_of(&store, k).await, Ok(Some(second)), "made again");
+}
+
+/// Why: a reactor's first state has nothing to replace, and two copies that
+/// both read none race for it all the same. A write that expects none is
+/// refused where one is kept, else the first record is lost.
+pub async fn two_first_states_of_a_reactor_land_the_first_alone<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    let none = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(none, ReactorState::default(), "none was ever written");
+    let (first, second) = (snapshot(0, "first"), snapshot(0, "second"));
+    answer(&store, k, &none, &first).await.unwrap();
+    let now = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(
+        answer(&store, k, &none, &second).await,
+        state_moved(k, &none, &now),
+        "one is kept where it read none"
+    );
+    assert_eq!(
+        state_of(&store, k).await,
+        Ok(Some(first)),
+        "the first's stays"
+    );
+}
+
+/// Why: a reset ([`Mark::next`] 0) hands the reactor its stream from the
+/// start, on no state. An answer still in flight, made on the state from
+/// before, would put that state back, and the reactor would count what it
+/// is handed again twice.
+pub async fn a_state_read_before_a_reset_is_not_put_back_after_it<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    put_state(&store, k, 1, &snapshot(0, "before"))
+        .await
+        .unwrap();
+    let read = store.read_reactor_state(k).await.unwrap();
+    put(&store, k, 0).await.unwrap();
+    let now = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(
+        answer(&store, k, &read, &snapshot(0, "late")).await,
+        state_moved(k, &read, &now),
+        "the state it read was removed"
+    );
+    assert_eq!(state_of(&store, k).await, Ok(None), "still none");
+}
+
+/// Why: a version that starts again with a new state gives the state
+/// written after a reset the version of the one before it, and an answer
+/// made on the old one replaces the new. A removal moves the version on and
+/// never puts it back.
+pub async fn a_state_written_after_a_reset_is_not_taken_for_the_one_before<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    put_state(&store, k, 1, &snapshot(0, "before"))
+        .await
+        .unwrap();
+    let read = store.read_reactor_state(k).await.unwrap();
+    put(&store, k, 0).await.unwrap();
+    let anew = snapshot(0, "anew");
+    put_state(&store, k, 1, &anew).await.unwrap();
+    let now = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(
+        answer(&store, k, &read, &snapshot(0, "late")).await,
+        state_moved(k, &read, &now),
+        "the state kept is another than it read"
+    );
+    assert_eq!(
+        state_of(&store, k).await,
+        Ok(Some(anew)),
+        "the new one stays"
+    );
 }
 
 // ------------------------------------------------------- base: positions
@@ -1777,22 +1951,47 @@ where
     }
     store.purge(s, 1).await.unwrap();
     for k in of(s) {
-        assert_eq!(store.read_reactor_state(k).await, Ok(None), "{k:?}");
+        assert_eq!(state_of(&store, k).await, Ok(None), "{k:?}");
         assert_eq!(store.position(k).await, Ok(1), "its position stays: {k:?}");
     }
     let left = || Ok(Some(state.clone()));
     for k in [kept, e, eventless].into_iter().flat_map(of) {
-        assert_eq!(store.read_reactor_state(k).await, left(), "{k:?}");
+        assert_eq!(state_of(&store, k).await, left(), "{k:?}");
     }
     let head = store.head(e).await.unwrap().next_sequence;
     store.purge(e, head).await.unwrap();
     store.purge(eventless, 0).await.unwrap();
     for k in [e, eventless].into_iter().flat_map(of) {
-        assert_eq!(store.read_reactor_state(k).await, Ok(None), "{k:?}");
+        assert_eq!(state_of(&store, k).await, Ok(None), "{k:?}");
     }
     for k in of(kept) {
-        assert_eq!(store.read_reactor_state(k).await, left(), "{k:?}");
+        assert_eq!(state_of(&store, k).await, left(), "{k:?}");
     }
+}
+
+#[cfg(feature = "purge")]
+/// Why: a purge destroys what a reactor's state was made of. An answer
+/// still in flight, made on the state from before, would keep in the store
+/// what the purge was asked to destroy.
+pub async fn a_state_read_before_a_purge_is_not_put_back_after_it<S>(store: S)
+where
+    S: Store + Purge,
+{
+    let s = main_stream("order", 1);
+    let k = key("order-mailer", s);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    put_state(&store, k, 1, &snapshot(0, "before"))
+        .await
+        .unwrap();
+    let read = store.read_reactor_state(k).await.unwrap();
+    store.purge(s, 1).await.unwrap();
+    let now = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(
+        answer(&store, k, &read, &snapshot(0, "late")).await,
+        state_moved(k, &read, &now),
+        "the state it read was purged"
+    );
+    assert_eq!(state_of(&store, k).await, Ok(None), "nothing came back");
 }
 
 #[cfg(feature = "purge")]
@@ -2400,7 +2599,7 @@ where
     store.end_edition("what-if", &ended_meta()).await.unwrap();
     assert_eq!(store.position(k).await, Ok(1), "where it was");
     assert_eq!(
-        store.read_reactor_state(k).await,
+        state_of(&store, k).await,
         Ok(Some(state)),
         "with the state it had there"
     );
@@ -3474,28 +3673,35 @@ where
     let sent = [entry(1, k.handler, 1), entry(2, k.handler, 2)];
     let states = [snapshot(0, "v1"), snapshot(1, "v1")];
     let (first, second) = ([mark(k, 0, 1)], [mark(k, 1, 2)]);
-    let step = |marks, at: usize, claimed| Write {
+    let step = |marks, (at, read): (usize, u64), claimed| Write {
         outbox: &sent[at..=at],
         claimed,
-        reactor_state: Some((k.stream, &states[at])),
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected: read,
+            state: &states[at],
+        }),
         ..Write::marks(k.handler, marks)
     };
-    store.write(step(&first, 0, &[])).await.unwrap();
+    store.write(step(&first, (0, 0), &[])).await.unwrap();
     assert_eq!(store.position(k).await, Ok(1));
     assert_eq!(store.pending(9).await, Ok(vec![sent[0].clone()]));
     assert_eq!(
-        store.read_reactor_state(k).await,
+        state_of(&store, k).await,
         Ok(Some(states[0].clone())),
         "the state landed with the position and the outbox entry"
     );
     let gone = [command(9)];
+    let now = version_of(&store, k).await;
+    // A second copy of the first step read the state before it, too: its
+    // position answers, which is what says its step is done.
     let refusals = [
         (
-            step(&first, 1, &[]),
+            step(&first, (1, 0), &[]),
             StoreError::position_moved(k.handler, k.stream, 0, 1),
         ),
         (
-            step(&second, 1, &gone),
+            step(&second, (1, now), &gone),
             StoreError::NotPending {
                 owner: k.handler.into(),
                 id: gone[0],
@@ -3511,16 +3717,65 @@ where
             "{refused:?}"
         );
         assert_eq!(
-            store.read_reactor_state(k).await,
+            state_of(&store, k).await,
             Ok(Some(states[0].clone())),
             "refused, the earlier state stays: {refused:?}"
         );
     }
-    store.write(step(&second, 1, &[])).await.unwrap();
+    store.write(step(&second, (1, now), &[])).await.unwrap();
     assert_eq!(
-        store.read_reactor_state(k).await,
+        state_of(&store, k).await,
         Ok(Some(states[1].clone())),
         "the next answer's replaces it"
+    );
+}
+
+/// Why: a write redone on the state as it is now lands its other rows then.
+/// One refused for its state that left any of them behind lands them twice,
+/// or moves the position past a step whose state was never kept. Its marks
+/// are true and its claim is pending, so its state alone refuses it.
+pub async fn a_stale_state_refuses_everything_in_its_write<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let own = main_stream("order-mailer", 9);
+    let k = key("order-mailer", main_stream("order", 1));
+    put_state(&store, k, 1, &snapshot(0, "asked"))
+        .await
+        .unwrap();
+    let kept = [entry(1, k.handler, 1), entry(2, k.handler, 2)];
+    put_outbox(&store, &kept).await;
+    let read = store.read_reactor_state(k).await.unwrap();
+    let first = snapshot(0, "first");
+    answer(&store, k, &read, &first).await.unwrap();
+    let now = store.read_reactor_state(k).await.unwrap();
+    let (stale, marks, sent) = (
+        snapshot(1, "stale"),
+        [mark(k, 1, 2)],
+        [entry(3, k.handler, 3)],
+    );
+    let (cleared, claimed) = ([kept[0].id], [kept[1].id]);
+    let pages = [page(0, 1)];
+    let write = Write {
+        marks: &marks,
+        outbox: &sent,
+        cleared: &cleared,
+        claimed: &claimed,
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected: read.version,
+            state: &stale,
+        }),
+        ..Write::append(k.handler, own, 0, &pages)
+    };
+    assert_eq!(store.write(write).await, state_moved(k, &read, &now));
+    assert_eq!(state_of(&store, k).await, Ok(Some(first)), "its state");
+    assert_eq!(pages_read(&store, own).await, [], "its events");
+    assert_eq!(store.position(k).await, Ok(1), "its mark");
+    assert_eq!(
+        store.pending(9).await,
+        Ok(kept.to_vec()),
+        "its outbox entries"
     );
 }
 
@@ -3538,33 +3793,46 @@ where
     let first = [mark(k, 0, 1)];
     let step = Write {
         outbox: &sent,
-        reactor_state: Some((k.stream, &asked)),
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected: 0,
+            state: &asked,
+        }),
         ..Write::marks(k.handler, &first)
     };
     store.write(step).await.unwrap();
     let refused = [sent[0].id];
-    let answer = |state| Write {
+    let answer = |state, expected| Write {
         claimed: &refused,
-        reactor_state: Some((k.stream, state)),
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected,
+            state,
+        }),
         ..Write::by(k.handler)
     };
-    store.write(answer(&answered)).await.unwrap();
+    store
+        .write(answer(&answered, version_of(&store, k).await))
+        .await
+        .unwrap();
     assert_eq!(store.pending(9).await, Ok(vec![]), "the entry claimed");
     assert_eq!(store.position(k).await, Ok(1), "no position moved");
     assert_eq!(
-        store.read_reactor_state(k).await,
+        state_of(&store, k).await,
         Ok(Some(answered.clone())),
         "the answer's state"
     );
     assert_eq!(
-        store.write(answer(&again)).await,
+        store
+            .write(answer(&again, version_of(&store, k).await))
+            .await,
         Err(StoreError::NotPending {
             owner: k.handler.into(),
             id: refused[0],
         })
     );
     assert_eq!(
-        store.read_reactor_state(k).await,
+        state_of(&store, k).await,
         Ok(Some(answered)),
         "a refusal answered already lands no second state"
     );
@@ -5897,7 +6165,11 @@ where
     }
     let alone = snapshot(0, "alone");
     let write = Write {
-        reactor_state: Some((bare, &alone)),
+        reactor_state: Some(StateWrite {
+            stream: bare,
+            expected: 0,
+            state: &alone,
+        }),
         ..Write::by("a")
     };
     store.write(write).await.unwrap();
@@ -6395,8 +6667,8 @@ where
     let landed = imported(&store, &rows, "a reactor's state").await;
     assert_eq!(landed.reactor_states, 1, "counted");
     let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
-    assert_eq!(store.read_reactor_state(mailer).await, Ok(Some(state)));
-    assert_eq!(store.read_reactor_state(biller).await, Ok(None));
+    assert_eq!(state_of(&store, mailer).await, Ok(Some(state)));
+    assert_eq!(state_of(&store, biller).await, Ok(None));
     assert_eq!(store.read_snapshot(s).await, Ok(None), "no snapshot");
 }
 
@@ -6408,7 +6680,11 @@ where
 {
     let state = snapshot(0, "v1");
     let write = Write {
-        reactor_state: Some((main_stream("order", 1), &state)),
+        reactor_state: Some(StateWrite {
+            stream: main_stream("order", 1),
+            expected: 0,
+            state: &state,
+        }),
         ..Write::by("order-mailer")
     };
     store.write(write).await.unwrap();
@@ -6432,7 +6708,7 @@ where
         ))
     );
     let k = key("order-mailer", s);
-    assert_eq!(store.read_reactor_state(k).await, Ok(None), "none landed");
+    assert_eq!(state_of(&store, k).await, Ok(None), "none landed");
 }
 
 /// Why: a store moved by its file keeps its reactors as they were: what an
@@ -6685,6 +6961,11 @@ macro_rules! store_contract {
             a_reactors_state_lands_with_no_mark,
             a_reactors_state_makes_no_edition,
             a_forgotten_position_takes_its_reactors_state_with_it,
+            a_reactor_alone_writes_its_state_time_after_time,
+            two_writers_of_one_state_land_the_first_alone,
+            two_first_states_of_a_reactor_land_the_first_alone,
+            a_state_read_before_a_reset_is_not_put_back_after_it,
+            a_state_written_after_a_reset_is_not_taken_for_the_one_before,
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
             a_mark_lands_only_over_the_position_it_expects,
@@ -6735,6 +7016,7 @@ macro_rules! store_contract {
             a_purge_keeps_the_streams_positions,
             a_purge_deletes_a_snapshot_with_no_events,
             a_purge_removes_every_reactors_state_of_its_stream,
+            a_state_read_before_a_purge_is_not_put_back_after_it,
             a_purged_stream_continues_after_its_tombstone,
             a_second_purge_keeps_the_first_tombstone,
             an_edition_purge_continues_and_repeats_like_a_mains,
@@ -6823,6 +7105,7 @@ macro_rules! store_contract {
             an_outbox_entry_lands_with_its_write_or_not_at_all,
             a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all,
             a_refusals_answer_lands_its_state_with_its_entry_claimed,
+            a_stale_state_refuses_everything_in_its_write,
             a_write_clears_outbox_entries_with_its_own,
             the_outbox_drains_each_stream_in_order_and_clears,
             a_pending_entry_is_redelivered_until_cleared,

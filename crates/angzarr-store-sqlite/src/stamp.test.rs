@@ -306,11 +306,15 @@ async fn rewriting_makes_every_reactors_state_current() {
     )
     .await;
     let store = open(&db).await.unwrap();
-    let read = Ok(Some(current.clone()));
-    assert_eq!(store.read_reactor_state(mailer()).await, read, "as its own");
+    let read = store.read_reactor_state(mailer()).await.unwrap();
+    assert_eq!(read.state, Some(current.clone()), "as its own");
     let done = store.rewrite_to_current().await.unwrap();
     assert_eq!((done.snapshots, done.reactor_states), (0, 1));
-    assert_eq!(store.read_reactor_state(mailer()).await, read, "the same");
+    assert_eq!(
+        store.read_reactor_state(mailer()).await,
+        Ok(read),
+        "the same"
+    );
     store.close().await.unwrap();
     let mut conn = raw(&db).await;
     let rows: Vec<(String, Vec<u8>, i64)> =

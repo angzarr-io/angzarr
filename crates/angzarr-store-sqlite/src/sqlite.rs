@@ -39,9 +39,10 @@ use angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
     EventStore, Export, ExportRow, FeedCursors, FeedParkMark, Head, Import, ImportRow, Imported,
     KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
-    PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
-    Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
-    Suspension, Unlanded, Uuid, Watch, WireStamp, Write, Written,
+    PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StateWrite,
+    StoreError, StreamChange, StreamRef, Suspension, Unlanded, Uuid, Watch, WireStamp, Write,
+    Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -829,9 +830,12 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn read_reactor_state(
         &mut self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
-        self.snapshot_at::<ReactorStates>(key.stream, statements::reactor_key(key))
-            .await
+    ) -> Result<ReactorState, StoreError> {
+        let state = self
+            .snapshot_at::<ReactorStates>(key.stream, statements::reactor_key(key))
+            .await?;
+        // RED: no version is kept, and `put_marks` checks none.
+        Ok(ReactorState { version: 0, state })
     }
 
     /// The snapshot `T` keeps at `key`, on `stream`, decoded as the wire
@@ -940,7 +944,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         landing: Option<StreamRef<'_>>,
     ) -> Result<(), StoreError> {
         let marked = write.marks.iter().map(|mark| mark.stream);
-        for stream in marked.chain(write.reactor_state.map(|(stream, _)| stream)) {
+        for stream in marked.chain(write.reactor_state.map(|kept| kept.stream)) {
             let Some(name) = stream.edition else {
                 continue;
             };
@@ -1016,7 +1020,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                     .await?;
             }
         }
-        if let Some((stream, state)) = write.reactor_state {
+        if let Some(StateWrite { stream, state, .. }) = write.reactor_state {
             let key = statements::reactor_key(PositionKey {
                 handler: write.owner,
                 stream,
@@ -1530,10 +1534,7 @@ impl SnapshotStore for SqliteStore {
         self.conn.exec().await?.read_snapshot(stream).await
     }
 
-    async fn read_reactor_state(
-        &self,
-        key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
         self.conn.exec().await?.read_reactor_state(key).await
     }
 }

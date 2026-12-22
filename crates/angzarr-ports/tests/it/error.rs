@@ -146,6 +146,11 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Retry,
         ),
         (
+            StoreError::reactor_state_moved("order-mailer", stream(), 1, 3),
+            code!("store-reactor-state-moved"),
+            Retry,
+        ),
+        (
             StoreError::NotPending {
                 owner: "order-ledger".into(),
                 id: Uuid::from_bytes([3; 16]),

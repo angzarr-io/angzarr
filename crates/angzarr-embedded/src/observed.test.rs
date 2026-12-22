@@ -231,7 +231,7 @@ impl SnapshotStore for Refusing {
     async fn read_reactor_state(
         &self,
         key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<Option<angzarr_proto::v1::Snapshot>, StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, StoreError> {
         self.refused()?;
         self.store.read_reactor_state(key).await
     }
@@ -413,7 +413,10 @@ async fn a_reactors_state_the_medium_refuses_sets_unreadable_until_one_is_answer
         vec![RuntimeCondition::StoreUnreadable as i32]
     );
     store.inner().refuse(None);
-    assert_eq!(store.read_reactor_state(key).await, Ok(None));
+    assert_eq!(
+        store.read_reactor_state(key).await,
+        Ok(angzarr_ports::ReactorState::default())
+    );
     assert!(conditions.readiness().conditions.is_empty());
 }
 

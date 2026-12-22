@@ -52,6 +52,19 @@ pub enum StoreError {
         expected: u64,
         actual: u64,
     },
+    /// A write expected `reactor`'s state on `stream` at version
+    /// `expected`, and it is at `actual`: another copy of the reactor wrote
+    /// it, or it was removed ([`crate::StateWrite`]). Nothing was written;
+    /// re-read the state and run again on it. Not a
+    /// [`PositionMoved`](StoreError::PositionMoved), whose `actual` at a
+    /// mark's next or past says the step is done
+    /// ([`StoreError::covers_mark`]): a state's version says nothing of it.
+    ReactorStateMoved {
+        reactor: String,
+        stream: Box<Cover>,
+        expected: u64,
+        actual: u64,
+    },
     /// A write of `owner`'s claimed its outbox entry `id`
     /// ([`crate::Write::claimed`]), and the entry is not pending as its own:
     /// another write cleared it. Nothing was written; what the claim
@@ -302,6 +315,20 @@ impl StoreError {
         }
     }
 
+    pub fn reactor_state_moved(
+        reactor: &str,
+        stream: impl Into<Cover>,
+        expected: u64,
+        actual: u64,
+    ) -> StoreError {
+        StoreError::ReactorStateMoved {
+            reactor: reactor.to_string(),
+            stream: Box::new(stream.into()),
+            expected,
+            actual,
+        }
+    }
+
     /// Whether this refuses a mark whose position another instance already
     /// moved to `next` or past ([`StoreError::PositionMoved`] with `actual`
     /// at least `next`): that instance covered the mark, and nothing is
@@ -405,6 +432,7 @@ impl StoreError {
         match self.first() {
             StoreError::Conflict { stream, .. }
             | StoreError::PositionMoved { stream, .. }
+            | StoreError::ReactorStateMoved { stream, .. }
             | StoreError::Discontinuous { stream, .. }
             | StoreError::MalformedStream { stream }
             | StoreError::Unreadable { stream, .. }
@@ -558,6 +586,7 @@ impl StoreError {
         match self {
             StoreError::Conflict { .. } => code!("store-conflict"),
             StoreError::PositionMoved { .. } => code!("store-position-moved"),
+            StoreError::ReactorStateMoved { .. } => code!("store-reactor-state-moved"),
             StoreError::NotPending { .. } => code!("store-not-pending"),
             StoreError::ForeignRow { .. } => code!("store-foreign-row"),
             StoreError::Discontinuous { .. } => code!("store-discontinuous"),
@@ -604,6 +633,7 @@ impl StoreError {
         match self {
             StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
+            | StoreError::ReactorStateMoved { .. }
             | StoreError::NotPending { .. }
             | StoreError::ForeignRow { .. } => self.refused_write_args(),
             StoreError::Discontinuous {
@@ -701,6 +731,17 @@ impl StoreError {
                 actual,
             } => vec![
                 ("handler", Arg::Str(handler.clone())),
+                ("stream", stream_arg(stream)),
+                ("expected", Arg::Uint(*expected)),
+                ("actual", Arg::Uint(*actual)),
+            ],
+            StoreError::ReactorStateMoved {
+                reactor,
+                stream,
+                expected,
+                actual,
+            } => vec![
+                ("reactor", Arg::Str(reactor.clone())),
                 ("stream", stream_arg(stream)),
                 ("expected", Arg::Uint(*expected)),
                 ("actual", Arg::Uint(*actual)),
@@ -809,6 +850,7 @@ impl StoreError {
         match self.first() {
             StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
+            | StoreError::ReactorStateMoved { .. }
             | StoreError::NotPending { .. }
             | StoreError::Unavailable { .. }
             | StoreError::Lost { .. } => Recovery::Retry,
@@ -923,6 +965,7 @@ pub(crate) fn samples() -> Vec<StoreError> {
     vec![
         StoreError::conflict(stream(), 1, 2),
         StoreError::position_moved("ledger-projector", stream(), 1, 3),
+        StoreError::reactor_state_moved("order-mailer", stream(), 1, 3),
         StoreError::NotPending {
             owner: "order-ledger".into(),
             id: Uuid::from_bytes([3; 16]),

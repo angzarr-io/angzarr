@@ -1054,7 +1054,11 @@ impl EventStore for MemoryStore {
             state.data.edition_holds(&k, landing_key.as_ref())?;
         }
         let reactor_state = match write.reactor_state {
-            Some((stream, kept)) => {
+            Some(crate::StateWrite {
+                stream,
+                state: kept,
+                ..
+            }) => {
                 let k = key(stream);
                 state.data.edition_holds(&k, landing_key.as_ref())?;
                 Some(((k, write.owner.to_string()), kept.clone()))
@@ -1148,9 +1152,13 @@ impl SnapshotStore for MemoryStore {
     async fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    ) -> Result<crate::ReactorState, StoreError> {
         let state = self.lock();
-        Ok(state.data.reactor_states.get(&place(key)).cloned())
+        // RED: no version is kept, and `write` checks none.
+        Ok(crate::ReactorState {
+            version: 0,
+            state: state.data.reactor_states.get(&place(key)).cloned(),
+        })
     }
 }
 
