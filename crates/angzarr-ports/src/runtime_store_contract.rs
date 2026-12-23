@@ -395,7 +395,7 @@ where
     suspend(&store, &suspension).await;
     let mut follower = store.follow();
     store.resume_suspension(&suspension).await.unwrap();
-    assert_handed(&mut follower, &[(main, 2), (forked, 1)], "lifted");
+    assert_handed(&mut follower, &[(main, 2), (forked, 3)], "lifted");
 }
 
 /// One test per check of an arm, under the caller's test attribute, each

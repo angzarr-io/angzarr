@@ -41,11 +41,12 @@ use angzarr_ports::{
     Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
     PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
     Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
-    Suspension, Unlanded, Uuid, Watch, WireStamp, Write, Written,
+    Suspension, Touched, Unlanded, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
 use prost_types::Timestamp;
+use sea_query::{Condition, SelectStatement};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
@@ -56,7 +57,7 @@ use crate::connections::{Held, SqliteConnections};
 use crate::error::{
     bad_identity, damaged, no_data_version, unavailable, undecodable, Damage, SqlError,
 };
-use crate::returns::Taken;
+use crate::returns::{HandOver, Taken};
 use crate::schema::{KeepsSnapshots, ReactorStates, Snapshots};
 use crate::statements::{SnapshotKey, StoredKey};
 use crate::{rows, statements, Dialect, Integrity};
@@ -122,15 +123,19 @@ impl Conn {
         Ok(Exec {
             conn: self.acquire().await?,
             sent: &self.sent,
+            touched: Vec::new(),
         })
     }
 
     /// `body` in one `BEGIN IMMEDIATE` transaction on a connection of the
-    /// calls' pool, committed once it succeeds and the commit then pushed
-    /// to the followers of every store over these connections. Rolled back
-    /// however else it ends: an error returned, by an explicit `ROLLBACK`
-    /// before the call answers ([`Conn::rolled_back`]); a panic, or this
-    /// future dropped anywhere before the commit, by dropping the
+    /// calls' pool, committed once it succeeds and the commit then handed,
+    /// with the streams it touched ([`Exec::touched`]), to the followers of
+    /// every store over these connections: every commit a follower hears of
+    /// is made here. This future dropped while its `COMMIT` runs, the
+    /// connection tells them ([`HandOver`]). Rolled back however else it
+    /// ends: an error returned, by an explicit `ROLLBACK` before the call
+    /// answers ([`Conn::rolled_back`]); a panic, or this future dropped
+    /// anywhere before the commit, by dropping the
     /// transaction uncommitted, which rolls it back before its connection
     /// goes back to the pool (sqlx-core 0.9.1's `Transaction` drop and pool
     /// return; the invariant is [`pool`]'s).
@@ -151,16 +156,27 @@ impl Conn {
     ) -> Result<T, StoreError> {
         let mut conn = self.acquire().await?;
         self.sent.fetch_add(1, Ordering::Relaxed);
-        let tx = conn
+        let (running, hand_over) = conn.committing();
+        let tx = running
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(unavailable)?;
         let held = LockHeld::taken(hook);
-        let done = self.committed(tx, body).await;
+        let signal = &self.held.held().signal;
+        let ending = |touched| {
+            *hand_over = Some(HandOver {
+                signal: signal.clone(),
+                touched,
+            });
+        };
+        let done = self.committed(tx, body, ending).await;
+        let hand_over = conn.committing().1.take();
         let done = self.ended(&mut conn, done).await;
         drop(held);
         let done = done?;
-        self.held.held().signal.notify();
+        if let Some(hand_over) = hand_over {
+            hand_over.tell();
+        }
         Ok(done)
     }
 
@@ -212,21 +228,25 @@ impl Conn {
         let mut conn = self.acquire().await?;
         self.sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn.begin().await.map_err(unavailable)?;
-        let done = self.committed(tx, body).await;
+        let done = self.committed(tx, body, |_| {}).await;
         self.ended(&mut conn, done).await
     }
 
-    /// `body` on `tx`, then its `COMMIT`.
+    /// `body` on `tx`, then its `COMMIT`, `ending` given the streams it
+    /// touched before that is sent.
     async fn committed<T>(
         &self,
         tx: Transaction<'_, Sqlite>,
         body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+        ending: impl FnOnce(Vec<Touched>),
     ) -> Result<T, StoreError> {
         let mut ex = Exec {
             conn: tx,
             sent: &self.sent,
+            touched: Vec::new(),
         };
         let done = body(&mut ex).await?;
+        ending(std::mem::take(&mut ex.touched));
         ex.count();
         ex.conn.commit().await.map_err(unavailable)?;
         Ok(done)
@@ -345,15 +365,6 @@ impl SqliteStore {
         &self.conn.held.held().signal
     }
 
-    /// `done`, and a commit pushed to the followers of every store over
-    /// these connections if it succeeded.
-    fn pushed<T>(&self, done: Result<T, StoreError>) -> Result<T, StoreError> {
-        if done.is_ok() {
-            self.signal().notify();
-        }
-        done
-    }
-
     /// Close the store's connections and wait until each is closed
     /// ([`SqliteConnections::close`]): SQLite's last close of a file in WAL
     /// checkpoints the WAL into the file and removes it, so once this
@@ -384,13 +395,9 @@ impl SqliteStore {
     /// reactor's state is: it is a record, not a cache. How many were
     /// removed.
     pub async fn purge_snapshots(&self) -> Result<u64, StoreError> {
-        let removed = self
-            .conn
-            .exec()
-            .await?
-            .execute(statements::delete_snapshots())
-            .await;
-        self.pushed(removed)
+        self.conn
+            .written(async |ex| ex.execute(statements::delete_snapshots()).await)
+            .await
     }
 
     /// Re-encode every page, snapshot and reactor's state an older wire
@@ -674,6 +681,8 @@ fn closes(_page: &EventPage) -> bool {
 struct Exec<'a, C> {
     conn: C,
     sent: &'a AtomicU64,
+    /// The streams its commit hands to the store's followers.
+    touched: Vec<Touched>,
 }
 
 impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
@@ -996,7 +1005,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 .await?;
         }
         if !append.pages.is_empty() {
-            self.touch(append.stream, false).await?;
+            self.touch(append.stream, false, next).await?;
         }
         Ok(Some(next))
     }
@@ -1027,11 +1036,46 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(())
     }
 
-    /// The change feed learns `stream` was written to, or purged, in this
-    /// transaction; it keeps the last [`statements::CHANGES_KEPT`].
-    async fn touch(&mut self, stream: StreamRef<'_>, purged: bool) -> Result<(), StoreError> {
+    /// The change feed and the store's followers learn `stream` was written
+    /// to, or purged, in this transaction, which leaves it at `head`; the
+    /// feed keeps the last [`statements::CHANGES_KEPT`].
+    async fn touch(
+        &mut self,
+        stream: StreamRef<'_>,
+        purged: bool,
+        head: u64,
+    ) -> Result<(), StoreError> {
+        self.touched.push(Touched {
+            stream: stream.to_cover(),
+            head,
+        });
         self.execute(statements::touch(stream, purged)?).await?;
         self.execute(statements::trim()).await.map(drop)
+    }
+
+    /// The store's followers learn that the events of the streams `held`
+    /// selects, `(domain, edition, root)` each, may be handled again, each
+    /// at the head it has; one with no event has nothing to handle.
+    async fn released(&mut self, held: SelectStatement) -> Result<(), StoreError> {
+        for row in self.rows(held).await? {
+            let (_, cover) = stored_stream(&row)?;
+            let head = self.head(StreamRef::try_from(&cover)?).await?;
+            if head.next_sequence > 0 {
+                self.touched.push(Touched {
+                    stream: cover,
+                    head: head.next_sequence,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove the dead letters `letters` is true of, each out of its park
+    /// mark, the streams they parked [`released`](Self::released): how many.
+    async fn remove_letters(&mut self, letters: Condition) -> Result<u64, StoreError> {
+        self.released(statements::parked_by(letters.clone()))
+            .await?;
+        self.execute(statements::delete_letters(letters)).await
     }
 
     /// The feed's identity and the sequence of its last change.
@@ -1063,15 +1107,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         ))
     }
 
-    /// Clear `owner`'s pending entries of `ids`: how many were.
-    async fn remove_letters(&mut self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let mut removed = 0;
-        for key in keys {
-            removed += self.execute(statements::remove_dead_letter(*key)).await?;
-        }
-        Ok(removed)
-    }
-
     /// Clear `owner`'s entries `ids`, each still pending as its own, or
     /// refuse [`StoreError::NotPending`] at the first that is not, the
     /// transaction then landing nothing ([`Write::claimed`]).
@@ -1087,6 +1122,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(())
     }
 
+    /// Clear `owner`'s pending entries of `ids`: how many were.
     async fn clear_owned(&mut self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         let mut cleared = 0;
         for id in ids {
@@ -1122,8 +1158,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
 
     /// `replay` recorded as the letter of id `id`'s latest replay (its
     /// place [`Self::replay_place`]), a landed one's letter taken out of
-    /// its park mark, a stream's or a feed's: unless `unlanded` and a
-    /// replay of it has landed.
+    /// its park mark, a stream's ([`released`](Self::released)) or a
+    /// feed's: unless `unlanded` and a replay of it has landed.
     async fn replay_recorded(
         &mut self,
         id: LetterId,
@@ -1139,6 +1175,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         let n = self.replay_place(id).await?;
         self.execute(statements::put_replay(id, n, replay)?).await?;
         if replay.outcome.landed() {
+            self.released(statements::parked_by(statements::letter(id)))
+                .await?;
             self.execute(statements::remove_park(id)).await?;
             self.execute(statements::remove_feed_park(id)).await?;
         }
@@ -1309,11 +1347,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             .await
     }
 
-    /// Delete every letter about `stream`: how many.
-    async fn delete_letters(&mut self, stream: StreamRef<'_>) -> Result<u64, StoreError> {
-        self.execute(statements::delete_dead_letters(stream)).await
-    }
-
     /// `EndEdition` in the caller's transaction: an `EditionEnded` stamped
     /// `meta` at the head of each stream forked in edition `name` not yet
     /// ended, each touched. How many it ended.
@@ -1336,7 +1369,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             let head = head_after(last.as_ref()).next_sequence;
             self.insert(stream, head, &[edition_ended(head, meta)])
                 .await?;
-            self.touch(stream, false).await?;
+            self.touch(stream, false, head + 1).await?;
             ended += 1;
         }
         Ok(ended)
@@ -1405,7 +1438,7 @@ impl SqliteStore {
                     ex.put_outbox(entry, at, place).await?;
                 }
                 for id in write.removed_letters {
-                    ex.execute(statements::remove_letter_by_id(*id, write.owner))
+                    ex.remove_letters(statements::owned_letter(*id, write.owner))
                         .await?;
                 }
                 for letter in write.dead_letters {
@@ -1608,9 +1641,9 @@ impl angzarr_ports::Purge for SqliteStore {
                     .await?;
                 // The positions on it stay: they are its drivers' record of what
                 // their handlers processed, which a purge never touches (14.68).
-                ex.delete_letters(stream).await?;
+                ex.remove_letters(statements::letters_about(stream)).await?;
                 if deleted > 0 {
-                    ex.touch(stream, true).await?;
+                    ex.touch(stream, true, actual + 1).await?;
                 }
                 self.midway(Point::Purge).await;
                 Ok(deleted)
@@ -1659,17 +1692,22 @@ impl DeadLetterStore for SqliteStore {
         self.conn
             .written(async |ex| {
                 let drained = ex.letters_of(stream).await?;
-                ex.delete_letters(stream).await?;
+                ex.remove_letters(statements::letters_about(stream)).await?;
                 Ok(drained)
             })
             .await
     }
 
     async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let removed = ex.remove_letters(keys).await?;
-        drop(ex);
-        self.pushed(Ok(removed))
+        self.conn
+            .written(async |ex| {
+                let mut removed = 0;
+                for key in keys {
+                    removed += ex.remove_letters(statements::letter_of(*key)).await?;
+                }
+                Ok(removed)
+            })
+            .await
     }
 
     /// One statement: every letter no replay of has landed read, decoded
@@ -1813,26 +1851,33 @@ fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspension>, StoreError> {
 }
 
 /// The runtime's operational state in table `runtime_state` (migration
-/// 0013), each call one statement on its own: a suspension put or lifted
-/// is pushed to the store's followers as any commit is.
+/// 0013): a suspension put or lifted is a write as any other, and one of a
+/// root lifted hands that root's streams to the store's followers.
 impl RuntimeStore for SqliteStore {
     async fn suspend(&self, suspension: &Suspension) -> Result<(), StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let put = ex.execute(statements::put_suspension(suspension)?).await;
-        drop(ex);
-        self.pushed(put.map(|_| ()))
+        let put = statements::put_suspension(suspension)?;
+        self.conn
+            .written(async |ex| ex.execute(put).await.map(drop))
+            .await
     }
 
     /// One delete of exactly its row: none deleted is
     /// [`StoreError::SuspensionNotFound`].
     async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let lifted = ex.execute(statements::lift_suspension(suspension)).await;
-        drop(ex);
-        match self.pushed(lifted)? {
-            0 => Err(suspension.not_found()),
-            _ => Ok(()),
-        }
+        self.conn
+            .written(async |ex| {
+                if ex.execute(statements::lift_suspension(suspension)).await? == 0 {
+                    return Err(suspension.not_found());
+                }
+                match suspension.root {
+                    Some(root) => {
+                        let streams = statements::streams_of(&suspension.aggregate, root);
+                        ex.released(streams).await
+                    }
+                    None => Ok(()),
+                }
+            })
+            .await
     }
 
     async fn suspensions(&self, component: &str) -> Result<Vec<Suspension>, StoreError> {
@@ -1932,10 +1977,9 @@ impl Outbox for SqliteStore {
     }
 
     async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let cleared = ex.clear_owned(owner, ids).await?;
-        drop(ex);
-        self.pushed(Ok(cleared))
+        self.conn
+            .written(async |ex| ex.clear_owned(owner, ids).await)
+            .await
     }
 }
 
@@ -1962,6 +2006,7 @@ impl ReadStore for SqliteStore {
         let mut ex = Exec {
             conn: self.conn.reading().await?,
             sent: &self.conn.sent,
+            touched: Vec::new(),
         };
         ex.count();
         <Sqlite as Database>::TransactionManager::begin(&mut ex.conn, None)
@@ -2144,6 +2189,7 @@ impl Watch for SqliteStore {
         let mut watch = Exec {
             conn: self.conn.watching().await?,
             sent: &self.conn.sent,
+            touched: Vec::new(),
         };
         let rows = watch.rows(statements::change_token()).await?;
         let row = rows.first().ok_or_else(no_data_version)?;
@@ -2332,8 +2378,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 let insert = statements::insert_pages::<SqliteDialect>(&planned.stream, chunk)?;
                 self.execute(insert).await?;
             }
-            self.touch(StreamRef::try_from(&planned.stream)?, false)
-                .await?;
+            let stream = StreamRef::try_from(&planned.stream)?;
+            let head = head_after(planned.pages.last()).next_sequence;
+            self.touch(stream, false, head).await?;
         }
         self.execute(statements::bulk_load_end()).await?;
         for (stream, snapshot) in &plan.snapshots {
