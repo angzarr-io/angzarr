@@ -167,6 +167,66 @@ fn a_streams_calls_and_its_books_take_turns() {
     assert_eq!(given, turns);
 }
 
+/// Why: a caller waits for its answer, and a stream that is behind for nobody.
+/// A component back after a long absence has a book owed on every stream, and
+/// a call behind them all would pass its deadline. So a call goes first,
+/// wherever its stream stood, a held one's too; and the books go on after it.
+#[test]
+fn a_call_goes_before_every_stream_with_books_alone() {
+    let mut lanes = after(held(seconds(5)));
+    for root in 2..=4 {
+        lanes.notice(wrote(root, 1));
+    }
+    lanes.call(ledger(4), 'a');
+    lanes.call(ledger(9), 'b');
+    lanes.call(ledger(1), 'c');
+    assert_eq!(next(&mut lanes), call(4, 'a'));
+    lanes.finished(&ledger(4), ended(1));
+    assert_eq!(next(&mut lanes), call(9, 'b'));
+    assert_eq!(next(&mut lanes), call(1, 'c'));
+    lanes.abandoned(&ledger(1));
+    assert_eq!(next(&mut lanes), book(2, 1));
+    assert_eq!(next(&mut lanes), book(3, 1));
+    assert_eq!(next(&mut lanes), Next::Nothing, "4 is done, 1 is held");
+}
+
+/// Why: calls are answered in the order they were made, whichever streams
+/// they are to; by streams, a caller could be overtaken by a later one for as
+/// long as others keep calling. A stream's book keeps its turn between two of
+/// its calls, and takes the place of the call it goes before.
+#[test]
+fn calls_are_answered_in_the_order_they_were_made() {
+    let mut lanes = Lanes::new();
+    lanes.notice(wrote(3, 1));
+    lanes.notice(wrote(1, 9));
+    for (root, name) in [(1, 'a'), (1, 'b'), (2, 'c')] {
+        lanes.call(ledger(root), name);
+    }
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    lanes.finished(&ledger(1), more(1));
+    assert_eq!(next(&mut lanes), book(1, 9));
+    lanes.finished(&ledger(1), more(2));
+    assert_eq!(next(&mut lanes), call(1, 'b'));
+    assert_eq!(next(&mut lanes), call(2, 'c'));
+    assert_eq!(next(&mut lanes), book(3, 1));
+}
+
+/// Why: a caller that leaves before its turn takes its place with it, and no
+/// more: the stream goes on from the place its events had, not from the back,
+/// or callers that come and give up would keep them out for ever.
+#[test]
+fn a_call_withdrawn_gives_its_stream_the_place_it_had() {
+    let mut lanes = Lanes::new();
+    for root in 1..=3 {
+        lanes.notice(wrote(root, 1));
+    }
+    lanes.call(ledger(2), 'a');
+    lanes.withdraw(&ledger(2), |_| true);
+    for root in 1..=3 {
+        assert_eq!(next(&mut lanes), book(root, 1));
+    }
+}
+
 /// Why: a failure must not take an instance while it waits, nor be tried
 /// again before its delay, nor need anyone to come back for it.
 #[test]
