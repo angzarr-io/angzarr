@@ -17,6 +17,8 @@ default:
 # 14.78): angzarr-proto core's messages (prost only, wasm32),
 # angzarr-proto-component the component contract's messages and its
 # services' tonic stubs, and one crate per transport.
+# angzarr-proto-status beside them is a coded error to and from a gRPC
+# status.
 # Moved from angzarr-project's rust/. They run on the host, not in a
 # toolchain container: protoc, the wasm32-unknown-unknown target,
 # wasm-bindgen-test-runner (`just -f crates/angzarr-ports/justfile tools`)

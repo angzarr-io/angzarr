@@ -94,8 +94,8 @@ fully-qualified type name.
   implementor is, and whose `dyn` is the trait again: components are held
   and registered boxed as `Box<dyn Dyn…>`.
 - `Refusal` (a typed refusal object, `Refusal::of(&message)`),
-  `CodedError`, `HandlerError` and the reason keys (`error::AngzarrReason`,
-  re-exported from angzarr-proto), and the wire types re-exported as `pb`
+  `HandlerError`, `CodedError` and the reason keys (`error::AngzarrReason`),
+  both re-exported from angzarr-proto, and the wire types re-exported as `pb`
   (core) and `cpb` (the component contract).
 
 ## Semantics

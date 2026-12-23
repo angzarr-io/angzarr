@@ -65,7 +65,7 @@ crates/
 ├── angzarr-router/              # the router: Rebuilder, AggregateDispatch and Emit,
 │                                # ProcessManagerDispatch, PolicyDispatch,
 │                                # ProjectorDispatch, UpcasterDispatch, Router,
-│                                # Refusal, CodedError
+│                                # Refusal, HandlerError
 └── angzarr-router-conformance/  # cucumber-rs harness: the handler-contract tier against the router
 tools/archlint/    # the architecture linter (archlint.toml)
 ```
