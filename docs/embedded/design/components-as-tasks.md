@@ -1,8 +1,8 @@
 # Embedded components as isolated tasks: design
 
 Status: **target design**, reached by the slices of §5. S0's interface
-tests are written; S1 is done; S2 to S7 remain, and parts of S4 are in
-place (§5, S4). Tracked as task `gloomy-widget`, with the rows it relates to
+tests are written; S1 and S2 are done; S3 to S7 remain, and parts of S4 are
+in place (§5, S4). Tracked as task `gloomy-widget`, with the rows it relates to
 (`hydrated-fiftieth`, `crested-wrongness`, `unsent-transfer`; §6).
 
 Code is cited by symbol. A file is named only where a symbol needs one.
@@ -286,7 +286,7 @@ remove.
   Akka's non-blocking bounded mailbox and Orleans' load shedding do (§7). The
   spec text is drafted in §4.
 - **Q7. The host supplies `Time`.** A component's deadlines and backoff are
-  timed on the `Time` it is started with (`Dispatcher::start(spawn, time)`),
+  timed on the `Time` it is started with (`component::start`),
   and there is no default: `Inert` completes every sleep at once, so a
   deadline timed on it would pass at once. The tokio-timer `Time` is
   angzarr-embedded-host's `TokioTime` (`time.rs`).
@@ -320,10 +320,12 @@ remove.
 - **Q16. Stopping.** Calls accepted into the inbox before stop is asked are
   served; only calls made after it are refused (`COMPONENT_STOPPED`).
   Accepting a call is a promise to serve it.
-- **The channels.** S2's inbox is `futures-channel`'s bounded mpsc
-  (`try_send`) and its reply a `futures-channel` oneshot: executor-free and
-  wasm-safe. It is a new dependency of angzarr-embedded, named with its
-  reason in the crate's docs, and it passes `just lint-deps`.
+- **The channels.** S2's inbox is `futures-channel`'s mpsc and its reply a
+  `futures-channel` oneshot: executor-free and wasm-safe. The inbox is
+  unbounded and the calls waiting are counted, because the dispatcher
+  empties it to look past a stream that is busy, so a full channel would say
+  nothing of what waits. It is a dependency of angzarr-bus, named with its
+  reason in the crate's manifest, and it passes `just lint-deps`.
 - **Positions across processes.** Two processes serving one component
   duplicate work rather than lease or claim streams; a store write refused
   for sequence contention (`StoreError::Conflict`, `PositionMoved`,
@@ -360,9 +362,9 @@ Each is shown to the owner before it lands.
      angzarr-proto-component `services`);
    - codegen goldens change, then `ANGZARR_EMBEDDED_REV` and
      `ANGZARR_BUILD_REV` move in a later commit;
-   - new public module `angzarr_embedded::local` (`Serve`, `Deadline`,
-     `Dispatcher`, `Running`, `LocalClient`) and
-     `testing::{LocalPool, Watched}`.
+   - new public module `angzarr_bus::component` (S2, in place), and
+     `angzarr_embedded::testing::{LocalPool, Watched}` for an application's
+     tests.
 7. angzarr-ports: a persisted first-failure time on the outbox or position
    row (S6), with a conformance case every store runs.
 8. Spec (angzarr-project):
@@ -372,7 +374,7 @@ Each is shown to the owner before it lands.
    - the HandleSync and Handle answer wording in embedded's tags.
 9. `Kernel::resume` removed; `CatchUp` reimplemented behind the same API
    (Q8); `OnHandlerFailure` moves to the policy task's config.
-10. New dependency: `futures-channel` in angzarr-embedded.
+10. New dependency: `futures-channel` in angzarr-bus.
 
 **The spec decision for Q4, drafted** (for angzarr-project; its number is
 the next free decision, the key's the next free value of `AngzarrReason`):
@@ -418,52 +420,34 @@ in `*.test.rs` beside the code and say why.
 
 ### S0. Design by test: the tests that fix S1 to S3's interfaces (written)
 
-The tests are red on purpose; S1 to S3 bring them to main and turn them
-green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
+The tests on branch `test/gloomy-s0-interfaces` fix the interfaces. S1's and
+S2's are in place and green, brought to what the design settled since: the
+local client's in angzarr-bus (S2 lists their form). S3's, the dual-client
+harness, waits for S3:
 
-- `pub trait Spawn: MaybeSend + MaybeSync {
-  fn spawn(&self, task: BoxFuture<'static, ()>); }`, angzarr-proto's (beside
-  the bounds it uses), re-exported as `angzarr_embedded::Spawn`;
-- angzarr-embedded `local.rs` (`pub mod local`):
-  - `trait Serve { type Request; type Response; fn serve(&self, Request) ->
-    BoxFuture<'_, Result<Response, CodedError>>; }`, what each instance runs;
-  - `Deadline` (`NONE`, `within(Duration)`);
-  - `Dispatcher::new(component, Arc<S>, key_of: fn(&Request) -> OrderingKey)`,
-    `.inbox(capacity)`, `.credit(instances)`,
-    `.start(Arc<dyn Spawn>, Arc<dyn Time>) -> Running`;
-  - `Running::client() -> LocalClient`, `Running::stop() -> BoxFuture<'static, ()>`;
-  - `LocalClient::call(request, Deadline) -> BoxFuture<'static, Result<Response, CodedError>>`
-    (`Clone`);
-- angzarr-embedded `testing::LocalPool` and `testing::Watched`
-  (`local_pool.rs`), implemented, not stubbed: S2's tests mean nothing
-  without a driver that hops between tasks. `new`,
-  `spawner() -> Arc<dyn Spawn>`, `spawn_watched(future) -> Watched<T>`,
-  `run_until_stalled()`, `live()`. It is test support, S0's own;
 - angzarr-embedded-serve's dev-dependencies gain tonic's `server` and
   `router`, tokio's `net` and tokio-stream, for the dual-client harness.
 
 | Test | Fixes |
 |---|---|
-| `local.test.rs::a_full_inbox_answers_component_busy_at_once_and_never_blocks` | `inbox` counts requests accepted and not yet started (in flight is `credit`'s); the refusal is ready at the first poll; `CodedError { code: ANGZARR_REASON_COMPONENT_BUSY, grpc: Unavailable, extras: {component} }`; accepted requests still run, the refused one never does |
-| `local.test.rs::the_component_busy_key_is_the_specs_and_names_the_component` | the key is the spec's, args `["component"]` (`angzarr_proto::reason_key_args`); red until the spec decision (§4) lands |
+| `local.test.rs::a_full_inbox_answers_component_busy_at_once_and_never_blocks` | `waiting` counts requests accepted and not yet started (in flight is `instances`'); the refusal is ready at the first poll; `CodedError { code: Unavailable, key: ANGZARR_REASON_COMPONENT_BUSY, args: {component} }`; accepted requests still run, the refused one never does |
+| `local.test.rs::the_component_busy_key_is_the_specs_and_names_the_component` | the key is the spec's, args `["component"]` (`angzarr_proto::reason_key_args`) |
 | `local.test.rs::each_call_receives_its_own_answer_once` | one-shot reply per call; each request served once |
-| `local.test.rs::two_requests_for_one_stream_run_in_order_on_one_instance` | per-key FIFO, one key on one instance, whatever the credit |
-| `local.test.rs::requests_for_distinct_streams_run_together_up_to_the_credit` | distinct keys in parallel up to `credit`; a freed instance takes the next key |
-| `local.test.rs::a_caller_that_drops_its_call_cancels_the_handler` | dropping the call drops the handler's future; the key's instance is free again |
-| `local.test.rs::a_call_past_its_deadline_answers_deadline_exceeded` | the deadline is timed on the host's `Time` (one `sleep(span)`); the answer is `grpc: DeadlineExceeded` under `DEADLINE_PASSED` (Q12); the handler's future dropped |
+| `local.test.rs::two_requests_for_one_stream_run_in_order_on_one_instance` | per-stream FIFO, one stream on one instance, however many are free |
+| `local.test.rs::requests_for_distinct_streams_run_together_up_to_the_credit` | distinct streams in parallel up to `instances`; a freed instance takes the next |
+| `local.test.rs::a_caller_that_drops_its_call_cancels_the_handler` | dropping the call drops the step's future; its instance is free again |
+| `local.test.rs::a_call_past_its_deadline_answers_deadline_exceeded` | the deadline is timed on the host's `Time` (one `sleep(span)`); the answer is DEADLINE_EXCEEDED under `DEADLINE_PASSED`, naming the instant (Q12); the step's future dropped |
 | `local.test.rs::a_stopped_dispatcher_finishes_in_flight_and_refuses_new_calls` | `stop` refuses new calls at once (`Unavailable`, `COMPONENT_STOPPED`, `component` arg; Q13), answers what was accepted (Q16), ends when every task has ended (`LocalPool::live() == 0`) |
 | `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
-| `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `credit` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
-| `testing.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract (green: it is implemented) |
+| `component.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `instances` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
+| `local_pool.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract |
 | angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite through `LocalProjectorCoordinatorService` and tonic's `ProjectorCoordinatorServiceClient` over loopback, against one twin implementation; answers, statuses (code, message, details byte for byte), the caller's deadline (`Request::set_timeout`) and HandleAsync's UNIMPLEMENTED must be equal. It does not compile until S3 gives it the symbols it names (`<svc>_twin::{Twin, Served}`, `angzarr_embedded::local::services::LocalProjectorCoordinatorService`; angzarr-embedded-host's `TokioSpawn` is S1's), because stubbing them is S3's design itself |
 
-The shared fixture is `local_fixture.test.rs`: `Gated` (a `Serve` whose
-requests wait on gates the test opens, recording started, finished and
-dropped), `ManualTimer` (the host's `Time`, fired by the test) and
-`poll_once`.
-
-The deadline and stop tests above state the keys Q12, Q13 and Q16 settled;
-they are brought to those keys when S2 takes them to main.
+The shared fixture is angzarr-bus's `component_fixture.test.rs`: `Gated` (a
+`Step` whose requests wait on gates the test opens, recording started,
+finished and dropped, and whose books come to what the test scripts),
+`ManualTime` (the host's `Time`, moved by the test) and `Rig`, both on a
+`LocalPool`.
 
 ### S1. The spawn seam, host-supplied, wasm-capable (done)
 
@@ -505,30 +489,51 @@ they are brought to those keys when S2 takes them to main.
     and `send_wasm.test.rs`'s `BrowserSpawn`: a non-`Send` future is
     spawnable through `Spawn` on wasm32 (a compile contract under
     `just wasm`);
-  - S0's `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner`
-    is S2's to turn green.
+  - S0's `a_components_tasks_are_spawned_only_through_the_hosts_spawner` is
+    S2's.
 
-### S2. The local client: bounded inbox, one-shot reply, dispatcher plus N keyed instances (remains)
+### S2. A component on tasks, and its local client (done)
 
-- **Module** `angzarr_embedded::local`, generic over request and response,
-  before codegen. Its interface is S0's: `Serve`, `Deadline`,
-  `Dispatcher::new(component, serve, key_of).inbox(n).credit(n).start(spawn, wait)`,
-  `Running::{client, stop}`, `LocalClient::call(req, Deadline) -> Result<Resp, CodedError>`.
+- **Module** `angzarr_bus::component` (its docs state the contract), generic
+  over request and response, before codegen. In angzarr-bus, because the
+  hub is its second user: an event and a call to one projector share one
+  queue, one order for each stream and one limit.
+  - `start(name, step, events, limits, spawn, time) -> Running`: one
+    dispatcher and `Limits::instances` instances on the host's `Spawn`,
+    told of the streams written by an angzarr-ports `Follower`;
+  - `Step`: the component's own code, `hand` for a stream's next book and
+    `call` for a request, each answering where it left the stream
+    (`Outcome`). Two methods, not one over both: a call's answer is part of
+    what `call` returns, so a step cannot forget it;
+  - `Running::{client, lost, stop}`; `stop` answers `Stopped`, the streams
+    still owed and the tasks the host's executor dropped;
+  - `LocalClient::call(stream, request, Deadline) -> Result<Response, CodedError>`;
+  - `Lanes`, private: what waits, stream by stream, as plain state with no
+    lock, waker, clock or executor.
 - **Semantics** (each one a test):
-  - a full inbox: `try_send` fails at once, `COMPONENT_BUSY` (Q4); `inbox`
-    counts requests accepted and not yet started;
-  - per-key FIFO: one instance per key at a time;
-  - different keys run in parallel up to N;
-  - a dropped caller cancels: the instance selects on the reply sender's
-    cancellation and drops the handler's future, as tonic drops a server
-    future on a client's cancel, until the store write begins (Q11);
+  - too many calls waiting: `COMPONENT_BUSY` at once (Q4); a notice is never
+    refused, it merges into its stream's one entry;
+  - one stream on one instance at a time, its calls in order, its calls and
+    books in turns; different streams in parallel, the longest waiting first;
+  - a caller that leaves takes back a call not yet started, and drops the
+    step's future of one that runs, as tonic drops a server future on a
+    client's cancel, until the step says its write begins
+    (`Cancellation::close`, Q11);
   - a deadline passed answers `DEADLINE_PASSED`, DEADLINE_EXCEEDED, timed on
     the host's `Time` (Q7, Q12);
   - a stopped component answers `COMPONENT_STOPPED`, UNAVAILABLE (Q13);
-  - stop drains: what was accepted is served, new calls are refused (Q16).
+  - stop drains the calls: what was accepted is served, new calls are
+    refused (Q16); no further book is started, and what is owed is named;
+  - a hold is measured by what passed, not by the wall clock, which can be
+    set back;
+  - a panic is one step's failure, where panics unwind: a call is answered
+    with it, a book is held with it; a task the executor drops leaves no
+    caller waiting and no stream taken.
 - **Dependency:** `futures-channel` (§3, the channels).
-- **Acceptance tests:** S0's `local.test.rs` and `spawn.test.rs`.
-- **Size:** about 500 lines, plus 500 lines of tests.
+- **Acceptance tests:** S0's, with angzarr-bus's `component/lanes.test.rs`
+  (the lanes alone), `component.test.rs` (notices, holds, panics, dropped
+  tasks, the stop) and `component_wasm.test.rs` (a step that is not `Send`,
+  a compile contract under `just wasm`).
 
 ### S3. Generated local clients and the `MaybeSend` service twins, plus the dual-client harness (remains)
 
@@ -539,8 +544,8 @@ they are brought to those keys when S2 takes them to main.
 - **angzarr-build and angzarr-embedded:** per service,
   `local::services::Local<Svc>`, the twin implemented over S2
   (`Local<Svc>::dispatcher(name, Arc<impl Twin>)`, `Local<Svc>::new(client)`).
-  It is generated into angzarr-embedded, not the proto crates, because S2's
-  machinery is in angzarr-embedded, which depends on them. The request is an
+  It is generated into angzarr-embedded, not the proto crates, because it
+  needs S2's machinery too, and angzarr-embedded depends on both. The request is an
   enum of the service's rpcs, keyed by its book's cover.
 - **The status mapping crate** (D3), its licence row first.
 - **Harness:** a suite generic over the twin (`async fn suite(client: &impl
@@ -715,8 +720,8 @@ crates, plus the conformance crates.
 
 **Order:**
 
-1. S2: its dispatcher starts on S1's `Spawn` seam, and its tests drive it
-   with S0's `LocalPool`.
+1. S2 (done): its dispatcher starts on S1's `Spawn` seam, and its tests drive
+   it with S0's `LocalPool`.
 2. S3.
 3. S4a, then S4b.
 4. S5.
@@ -742,8 +747,8 @@ What this means for angzarr:
   pull.
 - So `COMPONENT_BUSY` on a full inbox applies to the COMMAND inbox (aggregate
   tasks, and HandleSync into a projector task), never to bus delivery. S2's
-  dispatcher has both modes: `try_send` for calls, credit-gated pull for
-  subscriptions.
+  dispatcher takes both: calls, counted and shed, and notices, merged stream
+  by stream and never refused.
 - One key on one instance at a time is Axon's segment and Akka's entity.
   Unlike Axon's, the keys are not pre-partitioned into fixed segments: any
   idle instance takes a key not in flight, as `CreditGate::admits` does.

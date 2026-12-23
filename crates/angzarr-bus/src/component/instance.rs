@@ -1,0 +1,177 @@
+//! An instance: one task that does what it is given, one thing at a time,
+//! and tells the dispatcher what each came to.
+
+use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::Poll;
+
+use angzarr_ports::Time;
+use angzarr_proto::v1::Cover;
+use angzarr_proto::CodedError;
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures_channel::oneshot;
+
+use super::lanes::Work;
+use super::{Answered, Asked, Behind, Cancellation, Outcome, Step};
+use crate::RetryPolicy;
+
+/// A call an instance is given: what it asks, and where its answer goes.
+pub(super) struct Call<Req, Resp> {
+    pub(super) request: Req,
+    pub(super) reply: Reply<Resp>,
+}
+
+/// Where a call's answer goes. It knows whether the caller is still there.
+pub(super) type Reply<Resp> = oneshot::Sender<Result<Resp, CodedError>>;
+
+/// What an instance is given.
+pub(super) type Given<Req, Resp> = Work<Call<Req, Resp>>;
+
+/// What an instance tells the dispatcher.
+pub(super) enum Note {
+    /// It is free again. What it was given came to `how`; none, it ended with
+    /// no outcome.
+    Free { place: usize, how: Option<Outcome> },
+    /// It is over: at its end, or dropped before it.
+    Over { place: usize, dropped: bool },
+}
+
+/// One instance, at its place among the component's.
+pub(super) struct Instance<S> {
+    step: Arc<S>,
+    time: Arc<dyn Time>,
+    end: End,
+}
+
+/// Tells the dispatcher that the instance is over, however it ends: a task
+/// the executor drops, even one it never polled, included.
+struct End {
+    place: usize,
+    notes: UnboundedSender<Note>,
+    dropped: bool,
+}
+
+impl End {
+    fn note(&self, note: Note) {
+        // Refused only when the dispatcher is gone, and then nobody counts.
+        let _ = self.notes.unbounded_send(note);
+    }
+}
+
+impl Drop for End {
+    fn drop(&mut self) {
+        self.note(Note::Over {
+            place: self.place,
+            dropped: self.dropped,
+        });
+    }
+}
+
+impl<S: Step> Instance<S> {
+    pub(super) fn new(
+        place: usize,
+        step: Arc<S>,
+        notes: UnboundedSender<Note>,
+        time: Arc<dyn Time>,
+    ) -> Instance<S> {
+        let end = End {
+            place,
+            notes,
+            dropped: true,
+        };
+        Instance { step, time, end }
+    }
+
+    /// Do what is `given`, until the dispatcher gives no more.
+    pub(super) async fn run(
+        mut self,
+        mut given: UnboundedReceiver<Given<S::Request, S::Response>>,
+    ) {
+        while let Ok(work) = given.recv().await {
+            match work {
+                Work::Book(behind) => self.hand(behind).await,
+                Work::Call { stream, call } => self.call(stream, call).await,
+            }
+        }
+        self.end.dropped = false;
+    }
+
+    async fn hand(&self, behind: Behind) {
+        let hold = behind.hold.clone();
+        let handed = caught(async { self.step.hand(behind).await }).await;
+        let how = handed.unwrap_or_else(|Panicked| {
+            let failures = hold.as_ref().map_or(0, |hold| hold.failures);
+            Outcome::Held {
+                after: RetryPolicy::default().after(failures, self.time.draw()),
+                error: CodedError::panicked(),
+                marked: hold.is_some_and(|hold| hold.marked),
+            }
+        });
+        self.free(Some(how));
+    }
+
+    async fn call(&self, stream: Cover, call: Call<S::Request, S::Response>) {
+        let Call { request, mut reply } = call;
+        let cancellation = Cancellation::default();
+        let asked = Asked {
+            stream,
+            request,
+            cancellation: cancellation.clone(),
+        };
+        let answering = caught(async { self.step.call(asked).await });
+        let answered = unless_left(answering, &mut reply, &cancellation).await;
+        let (answer, how) = match answered {
+            Some(Ok(Answered { answer, outcome })) => (Some(answer), Some(outcome)),
+            Some(Err(Panicked)) => (Some(Err(CodedError::panicked())), None),
+            None => (None, None),
+        };
+        self.free(how);
+        if let Some(answer) = answer {
+            // Refused only when the caller has left: its answer is discarded.
+            let _ = reply.send(answer);
+        }
+    }
+
+    fn free(&self, how: Option<Outcome>) {
+        let place = self.end.place;
+        self.end.note(Note::Free { place, how });
+    }
+}
+
+/// What `answering` comes to, or none, and it is dropped, once the caller of
+/// `reply` has left while `cancellation` is open. The caller is looked for
+/// first, so one that left before the call started has no step begun.
+async fn unless_left<T, Resp>(
+    answering: impl Future<Output = T>,
+    reply: &mut Reply<Resp>,
+    cancellation: &Cancellation,
+) -> Option<T> {
+    let mut answering = pin!(answering);
+    std::future::poll_fn(|cx| {
+        if !cancellation.is_closed() && reply.poll_canceled(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        answering.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+/// A step panicked. Its message is the panic hook's, the host's.
+struct Panicked;
+
+/// `step`, its panic caught where panics unwind. A panicked future is not
+/// polled again, so nothing it left half-changed is seen by it; what a step
+/// shares with others is its own to keep whole.
+async fn caught<T>(step: impl Future<Output = T>) -> Result<T, Panicked> {
+    let mut step = pin!(step);
+    std::future::poll_fn(|cx| {
+        let polled = catch_unwind(AssertUnwindSafe(|| step.as_mut().poll(cx)));
+        match polled {
+            Ok(polled) => polled.map(Ok),
+            Err(_) => Poll::Ready(Err(Panicked)),
+        }
+    })
+    .await
+}

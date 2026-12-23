@@ -4,14 +4,20 @@
 //! the component on a [`LocalPool`](super::super::local_pool::LocalPool), so
 //! every hop between tasks is a step the test takes.
 
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
+use futures_channel::mpsc;
 
-use super::super::fixture::{at_once, held, ledger, poll_once, Rig, COMPONENT};
-use super::{Deadline, LocalClient};
+use super::super::fixture::{at_once, held, ledger, poll_once, some, ManualTime, Rig, COMPONENT};
+use super::super::local_pool::locked;
+use super::{Deadline, LocalClient, Message, Reach, Waiting};
 
 /// `refused` is `reason` as the spec declares it: its key and status, naming
 /// the component.
@@ -394,4 +400,46 @@ fn a_component_that_stops_while_full_says_stopped_not_busy() {
 
     let refused = refused.expect_err("it stops");
     assert_names_the_component(&refused, AngzarrReason::ComponentStopped);
+}
+
+/// A dispatcher on another thread, as fast as can be: it looks whether the
+/// caller of the call it has is gone, the moment it is woken.
+struct Looking {
+    has: Waiting<u32, u32>,
+    left: Mutex<Option<bool>>,
+}
+
+impl Wake for Looking {
+    fn wake(self: Arc<Self>) {
+        *locked(&self.left) = Some(self.has.left());
+    }
+}
+
+/// Why: the dispatcher is told that a caller left once, and may look before
+/// the caller's next instruction. Were it told before the caller was gone,
+/// it would find the caller there, keep the call, and never be told again:
+/// a place lost until the call's turn comes.
+#[test]
+fn the_dispatcher_told_that_a_caller_left_finds_it_gone() {
+    let (inbox, mut asked) = mpsc::unbounded();
+    let time = Arc::new(ManualTime::default());
+    let reach = Arc::new(Reach::<u32, u32>::new(COMPONENT, inbox, some(1), time));
+    let pending = reach.accept(ledger(1), 1).expect("there is room");
+    let Ok(Message::Call { waiting, .. }) = asked.try_recv() else {
+        panic!("the call was sent");
+    };
+    let looking = Arc::new(Looking {
+        has: waiting,
+        left: Mutex::new(None),
+    });
+    let waker = Waker::from(looking.clone());
+    let mut told = pin!(asked.recv());
+    assert!(told
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+
+    drop(pending);
+
+    assert_eq!(*locked(&looking.left), Some(true));
 }

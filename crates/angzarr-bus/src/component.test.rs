@@ -408,6 +408,25 @@ fn tasks_dropped_before_they_ever_ran_still_end_the_stop() {
     assert_eq!((stopped.unhandled, stopped.lost), (vec![], 1));
 }
 
+/// Why: a commit lands and its component's task is dropped before it hears of
+/// it. The stop's report is where such an event is still named; left out, the
+/// host would believe that nothing is owed.
+#[test]
+fn a_stream_told_of_and_never_heard_of_is_named_by_the_stop() {
+    let (running, mut rig) = Rig::new(1, 1);
+    rig.wrote(1, 3);
+    rig.pool.abort(dispatcher(1));
+
+    let stopped = at_once(running.stop());
+
+    let owed = Behind {
+        stream: ledger(1),
+        head: 3,
+        hold: None,
+    };
+    assert_eq!(stopped.unhandled, [owed]);
+}
+
 /// Why: accepting a call is a promise to answer it (Q16), and the promise
 /// must hold where the two race: calls made before the stop, none of them
 /// yet seen by the dispatcher, are served; one made after it is not.

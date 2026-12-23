@@ -65,21 +65,26 @@
 //! share one component, and the aggregates, whose commands and facts arrive
 //! as calls.
 
+mod dispatcher;
+mod instance;
 mod lanes;
 mod local;
 
-use std::marker::PhantomData;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, Follower, MaybeSend, MaybeSync, Spawn, Time};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
+use futures_channel::{mpsc, oneshot};
 
 pub use local::{Deadline, LocalClient};
 
-use lanes::{Lanes, Work};
+use dispatcher::Dispatcher;
+use instance::Instance;
+use local::Reach;
 
 /// What a component does with what waits for it. Its instances share it. A
 /// future of either method is one whole step: load, business code, write.
@@ -156,13 +161,19 @@ pub struct Asked<Req> {
 
 /// Whether a call is still cancelled by its caller leaving.
 #[derive(Clone, Debug, Default)]
-pub struct Cancellation {}
+pub struct Cancellation {
+    closed: Arc<AtomicBool>,
+}
 
 impl Cancellation {
     /// The write begins: from here on a caller that leaves does not stop the
     /// step. Called before the write is first polled.
     pub fn close(&self) {
-        unimplemented!("Cancellation::close")
+        self.closed.store(true, Ordering::Release);
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
 }
 
@@ -199,56 +210,66 @@ pub fn start<S: Step>(
     spawn: &dyn Spawn,
     time: Arc<dyn Time>,
 ) -> Running<S::Request, S::Response> {
-    let _ = (name, step, events, limits, spawn, time);
-    // What the dispatcher is to use of the lanes.
-    let _ = (
-        Lanes::<S::Request>::new,
-        Lanes::<S::Request>::notice,
-        Lanes::<S::Request>::call,
-        Lanes::<S::Request>::withdraw,
-        Lanes::<S::Request>::next,
-        Lanes::<S::Request>::finished,
-        Lanes::<S::Request>::abandoned,
-        Lanes::<S::Request>::wake_at,
-        Lanes::<S::Request>::close,
-        Lanes::<S::Request>::unhandled,
-        Work::<S::Request>::Book,
-        |stream, call| Work::<S::Request>::Call { stream, call },
-    );
-    unimplemented!("component::start")
+    let (inbox, asked) = mpsc::unbounded();
+    let (notes, noted) = mpsc::unbounded();
+    let (end, ended) = oneshot::channel();
+    let lost = Arc::new(AtomicUsize::new(0));
+    let mut instances = Vec::with_capacity(limits.instances.get());
+    for place in 0..limits.instances.get() {
+        let (give, given) = mpsc::unbounded();
+        instances.push(give);
+        let instance = Instance::new(place, Arc::clone(&step), notes.clone(), time.clone());
+        spawn.spawn(Box::pin(instance.run(given)));
+    }
+    let dispatcher = Dispatcher::new(asked, noted, events, instances, time.clone(), lost.clone());
+    spawn.spawn(Box::pin(dispatcher.run(end)));
+    Running {
+        reach: Arc::new(Reach::new(name, inbox, limits.waiting, time)),
+        ended,
+        lost,
+    }
 }
 
 /// A started component: its clients and its stop. Dropped, it stops the
 /// component as [`Running::stop`] does, with nobody told how it ended.
 pub struct Running<Req, Resp> {
-    of: PhantomData<fn(Req) -> Resp>,
+    reach: Arc<Reach<Req, Resp>>,
+    ended: oneshot::Receiver<Stopped>,
+    lost: Arc<AtomicUsize>,
 }
 
 impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
     /// A client of the component; cheap to clone.
     pub fn client(&self) -> LocalClient<Req, Resp> {
-        unimplemented!("Running::client")
+        LocalClient::new(Arc::clone(&self.reach))
     }
 
     /// How many of its tasks the host's executor has dropped before their
     /// end: each is an instance fewer, and none is started in its place.
     pub fn lost(&self) -> usize {
-        unimplemented!("Running::lost")
+        self.lost.load(Ordering::Acquire)
     }
 
     /// Stop it: a call made after this one is refused
     /// (`ANGZARR_REASON_COMPONENT_STOPPED`), whether or not the future is
     /// awaited. The future ends once every accepted call is answered, a book
     /// being handed is finished, and the tasks are over.
-    pub fn stop(self) -> BoxFuture<'static, Stopped> {
-        unimplemented!("Running::stop")
+    pub fn stop(mut self) -> BoxFuture<'static, Stopped> {
+        self.reach.close();
+        Box::pin(async move {
+            let ended = (&mut self.ended).await;
+            // The dispatcher tells its end however it ends, dropped included.
+            ended.unwrap_or_else(|_| Stopped {
+                unhandled: Vec::new(),
+                lost: self.lost(),
+            })
+        })
     }
 }
 
 impl<Req, Resp> Drop for Running<Req, Resp> {
     fn drop(&mut self) {
-        // Not built yet: to stop the component. No panic in a drop.
-        let _ = &self.of;
+        self.reach.close();
     }
 }
 
