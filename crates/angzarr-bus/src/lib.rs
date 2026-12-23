@@ -102,6 +102,8 @@
 //!   any transport's (it takes angzarr-ports' in-memory and faulty stores,
 //!   prost-types and tokio's timer).
 
+pub mod component;
+
 mod credit;
 mod decode;
 mod hub;
