@@ -365,11 +365,11 @@ pub struct Stopped {
 
 #[cfg(test)]
 #[path = "local_pool.test.rs"]
-mod local_pool;
+pub(crate) mod local_pool;
 
 #[cfg(test)]
 #[path = "component_fixture.test.rs"]
-mod fixture;
+pub(crate) mod fixture;
 
 #[cfg(test)]
 #[path = "component.test.rs"]

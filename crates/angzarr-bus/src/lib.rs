@@ -109,6 +109,7 @@
 //!   prost-types and tokio's timer).
 
 pub mod component;
+pub mod event_hub;
 
 mod credit;
 mod decode;
