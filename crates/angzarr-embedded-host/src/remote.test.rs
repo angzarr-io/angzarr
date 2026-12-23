@@ -492,18 +492,13 @@ impl PolicyService for Toy {
     }
 }
 
-/// The toy behind a remote handler whose own call timeout is `timeout`.
-async fn remote_toy(timeout: Duration) -> (Arc<Toy>, RemotePolicyHandler) {
-    use angzarr_proto_component::v1::policy_service_grpc::Server;
-    use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
-    let toy = Arc::new(Toy {
-        given: Default::default(),
-    });
+/// `routes` served over loopback, a remote component's connected link to it.
+async fn child(routes: tonic::service::Routes) -> Arc<Link> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(
         tonic::transport::Server::builder()
-            .add_service(PolicyServiceServer::new(Server(Arc::clone(&toy))))
+            .add_routes(routes)
             .serve_with_incoming(tonic::transport::server::TcpIncoming::from(listener)),
     );
     let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
@@ -513,8 +508,24 @@ async fn remote_toy(timeout: Duration) -> (Arc<Toy>, RemotePolicyHandler) {
         .unwrap();
     let link = Arc::new(Link::default());
     *link.channel.write().unwrap() = Ok(channel);
-    let timed: Timed = (timeout, Arc::new(crate::TokioTime::new()));
-    let handler = RemotePolicyHandler::new("player".to_string(), Default::default(), link, timed);
+    link
+}
+
+/// A call timeout of `timeout`, on the host's time.
+fn timed(timeout: Duration) -> Timed {
+    (timeout, Arc::new(crate::TokioTime::new()))
+}
+
+/// The toy behind a remote handler whose own call timeout is `timeout`.
+async fn remote_toy(timeout: Duration) -> (Arc<Toy>, RemotePolicyHandler) {
+    use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
+    let toy = Arc::new(Toy {
+        given: Default::default(),
+    });
+    let served = PolicyServiceServer::new(policy_service_grpc::Server(Arc::clone(&toy)));
+    let link = child(tonic::service::Routes::new(served)).await;
+    let descriptor = Default::default();
+    let handler = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(timeout));
     (toy, handler)
 }
 
@@ -531,7 +542,7 @@ fn book_of(aggregate: &str) -> cpb::ReactRequest {
     }
 }
 
-const LONG: Duration = Duration::from_secs(3600);
+const LONG: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_millis(100);
 
 /// Why (Q12): the caller's own deadline is no outage of the child's. Read
@@ -578,4 +589,110 @@ async fn a_child_answers_as_the_service_it_serves() {
     let there = handler.handle_refusal(&refused, Deadline::NONE).await;
     assert_eq!(there, here);
     assert!(there.is_err());
+}
+
+/// Every component's service at once, each call noting its name and the
+/// time its caller left it.
+#[derive(Default)]
+struct Told(std::sync::Mutex<Vec<(&'static str, Deadline)>>);
+
+macro_rules! tells {
+    ($service:ident: $($call:ident($request:ty) -> $answer:ty),+ $(,)?) => {
+        impl $service for Told {
+            $(fn $call<'a>(
+                &'a self,
+                _: &'a $request,
+                deadline: Deadline,
+            ) -> BoxFuture<'a, Result<$answer, CodedError>> {
+                self.0.lock().unwrap().push((stringify!($call), deadline));
+                Box::pin(std::future::ready(Ok(Default::default())))
+            })+
+        }
+    };
+}
+
+tells!(CommandHandlerService:
+    handle(cpb::HandleRequest) -> cpb::HandleResponse,
+    record(cpb::RecordRequest) -> cpb::RecordResponse,
+);
+tells!(PolicyService:
+    react(cpb::ReactRequest) -> cpb::ReactResponse,
+    handle_refusal(pb::RefusedCommand) -> cpb::HandleRefusalResponse,
+);
+tells!(ProjectorService:
+    project(cpb::ProjectRequest) -> cpb::ProjectResponse,
+    positions(cpb::PositionsRequest) -> cpb::PositionsResponse,
+    list_positions(cpb::ListPositionsRequest) -> cpb::ListPositionsResponse,
+    clear(cpb::ClearRequest) -> cpb::ClearResponse,
+    advance(cpb::AdvanceRequest) -> cpb::AdvanceResponse,
+);
+tells!(UpcasterService: upcast(cpb::UpcastRequest) -> cpb::UpcastResponse);
+
+/// [`Told`], every service of it served.
+fn all_of(told: &Arc<Told>) -> tonic::service::Routes {
+    use angzarr_proto_component::v1::{
+        command_handler_service_server::CommandHandlerServiceServer,
+        policy_service_server::PolicyServiceServer,
+        projector_service_server::ProjectorServiceServer,
+        upcaster_service_server::UpcasterServiceServer,
+    };
+    let told = || Arc::clone(told);
+    let commands = command_handler_service_grpc::Server(told());
+    let mut routes = tonic::service::RoutesBuilder::default();
+    routes
+        .add_service(CommandHandlerServiceServer::new(commands))
+        .add_service(PolicyServiceServer::new(
+            policy_service_grpc::Server(told()),
+        ))
+        .add_service(ProjectorServiceServer::new(projector_service_grpc::Server(
+            told(),
+        )))
+        .add_service(UpcasterServiceServer::new(upcaster_service_grpc::Server(
+            told(),
+        )));
+    routes.routes()
+}
+
+/// Why: each remote component hands on each of its service's calls by hand.
+/// One that drops the deadline, or makes another call than it was asked,
+/// shows only once a caller sets one.
+#[tokio::test]
+async fn every_call_of_every_remote_component_hands_on_its_deadline() {
+    let told = Arc::<Told>::default();
+    let link = child(all_of(&told)).await;
+    let link = || Arc::clone(&link);
+    let name = || "toy".to_string();
+    let within = Deadline::within(LONG);
+
+    let aggregate = RemoteCommandHandler::new(name(), Default::default(), link(), timed(LONG));
+    let _ = aggregate.handle(&Default::default(), within).await;
+    let _ = aggregate.record(&Default::default(), within).await;
+    let pm = RemoteProcessManagerHandler::new(name(), Default::default(), link(), timed(LONG));
+    let _ = pm.record(&Default::default(), within).await;
+    let policy = RemotePolicyHandler::new(name(), Default::default(), link(), timed(LONG));
+    let _ = policy.react(&Default::default(), within).await;
+    let _ = policy.handle_refusal(&Default::default(), within).await;
+    let projector = RemoteProjectorHandler::new(name(), Default::default(), link(), timed(LONG));
+    let _ = projector.project(&Default::default(), within).await;
+    let _ = projector.positions(&Default::default(), within).await;
+    let _ = projector.list_positions(&Default::default(), within).await;
+    let _ = projector.clear(&Default::default(), within).await;
+    let _ = projector.advance(&Default::default(), within).await;
+    let upcaster = RemoteUpcaster::new(name(), name(), link(), timed(LONG));
+    let _ = upcaster.upcast(&Default::default(), within).await;
+
+    let made = [
+        "handle",
+        "record",
+        "record",
+        "react",
+        "handle_refusal",
+        "project",
+        "positions",
+        "list_positions",
+        "clear",
+        "advance",
+        "upcast",
+    ];
+    assert_eq!(*told.0.lock().unwrap(), made.map(|call| (call, within)));
 }

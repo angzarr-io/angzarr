@@ -338,9 +338,11 @@ async fn a_deadline_passed_waiting_for_the_owner_is_the_deadline() {
     let port = intercepted(channel, bearer());
     let within = Deadline::within(std::time::Duration::from_millis(100));
 
-    let passed = port
-        .handle(&command(24, SEAT, 24), within)
+    // Bounded, so a client that drops the deadline fails rather than hangs.
+    let bound = std::time::Duration::from_secs(30);
+    let passed = tokio::time::timeout(bound, port.handle(&command(24, SEAT, 24), within))
         .await
+        .expect("answered by its deadline")
         .expect_err("never answered");
 
     assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
