@@ -14,20 +14,20 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
+use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _, SnapshotStore as _};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::reactor::{ReactorComponent, ReactorVerdict};
 use angzarr_embedded::ids::{reaction_id, trigger_fact_id};
 use angzarr_embedded::v1::{
     component_descriptor, fact_page, ComponentDescriptor, Cover, EventBook, EventRef, FactPage,
-    Produced, ReactorDescriptor, ReferenceBook, Sequence, Uuid,
+    Produced, ReactorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{EventStore as _, Registry, StreamRef};
+use angzarr_embedded::{Any, EventStore as _, Registry, StreamRef};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::handler_failure::{mode, own};
-use crate::tests::policy::{bare, locked, payload};
+use crate::tests::policy::{bare, locked, payload, Arm};
 use crate::tests::world::{package, root, Coordinator};
 
 /// This module's steps, bound.
@@ -39,6 +39,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 on: c.arg(1),
                 output_aggregate: c.arg(4),
                 output: c.arg(3),
+                arm: Arm::Fact,
                 another_root: false,
             };
             declared(w, c.arg(0), c.arg(2), effect, false);
@@ -52,6 +53,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 on: c.arg(1),
                 output_aggregate: c.arg(3),
                 output: c.arg(2),
+                arm: Arm::Fact,
                 another_root: true,
             };
             declared(w, c.arg(0), "order".to_string(), effect, true);
@@ -101,6 +103,36 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { applied_before(w, c.arg(0)).await }),
     ),
     given(
+        r#"^"(\w+)" booked a carrier for the order's "(\w+)" and shipping recorded "(\w+)" naming that carrier$"#,
+        |w, c| {
+            Box::pin(async move {
+                locked(&the_one(w).outside).carrier = FIRST_CARRIER;
+                applied_before(w, c.arg(0)).await;
+            })
+        },
+    ),
+    given(
+        r"^the booking has since been moved to another carrier outside$",
+        |w, _| {
+            locked(&the_one(w).outside).carrier = OTHER_CARRIER;
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" may also send the (fact|command) (\w+) to aggregate "([\w-]+)"$"#,
+        |w, c| {
+            may_also_send(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" declares a kept state: the carriers it has booked for an order$"#,
+        |w, c| {
+            the_reactor(w, &c.arg::<String>(0)).keeps_state = true;
+            done()
+        },
+    ),
+    given(
         r#"^"(\w+)"'s position did not move past sequence (\d+)$"#,
         |w, c| Box::pin(async move { not_past(w, c.arg(0), c.arg(1)).await }),
     ),
@@ -123,6 +155,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { delivered(w, c.arg(1)).await }),
     ),
     when(
+        r#"^the order's "\w+" is delivered to "(\w+)", which (runs its effect and answers|answers SKIP, carrying) (\w+) for that same order$"#,
+        |w, c| Box::pin(async move { reports_back(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(
+        r#"^"(\w+)" answers DELIVER for the order's "\w+", with a state$"#,
+        |w, c| {
+            Box::pin(async move {
+                let name: String = c.arg(0);
+                the_reactor(w, &name).verdict = Verdict::DeliverWithState;
+                delivered(w, name).await;
+            })
+        },
+    ),
+    when(
         r#"^"(\w+)" restarts and rebuilds its private state$"#,
         |w, c| Box::pin(async move { restarted(w, c.arg(0)).await }),
     ),
@@ -137,6 +183,39 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         let carrying = vec![c.arg::<String>(1)];
         answered(w, c.arg(0), Answered::Skip(carrying));
         done()
+    }),
+    then(
+        r#"^"(\w+)" answers SKIP, carrying "(\w+)" naming the other carrier$"#,
+        |w, c| {
+            let carrying = vec![c.arg::<String>(1)];
+            answered(w, c.arg(0), Answered::Skip(carrying));
+            let carried = locked(&the_one(w).outside).carried.clone();
+            assert_eq!(carried, [OTHER_CARRIER], "the carrier it names");
+            done()
+        },
+    ),
+    then(r"^shipping answers it DUPLICATE$", |w, _| {
+        let output = the_one(w).effect.output.clone();
+        duplicate(w, output);
+        done()
+    }),
+    then(
+        r#"^(\w+) holds "(\w+)" once, naming the carrier first booked$"#,
+        |w, c| {
+            holds_once(w, c.arg(0), c.arg(1));
+            names_first_carrier(w);
+            done()
+        },
+    ),
+    then(
+        r"^the order handles (\w+) once, what it decides recorded after sequence (\d+)$",
+        |w, c| {
+            handled_after(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^no state is kept for the order$", |w, _| {
+        Box::pin(no_state_kept(w))
     }),
     then(r"^(one|no) carrier booking is made$", |w, c| {
         made(w, c.arg(0));
@@ -244,16 +323,15 @@ impl Reactors {
 }
 
 /// What a reactor's effect does for each trigger of its type: makes its
-/// outside record under the trigger's key, and answers one fact of
-/// `output` on `output_aggregate`, at the trigger's root, or, for one
-/// recording on the trigger's own aggregate, at a root of its own (a
-/// reactor's output never addresses its trigger's stream, reactors.md
-/// §4).
+/// outside record under the trigger's key, and answers one `output` on
+/// `output_aggregate`, in its arm, at the trigger's root (its trigger's own
+/// stream, for one reporting back to it), or at a root of its own.
 #[derive(Clone)]
 struct Effect {
     on: String,
     output_aggregate: String,
     output: String,
+    arm: Arm,
     another_root: bool,
 }
 
@@ -265,10 +343,13 @@ enum Verdict {
     Knows,
     /// It fails with a bug of its own.
     Fails,
-    /// Neither DELIVER nor SKIP.
+    /// Unset, which is no verdict.
     Unset,
-    /// SKIP, carrying a fact of this type on the output aggregate.
+    /// On a trigger of the effect's type, SKIP, carrying an output of this
+    /// type on the effect's output aggregate; on any other, DELIVER.
     SkipCarrying(String),
+    /// DELIVER, with a state, which only a SKIP may return.
+    DeliverWithState,
 }
 
 /// What a verdict answered.
@@ -292,17 +373,33 @@ struct Seen {
     /// The keys of every effect run on a trigger of its type, its record
     /// made or not.
     effects: Vec<Option<Uuid>>,
+    /// The carrier the booking names, outside.
+    carrier: &'static str,
+    /// The carrier each SKIP's output named.
+    carried: Vec<String>,
     /// How many records existed when the scenario's when began.
     records_before: usize,
     /// How many effects had run when the scenario's when began.
     effects_before: usize,
 }
 
+/// The carrier a booking was made with.
+const FIRST_CARRIER: &str = "the first carrier";
+
+/// The carrier a booking is moved to, outside, after it was made.
+const OTHER_CARRIER: &str = "another carrier";
+
+/// The state a reactor that keeps one declares.
+const KEPT_STATE: &str = "shipping.v1.CarriersBooked";
+
 /// A reactor as declared, and its outside world.
 struct Def {
     name: String,
     source: String,
     effect: Effect,
+    /// What it may send beside its effect's output.
+    also: Option<Effect>,
+    keeps_state: bool,
     idempotent: bool,
     verdict: Verdict,
     outside: Arc<Mutex<Seen>>,
@@ -313,18 +410,21 @@ struct Def {
 
 impl Def {
     fn descriptor(&self) -> ComponentDescriptor {
+        let sends = std::iter::once(&self.effect).chain(&self.also);
+        let state = self.keeps_state.then(|| StateDescriptor {
+            type_name: KEPT_STATE.to_string(),
+        });
         ComponentDescriptor {
             name: self.name.clone(),
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Reactor(ReactorDescriptor {
                 input_aggregates: vec![self.source.clone()],
-                sends: vec![full_name(
-                    &self.effect.output_aggregate,
-                    &self.effect.output,
-                )],
+                sends: sends
+                    .map(|effect| full_name(&effect.output_aggregate, &effect.output))
+                    .collect(),
                 idempotent: self.idempotent,
                 per_call: 0,
-                state: None,
+                state,
             })),
         }
     }
@@ -370,23 +470,27 @@ fn trigger_of(book: &EventBook) -> (Cover, u64, String) {
 }
 
 impl Instance {
-    /// The outputs its effect answers for `book`'s trigger: one fact of its
+    /// The outputs its effect answers for `book`'s trigger: one of its
     /// output type, caused by the trigger, for a trigger of its type.
     fn outputs(&self, book: &EventBook) -> Vec<cpb::Output> {
         let (stream, at, name) = trigger_of(book);
         if name != self.effect.on {
             return Vec::new();
         }
-        vec![self.fact(&stream, at, &self.effect.output)]
+        vec![self.output(&stream, at, &self.effect.output)]
     }
 
-    /// A fact of type `name` on the output aggregate for the trigger at
-    /// `at` of `stream`.
-    fn fact(&self, stream: &Cover, at: u64, name: &str) -> cpb::Output {
+    /// An output of type `name` on the output aggregate, in the effect's
+    /// arm, naming the carrier booked, for the trigger at `at` of `stream`.
+    fn output(&self, stream: &Cover, at: u64, name: &str) -> cpb::Output {
         let trigger_root = stream.root.clone().unwrap_or_default();
         let root = match self.effect.another_root {
             true => root(&format!("{trigger_root}+receipt")),
             false => trigger_root,
+        };
+        let any = Any {
+            value: self.seen().carrier.as_bytes().into(),
+            ..payload(&self.effect.output_aggregate, name)
         };
         cpb::Output {
             cover: Some(angzarr_embedded::v1::Cover {
@@ -394,10 +498,10 @@ impl Instance {
                 ..Default::default()
             }),
             cause: Some(Sequence::at(at)),
-            body: Some(cpb::output::Body::Fact(payload(
-                &self.effect.output_aggregate,
-                name,
-            ))),
+            body: Some(match self.effect.arm {
+                Arm::Fact => cpb::output::Body::Fact(any),
+                Arm::Command => cpb::output::Body::Command(any),
+            }),
             expected_sequence: None,
         }
     }
@@ -413,6 +517,7 @@ impl ReactorComponent for Instance {
         let (_, at, name) = trigger_of(&book);
         locked(&self.handed).push(at);
         let key = req.keys.first().cloned();
+        let outputs = self.outputs(&book);
         let mut seen = self.seen();
         if name == self.effect.on {
             seen.effects.push(key.clone());
@@ -422,7 +527,7 @@ impl ReactorComponent for Instance {
         }
         Ok(cpb::ReactorResponse {
             state: None,
-            outputs: self.outputs(&book),
+            outputs,
         })
     }
 }
@@ -434,7 +539,7 @@ impl ReactorVerdict for Instance {
             panic!("a verdict on a trigger, not {req:?}");
         };
         let book = trigger.trigger.clone().unwrap_or_default();
-        let (stream, at, _) = trigger_of(&book);
+        let (stream, at, name) = trigger_of(&book);
         let key = trigger.keys.first().cloned();
         let applied = self.seen().records.contains(&key);
         let (answer, response) = match &self.verdict {
@@ -451,12 +556,32 @@ impl ReactorVerdict for Instance {
                 Answered::Unset,
                 Ok(verdict(cpb::ReactorVerdict::Unspecified)),
             ),
-            Verdict::SkipCarrying(name) => {
-                let outputs = vec![self.fact(&stream, at, name)];
+            Verdict::SkipCarrying(output) if name == self.effect.on => {
+                let outputs = vec![self.output(&stream, at, output)];
                 (Answered::Skip(names(&outputs)), skip(outputs))
             }
+            Verdict::SkipCarrying(_) => {
+                (Answered::Deliver, Ok(verdict(cpb::ReactorVerdict::Deliver)))
+            }
+            Verdict::DeliverWithState => {
+                let state = Any {
+                    type_url: format!("/{KEPT_STATE}"),
+                    value: Default::default(),
+                };
+                let deliver = verdict(cpb::ReactorVerdict::Deliver);
+                let response = cpb::VerdictResponse {
+                    state: Some(state),
+                    ..deliver
+                };
+                (Answered::Deliver, Ok(response))
+            }
         };
-        self.seen().asked.push((at, key, answer));
+        let mut seen = self.seen();
+        if let Ok(response) = &response {
+            seen.carried.extend(carriers(&response.outputs));
+        }
+        seen.asked.push((at, key, answer));
+        drop(seen);
         response
     }
 }
@@ -488,13 +613,24 @@ fn skip(outputs: Vec<cpb::Output>) -> Result<cpb::VerdictResponse, CodedError> {
     })
 }
 
+/// The payloads of `outputs`, either arm.
+fn payloads(outputs: &[cpb::Output]) -> impl Iterator<Item = &Any> {
+    outputs.iter().filter_map(|output| match &output.body {
+        Some(cpb::output::Body::Fact(any) | cpb::output::Body::Command(any)) => Some(any),
+        None => None,
+    })
+}
+
 /// The bare type names of `outputs`.
 fn names(outputs: &[cpb::Output]) -> Vec<String> {
-    let payloads = outputs.iter().filter_map(|output| match &output.body {
-        Some(cpb::output::Body::Fact(any) | cpb::output::Body::Command(any)) => Some(bare(any)),
-        None => None,
-    });
-    payloads.collect()
+    payloads(outputs).map(bare).collect()
+}
+
+/// The carrier each of `outputs` names.
+fn carriers(outputs: &[cpb::Output]) -> Vec<String> {
+    payloads(outputs)
+        .map(|any| String::from_utf8_lossy(&any.value).into_owned())
+        .collect()
 }
 
 // ------------------------------------------------------------------ lookups
@@ -545,7 +681,7 @@ fn reaction(w: &Coordinator, name: &str, index: u32) -> Uuid {
 /// The stream `def`'s output on the trigger lands on.
 fn output_stream(w: &Coordinator, def: &Def) -> Cover {
     let (stream, at) = trigger(w);
-    let output = def.instance().fact(&stream, at, &def.effect.output);
+    let output = def.instance().output(&stream, at, &def.effect.output);
     Cover {
         aggregate: def.effect.output_aggregate.clone(),
         root: output.cover.and_then(|cover| cover.root),
@@ -575,6 +711,8 @@ fn declared(w: &mut Coordinator, name: String, source: String, effect: Effect, i
         name,
         source,
         effect,
+        also: None,
+        keeps_state: false,
         idempotent,
         verdict: Verdict::Knows,
         outside: Arc::default(),
@@ -642,10 +780,11 @@ async fn applied_before(w: &mut Coordinator, name: String) {
         seen.records.push(key.clone());
         seen.effects.push(key);
     }
-    let payload = w
-        .fact(&cover, &output, "unused")
-        .page
-        .and_then(|p| p.payload);
+    let carrier = locked(&def.outside).carrier;
+    let payload = Some(Any {
+        value: carrier.as_bytes().into(),
+        ..payload(&cover.aggregate, &output)
+    });
     let book = ReferenceBook {
         cover: Some(cover.clone()),
         page: Some(FactPage {
@@ -661,6 +800,34 @@ async fn applied_before(w: &mut Coordinator, name: String) {
     };
     w.handle(book).await;
     assert_eq!(facts_on(w, &cover, &output).len(), 1, "{output} recorded");
+}
+
+/// `name`'s sends list `output` of `aggregate` too, which takes it.
+fn may_also_send(
+    w: &mut Coordinator,
+    name: String,
+    arm: String,
+    output: String,
+    aggregate: String,
+) {
+    let business = w.business(&aggregate);
+    let arm = match arm.as_str() {
+        "fact" => {
+            business.declare_fact(&output);
+            Arm::Fact
+        }
+        _ => {
+            business.sent(&output);
+            Arm::Command
+        }
+    };
+    let def = the_reactor(w, &name);
+    def.also = Some(Effect {
+        output_aggregate: aggregate,
+        output,
+        arm,
+        ..def.effect.clone()
+    });
 }
 
 /// `name`'s position at the trigger's sequence `at`, the trigger owed.
@@ -723,6 +890,19 @@ fn begin(w: &mut Coordinator) {
 async fn delivered(w: &mut Coordinator, name: String) {
     begin(w);
     deliver(w, &name).await;
+}
+
+/// The trigger delivered to `name`, whose effect, or whose verdict, SKIP,
+/// answers `output` for the order the trigger is of.
+async fn reports_back(w: &mut Coordinator, name: String, how: String, output: String) {
+    let def = the_reactor(w, &name);
+    let reporting = def.also.take().expect("what it may also send");
+    assert_eq!(reporting.output, output);
+    def.also = Some(std::mem::replace(&mut def.effect, reporting));
+    if how.starts_with("answers SKIP") {
+        def.verdict = Verdict::SkipCarrying(output);
+    }
+    delivered(w, name).await;
 }
 
 /// A restart: a new instance of `name`, its private state rebuilt afresh
@@ -795,6 +975,46 @@ fn holds_once(w: &mut Coordinator, aggregate: String, output: String) {
     assert_eq!(held, [Some(reaction(w, &name, 0))], "held once");
 }
 
+/// The recorded output names the carrier booked first, not the other.
+fn names_first_carrier(w: &mut Coordinator) {
+    let cover = output_stream(w, the_one(w));
+    let named: Vec<String> = (w.pages(&cover).iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(|any| String::from_utf8_lossy(&any.value).into_owned())
+        .collect();
+    assert_eq!(named, [FIRST_CARRIER]);
+}
+
+/// The order's business code was handed `input` once, for the order the
+/// trigger is of, and what it decided is its stream's one event past `at`.
+fn handled_after(w: &mut Coordinator, input: String, at: u64) {
+    let (order, _) = trigger(w);
+    let handed: Vec<_> = (w.business(&order.aggregate).delivered().iter())
+        .map(|d| (d.cover(), d.payload().map(|any| bare(&any))))
+        .collect();
+    assert_eq!(handed, [(Some(order.clone()), Some(input.clone()))]);
+    let after: Vec<(u64, String)> = (w.pages(&order).iter())
+        .filter(|page| page.plain_sequence() > at)
+        .filter_map(|page| {
+            let event = angzarr_embedded::angzarr_router::page_event(page)?;
+            Some((page.plain_sequence(), bare(event)))
+        })
+        .collect();
+    let decided = crate::tests::business::recorded(&input).to_string();
+    assert_eq!(after, [(at + 1, decided)]);
+}
+
+/// The store keeps no state of the reactor's for the order.
+async fn no_state_kept(w: &mut Coordinator) {
+    let (order, _) = trigger(w);
+    let key = angzarr_embedded::angzarr_ports::PositionKey {
+        handler: &the_one(w).name,
+        stream: StreamRef::try_from(&order).expect("a stream"),
+    };
+    let kept = w.store.read_reactor_state(key).await.expect("read");
+    assert_eq!(kept.state, None, "a state kept");
+}
+
 /// The output sent again under its reaction id: answered DUPLICATE, its
 /// events found under its id, so its destination's business code is
 /// handed nothing and the trigger is handled; the destination holds it
@@ -823,9 +1043,12 @@ fn duplicate(w: &mut Coordinator, output: String) {
     assert_eq!(w.position(&name, &order), at + 1, "the trigger handled");
 }
 
+/// `name` is past `at` and what the order recorded after it.
 fn past(w: &mut Coordinator, name: String, at: u64) {
     let (cover, _) = trigger(w);
-    assert_eq!(w.position(&name, &cover), at + 1, "past {at}");
+    let head = w.pages(&cover).len() as u64;
+    assert!(head > at, "the order holds {at}");
+    assert_eq!(w.position(&name, &cover), head, "past {at}");
 }
 
 /// The trigger dead-lettered by the scenario's reactor, and alerted;

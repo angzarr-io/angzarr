@@ -5,6 +5,8 @@
 //! INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT` (or `_REFUSAL`), and an
 //! answer from another build a version mismatch first.
 
+use angzarr_embedded::v1::Sequence;
+
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::rejection;
 use crate::tests::world::{package, Coordinator};
@@ -37,8 +39,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^business code answers an? (\w+) command for order "([\w-]+)"(?:,)? sent [\w ]+?(?:,)? with (no events|an? \w+ event(?: and an? \w+ event)*)$"#,
+        r#"^business code answers an? (\w+) command for order "([\w-]+)"(?:,)? sent [\w ]+?(?:,)? with (no events|an? \w+ event(?: and an? \w+(?: event)?)*)$"#,
         |w, c| Box::pin(async move { answers_command(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(
+        r#"^business code answers an? (\w+) command for order "([\w-]+)", sent awaiting the decision, with (an? \w+ event) that names sequence (\d+) as its cause$"#,
+        |w, c| {
+            Box::pin(async move {
+                let cause = Sequence::at(c.arg(3));
+                w.business("order").every(|a| a.causes = vec![cause]);
+                answers_command(w, c.arg(0), c.arg(1), c.arg(2)).await;
+            })
+        },
     ),
     when(
         r#"^business code answers an? (\w+) fact for order "([\w-]+)", recorded awaiting the decision, with (no events|an? \w+ event(?: and an? \w+ event)*)$"#,
@@ -113,7 +125,11 @@ fn events_named(answered: &str) -> Vec<String> {
         .split(" and ")
         .map(|part| {
             let part = part.trim_start_matches("an ").trim_start_matches("a ");
-            part.split(' ').next().unwrap_or_default().to_string()
+            match part.split(' ').next().unwrap_or_default() {
+                // angzarr's own event, no aggregate's.
+                "StreamClosed" => "io.angzarr.v1.StreamClosed".to_string(),
+                name => name.to_string(),
+            }
         })
         .collect()
 }

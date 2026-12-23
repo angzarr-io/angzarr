@@ -21,8 +21,13 @@ fn stream(delivered: &Delivered) -> Cover {
     delivered.cover().unwrap_or_default()
 }
 
-/// The deliveries to `aggregate` of `command`.
+/// The deliveries to `aggregate` of `command`, by its business code here or
+/// as its coordinator elsewhere was handed them.
 fn deliveries(w: &mut Coordinator, aggregate: &str, command: &str) -> Vec<Delivered> {
+    if let Some(remote) = w.remotes.get(aggregate) {
+        let handed = remote.delivered().into_iter().map(Delivered::from);
+        return handed.filter(|d| input(d) == command).collect();
+    }
     w.business(aggregate)
         .delivered()
         .into_iter()
@@ -90,6 +95,40 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^(?:it|the \w+ trigger) is dead-lettered(?: with (?:reason (\w+)|(that reason)))?(?: as rejected_events)?(?: with (that reason|the destination's reason))?(?:, retry_count 0)?,? and an alert is raised$",
         |w, c| {
             trigger_dead_lettered(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" "([^"]+)" on the main timeline handles (\w+)$"#,
+        |w, c| {
+            let delivered = delivery_on(
+                w,
+                &c.arg::<String>(0),
+                &c.arg::<String>(2),
+                &c.arg::<String>(1),
+            );
+            assert_eq!(stream(&delivered).edition, None, "{delivered:?}");
+            done()
+        },
+    ),
+    then(
+        r"^nothing is sent to any other aggregate or edition$",
+        |w, _| {
+            sent_once_only(w);
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)"'s coordinator refuses it as a command it does not take, and the trigger follows "(\w+)"'s failure setting$"#,
+        |w, c| {
+            refused_there(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the policy's answer fails (\w+) (ANGZARR_REASON_\w+), and nothing is sent$",
+        |w, c| {
+            answer_fails(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -295,6 +334,60 @@ fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, afte
             "{letters:?}"
         );
     }
+}
+
+/// The policy's commands, wherever they were handed: one, and no stream
+/// off the main timeline was written.
+fn sent_once_only(w: &mut Coordinator) {
+    let def = w.policies.last().expect("a policy");
+    let sent = crate::tests::policy::locked(&def.script).reactions[0]
+        .command
+        .clone();
+    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+    let handed: usize = (aggregates.iter())
+        .map(|aggregate| deliveries(w, aggregate, &sent).len())
+        .sum();
+    assert_eq!(handed, 1, "{sent} handed once");
+    let covers = aggregates.iter().flat_map(|a| w.store_covers(a));
+    let forked: Vec<Cover> = covers.filter(|cover| cover.edition.is_some()).collect();
+    assert_eq!(forked, [], "no other edition written");
+}
+
+/// The trigger `name` holds under its failure setting (PARK): its position
+/// is at the event that caused its output, which is dead-lettered.
+fn held_at_trigger(w: &Coordinator, name: &str) {
+    let trigger = w.order();
+    assert_eq!(w.position(name, &trigger), 0, "held at the trigger");
+    let letters = w.log.letters();
+    let [letter] = &letters[..] else {
+        panic!("one letter: {letters:?}");
+    };
+    assert_eq!(letter.source_component, name);
+    assert!(
+        matches!(letter.payload, Some(Payload::RejectedEvents(_))),
+        "{letter:?}"
+    );
+}
+
+/// `aggregate`'s coordinator, elsewhere, was handed the command and
+/// answered it as one it does not take.
+fn refused_there(w: &mut Coordinator, aggregate: String, name: String) {
+    let handed = w.remotes[&aggregate].delivered();
+    assert_eq!(handed.len(), 1, "{handed:?}");
+    assert_eq!(chain_reason(w), "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
+    held_at_trigger(w, &name);
+}
+
+/// The policy's answer is its own bug, judged before anything is sent.
+fn answer_fails(w: &mut Coordinator, status: String, reason: String) {
+    let failed = w.last_failed();
+    let code = angzarr_embedded::angzarr_proto::google::rpc::Code::from_str_name(&status);
+    assert_eq!(failed.status, code, "{failed:?}");
+    assert_eq!(chain_reason(w), reason);
+    let handed: Vec<_> = (w.remotes.values()).flat_map(|r| r.delivered()).collect();
+    assert_eq!(handed, [], "nothing sent");
+    let name = w.policies.last().expect("a policy").name.clone();
+    held_at_trigger(w, &name);
 }
 
 /// No aggregate but the source was delivered anything, and the source none

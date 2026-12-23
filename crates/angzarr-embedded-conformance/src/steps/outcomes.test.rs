@@ -299,7 +299,11 @@ pub(crate) fn answered_with_reason(
     reason: String,
     rest: String,
 ) {
-    assert_refused(w, &status_name, &reason, &args_of(w, &rest));
+    let mut args = args_of(w, &rest);
+    if rest.contains("its stream and sequence empty") {
+        args.extend(["stream", "sequence"].map(|name| (name.to_string(), String::new())));
+    }
+    assert_refused(w, &status_name, &reason, &args);
     if rest.contains("with no wait before it") {
         assert!(w.waits.waited().is_empty(), "{:?}", w.waits.waited());
     }

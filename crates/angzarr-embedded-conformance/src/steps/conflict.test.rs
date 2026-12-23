@@ -32,6 +32,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
+        r"^(\w+)'s \(command\) declaration names conflict mode (\w+), and (\w+) is declared to commute with no event$",
+        |w, c| {
+            names_conflict(w, c.arg(0), c.arg(1));
+            w.business("order").commutes(&c.arg::<String>(2), &[]);
+            done()
+        },
+    ),
+    given(
+        r"^a reactor's (\w+) command, sent because of an event of the same order, with produced provenance and expected sequence (\d+)$",
+        |w, c| {
+            reactors_command(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
         r"^(\w+)'s \(command\) declaration names the refusal (\w+) in its refuses$",
         |w, c| {
             names_refusal(w, c.arg(0), c.arg(1));
@@ -113,6 +128,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    then(
+        r"^it is answered (\w+) with reason (\w+), (expected .+), and (business code is not invoked|nothing is persisted)$",
+        |w, c| {
+            let no_effect: String = c.arg(3);
+            crate::tests::outcomes::answered_with_reason(w, c.arg(0), c.arg(1), c.arg(2));
+            crate::tests::outcomes::assert_nothing_persisted(w);
+            if no_effect == "business code is not invoked" {
+                assert_eq!(seen(w), [], "never invoked");
+            }
+            done()
+        },
+    ),
     then(r"^its events are persisted from sequence (\d+)$", |w, c| {
         persisted_from(w, c.arg(0));
         done()
@@ -173,6 +200,25 @@ fn produced_command(w: &mut Coordinator, name: String) {
             component: "PaymentToOrder".to_string(),
             depth: 1,
         }));
+    }
+    w.pending.push(book.into());
+}
+
+/// A command a reactor produced for the order stream because of that
+/// stream's own first event, expecting it to be at `expected`.
+fn reactors_command(w: &mut Coordinator, name: String, expected: u64) {
+    let cover = w.order();
+    let mut book = w.command(&cover, &name);
+    if let Some(page) = book.page.as_mut() {
+        page.provenance = Some(command_page::Provenance::Produced(Produced {
+            causation: Some(EventRef {
+                stream: Some(cover),
+                sequence: Some(Sequence::at(0)),
+            }),
+            component: "OrderDesk".to_string(),
+            depth: 1,
+        }));
+        page.expected_sequence = Some(Sequence::at(expected));
     }
     w.pending.push(book.into());
 }

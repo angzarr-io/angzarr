@@ -31,8 +31,8 @@ pub(crate) enum Root {
     /// The trigger's correlation, as a policy to a process manager may.
     TriggerCorrelation,
     /// Another root than the trigger's, a new one for each trigger: its
-    /// root's text with `+`, named. A policy never addresses its trigger's
-    /// own stream (C-0784).
+    /// root's text with `+`, named. A policy's React never addresses its
+    /// trigger's own stream (C-0784).
     Another,
     /// None at all: a policy bug.
     Unnamed,
@@ -56,6 +56,11 @@ pub(crate) struct Reaction {
     pub(crate) command: String,
     pub(crate) arm: Arm,
     pub(crate) root: Root,
+    /// The aggregate and the edition its Cover names, when not the
+    /// destination and none.
+    pub(crate) covering: Option<(String, Option<String>)>,
+    /// The sequence it expects its target to be at (decision 14.196).
+    pub(crate) expecting: Option<u64>,
 }
 
 /// What the policy's HandleRefusal callback answers, each output caused
@@ -200,18 +205,20 @@ impl Reaction {
             Root::Unnamed => None,
         };
         let payload = payload(&self.aggregate, &self.command);
+        let (aggregate, edition) =
+            (self.covering.clone()).unwrap_or_else(|| (self.aggregate.clone(), None));
         cpb::Output {
             cover: Some(angzarr_embedded::v1::Cover {
-                aggregate: self.aggregate.clone(),
+                aggregate,
                 root,
-                edition: None,
+                edition,
             }),
             cause: page.sequence,
             body: Some(match self.arm {
                 Arm::Fact => cpb::output::Body::Fact(payload),
                 Arm::Command => cpb::output::Body::Command(payload),
             }),
-            expected_sequence: None,
+            expected_sequence: self.expecting.map(angzarr_embedded::v1::Sequence::at),
         }
     }
 }

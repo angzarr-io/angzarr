@@ -112,6 +112,26 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
+        r#"^"(\w+)" answers (\w+) with a fact for wallet "([\w-]+)" that states an expected sequence$"#,
+        |w, c| {
+            answers_expecting_fact(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r#"^nothing is sent to wallet "([\w-]+)"$"#, |w, c| {
+        let wallet = w.cover("wallet", &c.arg::<String>(0));
+        assert_eq!(holds(w), 0, "nothing handed to its business code");
+        assert_eq!(w.pages(&wallet), [], "nothing recorded");
+        done()
+    }),
+    then(
+        r#"^the (\w+) trigger is dead-lettered as rejected_events, an alert is raised, and "(\w+)"'s failure setting applies$"#,
+        |w, c| {
+            held_by_setting(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
         r#"^"(\w+)"'s outputs go through a message outbox$"#,
         |w, c| {
             through_an_outbox(w, c.arg(0));
@@ -702,6 +722,8 @@ fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wall
         command: fact,
         arm: crate::tests::policy::Arm::Fact,
         root: Root::Named(wallet),
+        covering: None,
+        expecting: None,
     };
     locked(&named_policy(w, &name).script).translation = Some(Translation::Outputs(vec![release]));
 }
@@ -801,6 +823,45 @@ fn its_correlation(w: &mut Coordinator, correlation: String) {
     assert_eq!(page.correlation_id, Some(root(&correlation)));
 }
 
+/// `name`'s React answers `on` with a fact that states the sequence it
+/// expects, which only a command may.
+fn answers_expecting_fact(w: &mut Coordinator, name: String, on: String) {
+    const FACT: &str = "RecordHold";
+    w.business("wallet").declare_fact(FACT);
+    let mut script = locked(&named_policy(w, &name).script);
+    let reaction = (script.reactions.iter_mut())
+        .find(|reaction| reaction.on == on)
+        .expect("its reaction");
+    reaction.arm = crate::tests::policy::Arm::Fact;
+    reaction.command = FACT.to_string();
+    reaction.expecting = Some(0);
+    if let Some(sends) = script.sends.as_mut() {
+        sends.push(FACT.to_string());
+    }
+}
+
+/// `event`, the trigger, is dead-lettered and alerted, and `name`'s
+/// position holds at it: PARK, the setting it is given none of its own for.
+fn held_by_setting(w: &mut Coordinator, event: String, name: String) {
+    let letters = w.log.letters();
+    let [letter] = &letters[..] else {
+        panic!("one letter: {letters:?}");
+    };
+    let Some(Payload::RejectedEvents(book)) = &letter.payload else {
+        panic!("rejected_events: {letter:?}");
+    };
+    let types: Vec<String> = (book.pages.iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect();
+    assert_eq!(types, [event]);
+    assert_eq!(letter.source_component, name);
+    assert!(!w.alerts().is_empty(), "an alert is raised");
+    let trigger = book.cover.clone().expect("its stream");
+    let at = book.pages[0].plain_sequence();
+    assert_eq!(w.position(&name, &trigger), at, "held at the trigger");
+}
+
 /// The kernel's relay is a message outbox every handler has: its answer
 /// is written with its position, then sent from what was written.
 fn through_an_outbox(w: &mut Coordinator, name: String) {
@@ -808,6 +869,10 @@ fn through_an_outbox(w: &mut Coordinator, name: String) {
 }
 
 fn translate_called(w: &mut Coordinator, name: String, called: String, refusal: String) {
+    if let Some(desk) = w.desk.as_ref().filter(|desk| desk.is(&name)) {
+        assert_eq!((called.as_str(), desk.refusals()), ("is not called", 0));
+        return;
+    }
     let script = locked(&named_policy(w, &name).script);
     assert_eq!(
         script.refusals.len(),

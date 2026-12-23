@@ -493,15 +493,6 @@ const PENDING_SUSPENDED_EDITION: Tag = Tag {
     why: "the stored suspension names no edition: its migration follows piece A6's, and piece K5 reads it",
 };
 
-/// A command's events and the snapshot due with them are one write
-/// (`Append::snapshot`), so a snapshot that cannot be stored stores no
-/// event: held by angzarr-ports' conformance suite, which every store runs.
-/// No step fails a store's write of a snapshot alone.
-const UNBOUND_SNAPSHOT_WRITE: Tag = Tag {
-    name: "unbound_snapshot_write",
-    why: "a command's events and its due snapshot are one write, held by angzarr-ports' conformance suite over every store; no step binding fails a snapshot's write yet",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -676,6 +667,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1317#5", PENDING_PURGE),
     ("C-1317#6", PENDING_PURGE),
     // policy_addressing.feature
+    ("C-1453#2", PENDING_ONE_STEP),
     // policy_facts.feature
     ("C-1097", UNBOUND_DLQ_ADMIN),
     ("C-0977", PENDING_ONE_STEP),
@@ -831,7 +823,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0554#1", NO_QUERY_SNAPSHOT),
     ("C-0555#1", NO_QUERY_SNAPSHOT),
     ("C-0560#1", NO_QUERY_SNAPSHOT),
-    ("C-1435", UNBOUND_SNAPSHOT_WRITE),
     // runtime_health.feature
     ("C-1185", UNBOUND_RUNTIME_HEALTH),
     ("C-1186", UNBOUND_RUNTIME_HEALTH),

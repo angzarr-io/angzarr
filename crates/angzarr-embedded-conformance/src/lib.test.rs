@@ -56,6 +56,8 @@ pub(crate) mod edition_admin;
 mod edition_life;
 #[path = "steps/editions.test.rs"]
 pub(crate) mod editions;
+#[path = "steps/expecting.test.rs"]
+pub(crate) mod expecting;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/handler_failure.test.rs"]
@@ -74,6 +76,8 @@ mod metrics;
 mod outcomes;
 #[path = "steps/own_position.test.rs"]
 pub(crate) mod own_position;
+#[path = "steps/per_call.test.rs"]
+pub(crate) mod per_call;
 #[path = "steps/pm_events.test.rs"]
 pub(crate) mod pm_events;
 #[path = "steps/policies.test.rs"]
@@ -184,6 +188,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         edition_admin::STEPS,
         edition_life::STEPS,
         editions::STEPS,
+        expecting::STEPS,
         facts::STEPS,
         handler_failure::STEPS,
         history::STEPS,
@@ -193,6 +198,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         metrics::STEPS,
         outcomes::STEPS,
         own_position::STEPS,
+        per_call::STEPS,
         pm_events::STEPS,
         policies::STEPS,
         policy_facts::STEPS,

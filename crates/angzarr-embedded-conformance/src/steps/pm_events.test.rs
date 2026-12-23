@@ -573,6 +573,8 @@ pub(crate) fn command_for(aggregate: &str, command: &str, root: &str) -> Reactio
         command: command.to_string(),
         arm: Arm::Command,
         root: Root::Named(root.to_string()),
+        covering: None,
+        expecting: None,
     }
 }
 
@@ -1115,6 +1117,8 @@ fn answers_refusal(
         command: fact.clone(),
         arm: Arm::Fact,
         root: Root::Named(root),
+        covering: None,
+        expecting: None,
     };
     w.aggregate(&aggregate).business.sent_fact(&fact);
     script(w, &name).refusal_answers.push(Answering {

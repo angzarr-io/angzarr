@@ -1040,6 +1040,8 @@ fn sends(
             command: command.to_string(),
             arm: crate::tests::policy::Arm::Command,
             root: crate::tests::policy::Root::Named(root.to_string()),
+            covering: None,
+            expecting: None,
         });
 }
 

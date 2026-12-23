@@ -832,6 +832,8 @@ async fn command_dead_lettered(w: &mut Coordinator, name: String, inventory: Str
         command: "ReserveStock".to_string(),
         arm: Arm::Command,
         root: Root::Named(inventory),
+        covering: None,
+        expecting: None,
     });
     let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     let refusal = crate::tests::business::Refusal::Error(bug);

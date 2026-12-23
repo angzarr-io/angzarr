@@ -60,6 +60,22 @@ pub(crate) enum Delivered {
     Record(RecordRequest),
 }
 
+/// An input as a coordinator elsewhere was handed it, no history with it.
+impl From<Input> for Delivered {
+    fn from(input: Input) -> Delivered {
+        match input {
+            Input::Command(book) => Delivered::Handle(HandleRequest {
+                command: Some(book),
+                ..HandleRequest::default()
+            }),
+            Input::Fact(book) => Delivered::Record(RecordRequest {
+                fact: Some(book),
+                ..RecordRequest::default()
+            }),
+        }
+    }
+}
+
 impl Delivered {
     /// The stream's history handed with it.
     pub(crate) fn history(&self) -> Option<&EventBook> {
@@ -149,6 +165,8 @@ pub(crate) struct Answer {
     /// The types of the events recorded, if not the one named for the
     /// input.
     pub(crate) events: Option<Vec<String>>,
+    /// The causes it names for its events, which an aggregate has none of.
+    pub(crate) causes: Vec<Sequence>,
     /// Never answered: business code is still deciding when its caller
     /// gives the call up.
     pub(crate) stall: bool,
@@ -525,9 +543,13 @@ impl Business {
             .unwrap_or_else(|| script.every.clone())
     }
 
-    /// The type URL of `name` in this aggregate's package.
+    /// The type URL of `name` in this aggregate's package, or of the full
+    /// name `name` is.
     pub(crate) fn type_url(&self, name: &str) -> String {
-        format!("/{}{name}", self.package)
+        match name.contains('.') {
+            true => format!("/{name}"),
+            false => format!("/{}{name}", self.package),
+        }
     }
 
     /// Another write on `stream`'s aggregate while a delivery is decided.
@@ -565,7 +587,7 @@ impl Business {
     }
 
     /// What `delivered`'s handler records: the events `answer` names, else
-    /// one named for its input.
+    /// one named for its input, holding what the input holds.
     fn events(&self, delivered: &Delivered, answer: &Answer) -> Result<Vec<Any>, Refusal> {
         let is_fact = delivered.is_fact();
         let input = delivered.payload().unwrap_or_default();
@@ -592,9 +614,11 @@ impl Business {
                 code: Code::Internal,
             }));
         }
-        let names = match &answer.events {
-            Some(names) => names.clone(),
-            None => vec![recorded(&name).to_string()],
+        let Some(names) = &answer.events else {
+            return Ok(vec![Any {
+                type_url: self.type_url(recorded(&name)),
+                value: input.value,
+            }]);
         };
         Ok(names
             .iter()
@@ -645,6 +669,7 @@ fn typed_name(refusal: &Refusal) -> Option<String> {
 /// at a rules version.
 struct Decided {
     events: Vec<Any>,
+    causes: Vec<Sequence>,
     state: Any,
     rules_version: String,
 }
@@ -689,6 +714,7 @@ impl Process {
         locked(&business.returned).push((n, state.clone()));
         Ok(Decided {
             events,
+            causes: answer.causes,
             state,
             rules_version: answer
                 .rules_version
@@ -719,7 +745,7 @@ impl CommandHandler for Process {
                     events: decided.events,
                     state: Some(decided.state),
                     outputs: Vec::new(),
-                    causes: Vec::new(),
+                    causes: decided.causes,
                 })),
                 rules_version: decided.rules_version,
             }),
@@ -740,7 +766,7 @@ impl CommandHandler for Process {
                     events: decided.events,
                     state: Some(decided.state),
                     outputs: Vec::new(),
-                    causes: Vec::new(),
+                    causes: decided.causes,
                 }),
                 rules_version: decided.rules_version,
             }),

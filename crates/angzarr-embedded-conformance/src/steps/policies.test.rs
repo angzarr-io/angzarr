@@ -6,7 +6,7 @@ use angzarr_embedded::v1::Cover;
 
 use crate::tests::bind::{done, given, when, Binding, Captures as _};
 use crate::tests::policy::{locked, Arm, Reaction, Root};
-use crate::tests::world::Coordinator;
+use crate::tests::world::{Coordinator, Remote};
 
 /// A policy as a scenario introduces it: `"OrderToInventory" translating
 /// from "order" to "inventory"`.
@@ -70,6 +70,8 @@ pub(crate) fn reaction(on: &str, aggregate: &str, command: &str, root: Root) -> 
         command: command.to_string(),
         arm: Arm::Command,
         root,
+        covering: None,
+        expecting: None,
     }
 }
 
@@ -182,6 +184,34 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with one (command|fact) Output (\w+) for root "([^"]+)"$"#,
         |w, c| {
             answers_one_output(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^its business code answers an (\w+) event with an? (\w+) command whose Cover names aggregate "([\w-]+)" and (?:no edition|edition "([\w-]+)"), root "([^"]+)"$"#,
+        |w, c| {
+            let edition: String = c.arg(3);
+            let covering = (c.arg(2), (!edition.is_empty()).then_some(edition));
+            answers_covering(w, c.arg(0), c.arg(1), covering, c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" whose sends lists (\w+), a command of an aggregate another process holds, with no declaration of it in the policy's process$"#,
+        |w, c| {
+            sends_anothers(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^its business code answers an (\w+) event with an? (\w+) command whose Cover names aggregate (?:"([\w-]+)", which (declares \w+|does not)|unset), root "([^"]+)"$"#,
+        |w, c| {
+            let (aggregate, declares): (String, String) = (c.arg(2), c.arg(3));
+            if !aggregate.is_empty() {
+                let takes = declares != "does not";
+                w.remotes.insert(aggregate.clone(), Remote::taking(takes));
+            }
+            answers_covering(w, c.arg(0), c.arg(1), (aggregate, None), c.arg(4));
             done()
         },
     ),
@@ -456,6 +486,30 @@ fn answers_one_output(
     reaction.arm = arm_of(&arm);
     reacts(w, &header, reaction);
     owned_elsewhere(w, &header.output);
+}
+
+/// The policy's reaction to `on`: `command` at `root`, its Cover naming
+/// `covering`, an aggregate and an edition.
+fn answers_covering(
+    w: &mut Coordinator,
+    on: String,
+    command: String,
+    covering: (String, Option<String>),
+    root: String,
+) {
+    let def = w.policies.last().expect("a policy");
+    let mut reaction = reaction(&on, &def.output, &command, Root::Named(root));
+    reaction.covering = Some(covering);
+    locked(&def.script).reactions.push(reaction);
+}
+
+/// `name`, of "order", its sends listing `command` of "billing", which a
+/// coordinator elsewhere holds and nothing here declares.
+fn sends_anothers(w: &mut Coordinator, name: String, command: String) {
+    let script = w.policy(&name, "order", "billing");
+    locked(&script).sends = Some(vec![command]);
+    w.remotes
+        .insert("billing".to_string(), Remote::taking(true));
 }
 
 /// `aggregate` owned by a coordinator elsewhere, so each CommandBook and

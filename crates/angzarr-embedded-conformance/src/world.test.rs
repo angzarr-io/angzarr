@@ -210,29 +210,61 @@ pub(crate) struct Coordinator {
     /// projector_own_position.feature's projectors, and what its whens
     /// came to (decision 14.172).
     pub(crate) kept: Box<crate::tests::own_position::OwnPosition>,
+    /// A registration a step made in a registry of its own (C-1452): its
+    /// refusal, and what the registry holds under its name after it.
+    pub(crate) registration: Option<(
+        Option<angzarr_embedded::Misconfigured>,
+        Option<angzarr_embedded::v1::ComponentKind>,
+    )>,
+    /// Whether the store fails the write of the next snapshot (C-1435).
+    pub(crate) snapshot_fails: bool,
+    /// expecting.test.rs's change-feed cursor, taken before its deposit.
+    pub(crate) deposited: Option<angzarr_embedded::angzarr_ports::ChangeCursor>,
+    /// expecting.test.rs's reactor.
+    pub(crate) desk: Option<crate::tests::expecting::Desk>,
+    /// per_call.test.rs's handler.
+    pub(crate) watching: crate::tests::per_call::Watching,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
-/// to it and accepts each, persisting nothing the scenario reads.
+/// to it and accepts each, persisting nothing the scenario reads, or
+/// refuses each as an input it does not take.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Remote(Arc<Mutex<Vec<Input>>>);
+pub(crate) struct Remote {
+    handed: Arc<Mutex<Vec<Input>>>,
+    takes_none: bool,
+}
 
 impl Remote {
+    /// One whose aggregate declares what it is sent (`takes`), or does not.
+    pub(crate) fn taking(takes: bool) -> Remote {
+        Remote {
+            handed: Arc::default(),
+            takes_none: !takes,
+        }
+    }
+
     /// Every input handed to it, in order.
     pub(crate) fn delivered(&self) -> Vec<Input> {
-        self.0
+        self.handed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    /// `input` kept, and accepted.
+    /// `input` kept, and accepted, or refused as of a type it does not
+    /// take.
     fn keep(&self, input: Input) -> Coordinated<'_> {
-        self.0
+        let of = (input.payload()).map_or_else(String::new, |any| any.type_url.clone());
+        self.handed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(input);
-        Box::pin(async { Ok(applied()) })
+        let answer = match self.takes_none {
+            true => Err(crate::tests::business::unknown_command_type(&of)),
+            false => Ok(applied()),
+        };
+        Box::pin(std::future::ready(answer))
     }
 }
 
@@ -391,6 +423,11 @@ impl Coordinator {
             reactors: Default::default(),
             ingesters: Default::default(),
             kept: Default::default(),
+            registration: None,
+            snapshot_fails: false,
+            deposited: None,
+            desk: None,
+            watching: Default::default(),
         }
     }
 
@@ -758,6 +795,10 @@ impl Coordinator {
         }
         self.reactors.register(&mut registry);
         self.kept.register(&mut registry);
+        if let Some(desk) = &self.desk {
+            desk.register(&mut registry);
+        }
+        self.watching.register(&mut registry);
         for def in &self.policies {
             if self.readied.on_bus(&def.name) {
                 continue;
@@ -905,19 +946,32 @@ impl Coordinator {
     /// `input`, handled (a command) or recorded (a fact) by the kernel as
     /// its caller sends it, and kept with its answer.
     pub(crate) async fn handle(&mut self, input: impl Into<Input>) {
+        let store = self.store.clone();
+        // Boxed: a call's whole chain is one future.
+        Box::pin(self.handle_over(&store, input)).await;
+    }
+
+    /// [`Coordinator::handle`], the kernel's store `store`.
+    pub(crate) async fn handle_over<S>(&mut self, store: &S, input: impl Into<Input>)
+    where
+        S: angzarr_embedded::Store
+            + angzarr_embedded::Outbox
+            + angzarr_embedded::angzarr_ports::Processed
+            + angzarr_embedded::angzarr_ports::Changes
+            + angzarr_embedded::angzarr_ports::FeedCursors,
+    {
         let input = input.into();
         let registry = self.registry();
         let mut sampled = self.samples.next_sample();
         if let Some(now) = self.clock {
             sampled.now = now;
         }
-        let store = self.store.clone();
         let kernel = self.kernel(&registry);
         let call = async {
             match input.clone() {
-                Input::Command(book) => kernel.handle_any(&store, book, &sampled).await,
+                Input::Command(book) => kernel.handle_any(store, book, &sampled).await,
                 Input::Fact(book) => {
-                    (kernel.record_any(&store, book, &sampled).await).map(Answer::Accepted)
+                    (kernel.record_any(store, book, &sampled).await).map(Answer::Accepted)
                 }
             }
         };

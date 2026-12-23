@@ -123,6 +123,35 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^a snapshot of order "([\w-]+)" is due with its next answer$"#,
+        |w, c| {
+            snapshot_due(w, c.arg(0));
+            done()
+        },
+    ),
+    given(r"^that snapshot cannot be stored$", |w, _| {
+        w.snapshot_fails = true;
+        done()
+    }),
+    when(
+        r#"^an? (\w+) command is handled for order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { handled_over_failing_store(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(
+        r"^the command fails as one whose events cannot be stored does$",
+        |w, _| {
+            fails_unstored(w);
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" holds no event of it, and its stored snapshot is as it was$"#,
+        |w, c| {
+            as_it_was(w, c.arg(0));
+            done()
+        },
+    ),
     then(r"^the snapshot is (offered|not offered)$", |w, c| {
         snapshot_offered(w, c.arg(0));
         done()
@@ -181,6 +210,59 @@ fn registered_with(w: &mut Coordinator, aggregate: String, state_type: String, v
 /// descriptor carries none. Its business code still answers a state.
 fn declares_no_state(w: &mut Coordinator, aggregate: String) {
     w.aggregate(&aggregate).state_type = String::new();
+}
+
+/// The error a store that cannot write the snapshot fails with.
+fn unwritable() -> angzarr_embedded::StoreError {
+    use angzarr_embedded::angzarr_ports::{faulty::INJECTED, Cause, StoreError};
+    StoreError::unwritable(Cause::new(INJECTED, []))
+}
+
+/// `order` holds one event and the snapshot written with it; the kernel's
+/// default policy writes another with every answer.
+fn snapshot_due(w: &mut Coordinator, order: String) {
+    let cover = order_named(w, &order);
+    w.write(&cover, &["OrderCreated"]);
+    let aggregate = w.aggregate("order");
+    let (state, version) = (
+        format!("/{}", aggregate.state_type),
+        aggregate.rules_version.clone(),
+    );
+    w.snapshot(&cover, 0, &state, &version);
+}
+
+/// `command` handled for `order` over a store that fails the write of the
+/// snapshot due with it, when the scenario says so.
+async fn handled_over_failing_store(w: &mut Coordinator, command: String, order: String) {
+    let cover = order_named(w, &order);
+    let book = w.command(&cover, &command);
+    w.begin();
+    let store = angzarr_embedded::angzarr_ports::faulty::FaultyStore::new(w.store.clone());
+    if w.snapshot_fails {
+        // Every attempt of the call's, more than its retry cap allows.
+        for attempt in 1..=64 {
+            store.fail_snapshot_write_with(attempt, unwritable());
+        }
+    }
+    w.handle_over(&store, book).await;
+}
+
+/// The command is answered the store's own failure.
+fn fails_unstored(w: &mut Coordinator) {
+    use angzarr_embedded::{Failure, KernelError};
+    let (_, answer) = w.handled.last().expect("a command was handled");
+    assert!(
+        matches!(answer, Err(Failure::Kernel(KernelError::Store(e))) if *e == unwritable()),
+        "{answer:?}"
+    );
+}
+
+fn as_it_was(w: &mut Coordinator, order: String) {
+    let cover = order_named(w, &order);
+    assert_eq!(w.pages(&cover).len(), 1, "the event it held");
+    let kept = w.stored_snapshot(&cover).expect("the earlier snapshot");
+    assert_eq!(kept.plain_sequence(), 0);
+    assert_eq!(kept.state.expect("a state").value.as_ref(), b"given");
 }
 
 /// No snapshot of `order` at its last event: the one stored before, if
