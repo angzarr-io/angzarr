@@ -566,7 +566,6 @@ dependencies = [
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
- "mutants",
  "tokio",
  "tonic",
 ]

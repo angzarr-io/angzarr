@@ -3,12 +3,12 @@ name = "angzarr-store-remote"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "The broker-free Subscribe client: angzarr-bus's push Transport over EventStreamService.Subscribe, and EventRead and ListStreams over EventQueryService, so a bus runs unchanged against a writer in another process"
+description = "The broker-free Subscribe client: a feed of angzarr-bus's hub over EventStreamService.Subscribe, and EventRead and ListStreams over EventQueryService, so a handler is fed by a writer in another process as by its own"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
 # angzarr-project's docs/design/cross-process-delivery.md is the design;
-# tests/ is the contract.
+# tests/it is it at work.
 
 [dependencies]
 angzarr-ports = { path = "../angzarr-ports" }
@@ -16,24 +16,21 @@ angzarr-proto = { path = "../angzarr-proto" }
 angzarr-bus = { path = "../angzarr-bus" }
 # `EventQueryService` and `EventStreamService` clients.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
-# The client's channel (no TLS: the caller hands the channel it made), and
-# tokio's timer and locks for the feed.
+# The client's channel (no TLS: the caller hands the channel it made).
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+# The lock the feed reads its call under.
+tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
-# The transport suite (tests/it/contract.rs), `purge` on: the suite's harness
-# gains `purge` whenever angzarr-bus's purge is on anywhere in the build, so
-# the tests always build it, and run its purge check.
-angzarr-bus = { path = "../angzarr-bus", features = ["contract", "purge"] }
-# The writer the suite subscribes to: the coordinators' own edge
+# `purge` on, as it is in angzarr-ports below: a host that purges has both.
+angzarr-bus = { path = "../angzarr-bus", features = ["purge"] }
+# The writer tests/it subscribes to: the coordinators' own edge
 # (`ListStreams`, `GetEvents`, `Subscribe`) over an in-memory store.
 # A dev-dependency only: nothing of it is linked into this crate.
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", features = ["subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }
 angzarr-ports = { path = "../angzarr-ports", features = ["contract", "memory", "purge"] }
-mutants.workspace = true
 # The writer a test subscribes to: the services' tonic stubs served on
 # loopback TCP by tonic's own server (its `server` and `router` features,
 # already in the lock through angzarr-coordinator-grpc).

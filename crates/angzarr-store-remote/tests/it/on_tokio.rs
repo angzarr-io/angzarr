@@ -1,8 +1,6 @@
-//! The host's time as a test of the transport gives it: tokio's timer,
-//! so a test on tokio's paused clock moves it, and its clock read from
+//! The host's time as a test gives it: tokio's timer, and its clock read from
 //! one wall time on, so it moves with tokio's. Its draw is the middle,
-//! moving no delay. Shared by the unit tests and the integration tests
-//! (`tests/it/main.rs` includes it).
+//! moving no delay.
 
 use std::time::{Duration, SystemTime};
 
