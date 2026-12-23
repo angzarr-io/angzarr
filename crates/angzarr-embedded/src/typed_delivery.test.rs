@@ -534,8 +534,8 @@ fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
         );
         let mut bus = crate::Bus::new(host.pushed_by(&store));
         for (name, seen) in names.iter().zip(&seen) {
-            let projector: Box<dyn angzarr_router::router::DynProjectorHandler> =
-                Box::new(markup::Projected::new(*name, Watching(Arc::clone(seen))));
+            let watching = markup::Projected::new(Watching(Arc::clone(seen)));
+            let projector = crate::Projector::new(*name, watching);
             let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::MIN);
             bus.subscribe(angzarr_bus::Subscription::projector(
                 scope.clone(),

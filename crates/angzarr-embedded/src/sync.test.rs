@@ -5,6 +5,8 @@
 //! anything runs; a named projector that fails or outlasts the deadline
 //! fails the call, its decision committed.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use std::future::Future;
 use std::pin::{pin, Pin};
@@ -121,30 +123,35 @@ fn counted(name: &str, count: usize) -> crate::Any {
     }
 }
 
-impl angzarr_router::router::ProjectorHandler for View {
+impl angzarr_router::cpb::ProjectorService for View {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            if let Some(barrier) = &self.barrier {
+                barrier.pass().await;
+            }
+            let failure = self.fails.lock().unwrap().clone();
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            let pages = request.events.iter().flat_map(|book| &book.pages);
+            let sequences: Vec<u64> = pages.map(|page| page.plain_sequence()).collect();
+            let count = sequences.len();
+            self.seen.lock().unwrap().extend(sequences);
+            Ok(cpb::ProjectResponse {
+                projection: Some(counted(self.name, count)),
+                preview: None,
+            })
+        })
+    }
+}
+
+impl crate::toys::Named for View {
     fn name(&self) -> &str {
         self.name
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        if let Some(barrier) = &self.barrier {
-            barrier.pass().await;
-        }
-        let failure = self.fails.lock().unwrap().clone();
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let pages = request.events.iter().flat_map(|book| &book.pages);
-        let sequences: Vec<u64> = pages.map(|page| page.plain_sequence()).collect();
-        let count = sequences.len();
-        self.seen.lock().unwrap().extend(sequences);
-        Ok(cpb::ProjectResponse {
-            projection: Some(counted(self.name, count)),
-            preview: None,
-        })
     }
 }
 
@@ -725,17 +732,23 @@ struct Counting {
     calls: Arc<Mutex<usize>>,
 }
 
-impl angzarr_router::router::ProjectorHandler for Counting {
+impl angzarr_router::cpb::ProjectorService for Counting {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            *self.calls.lock().unwrap() += 1;
+            angzarr_router::cpb::ProjectorService::project(&self.view, request, Deadline::NONE)
+                .await
+        })
+    }
+}
+
+impl crate::toys::Named for Counting {
     fn name(&self) -> &str {
         self.view.name
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        *self.calls.lock().unwrap() += 1;
-        angzarr_router::router::ProjectorHandler::dispatch(&self.view, request).await
     }
 }
 
@@ -915,13 +928,19 @@ fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
 /// A projector that panics.
 struct Panicking;
 
-impl angzarr_router::router::ProjectorHandler for Panicking {
+impl angzarr_router::cpb::ProjectorService for Panicking {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { panic!("the view is corrupt") })
+    }
+}
+
+impl crate::toys::Named for Panicking {
     fn name(&self) -> &str {
         "boom"
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        panic!("the view is corrupt")
     }
 }
 

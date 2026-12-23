@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "purge")]
 use angzarr_ports::faulty::{At, FaultyStore};
+use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::CodedError;
-use angzarr_router::router::ProjectorHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use crate::toys::prelude::*;
@@ -48,26 +50,34 @@ impl Recorder {
     }
 }
 
-impl ProjectorHandler for Recorder {
+impl ProjectorService for Recorder {
+    fn project<'a>(
+        &'a self,
+        request: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let events = request.events.clone().unwrap_or_default();
+            if let Some(write) = self.meanwhile.lock().unwrap().take() {
+                write();
+            }
+            let cover = events.cover.clone().unwrap_or_default();
+            if self.failing.lock().unwrap().as_ref() == Some(&cover) {
+                return Err(CodedError::bug("toy-recorder-failed", []));
+            }
+            let sequences = events.pages.iter().map(|p| p.plain_sequence()).collect();
+            self.books
+                .lock()
+                .unwrap()
+                .push((cover, sequences, events.head()));
+            Ok(ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Recorder {
     fn name(&self) -> &str {
         "recorder"
-    }
-
-    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let events = request.events.clone().unwrap_or_default();
-        if let Some(write) = self.meanwhile.lock().unwrap().take() {
-            write();
-        }
-        let cover = events.cover.clone().unwrap_or_default();
-        if self.failing.lock().unwrap().as_ref() == Some(&cover) {
-            return Err(CodedError::bug("toy-recorder-failed", []));
-        }
-        let sequences = events.pages.iter().map(|p| p.plain_sequence()).collect();
-        self.books
-            .lock()
-            .unwrap()
-            .push((cover, sequences, events.head()));
-        Ok(ProjectResponse::default())
     }
 }
 
@@ -167,7 +177,7 @@ fn each_stream_is_handed_what_it_is_owed_once() {
     opened(&store, &registry, 1, 5);
     opened(&store, &registry, 2, 7);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
 
     step(&mut catch_up, &store, &registry);
     assert_eq!(
@@ -195,10 +205,15 @@ fn only_a_held_catch_up_exposes_its_record() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let held_recorder = Recorder::default();
-    let mut held = CatchUp::new(&["account"], held_recorder.clone()).unwrap();
+    let mut held = CatchUp::new("recorder", &["account"], held_recorder.clone()).unwrap();
     let tracked_recorder = Recorder::default();
-    let mut tracked =
-        CatchUp::tracked(&["account"], tracked_recorder.clone(), durable(&store)).unwrap();
+    let mut tracked = CatchUp::tracked(
+        "recorder",
+        &["account"],
+        tracked_recorder.clone(),
+        durable(&store),
+    )
+    .unwrap();
 
     step(&mut held, &store, &registry);
     step(&mut tracked, &store, &registry);
@@ -230,7 +245,7 @@ fn only_the_sources_streams_are_handed() {
         "the policy wrote the ledger"
     );
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
     step(&mut catch_up, &store, &registry);
     let handed: Vec<Cover> = recorder.take().into_iter().map(|b| b.0).collect();
     assert_eq!(handed, [cover("account", 1)]);
@@ -243,8 +258,10 @@ fn only_the_sources_streams_are_handed() {
 #[test]
 fn an_edition_stream_is_handed_as_a_stream_of_its_own() {
     let catch_ups: [fn(Recorder, &MemoryStore) -> CatchUp<Recorder>; 2] = [
-        |recorder, _| CatchUp::new(&["account"], recorder).unwrap(),
-        |recorder, store| CatchUp::tracked(&["account"], recorder, durable(store)).unwrap(),
+        |recorder, _| CatchUp::new("recorder", &["account"], recorder).unwrap(),
+        |recorder, store| {
+            CatchUp::tracked("recorder", &["account"], recorder, durable(store)).unwrap()
+        },
     ];
     for catch_up in catch_ups {
         let registry = registry();
@@ -296,7 +313,7 @@ fn an_edition_streams_ending_is_handed_to_its_projector() {
         .unwrap();
 
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
     step(&mut catch_up, &store, &registry);
     let handed = recorder.take();
     let ended: Vec<&Handed> = handed.iter().filter(|(c, _, _)| c == &fork).collect();
@@ -314,7 +331,7 @@ fn a_failed_book_is_handed_again_at_the_next_step() {
     opened(&store, &registry, 2, 7);
     let recorder = Recorder::default();
     recorder.fail(Some(cover("account", 1)));
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
 
     let caught = catch_up.step(&store, registry.catalog()).ready().unwrap();
     assert_eq!(caught.failures().len(), 1);
@@ -345,7 +362,7 @@ fn a_write_landing_during_a_step_is_the_next_steps() {
     *recorder.meanwhile.lock().unwrap() = Some(Box::new(move || {
         deposit(&writer, &writes, 2, 3, 4);
     }));
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
 
     step(&mut catch_up, &store, &registry);
     assert_eq!(
@@ -372,7 +389,7 @@ fn a_purge_and_writes_landing_during_a_step_are_all_the_next_steps() {
     opened(&store, &registry, 1, 5);
     opened(&store, &registry, 2, 7);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
     let caught = catch_up.step(&store, registry.catalog()).ready().unwrap();
     assert!(caught.failures().is_empty(), "{:?}", caught.failures());
     recorder.take();
@@ -412,13 +429,15 @@ fn stored_positions_resume_in_a_new_catch_up() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
-    let mut first = CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap();
+    let mut first =
+        CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap();
     step(&mut first, &store, &registry);
     assert_eq!(recorder.take(), [(cover("account", 1), vec![0, 1], 2)]);
     assert_eq!(position(&store, "recorder", &cover("account", 1)), 2);
 
     deposit(&store, &registry, 1, 3, 4);
-    let mut again = CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap();
+    let mut again =
+        CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap();
     step(&mut again, &store, &registry);
     assert_eq!(recorder.take(), [(cover("account", 1), vec![2], 3)]);
     assert_eq!(position(&store, "recorder", &cover("account", 1)), 3);
@@ -449,8 +468,9 @@ fn a_purged_stream_is_handed_its_tombstone_then_what_follows() {
         opened(&store, &registry, 1, 5);
         let recorder = Recorder::default();
         let mut catch_up = match stored {
-            true => CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap(),
-            false => CatchUp::new(&["account"], recorder.clone()).unwrap(),
+            true => CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store))
+                .unwrap(),
+            false => CatchUp::new("recorder", &["account"], recorder.clone()).unwrap(),
         };
         step(&mut catch_up, &store, &registry);
         assert_eq!(recorder.take(), [(cover("account", 1), vec![0, 1], 2)]);
@@ -487,7 +507,7 @@ fn a_new_stored_catch_up_folds_the_tombstone_then_the_new_events() {
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
     step(
-        &mut CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap(),
+        &mut CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap(),
         &store,
         &registry,
     );
@@ -495,7 +515,8 @@ fn a_new_stored_catch_up_folds_the_tombstone_then_the_new_events() {
     purge(&store, 1);
     written_again(&store, &registry, 1);
     deposit(&store, &registry, 1, 99, 7);
-    let mut again = CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap();
+    let mut again =
+        CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap();
     step(&mut again, &store, &registry);
     assert_eq!(
         recorder.take(),
@@ -513,7 +534,8 @@ fn a_second_purge_hands_a_second_tombstone_and_keeps_the_first() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap();
+    let mut catch_up =
+        CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap();
     purge(&store, 1);
     written_again(&store, &registry, 1);
     step(&mut catch_up, &store, &registry);
@@ -548,7 +570,7 @@ fn a_stored_position_past_the_head_is_handed_from_the_start() {
         .unwrap();
     let recorder = Recorder::default();
     step(
-        &mut CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap(),
+        &mut CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap(),
         &store,
         &registry,
     );
@@ -567,7 +589,7 @@ fn a_stored_position_outside_the_sources_is_not_handed() {
         .unwrap();
     let recorder = Recorder::default();
     step(
-        &mut CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap(),
+        &mut CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap(),
         &store,
         &registry,
     );
@@ -583,7 +605,8 @@ fn a_failed_books_stored_position_stays() {
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
     recorder.fail(Some(cover("account", 1)));
-    let mut catch_up = CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap();
+    let mut catch_up =
+        CatchUp::tracked("recorder", &["account"], recorder.clone(), durable(&store)).unwrap();
     let caught = catch_up.step(&store, registry.catalog()).ready().unwrap();
     assert_eq!(caught.failures().len(), 1);
     assert_eq!(position(&store, "recorder", &cover("account", 1)), 0);
@@ -600,7 +623,7 @@ fn a_step_if_changed_skips_while_nothing_was_committed() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
     let ran = catch_up
         .step_if_changed(&store, registry.catalog())
         .ready()
@@ -635,7 +658,7 @@ fn a_step_with_a_failure_runs_again_unchanged() {
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
     recorder.fail(Some(cover("account", 1)));
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
     let failed = catch_up
         .step_if_changed(&store, registry.catalog())
         .ready()
@@ -681,7 +704,7 @@ fn follow_polls_waits_and_stops_when_told() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    let mut catch_up = CatchUp::new("recorder", &["account"], recorder.clone()).unwrap();
     let wait = Counting::default();
     let every = std::time::Duration::from_millis(250);
     let mut polls = Vec::new();
@@ -714,9 +737,18 @@ fn a_catch_up_with_no_source_is_refused() {
         component: "recorder".to_string(),
         kind: "COMPONENT_KIND_PROJECTOR".to_string(),
     });
-    assert_eq!(CatchUp::new(&[], Recorder::default()).err(), refused);
     assert_eq!(
-        CatchUp::tracked(&[], Recorder::default(), durable(&MemoryStore::new())).err(),
+        CatchUp::new("recorder", &[], Recorder::default()).err(),
+        refused
+    );
+    assert_eq!(
+        CatchUp::tracked(
+            "recorder",
+            &[],
+            Recorder::default(),
+            durable(&MemoryStore::new())
+        )
+        .err(),
         refused
     );
 }
@@ -774,8 +806,14 @@ fn a_book_holding_events_then_a_tombstone_folds_from_the_tombstone() {
         written_again(&store, &registry, 1);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut catch_up = match stored {
-            true => CatchUp::tracked(&["account"], folding(seen.clone()), durable(&store)).unwrap(),
-            false => CatchUp::new(&["account"], folding(seen.clone())).unwrap(),
+            true => CatchUp::tracked(
+                "recorder",
+                &["account"],
+                folding(seen.clone()),
+                durable(&store),
+            )
+            .unwrap(),
+            false => CatchUp::new("recorder", &["account"], folding(seen.clone())).unwrap(),
         };
         let caught = catch_up.step(&store, registry.catalog()).ready().unwrap();
         assert!(caught.failures().is_empty(), "{:?}", caught.failures());
@@ -802,7 +840,8 @@ fn a_tracker_with_its_own_marks_starts_a_restarted_catch_up_at_its_mark() {
     deposit(&store, &registry, 1, 3, 4);
     let marks = SelfMarked::holding(&[(cover("account", 1), 2)]);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::tracked(&["account"], recorder.clone(), marks.clone()).unwrap();
+    let mut catch_up =
+        CatchUp::tracked("recorder", &["account"], recorder.clone(), marks.clone()).unwrap();
     step(&mut catch_up, &store, &registry);
     assert_eq!(recorder.take(), [(cover("account", 1), vec![2], 3)]);
     assert_eq!(position(&store, "recorder", &cover("account", 1)), 0);
@@ -818,7 +857,7 @@ fn a_tracked_mark_past_the_head_is_handed_from_the_start() {
     opened(&store, &registry, 1, 5);
     let marks = SelfMarked::holding(&[(cover("account", 1), 9)]);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::tracked(&["account"], recorder.clone(), marks).unwrap();
+    let mut catch_up = CatchUp::tracked("recorder", &["account"], recorder.clone(), marks).unwrap();
     step(&mut catch_up, &store, &registry);
     assert_eq!(recorder.take(), [(cover("account", 1), vec![0, 1], 2)]);
 }
@@ -835,7 +874,8 @@ fn a_failed_record_keeps_the_stream_owed() {
     let marks = SelfMarked::holding(&[]);
     marks.fail_records(true);
     let recorder = Recorder::default();
-    let mut catch_up = CatchUp::tracked(&["account"], recorder.clone(), marks.clone()).unwrap();
+    let mut catch_up =
+        CatchUp::tracked("recorder", &["account"], recorder.clone(), marks.clone()).unwrap();
     let failed = catch_up.step(&store, registry.catalog()).ready();
     assert!(matches!(failed, Err(KernelError::Store(_))), "{failed:?}");
     assert_eq!(recorder.take().len(), 1, "handed, but not recorded");

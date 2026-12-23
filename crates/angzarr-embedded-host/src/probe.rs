@@ -24,10 +24,8 @@ use std::time::Duration;
 
 use angzarr_embedded::{KernelError, Spawn, Time};
 use angzarr_proto::v1 as pb;
-use angzarr_router::cpb;
-use angzarr_router::router::{
-    CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
-};
+use angzarr_router::cpb::{self, CommandHandlerService, PolicyService, ProjectorService};
+use angzarr_router::Deadline;
 use coded_diagnostic::Report;
 use file_system::Fs;
 
@@ -357,7 +355,7 @@ async fn handle(
     let answered = match (kind, input) {
         (ComponentKindConfig::Aggregate, Input::Command(command)) if !managed => {
             let answer = RemoteCommandHandler::new(name.clone(), descriptor, link, call_timeout)
-                .handle(&command)
+                .handle(&command, Deadline::NONE)
                 .await;
             if let Ok(cpb::HandleResponse {
                 answer: Some(cpb::handle_response::Answer::Refused(refusal)),
@@ -377,33 +375,42 @@ async fn handle(
                 trigger: Some(*book),
             });
             RemoteProcessManagerHandler::new(name, descriptor, link, call_timeout)
-                .record(&cpb::RecordRequest {
-                    fact: Some(pb::ReferenceBook {
-                        page: Some(pb::FactPage {
-                            payload: Some(trigger),
-                            ..pb::FactPage::default()
+                .record(
+                    &cpb::RecordRequest {
+                        fact: Some(pb::ReferenceBook {
+                            page: Some(pb::FactPage {
+                                payload: Some(trigger),
+                                ..pb::FactPage::default()
+                            }),
+                            ..pb::ReferenceBook::default()
                         }),
-                        ..pb::ReferenceBook::default()
-                    }),
-                    ..cpb::RecordRequest::default()
-                })
+                        ..cpb::RecordRequest::default()
+                    },
+                    Deadline::NONE,
+                )
                 .await
                 .map(drop)
         }
         (ComponentKindConfig::Policy, Input::Events(book)) => {
             RemotePolicyHandler::new(name, descriptor, link, call_timeout)
-                .react(&cpb::ReactRequest {
-                    events: Some(*book),
-                })
+                .react(
+                    &cpb::ReactRequest {
+                        events: Some(*book),
+                    },
+                    Deadline::NONE,
+                )
                 .await
                 .map(drop)
         }
         (ComponentKindConfig::Projector, Input::Events(book)) => {
             RemoteProjectorHandler::new(name, descriptor, link, call_timeout)
-                .dispatch(&cpb::ProjectRequest {
-                    events: Some(*book),
-                    resequenced: false,
-                })
+                .project(
+                    &cpb::ProjectRequest {
+                        events: Some(*book),
+                        resequenced: false,
+                    },
+                    Deadline::NONE,
+                )
                 .await
                 .map(drop)
         }

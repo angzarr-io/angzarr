@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_embedded::angzarr_ports::{Cause, Changes, CommitNotify};
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::ProjectorHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{Cover, RuntimeCondition};
 use angzarr_embedded::{DeadLetterLog, DeadLetterStore, StoreError, StreamRef};
 use angzarr_embedded_host::{App, TokioSpawn};
@@ -67,19 +69,21 @@ impl Handed {
     }
 }
 
-impl ProjectorHandler for Handed {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let stream = book.cover.unwrap_or_default();
-        let mut handed = self.handed.lock().unwrap_or_else(PoisonError::into_inner);
-        for page in &book.pages {
-            handed.push((stream.clone(), page.plain_sequence()));
-        }
-        Ok(ProjectResponse::default())
+impl ProjectorService for Handed {
+    fn project<'a>(
+        &'a self,
+        request: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let stream = book.cover.unwrap_or_default();
+            let mut handed = self.handed.lock().unwrap_or_else(PoisonError::into_inner);
+            for page in &book.pages {
+                handed.push((stream.clone(), page.plain_sequence()));
+            }
+            Ok(ProjectResponse::default())
+        })
     }
 }
 
@@ -123,7 +127,7 @@ where
 {
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
     let mut registry = w.registry();
-    projected(&mut registry, projector.clone(), source);
+    projected(&mut registry, &projector.name, projector.clone(), source);
     let builder = App::builder(Arc::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
@@ -226,17 +230,17 @@ fn handed_again(w: &mut Coordinator) {
     assert_eq!(projector.all(), [(stream, 0)], "handed again");
 }
 
-/// `projector` of `source`, registered into `registry`: on the bus of
+/// `projector`, named `name`, of `source`, registered into `registry`: on the bus of
 /// the App that hosts one.
 pub(crate) fn projected(
     registry: &mut angzarr_embedded::Registry,
-    projector: impl ProjectorHandler + 'static,
+    name: &str,
+    projector: impl ProjectorService + 'static,
     source: &str,
 ) {
     use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, ProjectorDescriptor};
-    let name = projector.name().to_string();
     let descriptor = ComponentDescriptor {
-        name: name.clone(),
+        name: name.to_string(),
         rules_version: "conformance".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec![source.to_string()],

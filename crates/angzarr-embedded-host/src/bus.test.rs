@@ -8,13 +8,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::described::{Described as _, Named};
 use angzarr_embedded::angzarr_bus::{Scope, Standing};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorService};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
-use angzarr_embedded::angzarr_router::router::{
-    CommandHandler, ProcessManagerHandler, ProjectorHandler,
-};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, PolicyDescriptor,
@@ -81,29 +82,31 @@ struct OneEvent {
     event: &'static str,
 }
 
-impl CommandHandler for OneEvent {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![self.command.to_string()]
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(self.event)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "1".to_string(),
+impl CommandHandlerService for OneEvent {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(self.event)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("it takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("it takes no facts") })
     }
 }
 
@@ -162,18 +165,23 @@ impl Seen {
     }
 }
 
-impl ProjectorHandler for Seen {
+impl ProjectorService for Seen {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.clone().unwrap_or_default().pages;
+            self.0.lock().unwrap().extend(pages);
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl Named for Seen {
     fn name(&self) -> &str {
         "projector-table-seen"
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let pages = request.events.clone().unwrap_or_default().pages;
-        self.0.lock().unwrap().extend(pages);
-        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -209,30 +217,29 @@ const MANAGER: &str = "seating";
 #[derive(Clone, Default)]
 struct Usher(Arc<Mutex<usize>>);
 
-impl ProcessManagerHandler for Usher {
-    fn name(&self) -> &str {
-        MANAGER
-    }
-
-    async fn record(
-        &self,
-        request: &cpb::RecordRequest,
-    ) -> Result<cpb::RecordResponse, CodedError> {
-        *self.0.lock().unwrap() += 1;
-        let fact = (request.fact.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.clone())
-            .unwrap_or_default();
-        let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
-        let book = trigger.ok().and_then(|t| t.trigger).unwrap_or_default();
-        let accepted = cpb::Accepted {
-            events: book.pages.iter().map(|_| any(NOTED)).collect(),
-            causes: book.pages.iter().filter_map(|page| page.sequence).collect(),
-            ..cpb::Accepted::default()
-        };
-        Ok(cpb::RecordResponse {
-            accepted: Some(accepted),
-            rules_version: "1".to_string(),
+impl CommandHandlerService for Usher {
+    fn record<'a>(
+        &'a self,
+        request: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() += 1;
+            let fact = (request.fact.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.clone())
+                .unwrap_or_default();
+            let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
+            let book = trigger.ok().and_then(|t| t.trigger).unwrap_or_default();
+            let accepted = cpb::Accepted {
+                events: book.pages.iter().map(|_| any(NOTED)).collect(),
+                causes: book.pages.iter().filter_map(|page| page.sequence).collect(),
+                ..cpb::Accepted::default()
+            };
+            Ok(cpb::RecordResponse {
+                accepted: Some(accepted),
+                rules_version: "1".to_string(),
+            })
         })
     }
 }
@@ -263,56 +270,18 @@ fn on_bus(seen: &Seen, usher: &Usher) -> Registry {
     let mut registry = registry();
     (registry.described_policy(seating_descriptor(), seating())).unwrap();
     (registry.described_process_manager(usher_descriptor(), usher.clone())).unwrap();
-    let projector = described("projector-table-seen", &["table".to_string()]);
-    (registry.described_projector(projector, seen.clone())).unwrap();
     registry
-}
-
-/// A projector's descriptor: `name`, of `sources`.
-fn described(name: &str, sources: &[String]) -> ComponentDescriptor {
-    ComponentDescriptor {
-        name: name.to_string(),
-        rules_version: "1".to_string(),
-        kind: Some(component_descriptor::Kind::Projector(
-            angzarr_embedded::v1::ProjectorDescriptor {
-                input_aggregates: sources.to_vec(),
-                accepts_resequenced: false,
-                keeps_position: false,
-                per_call: 0,
-            },
-        )),
-    }
-}
-
-/// `projector`, a boxed one, as a registry takes a projector.
-struct Lent(Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler>);
-
-impl ProjectorHandler for Lent {
-    fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        self.0.dispatch(request).await
-    }
-
-    fn keeper(&self) -> Option<&dyn angzarr_embedded::angzarr_router::router::PositionKeeper> {
-        self.0.keeper()
-    }
+        .handler_projector(&["table"], seen.clone())
+        .unwrap();
+    registry
 }
 
 /// The table and the player, with `projector` registered over `scope`:
 /// on the bus the App hosts.
-fn projecting(
-    projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler>,
-    scope: Scope,
-) -> Registry {
+fn projecting(projector: impl ProjectorService + Named + 'static, scope: Scope) -> Registry {
     let mut registry = registry();
-    let descriptor = described(projector.name(), scope.aggregates());
-    (registry.described_projector(descriptor, Lent(projector))).unwrap();
+    let sources: Vec<&str> = scope.aggregates().iter().map(String::as_str).collect();
+    registry.handler_projector(&sources, projector).unwrap();
     registry
 }
 
@@ -536,19 +505,24 @@ struct Told(tokio::sync::mpsc::UnboundedSender<EventPage>);
 /// [`Told`]'s name.
 const TOLD: &str = "projector-table-told";
 
-impl ProjectorHandler for Told {
+impl ProjectorService for Told {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            for page in request.events.clone().unwrap_or_default().pages {
+                self.0.send(page).expect("the test listens");
+            }
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl Named for Told {
     fn name(&self) -> &str {
         TOLD
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        for page in request.events.clone().unwrap_or_default().pages {
-            self.0.send(page).expect("the test listens");
-        }
-        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -574,8 +548,7 @@ async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
     let store = crate::followed::Followed::in_memory().await;
     let asked = store.since();
     let (told, mut handed) = tokio::sync::mpsc::unbounded_channel();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(Told(told));
+    let projector = Told(told);
     let scope = Scope::aggregate("table");
     let registered = projecting(projector, scope);
     let app = App::builder(Arc::new(store), registered)
@@ -609,13 +582,19 @@ struct Broken;
 /// [`Broken`]'s name.
 const BROKEN: &str = "projector-seating-broken";
 
-impl ProjectorHandler for Broken {
+impl ProjectorService for Broken {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-seating-broken", [])) })
+    }
+}
+
+impl Named for Broken {
     fn name(&self) -> &str {
         BROKEN
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        Err(CodedError::bug("toy-seating-broken", []))
     }
 }
 
@@ -639,8 +618,7 @@ fn letters(store: &MemoryStore, stream: &Cover) -> Vec<angzarr_embedded::DeadLet
 async fn a_bus_handlers_halt_lifts_in_its_stores_readiness_once_within_the_bound() {
     use angzarr_embedded::v1::ReadinessCondition;
     let store = MemoryStore::new();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(Broken);
+    let projector = Broken;
     let scope = Scope::of("table", &["player"]);
     let registered = projecting(projector, scope);
     let app = App::builder(Arc::new(store.clone()), registered)
@@ -705,8 +683,7 @@ impl angzarr_embedded::Spawn for LoggedSpawn {
 async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
     let store = MemoryStore::new();
     let logged = angzarr_embedded::testing::Logged::new();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(Broken);
+    let projector = Broken;
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(Arc::new(LoggedSpawn(logged.clone())))
@@ -737,8 +714,7 @@ async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_a_driven_handler_failed_is_logged_with_no_report_callback() {
     let store = MemoryStore::new();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(Broken);
+    let projector = Broken;
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
@@ -767,32 +743,28 @@ struct Unmoved;
 /// [`Unmoved`]'s name.
 const UNMOVED: &str = "projector-seating-unmoved";
 
-impl ProjectorHandler for Unmoved {
-    fn name(&self) -> &str {
-        UNMOVED
+impl ProjectorService for Unmoved {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Ok(cpb::ProjectResponse::default()) })
     }
 
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        Ok(cpb::ProjectResponse::default())
-    }
-
-    fn keeper(&self) -> Option<&dyn angzarr_embedded::angzarr_router::router::PositionKeeper> {
-        Some(self)
-    }
-}
-
-impl angzarr_embedded::angzarr_router::router::PositionKeeper for Unmoved {
     fn positions<'a>(
         &'a self,
         _: &'a cpb::PositionsRequest,
-    ) -> angzarr_ports::BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::PositionsResponse::default())))
     }
 
     fn list_positions<'a>(
         &'a self,
         _: &'a cpb::ListPositionsRequest,
-    ) -> angzarr_ports::BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
         Box::pin(std::future::ready(
             Ok(cpb::ListPositionsResponse::default()),
         ))
@@ -801,15 +773,27 @@ impl angzarr_embedded::angzarr_router::router::PositionKeeper for Unmoved {
     fn clear<'a>(
         &'a self,
         _: &'a cpb::ClearRequest,
-    ) -> angzarr_ports::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::ClearResponse::default())))
     }
 
     fn advance<'a>(
         &'a self,
         _: &'a cpb::AdvanceRequest,
-    ) -> angzarr_ports::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::AdvanceResponse::default())))
+    }
+}
+
+impl Named for Unmoved {
+    fn name(&self) -> &str {
+        UNMOVED
+    }
+
+    fn keeps_position(&self) -> bool {
+        true
     }
 }
 
@@ -824,8 +808,7 @@ async fn a_sequencing_anomaly_is_logged_counted_and_told_to_the_host() {
     let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
     let told = Arc::new(Mutex::new(Vec::new()));
     let telling = told.clone();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(Unmoved);
+    let projector = Unmoved;
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
@@ -979,8 +962,7 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
     let seen = Seen::default();
     let held = Held::default();
     let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(seen.clone());
+    let projector = seen.clone();
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
@@ -1051,8 +1033,7 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
     let store = MemoryStore::new();
     let seen = Seen::default();
     let held = Held::default();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(seen.clone());
+    let projector = seen.clone();
     let registered = projecting(projector, Scope::aggregate("table"));
     let backoff = angzarr_embedded::Backoff {
         initial: Duration::from_millis(30),
@@ -1120,8 +1101,7 @@ async fn the_hosts_serve_report_callback_is_told_each_failure_and_each_item() {
     let seen = Seen::default();
     let held = Held::default();
     let reports = Reports::default();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(seen.clone());
+    let projector = seen.clone();
     let registered = projecting(projector, Scope::aggregate("table"));
     let told = reports.clone();
     let app = App::builder(Arc::new(store.clone()), registered)
@@ -1224,8 +1204,7 @@ async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
     use angzarr_embedded::v1::RuntimeCondition;
     let store = MemoryStore::new();
     let seen = Seen::default();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(seen.clone());
+    let projector = seen.clone();
     let registered = projecting(projector, Scope::aggregate("table"));
     let builder =
         App::builder(Arc::new(store.clone()), registered).spawn_on(crate::counted::current());
@@ -1367,8 +1346,7 @@ async fn a_failed_read_of_the_stores_identity_refuses_the_buss_start() {
     let store = MemoryStore::new();
     let faulty = FaultyStore::new(store.clone());
     faulty.fail_identity(1);
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(Seen::default());
+    let projector = Seen::default();
     let registered = projecting(projector, Scope::aggregate("table"));
     let started = App::builder(Arc::new(faulty.clone()), registered)
         .spawn_on(crate::counted::current())
@@ -1393,8 +1371,7 @@ async fn a_failed_read_of_the_stores_identity_fails_a_calls_drive_logged() {
     let store = MemoryStore::new();
     let faulty = FaultyStore::new(store.clone());
     let seen = Seen::default();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(seen.clone());
+    let projector = seen.clone();
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(faulty.clone()), registered)
         .spawn_on(crate::counted::current())
@@ -1427,8 +1404,7 @@ async fn a_failed_drive_is_counted_as_a_serve_failure() {
     let store = MemoryStore::new();
     let faulty = FaultyStore::new(store.clone());
     let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(Seen::default());
+    let projector = Seen::default();
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(faulty.clone()), registered)
         .spawn_on(crate::counted::current())
@@ -1459,8 +1435,7 @@ async fn served_seen(
     held: &Held,
     reports: &Reports,
 ) -> App<Arc<angzarr_ports::faulty::FaultyStore<MemoryStore>>> {
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(seen.clone());
+    let projector = seen.clone();
     let registered = projecting(projector, Scope::aggregate("table"));
     let told = reports.clone();
     App::builder(Arc::new(store.clone()), registered)

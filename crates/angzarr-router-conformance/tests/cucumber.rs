@@ -7,9 +7,10 @@
 mod common;
 
 use angzarr_router::cpb;
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::error::CodedError;
 use angzarr_router::pb;
-use angzarr_router::router::CommandHandler;
+use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
@@ -26,12 +27,12 @@ struct CounterWorld {
 }
 
 impl CounterWorld {
-    /// Dispatches through the kernel-facing [`CommandHandler`], awaiting
+    /// Dispatches through the kernel-facing [`CommandHandlerService`], awaiting
     /// its answer.
     async fn dispatch(&mut self, mut req: cpb::HandleRequest) {
         req.history = self.prior.clone();
         let counter = conf::counter_aggregate(self.observed.clone());
-        self.result = Some(CommandHandler::handle(&counter, &req).await);
+        self.result = Some(CommandHandlerService::handle(&counter, &req, Deadline::NONE).await);
     }
 
     fn last_observed(&self) -> conf::Observed {

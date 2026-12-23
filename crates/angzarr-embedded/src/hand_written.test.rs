@@ -23,6 +23,11 @@
 //! public sync inline drive, `::angzarr_embedded::Driven`: every reaction has run when a call returns, and what a
 //! reaction committed is read from the store.
 
+use ::angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
+use ::angzarr_embedded::angzarr_router::send::BoxFuture;
+use ::angzarr_embedded::angzarr_router::Deadline;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -32,21 +37,20 @@ use ::angzarr_embedded::angzarr_proto::v1::{
 };
 use ::angzarr_embedded::angzarr_router::aggregate::AggregateDispatch;
 use ::angzarr_embedded::angzarr_router::cpb;
+use ::angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use ::angzarr_embedded::angzarr_router::error::CodedError;
-use ::angzarr_embedded::angzarr_router::router::CommandHandler;
 use ::angzarr_embedded::markup::{
     self, Bug, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed,
     Ingests, IntoBug as _, Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
-    EventPage, ReferenceBook, StateDescriptor, Uuid,
+    EventPage, StateDescriptor, Uuid,
 };
 use ::angzarr_embedded::Driven;
 use ::angzarr_embedded::{
-    type_name, Aggregate, Answer, Answered, Any, Coordinated, CoordinatorPort, Handled, Kernel,
-    MemoryDeadLetters, OnRetryable, Payload, PayloadError, Registry, Sampled, State, Timestamp,
-    WireError,
+    type_name, Aggregate, Answer, Any, Handled, Kernel, MemoryDeadLetters, OnRetryable, Payload,
+    PayloadError, Registry, Sampled, State, Timestamp, WireError,
 };
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
@@ -604,37 +608,32 @@ struct BankCoordinator {
     delivered: Arc<Mutex<Vec<CommandBook>>>,
 }
 
-impl BankCoordinator {
-    /// The bank's answer for `cover`: one `Deposited`, applied.
-    fn deposited(cover: Option<Cover>) -> Coordinated<'static> {
-        Box::pin(async move {
-            Ok(Answered::Accepted {
-                events: Some(EventBook {
-                    cover,
-                    pages: vec![EventPage {
-                        body: Some(::angzarr_embedded::v1::event_page::Body::Event(Any {
-                            type_url: "/toy.bank.v1.Deposited".to_string(),
-                            value: Default::default(),
-                        })),
-                        ..EventPage::default()
-                    }],
-                    ..EventBook::default()
-                }),
-                delivery: DeliveryOutcome::Applied,
-            })
-        })
-    }
-}
-
-impl CoordinatorPort for BankCoordinator {
-    fn handle(&self, book: CommandBook) -> Coordinated<'_> {
-        let cover = book.cover.clone();
-        self.delivered.lock().unwrap().push(book);
-        BankCoordinator::deposited(cover)
-    }
-
-    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
-        BankCoordinator::deposited(book.cover)
+impl CommandHandlerCoordinatorService for BankCoordinator {
+    /// One `Deposited`, applied.
+    fn handle<'a>(
+        &'a self,
+        book: &'a CommandBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        self.delivered.lock().unwrap().push(book.clone());
+        let mut accepted = Accepted {
+            events: Some(EventBook {
+                cover: book.cover.clone(),
+                pages: vec![EventPage {
+                    body: Some(::angzarr_embedded::v1::event_page::Body::Event(Any {
+                        type_url: "/toy.bank.v1.Deposited".to_string(),
+                        value: Default::default(),
+                    })),
+                    ..EventPage::default()
+                }],
+                ..EventBook::default()
+            }),
+            ..Accepted::default()
+        };
+        accepted.set_delivery(DeliveryOutcome::Applied);
+        Box::pin(std::future::ready(Ok(CommandResult {
+            answer: Some(command_result::Answer::Accepted(accepted)),
+        })))
     }
 }
 
@@ -904,32 +903,34 @@ impl Ingests<Noted> for Player {}
 /// one `MoveDecided`.
 struct PlayerChild;
 
-impl CommandHandler for PlayerChild {
-    fn name(&self) -> &str {
-        "Player"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.player.v1.Decide".to_string()]
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![Any {
-                    type_url: format!("/{MOVE_DECIDED}"),
-                    value: Default::default(),
-                }],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "player-1".to_string(),
+impl CommandHandlerService for PlayerChild {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![Any {
+                        type_url: format!("/{MOVE_DECIDED}"),
+                        value: Default::default(),
+                    }],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "player-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the player takes no facts here")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the player takes no facts here") })
     }
 }
 

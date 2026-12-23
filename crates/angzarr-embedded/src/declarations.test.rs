@@ -8,13 +8,15 @@
 //! input. The answer's rules version is compared first, so an answer from
 //! another build is reported as that, never as an undeclared answer.
 //!
-//! The aggregate here is hand-written as the router's `CommandHandler`,
+//! The aggregate here is hand-written as the generated `CommandHandlerService`,
 //! answering what each test scripts, against a descriptor each test writes
 //! as angzarr-build would generate it.
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
 use angzarr_router::error::{Code, CodedError};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, coded, command, cover, fact, Edit};
@@ -97,35 +99,36 @@ impl Order {
     }
 }
 
-impl CommandHandler for &'static Order {
-    fn name(&self) -> &str {
-        "order"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        [ADD_ITEM, NOTE_SEEN, CANCEL_ORDER]
-            .iter()
-            .map(|t| t.to_string())
-            .collect()
-    }
-
-    async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        let answer = match &self.answer {
-            Scripted::Refusal(refusal) => cpb::handle_response::Answer::Refused(any(refusal)),
-            Scripted::Events(_) | Scripted::Sends(_) | Scripted::Caused(_) => {
-                cpb::handle_response::Answer::Accepted(self.accepted())
-            }
-        };
-        Ok(HandleResponse {
-            answer: Some(answer),
-            rules_version: self.version.to_string(),
+impl CommandHandlerService for &'static Order {
+    fn handle<'a>(
+        &'a self,
+        _: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let answer = match &self.answer {
+                Scripted::Refusal(refusal) => cpb::handle_response::Answer::Refused(any(refusal)),
+                Scripted::Events(_) | Scripted::Sends(_) | Scripted::Caused(_) => {
+                    cpb::handle_response::Answer::Accepted(self.accepted())
+                }
+            };
+            Ok(HandleResponse {
+                answer: Some(answer),
+                rules_version: self.version.to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        Ok(RecordResponse {
-            accepted: Some(self.accepted()),
-            rules_version: self.version.to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(RecordResponse {
+                accepted: Some(self.accepted()),
+                rules_version: self.version.to_string(),
+            })
         })
     }
 }

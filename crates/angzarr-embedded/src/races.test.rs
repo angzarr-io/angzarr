@@ -29,12 +29,14 @@ use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::policy::PolicyDispatch;
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use std::convert::Infallible;
@@ -73,7 +75,7 @@ fn runs(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).expect("a cap of at least one run")
 }
 
-/// The `order` aggregate, hand-written as the router's `CommandHandler`:
+/// The `order` aggregate, hand-written as the generated `CommandHandlerService`:
 /// the head of every delivery it is handed, in order, each answered with
 /// one `ItemAdded` (a fact, with one `ShipmentDispatched`); while it
 /// decides each of its first `races` deliveries, another write lands on
@@ -120,28 +122,32 @@ impl Orders {
     }
 }
 
-impl CommandHandler for &'static Orders {
-    fn name(&self) -> &str {
-        "Order"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.order.v1.AddItem".to_string()]
-    }
-
-    async fn handle(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        self.decide(request.history.as_ref()).await;
-        Ok(HandleResponse {
-            answer: Some(handle_response::Answer::Accepted(accepted(ITEM_ADDED))),
-            rules_version: "order-1".to_string(),
+impl CommandHandlerService for &'static Orders {
+    fn handle<'a>(
+        &'a self,
+        request: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            self.decide(request.history.as_ref()).await;
+            Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Accepted(accepted(ITEM_ADDED))),
+                rules_version: "order-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, request: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        self.decide(request.history.as_ref()).await;
-        Ok(RecordResponse {
-            accepted: Some(accepted(SHIPMENT_DISPATCHED)),
-            rules_version: "order-1".to_string(),
+    fn record<'a>(
+        &'a self,
+        request: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            self.decide(request.history.as_ref()).await;
+            Ok(RecordResponse {
+                accepted: Some(accepted(SHIPMENT_DISPATCHED)),
+                rules_version: "order-1".to_string(),
+            })
         })
     }
 }
@@ -580,26 +586,28 @@ struct Bell;
 
 const RUNG: &str = "toy.bell.v1.Rung";
 
-impl CommandHandler for Bell {
-    fn name(&self) -> &str {
-        "Bell"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.bell.v1.Ring".to_string()]
-    }
-
-    async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        Ok(HandleResponse {
-            answer: Some(handle_response::Answer::Accepted(accepted(&format!(
-                "/{RUNG}"
-            )))),
-            rules_version: "bell-1".to_string(),
+impl CommandHandlerService for Bell {
+    fn handle<'a>(
+        &'a self,
+        _: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Accepted(accepted(&format!(
+                    "/{RUNG}"
+                )))),
+                rules_version: "bell-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        unreachable!("the bell takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the bell takes no facts") })
     }
 }
 

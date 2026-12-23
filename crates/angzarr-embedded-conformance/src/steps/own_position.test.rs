@@ -15,8 +15,10 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_bus::Positions as _;
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _, Processed as _, StoreError};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
-use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, PositionKeeper};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, Cover, EventPage, ProjectorDescriptor,
@@ -282,8 +284,6 @@ impl Def {
 
     fn handler(&self) -> Viewed {
         Viewed {
-            name: self.name.clone(),
-            keeps: self.keeps,
             db: Arc::clone(&self.db),
         }
     }
@@ -387,77 +387,62 @@ fn sequencing(
 /// declaring it, tracked by the coordinator.
 #[derive(Clone)]
 struct Viewed {
-    name: String,
-    keeps: bool,
     db: Arc<Mutex<Db>>,
 }
 
-impl angzarr_embedded::ProjectorHandler for Viewed {
-    fn name(&self) -> &str {
-        &self.name
+impl ProjectorService for Viewed {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let stream = book.cover.clone().unwrap_or_default();
+            let mut db = locked(&self.db);
+            for page in &book.pages {
+                db.calls.push(format!("hand {}", page.plain_sequence()));
+            }
+            let held = db.last(&stream);
+            // A purge's tombstone: the stream's view dropped, its position the
+            // tombstone's, in one commit.
+            let tombstone = (book.pages.iter())
+                .find(|page| angzarr_embedded::angzarr_ports::tombstone::is(page));
+            if let Some(at) = tombstone.map(EventPage::plain_sequence) {
+                db.tombstones.push(at);
+                db.view.remove(&row(&stream));
+                db.positions.insert(row(&stream), (stream, at));
+                db.moved.push(at);
+                return Ok(cpb::ProjectResponse::default());
+            }
+            let fresh: Vec<u64> = (book.pages.iter())
+                .map(EventPage::plain_sequence)
+                .filter(|at| held.is_none_or(|held| *at > held))
+                .collect();
+            if fresh.iter().any(|at| Some(*at) == db.fails_on) {
+                return Err(CodedError::bug("VIEW_REFUSED", []));
+            }
+            if db.crashing && !fresh.is_empty() {
+                let unavailable =
+                    angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable;
+                return Err(CodedError::retryable_bug(unavailable, "VIEW_CRASHED", []));
+            }
+            let Some(last) = fresh.last().copied() else {
+                return Ok(cpb::ProjectResponse::default());
+            };
+            // One commit: the view and the position, together.
+            db.view.entry(row(&stream)).or_default().extend(&fresh);
+            db.positions.insert(row(&stream), (stream, last));
+            db.moved.push(last);
+            Ok(cpb::ProjectResponse::default())
+        })
     }
 
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let stream = book.cover.clone().unwrap_or_default();
-        let mut db = locked(&self.db);
-        for page in &book.pages {
-            db.calls.push(format!("hand {}", page.plain_sequence()));
-        }
-        let held = db.last(&stream);
-        // A purge's tombstone: the stream's view dropped, its position the
-        // tombstone's, in one commit.
-        let tombstone =
-            (book.pages.iter()).find(|page| angzarr_embedded::angzarr_ports::tombstone::is(page));
-        if let Some(at) = tombstone.map(EventPage::plain_sequence) {
-            db.tombstones.push(at);
-            db.view.remove(&row(&stream));
-            db.positions.insert(row(&stream), (stream, at));
-            db.moved.push(at);
-            return Ok(cpb::ProjectResponse::default());
-        }
-        let fresh: Vec<u64> = (book.pages.iter())
-            .map(EventPage::plain_sequence)
-            .filter(|at| held.is_none_or(|held| *at > held))
-            .collect();
-        if fresh.iter().any(|at| Some(*at) == db.fails_on) {
-            return Err(CodedError::bug("VIEW_REFUSED", []));
-        }
-        if db.crashing && !fresh.is_empty() {
-            let unavailable = angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable;
-            return Err(CodedError::retryable_bug(unavailable, "VIEW_CRASHED", []));
-        }
-        let Some(last) = fresh.last().copied() else {
-            return Ok(cpb::ProjectResponse::default());
-        };
-        // One commit: the view and the position, together.
-        db.view.entry(row(&stream)).or_default().extend(&fresh);
-        db.positions.insert(row(&stream), (stream, last));
-        db.moved.push(last);
-        Ok(cpb::ProjectResponse::default())
-    }
-
-    fn keeper(&self) -> Option<&dyn PositionKeeper> {
-        self.keeps.then_some(self as &dyn PositionKeeper)
-    }
-}
-
-/// A future answered at once.
-fn ready<'a, T: Send + 'a>(answer: T) -> angzarr_embedded::angzarr_router::send::BoxFuture<'a, T> {
-    Box::pin(std::future::ready(answer))
-}
-
-impl PositionKeeper for Viewed {
     fn positions<'a>(
         &'a self,
         req: &'a cpb::PositionsRequest,
-    ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
-        'a,
-        Result<cpb::PositionsResponse, CodedError>,
-    > {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
         let mut db = locked(&self.db);
         if let Err(fault) = db.asked("positions") {
             return ready(Err(fault));
@@ -475,10 +460,8 @@ impl PositionKeeper for Viewed {
     fn list_positions<'a>(
         &'a self,
         _: &'a cpb::ListPositionsRequest,
-    ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
-        'a,
-        Result<cpb::ListPositionsResponse, CodedError>,
-    > {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
         let mut db = locked(&self.db);
         if let Err(fault) = db.asked("list") {
             return ready(Err(fault));
@@ -499,8 +482,8 @@ impl PositionKeeper for Viewed {
     fn clear<'a>(
         &'a self,
         req: &'a cpb::ClearRequest,
-    ) -> angzarr_embedded::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>>
-    {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         let mut db = locked(&self.db);
         db.calls.push("clear".to_string());
         if req.all {
@@ -520,10 +503,8 @@ impl PositionKeeper for Viewed {
     fn advance<'a>(
         &'a self,
         req: &'a cpb::AdvanceRequest,
-    ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
-        'a,
-        Result<cpb::AdvanceResponse, CodedError>,
-    > {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
         let mut db = locked(&self.db);
         let stream = req.stream.clone().unwrap_or_default();
         let past = req.past.as_ref().map_or(0, |at| at.sequence);
@@ -542,6 +523,11 @@ impl PositionKeeper for Viewed {
         db.moved.push(past);
         ready(Ok(cpb::AdvanceResponse {}))
     }
+}
+
+/// A future answered at once.
+fn ready<'a, T: Send + 'a>(answer: T) -> angzarr_embedded::angzarr_router::send::BoxFuture<'a, T> {
+    Box::pin(std::future::ready(answer))
 }
 
 // ------------------------------------------------------------------ lookups
@@ -825,8 +811,9 @@ async fn asks_where(w: &mut Coordinator, name: String) {
 /// it read.
 async fn advances(w: &mut Coordinator, name: String, past: u64, read: u64) {
     begin(w);
-    let handler: Arc<dyn DynProjectorHandler> = Arc::new(def(w, &name).handler());
-    let kept = KeptPositions::of(handler).expect("it keeps its own");
+    let projector = angzarr_embedded::Projector::new(&name, def(w, &name).handler())
+        .keeping_position(def(w, &name).keeps);
+    let kept = KeptPositions::of(projector).expect("it keeps its own");
     let cover = w.order();
     let cover = w.kept.stream.clone().unwrap_or(cover);
     let advanced = kept.record(&name, &cover, (read + 1, past + 1)).await;

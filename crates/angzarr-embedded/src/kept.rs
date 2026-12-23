@@ -3,9 +3,9 @@
 //!
 //! A projector whose view lives in a database of its own may keep, per
 //! stream, the last sequence it applied, in the transaction that writes its
-//! view, and ignore any page at or below it: angzarr-router's
-//! [`PositionKeeper`], which it answers through
-//! [`ProjectorHandler::keeper`](angzarr_router::router::ProjectorHandler::keeper).
+//! view, and ignore any page at or below it. Its descriptor declares it
+//! (`ProjectorDescriptor.keeps_position`), and its `ProjectorService`
+//! answers `Positions`, `ListPositions`, `Clear` and `Advance`.
 //! The runtime then keeps NO position for it: nothing under its name in the
 //! store is a position, and nothing is cached between asks. Wherever the
 //! runtime needs its position it asks:
@@ -51,13 +51,14 @@ use std::sync::Arc;
 use angzarr_bus::Positions;
 use angzarr_ports::{Arg, BoxFuture, Cause, StoreError};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, Sequence};
-use angzarr_router::cpb;
+use angzarr_router::cpb::{self, ProjectorService};
 use angzarr_router::error::CodedError;
-use angzarr_router::router::{DynProjectorHandler, PositionKeeper, ProjectorHandler};
+use angzarr_router::Deadline;
 
 use coded_diagnostic::Report;
 
 use super::error::KernelError;
+use super::hatch::Projector;
 use super::projector::key;
 
 /// The next sequence a self-positioned projector `name` is owed on `stream`,
@@ -68,14 +69,14 @@ use super::projector::key;
 /// [`KernelError::PositionUnanswered`].
 pub(crate) async fn next_of(
     name: &str,
-    (keeper, store): (&dyn PositionKeeper, Option<angzarr_proto::uuid::Uuid>),
+    (keeper, store): (&dyn ProjectorService, Option<angzarr_proto::uuid::Uuid>),
     stream: &Cover,
 ) -> Result<u64, KernelError> {
     let request = cpb::PositionsRequest {
         streams: vec![stream.clone()],
         store: store.map(|id| stamp(&id)),
     };
-    match keeper.positions(&request).await {
+    match keeper.positions(&request, Deadline::NONE).await {
         Ok(answered) => Ok(next_in(&answered.positions, stream)),
         Err(error) => Err(match sequencing(name, Some(stream), &error) {
             Some(fault) => KernelError::Store(fault),
@@ -118,15 +119,15 @@ pub(crate) fn unanswered(name: &str, error: &CodedError) -> KernelError {
 /// nothing; and it is never atomic with outputs, so a projector's alone.
 /// Nothing is held between reads.
 pub struct KeptPositions {
-    projector: Arc<dyn DynProjectorHandler>,
+    projector: Projector,
     store: Option<angzarr_proto::uuid::Uuid>,
 }
 
 impl KeptPositions {
-    /// The positions `projector` keeps; `None` if it keeps none (its
-    /// [`keeper`](ProjectorHandler::keeper) answers none). Asked under no
+    /// The positions `projector` keeps; `None` if it keeps none
+    /// ([`Projector::keeping_position`]). Asked under no
     /// store's identity until told ([`KeptPositions::under`]).
-    pub fn of(projector: Arc<dyn DynProjectorHandler>) -> Option<KeptPositions> {
+    pub fn of(projector: Projector) -> Option<KeptPositions> {
         projector.keeper()?;
         Some(KeptPositions {
             projector,
@@ -149,7 +150,7 @@ impl KeptPositions {
             streams: vec![stream.clone()],
             store: self.store.as_ref().map(stamp),
         };
-        match keeper.positions(&request).await {
+        match keeper.positions(&request, Deadline::NONE).await {
             Ok(answered) => Ok(next_in(&answered.positions, stream)),
             Err(error) => Err(faulted(self.projector.name(), Some(stream), &error)),
         }
@@ -170,7 +171,7 @@ impl KeptPositions {
             held: from.checked_sub(1).map(Sequence::at),
             store: self.store.as_ref().map(stamp),
         };
-        match keeper.advance(&request).await {
+        match keeper.advance(&request, Deadline::NONE).await {
             Ok(_) => Ok(()),
             Err(error) => Err(faulted(self.projector.name(), Some(stream), &error)),
         }
@@ -189,7 +190,7 @@ impl KeptPositions {
                 store: self.store.as_ref().map(stamp),
                 ..Default::default()
             };
-            let page = keeper.list_positions(&request).await;
+            let page = keeper.list_positions(&request, Deadline::NONE).await;
             let page = page.map_err(|error| faulted(self.projector.name(), None, &error))?;
             marks.extend((page.positions.into_iter()).filter_map(as_mark));
             if page.next_page_token.is_empty() {
@@ -348,49 +349,16 @@ impl Positions for KeptPositions {
 /// position tracked by [`KeptPositions`] over it, asked under `store`, the
 /// store's identity, whatever tracker it named; any other unchanged.
 pub(crate) fn tracked<Q>(
-    subscription: angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, Q>,
+    subscription: angzarr_bus::Subscription<Projector, Q>,
     store: Option<angzarr_proto::uuid::Uuid>,
-) -> angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, Q> {
-    let keeps = match subscription.handler() {
-        angzarr_bus::Handler::Projector { projector, .. } => {
-            ProjectorHandler::keeper(projector).is_some()
-        }
-        angzarr_bus::Handler::Policy(_) => false,
+) -> angzarr_bus::Subscription<Projector, Q> {
+    let kept = match subscription.handler() {
+        angzarr_bus::Handler::Projector { projector, .. } => KeptPositions::of(projector.clone()),
+        angzarr_bus::Handler::Policy(_) => None,
     };
-    if !keeps {
-        return subscription;
-    }
-    let (handler, credit, _named) = subscription.into_parts();
-    let angzarr_bus::Handler::Projector { scope, projector } = handler else {
-        unreachable!("only a projector keeps its own position");
-    };
-    let shared: Arc<dyn DynProjectorHandler> = Arc::from(projector);
-    let positions = KeptPositions {
-        projector: shared.clone(),
-        store,
-    };
-    let served: Box<dyn DynProjectorHandler> = Box::new(Shared(shared));
-    angzarr_bus::Subscription::projector(scope, credit, served).positions(Arc::new(positions))
-}
-
-/// A projector held shared, so its subscription's handler and its
-/// [`KeptPositions`] are the one projector.
-struct Shared(Arc<dyn DynProjectorHandler>);
-
-impl ProjectorHandler for Shared {
-    fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    async fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        self.0.dispatch(req).await
-    }
-
-    fn keeper(&self) -> Option<&dyn PositionKeeper> {
-        self.0.keeper()
+    match kept {
+        Some(positions) => subscription.positions(Arc::new(positions.under(store))),
+        None => subscription,
     }
 }
 

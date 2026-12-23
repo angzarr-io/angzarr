@@ -2,6 +2,8 @@
 //! descriptor; every registration fallible the one way, a refused one
 //! listing and keeping nothing.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use angzarr_router::policy::PolicyDispatch;
 use coded_diagnostic::Diagnostic;
@@ -14,31 +16,26 @@ use crate::{Misconfigured, Registry, Upcaster};
 /// A projector that projects nothing, named `name`.
 struct Named(&'static str);
 
-impl angzarr_router::router::ProjectorHandler for Named {
+impl angzarr_router::cpb::ProjectorService for Named {
+    fn project<'a>(
+        &'a self,
+        _: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, angzarr_router::error::CodedError>> {
+        Box::pin(async move { Ok(ProjectResponse::default()) })
+    }
+}
+
+impl crate::toys::Named for Named {
     fn name(&self) -> &str {
         self.0
-    }
-
-    async fn dispatch(
-        &self,
-        _: &ProjectRequest,
-    ) -> Result<ProjectResponse, angzarr_router::error::CodedError> {
-        Ok(ProjectResponse::default())
     }
 }
 
 /// A coordinator elsewhere that is never called.
 struct Elsewhere;
 
-impl crate::CoordinatorPort for Elsewhere {
-    fn handle(&self, _: crate::v1::CommandBook) -> crate::Coordinated<'_> {
-        unreachable!("never called")
-    }
-
-    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
-        unreachable!("never called")
-    }
-}
+impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Elsewhere {}
 
 /// A policy or a projector of a name registered already is refused,
 /// named; the first is kept, alone.

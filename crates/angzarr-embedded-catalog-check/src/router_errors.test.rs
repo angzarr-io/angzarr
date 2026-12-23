@@ -350,19 +350,26 @@ fn no_component() -> CodedError {
 
 fn second_component() -> CodedError {
     let builder = RouterBuilder::new()
-        .aggregate(aggregate())
-        .projector(ProjectorDispatch::new("toy-projector", || ()));
+        .aggregate("toy-aggregate", aggregate())
+        .projector(
+            "toy-projector",
+            ProjectorDispatch::new("toy-projector", || ()),
+        );
     raised("build", builder.build())
 }
 
 fn another_component() -> CodedError {
-    let router = RouterBuilder::new().aggregate(aggregate()).build();
+    let router = RouterBuilder::new()
+        .aggregate("toy-aggregate", aggregate())
+        .build();
     let router = router.unwrap_or_else(|e| panic!("one aggregate: {e}"));
     router.refuse_another_component("toy-projector")
 }
 
 fn wrong_kind() -> CodedError {
-    let router = RouterBuilder::new().aggregate(aggregate()).build();
+    let router = RouterBuilder::new()
+        .aggregate("toy-aggregate", aggregate())
+        .build();
     let router = router.unwrap_or_else(|e| panic!("one aggregate: {e}"));
     let run = cpb::ProjectRequest::default();
     raised("dispatch_project", now(router.dispatch_project(&run)))

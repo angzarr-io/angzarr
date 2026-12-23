@@ -267,7 +267,7 @@ pub(super) enum Handler<'r> {
 impl Handler<'_> {
     /// The keeper of a projector that keeps its own position (decision
     /// 14.172); none for any other handler.
-    fn keeper(&self) -> Option<&dyn angzarr_router::router::PositionKeeper> {
+    fn keeper(&self) -> Option<&dyn angzarr_router::cpb::ProjectorService> {
         match self {
             Handler::Projector(entry) => entry.handler.keeper(),
             Handler::Stepped | Handler::Served(_) => None,
@@ -283,7 +283,7 @@ impl Handler<'_> {
 async fn kept_positions(
     component: &str,
     (keeper, store): (
-        &dyn angzarr_router::router::PositionKeeper,
+        &dyn angzarr_router::cpb::ProjectorService,
         Option<angzarr_proto::uuid::Uuid>,
     ),
     listed: &[(Cover, u64)],
@@ -292,14 +292,13 @@ async fn kept_positions(
         streams: listed.iter().map(|(cover, _)| cover.clone()).collect(),
         store: store.map(|id| crate::kept::stamp(&id)),
     };
-    let answered =
-        keeper
-            .positions(&request)
-            .await
-            .map_err(|error| CatchUpError::PositionUnanswered {
-                component: component.to_string(),
-                cause: coded_diagnostic::Report::of(&KernelError::Router(error)),
-            })?;
+    let answered = keeper
+        .positions(&request, angzarr_router::Deadline::NONE)
+        .await
+        .map_err(|error| CatchUpError::PositionUnanswered {
+            component: component.to_string(),
+            cause: coded_diagnostic::Report::of(&KernelError::Router(error)),
+        })?;
     let held = (answered.positions.into_iter())
         .filter_map(|held| Some((key(&held.stream?), held.sequence?.sequence + 1)));
     Ok(held.collect())
@@ -460,7 +459,7 @@ impl<'k> Kernel<'k> {
             store: identity.map(|id| crate::kept::stamp(&id)),
         };
         keeper
-            .clear(&clear)
+            .clear(&clear, angzarr_router::Deadline::NONE)
             .await
             .map_err(|error| CatchUpError::PositionUnanswered {
                 component: component.to_string(),

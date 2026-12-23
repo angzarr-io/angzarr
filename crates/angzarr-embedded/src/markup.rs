@@ -887,8 +887,8 @@ pub trait AsyncProjector: Send + 'static {
     ) -> Option<Projecting<'a>>;
 }
 
-/// A generated projector ([`AsyncProjector`]) on the projector port,
-/// angzarr-router's `ProjectorHandler`: its ONE instance, handed a book,
+/// A generated projector ([`AsyncProjector`]) as its `ProjectorService`:
+/// its ONE instance, handed a book,
 /// runs its handler for each page it marks, in order, with
 /// the page's [`ProjectionContext`]. A failure is its [`Bug`], answered
 /// as a remote projector's is (angzarr-router's `map_handler_error`): a
@@ -898,7 +898,6 @@ pub trait AsyncProjector: Send + 'static {
 /// [`Registry::projector`](super::Registry::projector) registers one, and
 /// [`CatchUp`](super::CatchUp) catches one up.
 pub struct Projected<P> {
-    name: String,
     held: std::sync::Mutex<Held<P>>,
 }
 
@@ -910,10 +909,9 @@ struct Held<P> {
 }
 
 impl<P: AsyncProjector> Projected<P> {
-    /// `projector` on the port, under `name`, its descriptor's.
-    pub fn new(name: impl Into<String>, projector: P) -> Projected<P> {
+    /// `projector`, served.
+    pub fn new(projector: P) -> Projected<P> {
         Projected {
-            name: name.into(),
             held: std::sync::Mutex::new(Held {
                 instance: Some(projector),
                 waiting: Vec::new(),
@@ -922,12 +920,20 @@ impl<P: AsyncProjector> Projected<P> {
     }
 }
 
-impl<P: AsyncProjector> angzarr_router::router::ProjectorHandler for Projected<P> {
-    fn name(&self) -> &str {
-        &self.name
+impl<P: AsyncProjector> cpb::ProjectorService for Projected<P> {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: angzarr_router::Deadline,
+    ) -> angzarr_ports::BoxFuture<'a, Result<cpb::ProjectResponse, angzarr_router::error::CodedError>>
+    {
+        Box::pin(self.projected(request))
     }
+}
 
-    async fn dispatch(
+impl<P: AsyncProjector> Projected<P> {
+    /// `request`'s book through the one instance.
+    async fn projected(
         &self,
         request: &cpb::ProjectRequest,
     ) -> Result<cpb::ProjectResponse, angzarr_router::error::CodedError> {

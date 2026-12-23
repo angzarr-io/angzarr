@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use angzarr_bus::Bus as _;
 use angzarr_ports::faulty::{FaultyStore, PositionTouch};
-use angzarr_router::router::DynProjectorHandler;
 
 use super::*;
 use crate::toys::{every_behind, Scope};
@@ -115,7 +114,7 @@ async fn a_served_bus_keeps_off_the_store_position() {
     let following = angzarr_bus::Following::FullScan;
     let host = Host::new(&store, &kernel, &Never, every, following);
     let mut bus = Bus::new(host.pushed_by(&store));
-    let projector: Box<dyn DynProjectorHandler> = Box::new(viewed.clone());
+    let projector = crate::toys::held(viewed.clone());
     let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::new(1).unwrap());
     let scope = angzarr_bus::Scope::aggregate("account");
     let subscription = angzarr_bus::Subscription::projector(scope, credit, projector);

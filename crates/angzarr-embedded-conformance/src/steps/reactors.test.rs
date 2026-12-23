@@ -16,8 +16,10 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _, SnapshotStore as _};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::ReactorService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::reactor::{ReactorComponent, ReactorVerdict};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::ids::{reaction_id, trigger_fact_id};
 use angzarr_embedded::v1::{
     component_descriptor, fact_page, ComponentDescriptor, Cover, EventBook, EventRef, FactPage,
@@ -511,87 +513,101 @@ impl Instance {
     }
 }
 
-impl ReactorComponent for Instance {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
-        let book = req.trigger.clone().unwrap_or_default();
-        let (_, at, name) = trigger_of(&book);
-        locked(&self.handed).push(at);
-        let key = req.keys.first().cloned();
-        let outputs = self.outputs(&book);
-        let mut seen = self.seen();
-        if name == self.effect.on {
-            seen.effects.push(key.clone());
-            if !seen.records.contains(&key) {
-                seen.records.push(key.clone());
+impl ReactorService for Instance {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move {
+            let book = req.trigger.clone().unwrap_or_default();
+            let (_, at, name) = trigger_of(&book);
+            locked(&self.handed).push(at);
+            let key = req.keys.first().cloned();
+            let outputs = self.outputs(&book);
+            let mut seen = self.seen();
+            if name == self.effect.on {
+                seen.effects.push(key.clone());
+                if !seen.records.contains(&key) {
+                    seen.records.push(key.clone());
+                }
             }
-        }
-        Ok(cpb::ReactorResponse {
-            state: None,
-            outputs,
+            Ok(cpb::ReactorResponse {
+                state: None,
+                outputs,
+            })
         })
     }
-}
 
-impl ReactorVerdict for Instance {
-    async fn verdict(&self, req: &cpb::VerdictRequest) -> Result<cpb::VerdictResponse, CodedError> {
-        use cpb::verdict_request::Cause;
-        let Some(Cause::Trigger(trigger)) = &req.cause else {
-            panic!("a verdict on a trigger, not {req:?}");
-        };
-        let book = trigger.trigger.clone().unwrap_or_default();
-        let (stream, at, name) = trigger_of(&book);
-        let key = trigger.keys.first().cloned();
-        let applied = self.seen().records.contains(&key);
-        let (answer, response) = match &self.verdict {
-            Verdict::Knows if applied => {
-                let outputs = self.outputs(&book);
-                (Answered::Skip(names(&outputs)), skip(outputs))
+    fn verdict<'a>(
+        &'a self,
+        req: &'a cpb::VerdictRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        Box::pin(async move {
+            use cpb::verdict_request::Cause;
+            let Some(Cause::Trigger(trigger)) = &req.cause else {
+                panic!("a verdict on a trigger, not {req:?}");
+            };
+            let book = trigger.trigger.clone().unwrap_or_default();
+            let (stream, at, name) = trigger_of(&book);
+            let key = trigger.keys.first().cloned();
+            let applied = self.seen().records.contains(&key);
+            let (answer, response) = match &self.verdict {
+                Verdict::Knows if applied => {
+                    let outputs = self.outputs(&book);
+                    (Answered::Skip(names(&outputs)), skip(outputs))
+                }
+                Verdict::Knows => (Answered::Deliver, Ok(verdict(cpb::ReactorVerdict::Deliver))),
+                Verdict::Fails => {
+                    let error = CodedError::bug("BOOKINGS_UNREADABLE", []);
+                    (Answered::Failed, Err(error))
+                }
+                Verdict::Unset => (
+                    Answered::Unset,
+                    Ok(verdict(cpb::ReactorVerdict::Unspecified)),
+                ),
+                Verdict::SkipCarrying(output) if name == self.effect.on => {
+                    let outputs = vec![self.output(&stream, at, output)];
+                    (Answered::Skip(names(&outputs)), skip(outputs))
+                }
+                Verdict::SkipCarrying(_) => {
+                    (Answered::Deliver, Ok(verdict(cpb::ReactorVerdict::Deliver)))
+                }
+                Verdict::DeliverWithState => {
+                    let state = Any {
+                        type_url: format!("/{KEPT_STATE}"),
+                        value: Default::default(),
+                    };
+                    let deliver = verdict(cpb::ReactorVerdict::Deliver);
+                    let response = cpb::VerdictResponse {
+                        state: Some(state),
+                        ..deliver
+                    };
+                    (Answered::Deliver, Ok(response))
+                }
+            };
+            let mut seen = self.seen();
+            if let Ok(response) = &response {
+                seen.carried.extend(carriers(&response.outputs));
             }
-            Verdict::Knows => (Answered::Deliver, Ok(verdict(cpb::ReactorVerdict::Deliver))),
-            Verdict::Fails => {
-                let error = CodedError::bug("BOOKINGS_UNREADABLE", []);
-                (Answered::Failed, Err(error))
-            }
-            Verdict::Unset => (
-                Answered::Unset,
-                Ok(verdict(cpb::ReactorVerdict::Unspecified)),
-            ),
-            Verdict::SkipCarrying(output) if name == self.effect.on => {
-                let outputs = vec![self.output(&stream, at, output)];
-                (Answered::Skip(names(&outputs)), skip(outputs))
-            }
-            Verdict::SkipCarrying(_) => {
-                (Answered::Deliver, Ok(verdict(cpb::ReactorVerdict::Deliver)))
-            }
-            Verdict::DeliverWithState => {
-                let state = Any {
-                    type_url: format!("/{KEPT_STATE}"),
-                    value: Default::default(),
-                };
-                let deliver = verdict(cpb::ReactorVerdict::Deliver);
-                let response = cpb::VerdictResponse {
-                    state: Some(state),
-                    ..deliver
-                };
-                (Answered::Deliver, Ok(response))
-            }
-        };
-        let mut seen = self.seen();
-        if let Ok(response) = &response {
-            seen.carried.extend(carriers(&response.outputs));
-        }
-        seen.asked.push((at, key, answer));
-        drop(seen);
-        response
+            seen.asked.push((at, key, answer));
+            drop(seen);
+            response
+        })
     }
 }
 
 /// A reactor declared idempotent: its instance's effects, and no verdict.
 struct Effects(Instance);
 
-impl ReactorComponent for Effects {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
-        self.0.react(req).await
+impl ReactorService for Effects {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move { self.0.react(req, Deadline::NONE).await })
     }
 }
 

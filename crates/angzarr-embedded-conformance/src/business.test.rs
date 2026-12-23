@@ -1,5 +1,5 @@
 //! The business process behind an aggregate, as the coordinator sees it: a
-//! scripted angzarr-router `CommandHandler`, registered with
+//! scripted `CommandHandlerService`, registered with
 //! `Registry::command_handler` as a child's would be. It keeps every
 //! `HandleRequest` and `RecordRequest` it is delivered and answers each as
 //! its script says: by default as a well-behaved client library would, one
@@ -8,11 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
@@ -674,7 +676,7 @@ struct Decided {
     rules_version: String,
 }
 
-/// A [`Business`] as the router's `CommandHandler`; its kind is its
+/// A [`Business`] as the generated `CommandHandlerService`; its kind is its
 /// descriptor's.
 #[derive(Clone)]
 pub(crate) struct Process {
@@ -723,55 +725,59 @@ impl Process {
     }
 }
 
-impl CommandHandler for Process {
-    fn name(&self) -> &str {
-        "business"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(&self, delivered: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        // A refusal reports the version its delivery's answer names.
-        let rules_version = || {
-            let n = locked(&self.business.seen).len();
-            (self.business.answer(n).rules_version)
-                .unwrap_or_else(|| locked(&self.business.rules_version).clone())
-        };
-        match self.decide(Delivered::Handle(delivered.clone())).await {
-            Ok(decided) => Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Accepted(Accepted {
-                    events: decided.events,
-                    state: Some(decided.state),
-                    outputs: Vec::new(),
-                    causes: decided.causes,
-                })),
-                rules_version: decided.rules_version,
-            }),
-            Err(Refusal::Typed(object)) => Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Refused(object)),
-                rules_version: rules_version(),
-            }),
-            Err(Refusal::Error(error)) => Err(error),
-        }
+impl CommandHandlerService for Process {
+    fn handle<'a>(
+        &'a self,
+        delivered: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            // A refusal reports the version its delivery's answer names.
+            let rules_version = || {
+                let n = locked(&self.business.seen).len();
+                (self.business.answer(n).rules_version)
+                    .unwrap_or_else(|| locked(&self.business.rules_version).clone())
+            };
+            match self.decide(Delivered::Handle(delivered.clone())).await {
+                Ok(decided) => Ok(HandleResponse {
+                    answer: Some(handle_response::Answer::Accepted(Accepted {
+                        events: decided.events,
+                        state: Some(decided.state),
+                        outputs: Vec::new(),
+                        causes: decided.causes,
+                    })),
+                    rules_version: decided.rules_version,
+                }),
+                Err(Refusal::Typed(object)) => Ok(HandleResponse {
+                    answer: Some(handle_response::Answer::Refused(object)),
+                    rules_version: rules_version(),
+                }),
+                Err(Refusal::Error(error)) => Err(error),
+            }
+        })
     }
 
     /// A fact is never refused ([`applies`]): it is recorded, or the call
     /// fails.
-    async fn record(&self, delivered: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        match self.decide(Delivered::Record(delivered.clone())).await {
-            Ok(decided) => Ok(RecordResponse {
-                accepted: Some(Accepted {
-                    events: decided.events,
-                    state: Some(decided.state),
-                    outputs: Vec::new(),
-                    causes: decided.causes,
+    fn record<'a>(
+        &'a self,
+        delivered: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            match self.decide(Delivered::Record(delivered.clone())).await {
+                Ok(decided) => Ok(RecordResponse {
+                    accepted: Some(Accepted {
+                        events: decided.events,
+                        state: Some(decided.state),
+                        outputs: Vec::new(),
+                        causes: decided.causes,
+                    }),
+                    rules_version: decided.rules_version,
                 }),
-                rules_version: decided.rules_version,
-            }),
-            Err(Refusal::Typed(object)) => unreachable!("a fact refused with {object:?}"),
-            Err(Refusal::Error(error)) => Err(error),
-        }
+                Err(Refusal::Typed(object)) => unreachable!("a fact refused with {object:?}"),
+                Err(Refusal::Error(error)) => Err(error),
+            }
+        })
     }
 }

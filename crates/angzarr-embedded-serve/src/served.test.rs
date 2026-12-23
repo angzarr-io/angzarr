@@ -1,5 +1,5 @@
 //! [`ServedApp`] as the edge's command half: an application of one
-//! aggregate, `table` (a hand-written router `CommandHandler`), on a
+//! aggregate, `table` (a hand-written router `CommandHandlerService`), on a
 //! memory store.
 
 use std::sync::{Arc, Mutex};
@@ -8,8 +8,10 @@ use angzarr_coordinator::angzarr_coordinator_base::{Answer, Code};
 use angzarr_coordinator::{Commands, Exposure, Reach, Served};
 use angzarr_embedded::angzarr_ports::{is_ended, EventStore as _, StreamRef, Write};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorService};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{CommandHandler, ProjectorHandler};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
@@ -47,48 +49,52 @@ fn any(type_name: &str) -> Any {
 /// a fact is one `Arrived`.
 struct Table;
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        [SEAT, WAIT, OVERFILL, ARRIVE].map(str::to_string).to_vec()
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let sent = (req.command.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.as_ref())
-            .and_then(|any| any.type_url.rsplit('/').next());
-        let accepted = |events| {
-            cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events,
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let sent = (req.command.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref())
+                .and_then(|any| any.type_url.rsplit('/').next());
+            let accepted = |events| {
+                cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events,
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })
+            };
+            let answer = match sent {
+                Some(SEAT) => accepted(vec![any(SEATED)]),
+                Some(WAIT) => accepted(Vec::new()),
+                _ => cpb::handle_response::Answer::Refused(any(TABLE_FULL)),
+            };
+            Ok(cpb::HandleResponse {
+                answer: Some(answer),
+                rules_version: "table-1".to_string(),
             })
-        };
-        let answer = match sent {
-            Some(SEAT) => accepted(vec![any(SEATED)]),
-            Some(WAIT) => accepted(Vec::new()),
-            _ => cpb::handle_response::Answer::Refused(any(TABLE_FULL)),
-        };
-        Ok(cpb::HandleResponse {
-            answer: Some(answer),
-            rules_version: "table-1".to_string(),
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![any(ARRIVED)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            }),
-            rules_version: "table-1".to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![any(ARRIVED)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                }),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 }
@@ -96,13 +102,19 @@ impl CommandHandler for Table {
 /// The table's summary: a projector of `table` that projects nothing.
 struct Summary;
 
-impl ProjectorHandler for Summary {
+impl ProjectorService for Summary {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Ok(cpb::ProjectResponse::default()) })
+    }
+}
+
+impl Summary {
     fn name(&self) -> &str {
         SUMMARY
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        Ok(cpb::ProjectResponse::default())
     }
 }
 

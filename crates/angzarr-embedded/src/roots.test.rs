@@ -11,9 +11,11 @@
 use std::sync::Mutex;
 
 use angzarr_proto::ids::compute_root;
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
 use angzarr_router::error::{Code, CodedError};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, coded, command, fact, Edit};
@@ -41,38 +43,42 @@ fn event(full_name: &str) -> Any {
     }
 }
 
-impl CommandHandler for &'static Inventory {
-    fn name(&self) -> &str {
-        "inventory"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![RESERVE_STOCK.to_string()]
-    }
-
-    async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        *self.delivered.lock().unwrap() += 1;
-        Ok(HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![event(STOCK_RESERVED)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: VERSION.to_string(),
+impl CommandHandlerService for &'static Inventory {
+    fn handle<'a>(
+        &'a self,
+        _: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            *self.delivered.lock().unwrap() += 1;
+            Ok(HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![event(STOCK_RESERVED)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: VERSION.to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        *self.delivered.lock().unwrap() += 1;
-        Ok(RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![event(STOCK_RECORDED)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            }),
-            rules_version: VERSION.to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            *self.delivered.lock().unwrap() += 1;
+            Ok(RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![event(STOCK_RECORDED)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                }),
+                rules_version: VERSION.to_string(),
+            })
         })
     }
 }

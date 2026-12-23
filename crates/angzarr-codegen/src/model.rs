@@ -181,6 +181,10 @@ pub(crate) struct Component {
     /// event out of order, so a replay of one it skipped may be
     /// resequenced to it. False for every other kind.
     pub accepts_resequenced: bool,
+    /// A projector's `keeps_position` (decision 14.172): it keeps its own
+    /// position, which angzarr asks its service for. False for every other
+    /// kind.
+    pub keeps_position: bool,
     /// An aggregate's commands and facts; any other kind takes none.
     pub inputs: Vec<Input>,
     /// An aggregate's or a process manager's events, each once: those it
@@ -933,6 +937,7 @@ impl<'a> Markup<'a> {
                 starting_types: strings_field(&declaration, "starting_types"),
                 per_call: call_shape(&declaration),
                 accepts_resequenced: bool_field(&declaration, "accepts_resequenced"),
+                keeps_position: bool_field(&declaration, "keeps_position"),
                 inputs: Vec::new(),
                 events: Vec::new(),
                 handles: Vec::new(),

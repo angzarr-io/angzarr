@@ -47,14 +47,13 @@ use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, Bug, CodedError};
 use angzarr_router::policy::{PolicyDispatch, RefusalContext};
-use angzarr_router::router::PolicyComponent as _;
 use angzarr_router::EventMetaExt as _;
 
 use super::aggregate::Aggregate;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Input, Malformed};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
-use super::hatch::DescribedPolicy;
+use super::hatch::policy_of;
 use super::markup::{DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
@@ -535,12 +534,24 @@ impl Refused {
 /// router answers a handler with no callback. What [`Policy::on_refused`]
 /// answers unless a policy translates.
 pub fn no_refusal_handler(refused: &Refused) -> Bug {
+    Bug::from_error(no_handler_of(&refused.command_payload().type_url))
+}
+
+/// [`no_refusal_handler`]'s key, for `refused` as its coordinator hands it
+/// on.
+pub(crate) fn no_callback(refused: &angzarr_proto::v1::RefusedCommand) -> CodedError {
+    let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
+    let payload = page.and_then(|page| page.payload.as_ref());
+    no_handler_of(payload.map_or("", |payload| payload.type_url.as_str()))
+}
+
+/// `ANGZARR_REASON_NO_REFUSAL_HANDLER` for a command of `type_url`.
+fn no_handler_of(type_url: &str) -> CodedError {
     let command_type = (
         angzarr_proto::v1::reason_args::COMMAND_TYPE.to_string(),
-        refused.command_payload().type_url.clone(),
+        type_url.to_string(),
     );
-    let key = super::route::spec_coded(AngzarrReason::NoRefusalHandler, [command_type]);
-    Bug::from_error(key)
+    super::route::spec_coded(AngzarrReason::NoRefusalHandler, [command_type])
 }
 
 /// Event → commands and facts: its source aggregates (the aggregates of the
@@ -926,30 +937,28 @@ fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
     every.collect()
 }
 
-/// `policy` as `descriptor`, its generated descriptor, declares it: a
-/// policy's, whose input aggregates are among `P`'s sources. Refused for a
+/// `policy`'s service as `descriptor`, its generated descriptor, declares
+/// it: a policy's, whose input aggregates are among `P`'s sources. Refused for a
 /// descriptor that is not a policy's
 /// ([`Misconfigured::DescriptorNoKind`]) and for one naming a source `P`
 /// does not read
 /// ([`Misconfigured::DescriptorNotItsComponent`]): the descriptor of another
 /// policy.
 pub(crate) fn described<P: Policy>(
-    descriptor: ComponentDescriptor,
+    descriptor: &ComponentDescriptor,
     policy: P,
-) -> Result<DescribedPolicy<PolicyDispatch>, Misconfigured> {
+) -> Result<PolicyDispatch, Misconfigured> {
     let sources = <P::Sources as EventSources>::sources();
-    let described = DescribedPolicy::new(descriptor, dispatch(policy))?;
-    let unread = described
-        .input_aggregates()
-        .iter()
+    let declared = policy_of(descriptor)?;
+    let unread = (declared.input_aggregates.iter())
         .any(|input| !sources.iter().any(|(source, _)| source == input));
     if unread {
         return Err(Misconfigured::DescriptorNotItsComponent {
-            component: described.name().to_string(),
+            component: descriptor.name.clone(),
             kind: ComponentKind::Policy.as_str_name().to_string(),
         });
     }
-    Ok(described)
+    Ok(dispatch(policy))
 }
 
 /// `policy` as angzarr-router's table: each event of its sources, with

@@ -1,9 +1,11 @@
-//! Projectors written by hand as angzarr-router's `ProjectorHandler`, run
+//! Projectors written by hand as the generated `ProjectorService`, run
 //! after the commit and awaited before the call returns: a failure is the
 //! caller's error with the events committed, one projector's failure does
 //! not stop the others, and each is handed the books of the aggregates it
 //! is registered for, and of no other.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use std::sync::{Arc, Mutex};
 
@@ -52,22 +54,27 @@ impl Books {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Books {
+impl crate::angzarr_router::cpb::ProjectorService for Books {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            if self.failing {
+                return Err(CodedError::bug("toy-view-down", []));
+            }
+            let events = request.events.clone().unwrap_or_default();
+            let aggregate = events.cover.unwrap_or_default().aggregate;
+            self.seen.lock().unwrap().push(aggregate);
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Books {
     fn name(&self) -> &str {
         self.name
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        if self.failing {
-            return Err(CodedError::bug("toy-view-down", []));
-        }
-        let events = request.events.clone().unwrap_or_default();
-        let aggregate = events.cover.unwrap_or_default().aggregate;
-        self.seen.lock().unwrap().push(aggregate);
-        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -218,20 +225,25 @@ impl Payloads {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Payloads {
+impl crate::angzarr_router::cpb::ProjectorService for Payloads {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.iter().flat_map(|book| &book.pages);
+            let payloads = pages.filter_map(crate::angzarr_router::page_event);
+            let mut seen = self.seen.lock().unwrap();
+            seen.extend(payloads.map(|any| any.value.clone()));
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Payloads {
     fn name(&self) -> &str {
         self.name
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let pages = request.events.iter().flat_map(|book| &book.pages);
-        let payloads = pages.filter_map(crate::angzarr_router::page_event);
-        let mut seen = self.seen.lock().unwrap();
-        seen.extend(payloads.map(|any| any.value.clone()));
-        Ok(cpb::ProjectResponse::default())
     }
 }
 

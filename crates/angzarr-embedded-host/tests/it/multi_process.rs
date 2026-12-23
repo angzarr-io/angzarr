@@ -17,19 +17,20 @@
 //! test's, every run.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{Bus as _, Following, Scope};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::{
+    CommandHandlerService, PolicyService, ProjectorService,
+};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
-use angzarr_embedded::angzarr_router::router::{
-    CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
-};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::{drain_to_heads, Tally};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_meta, AggregateDescriptor, ClientProvenance,
@@ -58,8 +59,6 @@ const POLICY: &str = "saga-table-player";
 const MANAGER: &str = "pm-seating";
 /// The projector of the table.
 const PROJECTOR: &str = "projector-table-seen";
-
-type BoxFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 // ------------------------------------------------------------ the gate
 
@@ -192,36 +191,35 @@ impl OneEvent {
     }
 }
 
-impl CommandHandler for OneEvent {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![self.command.to_string()]
-    }
-
-    async fn handle(
-        &self,
-        request: &cpb::HandleRequest,
-    ) -> Result<cpb::HandleResponse, CodedError> {
-        let history = request.history.clone().unwrap_or_default();
-        let sequences = history.pages.iter().map(EventPage::plain_sequence);
-        self.decided_on.lock().unwrap().push(sequences.collect());
-        self.gate.pass().await;
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(self.event)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "1".to_string(),
+impl CommandHandlerService for OneEvent {
+    fn handle<'a>(
+        &'a self,
+        request: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let history = request.history.clone().unwrap_or_default();
+            let sequences = history.pages.iter().map(EventPage::plain_sequence);
+            self.decided_on.lock().unwrap().push(sequences.collect());
+            self.gate.pass().await;
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(self.event)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("it takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("it takes no facts") })
     }
 }
 
@@ -285,31 +283,28 @@ impl Seating {
     }
 }
 
-impl PolicyComponent for Seating {
-    fn name(&self) -> &str {
-        PolicyComponent::name(&*self.inner)
+impl PolicyService for Seating {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            self.reacted.fetch_add(1, Ordering::SeqCst);
+            let answer = PolicyService::react(&*self.inner, request, Deadline::NONE).await;
+            self.gate.pass().await;
+            answer
+        })
     }
 
-    fn input_aggregates(&self) -> &[String] {
-        PolicyComponent::input_aggregates(&*self.inner)
-    }
-
-    fn sends(&self) -> &[String] {
-        PolicyComponent::sends(&*self.inner)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        self.reacted.fetch_add(1, Ordering::SeqCst);
-        let answer = PolicyComponent::react(&*self.inner, request).await;
-        self.gate.pass().await;
-        answer
-    }
-
-    async fn handle_refusal(
-        &self,
-        request: &RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        PolicyComponent::handle_refusal(&*self.inner, request).await
+    fn handle_refusal<'a>(
+        &'a self,
+        request: &'a RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            PolicyService::handle_refusal(&*self.inner, request, Deadline::NONE).await
+        })
     }
 }
 
@@ -353,39 +348,38 @@ impl Usher {
     }
 }
 
-impl ProcessManagerHandler for Usher {
-    fn name(&self) -> &str {
-        MANAGER
-    }
-
-    async fn record(
-        &self,
-        request: &cpb::RecordRequest,
-    ) -> Result<cpb::RecordResponse, CodedError> {
-        self.reacted.fetch_add(1, Ordering::SeqCst);
-        let fact = (request.fact.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.clone())
-            .unwrap_or_default();
-        let Ok(trigger) = <cpb::RecordTrigger as prost::Message>::decode(fact.value) else {
-            return Ok(cpb::RecordResponse::default());
-        };
-        let events = trigger.trigger.unwrap_or_default();
-        let root = events.cover.as_ref().and_then(|c| c.root.clone());
-        let mut accepted = cpb::Accepted::default();
-        for page in &events.pages {
-            accepted.events.push(any(NOTED));
-            accepted.causes.extend(page.sequence);
-            let output = command(root.clone(), any(SIT_DOWN));
-            accepted.outputs.push(cpb::Output {
-                cause: page.sequence,
-                ..output
-            });
-        }
-        self.gate.pass().await;
-        Ok(cpb::RecordResponse {
-            accepted: Some(accepted),
-            rules_version: "1".to_string(),
+impl CommandHandlerService for Usher {
+    fn record<'a>(
+        &'a self,
+        request: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            self.reacted.fetch_add(1, Ordering::SeqCst);
+            let fact = (request.fact.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.clone())
+                .unwrap_or_default();
+            let Ok(trigger) = <cpb::RecordTrigger as prost::Message>::decode(fact.value) else {
+                return Ok(cpb::RecordResponse::default());
+            };
+            let events = trigger.trigger.unwrap_or_default();
+            let root = events.cover.as_ref().and_then(|c| c.root.clone());
+            let mut accepted = cpb::Accepted::default();
+            for page in &events.pages {
+                accepted.events.push(any(NOTED));
+                accepted.causes.extend(page.sequence);
+                let output = command(root.clone(), any(SIT_DOWN));
+                accepted.outputs.push(cpb::Output {
+                    cause: page.sequence,
+                    ..output
+                });
+            }
+            self.gate.pass().await;
+            Ok(cpb::RecordResponse {
+                accepted: Some(accepted),
+                rules_version: "1".to_string(),
+            })
         })
     }
 }
@@ -420,20 +414,19 @@ impl Seen {
     }
 }
 
-impl ProjectorHandler for Seen {
-    fn name(&self) -> &str {
-        PROJECTOR
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let pages = request.events.clone().unwrap_or_default().pages;
-        let sequences = pages.iter().map(EventPage::plain_sequence);
-        self.handed.lock().unwrap().extend(sequences);
-        self.gate.pass().await;
-        Ok(cpb::ProjectResponse::default())
+impl ProjectorService for Seen {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.clone().unwrap_or_default().pages;
+            let sequences = pages.iter().map(EventPage::plain_sequence);
+            self.handed.lock().unwrap().extend(sequences);
+            self.gate.pass().await;
+            Ok(cpb::ProjectResponse::default())
+        })
     }
 }
 
@@ -441,21 +434,20 @@ impl ProjectorHandler for Seen {
 /// it is handed, as it is handed it.
 struct Told(tokio::sync::mpsc::UnboundedSender<u64>);
 
-impl ProjectorHandler for Told {
-    fn name(&self) -> &str {
-        PROJECTOR
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        for page in &request.events.clone().unwrap_or_default().pages {
-            self.0
-                .send(page.plain_sequence())
-                .expect("the test listens");
-        }
-        Ok(cpb::ProjectResponse::default())
+impl ProjectorService for Told {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            for page in &request.events.clone().unwrap_or_default().pages {
+                self.0
+                    .send(page.plain_sequence())
+                    .expect("the test listens");
+            }
+            Ok(cpb::ProjectResponse::default())
+        })
     }
 }
 
@@ -466,7 +458,7 @@ impl ProjectorHandler for Told {
 struct AtOnce;
 
 impl Time for AtOnce {
-    fn sleep(&self, _: Duration) -> BoxFuture<'_> {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }
 
@@ -484,7 +476,7 @@ impl Time for AtOnce {
 struct Never;
 
 impl Time for Never {
-    fn sleep(&self, _: Duration) -> BoxFuture<'_> {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::pending())
     }
 
@@ -524,7 +516,7 @@ impl Ticks {
 }
 
 impl Time for Ticks {
-    fn sleep(&self, _: Duration) -> BoxFuture<'_> {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         self.begun.send(()).expect("the test listens");
         Box::pin(async move {
             let permit = self.permits.acquire().await.expect("never closed");

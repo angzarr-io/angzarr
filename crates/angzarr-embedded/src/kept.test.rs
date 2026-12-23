@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_bus::Bus as _;
 use angzarr_ports::StoreError;
-use angzarr_router::router::{DynProjectorHandler, PositionKeeper};
+use angzarr_router::cpb::ProjectorService;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
@@ -127,12 +129,12 @@ impl Viewed {
     }
 }
 
-impl PositionKeeper for Viewed {
+impl ProjectorService for Viewed {
     fn positions<'a>(
         &'a self,
         req: &'a cpb::PositionsRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>>
-    {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
         let mut db = self.db();
         db.asked += 1;
         if let Some(fault) = db.fault.clone() {
@@ -160,8 +162,8 @@ impl PositionKeeper for Viewed {
     fn list_positions<'a>(
         &'a self,
         req: &'a cpb::ListPositionsRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>>
-    {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
         let mut db = self.db();
         db.asked += 1;
         if let Some(fault) = db.fault.clone() {
@@ -184,7 +186,8 @@ impl PositionKeeper for Viewed {
     fn clear<'a>(
         &'a self,
         req: &'a cpb::ClearRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         let mut db = self.db();
         db.stamp(req.store.as_ref());
         if req.all {
@@ -208,7 +211,8 @@ impl PositionKeeper for Viewed {
     fn advance<'a>(
         &'a self,
         req: &'a cpb::AdvanceRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
         let mut db = self.db();
         db.stamp(req.store.as_ref());
         let stream = req.stream.clone().unwrap_or_default();
@@ -230,6 +234,59 @@ impl PositionKeeper for Viewed {
             Err(sequencing(moved, &stream, next(held), ("actual", next(at))))
         };
         Box::pin(std::future::ready(answer))
+    }
+
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let stream = book.cover.clone().unwrap_or_default();
+            let mut db = self.db();
+            db.handed
+                .extend(book.pages.iter().map(EventPage::plain_sequence));
+            if db.broken {
+                return Err(CodedError::bug("toy-view-down", []));
+            }
+            let held = db.positions.get(&row(&stream)).map(|(_, at)| *at);
+            let fresh: Vec<&EventPage> = (book.pages.iter())
+                .filter(|page| held.is_none_or(|held| page.plain_sequence() > held))
+                .collect();
+            let fails = |page: &&EventPage| Some(page.plain_sequence()) == db.fails_on;
+            if fresh.iter().any(fails) {
+                return Err(CodedError::bug("toy-view-refused", []));
+            }
+            if let Some(crash) = db.crash_before_commit {
+                if fresh.iter().any(|page| page.plain_sequence() == crash) {
+                    db.crash_before_commit = None;
+                    return Err(CodedError::retryable_bug(
+                        crate::angzarr_router::error::RetryableStatus::Unavailable,
+                        "toy-crashed-before-commit",
+                        [],
+                    ));
+                }
+            }
+            let Some(next) = book.next_sequence.as_ref().map(|n| n.sequence) else {
+                return Ok(cpb::ProjectResponse::default());
+            };
+            // One transaction: the view and the position, together. A purge's
+            // tombstone drops the stream's rows (decision 14.172, for owner
+            // review: the tombstone is the notice).
+            let view = db.view.entry(row(&stream)).or_default();
+            for page in fresh {
+                match angzarr_ports::tombstone::is(page) {
+                    true => view.clear(),
+                    false => view.push(page.plain_sequence()),
+                }
+            }
+            let last = next.checked_sub(1).max(held);
+            if let Some(last) = last {
+                db.positions.insert(row(&stream), (stream.clone(), last));
+            }
+            Ok(cpb::ProjectResponse::default())
+        })
     }
 }
 
@@ -257,63 +314,13 @@ fn sequencing(
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Viewed {
+impl crate::toys::Named for Viewed {
     fn name(&self) -> &str {
         VIEW
     }
 
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let stream = book.cover.clone().unwrap_or_default();
-        let mut db = self.db();
-        db.handed
-            .extend(book.pages.iter().map(EventPage::plain_sequence));
-        if db.broken {
-            return Err(CodedError::bug("toy-view-down", []));
-        }
-        let held = db.positions.get(&row(&stream)).map(|(_, at)| *at);
-        let fresh: Vec<&EventPage> = (book.pages.iter())
-            .filter(|page| held.is_none_or(|held| page.plain_sequence() > held))
-            .collect();
-        let fails = |page: &&EventPage| Some(page.plain_sequence()) == db.fails_on;
-        if fresh.iter().any(fails) {
-            return Err(CodedError::bug("toy-view-refused", []));
-        }
-        if let Some(crash) = db.crash_before_commit {
-            if fresh.iter().any(|page| page.plain_sequence() == crash) {
-                db.crash_before_commit = None;
-                return Err(CodedError::retryable_bug(
-                    crate::angzarr_router::error::RetryableStatus::Unavailable,
-                    "toy-crashed-before-commit",
-                    [],
-                ));
-            }
-        }
-        let Some(next) = book.next_sequence.as_ref().map(|n| n.sequence) else {
-            return Ok(cpb::ProjectResponse::default());
-        };
-        // One transaction: the view and the position, together. A purge's
-        // tombstone drops the stream's rows (decision 14.172, for owner
-        // review: the tombstone is the notice).
-        let view = db.view.entry(row(&stream)).or_default();
-        for page in fresh {
-            match angzarr_ports::tombstone::is(page) {
-                true => view.clear(),
-                false => view.push(page.plain_sequence()),
-            }
-        }
-        let last = next.checked_sub(1).max(held);
-        if let Some(last) = last {
-            db.positions.insert(row(&stream), (stream.clone(), last));
-        }
-        Ok(cpb::ProjectResponse::default())
-    }
-
-    fn keeper(&self) -> Option<&dyn PositionKeeper> {
-        Some(self)
+    fn keeps_position(&self) -> bool {
+        true
     }
 }
 
@@ -321,13 +328,19 @@ impl crate::angzarr_router::router::ProjectorHandler for Viewed {
 #[derive(Clone)]
 struct Plain;
 
-impl crate::angzarr_router::router::ProjectorHandler for Plain {
+impl crate::angzarr_router::cpb::ProjectorService for Plain {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Ok(cpb::ProjectResponse::default()) })
+    }
+}
+
+impl crate::toys::Named for Plain {
     fn name(&self) -> &str {
         "projector-account-plain"
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -682,7 +695,7 @@ fn a_sequencing_fault_a_projector_answers_is_the_stores_own_of_that_kind() {
     for (reason, other, own) in cases {
         let viewed = Viewed::default();
         viewed.db().fault = Some(sequencing(reason, &stream, 2, other));
-        let kept = super::KeptPositions::of(Arc::new(viewed)).expect("it keeps its own");
+        let kept = super::KeptPositions::of(crate::toys::held(viewed)).expect("it keeps its own");
         let asked = kept.mark(VIEW, &stream).ready();
         assert_eq!(asked, Err(own.clone()), "{reason:?}, asked of its stream");
         let listed = kept.marks(VIEW).ready();
@@ -772,7 +785,7 @@ async fn a_bus_serves_a_self_positioned_projector_from_its_own_marks() {
         angzarr_bus::Following::FullScan,
     );
     let mut bus = Bus::new(host.pushed_by(&store));
-    let projector: Box<dyn DynProjectorHandler> = Box::new(viewed.clone());
+    let projector = crate::toys::held(viewed.clone());
     let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::new(1).unwrap());
     let scope = angzarr_bus::Scope::aggregate("account");
     (bus.subscribe(angzarr_bus::Subscription::projector(

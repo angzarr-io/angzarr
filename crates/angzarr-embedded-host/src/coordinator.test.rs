@@ -2,13 +2,17 @@
 //! front of an `App` ([`crate::served`]), over loopback TCP.
 
 use angzarr_embedded::angzarr_router::error::Code;
+use angzarr_embedded::ids;
 use angzarr_embedded::v1::{
     command_page, fact_page, AngzarrReason, ClientProvenance, CommandBook, CommandPage,
     DeliveryOutcome, EventBook, EventRef, FactOrigin, FactPage, Produced, ReferenceBook, Sequence,
     Uuid,
 };
-use angzarr_embedded::{ids, Answered, CoordinatorPort};
 use angzarr_proto::v1::reason_args as args;
+use angzarr_proto_transport_distributed::v1::{
+    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
+use angzarr_router::Deadline;
 
 use angzarr_proto_transport_distributed::BearerInterceptor;
 use tonic::{Request, Status};
@@ -62,11 +66,17 @@ fn bearer() -> BearerInterceptor {
 }
 
 /// An accepted answer's events and delivery. Panics on a refusal.
-fn accepted(answered: Answered) -> (Option<EventBook>, DeliveryOutcome) {
-    match answered {
-        Answered::Accepted { events, delivery } => (events, delivery),
-        Answered::Refused(refusal) => panic!("accepted, not refused {refusal:?}"),
+fn accepted(answered: CommandResult) -> (Option<EventBook>, DeliveryOutcome) {
+    match answered.answer {
+        Some(command_result::Answer::Accepted(accepted)) => recorded(accepted),
+        answer => panic!("accepted, not {answer:?}"),
     }
+}
+
+/// A recorded fact's events and delivery.
+fn recorded(accepted: Accepted) -> (Option<EventBook>, DeliveryOutcome) {
+    let delivery = accepted.delivery();
+    (accepted.events, delivery)
 }
 
 /// The payloads of `events`, in order.
@@ -88,7 +98,11 @@ async fn a_command_handled_there_answers_the_events_it_persisted_applied() {
     let served = serve().await;
     let port = port(&served).await;
 
-    let (events, delivery) = accepted(port.handle(command(1, SEAT, 1)).await.expect("applied"));
+    let (events, delivery) = accepted(
+        port.handle(&command(1, SEAT, 1), Deadline::NONE)
+            .await
+            .expect("applied"),
+    );
 
     assert_eq!(delivery, DeliveryOutcome::Applied);
     assert_eq!(payloads(&events), [any(SEATED).type_url]);
@@ -110,8 +124,8 @@ async fn a_fact_recorded_there_is_recorded_on_the_owners_stream() {
     let served = serve().await;
     let port = port(&served).await;
 
-    let (events, delivery) = accepted(
-        port.record(fact(2, ARRIVE, "arrival-1"))
+    let (events, delivery) = recorded(
+        port.record(&fact(2, ARRIVE, "arrival-1"), Deadline::NONE)
             .await
             .expect("recorded"),
     );
@@ -129,10 +143,17 @@ async fn a_fact_recorded_there_is_recorded_on_the_owners_stream() {
 async fn a_retry_of_the_same_command_answers_duplicate_with_the_streams_events() {
     let served = serve().await;
     let port = port(&served).await;
-    let (first, _) = accepted(port.handle(command(3, SEAT, 3)).await.expect("applied"));
+    let (first, _) = accepted(
+        port.handle(&command(3, SEAT, 3), Deadline::NONE)
+            .await
+            .expect("applied"),
+    );
 
-    let (retried, delivery) =
-        accepted(port.handle(command(3, SEAT, 3)).await.expect("a duplicate"));
+    let (retried, delivery) = accepted(
+        port.handle(&command(3, SEAT, 3), Deadline::NONE)
+            .await
+            .expect("a duplicate"),
+    );
 
     assert_eq!(delivery, DeliveryOutcome::Duplicate);
     assert_eq!(payloads(&retried), payloads(&first), "the stream's events");
@@ -150,11 +171,14 @@ async fn a_typed_refusal_comes_back_as_the_refused_answer() {
     let port = port(&served).await;
 
     let refused = port
-        .handle(command(4, OVERFILL, 4))
+        .handle(&command(4, OVERFILL, 4), Deadline::NONE)
         .await
         .expect("refused is an answer");
 
-    assert_eq!(refused, Answered::Refused(table_full()));
+    assert_eq!(
+        refused.answer,
+        Some(command_result::Answer::Refused(table_full()))
+    );
     assert!(served.events(&cover(4)).await.is_empty(), "nothing written");
 }
 
@@ -166,7 +190,7 @@ async fn an_unreachable_coordinator_is_a_retryable_error() {
     let port = RemoteCoordinator::intercepted(nowhere(), bearer());
 
     let failed = port
-        .handle(command(5, SEAT, 5))
+        .handle(&command(5, SEAT, 5), Deadline::NONE)
         .await
         .expect_err("unreachable");
 
@@ -188,7 +212,7 @@ async fn without_the_bearer_the_gate_refuses_and_nothing_is_written() {
     let port = RemoteCoordinator::new(served.channel().await);
 
     let refused = port
-        .handle(command(6, SEAT, 6))
+        .handle(&command(6, SEAT, 6), Deadline::NONE)
         .await
         .expect_err("unauthenticated");
 
@@ -213,7 +237,11 @@ async fn the_gate_identifies_the_credential_the_hosts_interceptor_adds() {
     };
     let port = RemoteCoordinator::intercepted(served.channel().await, present);
 
-    let (events, _) = accepted(port.handle(command(20, SEAT, 20)).await.expect("admitted"));
+    let (events, _) = accepted(
+        port.handle(&command(20, SEAT, 20), Deadline::NONE)
+            .await
+            .expect("admitted"),
+    );
 
     assert_eq!(payloads(&events), [any(SEATED).type_url]);
     assert_eq!(served.events(&cover(20)).await.len(), 1);
@@ -248,7 +276,7 @@ async fn a_policys_produced_command_is_handled_by_handle() {
         }),
     };
 
-    let (events, delivery) = accepted(port.handle(book).await.expect("handled"));
+    let (events, delivery) = accepted(port.handle(&book, Deadline::NONE).await.expect("handled"));
 
     assert_eq!(delivery, DeliveryOutcome::Applied);
     assert_eq!(payloads(&events), [any(SEATED).type_url]);

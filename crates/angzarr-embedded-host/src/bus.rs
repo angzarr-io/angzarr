@@ -88,11 +88,10 @@ use angzarr_embedded::angzarr_bus::{
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
-use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded::{
     Bus, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox, Processed,
-    ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
+    Projector, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
@@ -348,11 +347,7 @@ async fn serve<B>(
     told: oneshot::Sender<Subscribed>,
 ) -> Ended
 where
-    B: angzarr_bus::Bus<
-        Projector = Box<dyn DynProjectorHandler>,
-        Refused = Misconfigured,
-        Error = KernelError,
-    >,
+    B: angzarr_bus::Bus<Projector = Projector, Refused = Misconfigured, Error = KernelError>,
 {
     drop(told.send(Ok(standing)));
     let mut attempt = 0;

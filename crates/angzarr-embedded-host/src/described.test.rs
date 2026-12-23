@@ -3,9 +3,8 @@
 //! component's declarations from its descriptor alone): the descriptor is
 //! built from what the hand-built component says of itself, standing in for
 //! the one its proto would generate.
-
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor};
 use angzarr_embedded::v1::{PolicyDescriptor, ProjectorDescriptor};
 use angzarr_embedded::{Misconfigured, Registry};
@@ -23,8 +22,19 @@ pub(crate) trait Described {
     fn handler_projector(
         &mut self,
         sources: &[&str],
-        projector: impl ProjectorHandler + 'static,
+        projector: impl ProjectorService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured>;
+}
+
+/// What a hand-written projector's descriptor would say of it, were there
+/// a proto to generate it from.
+pub(crate) trait Named {
+    fn name(&self) -> &str;
+
+    /// Whether it keeps its own position (decision 14.172).
+    fn keeps_position(&self) -> bool {
+        false
+    }
 }
 
 impl Described for Registry {
@@ -44,7 +54,7 @@ impl Described for Registry {
     fn handler_projector(
         &mut self,
         sources: &[&str],
-        projector: impl ProjectorHandler + 'static,
+        projector: impl ProjectorService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured> {
         let descriptor = ComponentDescriptor {
             name: projector.name().to_string(),
@@ -52,7 +62,7 @@ impl Described for Registry {
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
                 accepts_resequenced: false,
-                keeps_position: false,
+                keeps_position: projector.keeps_position(),
                 per_call: 0,
             })),
         };

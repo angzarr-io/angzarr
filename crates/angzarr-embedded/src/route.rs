@@ -21,14 +21,14 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_coordinator_base::{flat_args, DiagnosticToWire};
-use angzarr_ports::{tombstone, Message, Typed};
+use angzarr_ports::{tombstone, BoxFuture, Message, Typed};
 use angzarr_proto::v1::Sequence;
 use angzarr_proto::Any;
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
 use angzarr_router::error::{Code, CodedError, HandlerError, Refusal};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
-use angzarr_router::PageContext;
+use angzarr_router::{Deadline, PageContext};
 use coded_diagnostic::{Arg, Diagnostic, Report};
 use prost::Message as _;
 
@@ -525,42 +525,36 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
 /// state is, and this drops it.
 pub(crate) struct Offering<S>(pub(crate) AggregateDispatch<S>);
 
-impl<S> angzarr_router::router::CommandHandler for Offering<S>
-where
-    AggregateDispatch<S>: angzarr_router::router::CommandHandler,
-{
-    fn name(&self) -> &str {
-        angzarr_router::router::CommandHandler::name(&self.0)
+impl<S> cpb::CommandHandlerService for Offering<S> {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(std::future::ready(self.0.handle(req).map(
+            |mut response| {
+                if let Some(cpb::handle_response::Answer::Accepted(accepted)) = &mut response.answer
+                {
+                    accepted.state = offered(accepted.state.take());
+                }
+                response
+            },
+        )))
     }
 
-    fn command_types(&self) -> Vec<String> {
-        angzarr_router::router::CommandHandler::command_types(&self.0)
-    }
-
-    fn handle(
-        &self,
-        req: &cpb::HandleRequest,
-    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + angzarr_ports::MaybeSend
-    {
-        std::future::ready(self.0.handle(req).map(|mut response| {
-            if let Some(cpb::handle_response::Answer::Accepted(accepted)) = &mut response.answer {
-                accepted.state = offered(accepted.state.take());
-            }
-            response
-        }))
-    }
-
-    fn record(
-        &self,
-        req: &cpb::RecordRequest,
-    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + angzarr_ports::MaybeSend
-    {
-        std::future::ready(self.0.record(req).map(|mut response| {
-            if let Some(accepted) = &mut response.accepted {
-                accepted.state = offered(accepted.state.take());
-            }
-            response
-        }))
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(std::future::ready(self.0.record(req).map(
+            |mut response| {
+                if let Some(accepted) = &mut response.accepted {
+                    accepted.state = offered(accepted.state.take());
+                }
+                response
+            },
+        )))
     }
 }
 

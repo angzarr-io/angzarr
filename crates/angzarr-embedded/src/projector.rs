@@ -1,6 +1,6 @@
 //! Projectors: ONE port, run three ways.
 //!
-//! A projector is angzarr-router's [`ProjectorHandler`]: handed a book of
+//! A projector is a [`ProjectorService`]: handed a book of
 //! one stream's events, it answers a `Projection`. A hand-written one, a
 //! generated one (through [`markup::Projected`](super::markup::Projected)) and a
 //! remote one (a child's `ProjectorService`, the host's) are the same
@@ -46,8 +46,8 @@ use angzarr_bus::Positions;
 use angzarr_ports::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
 
 use angzarr_proto::v1::{event_page, Cover, EventBook, EventPage};
-use angzarr_router::cpb::ProjectRequest;
-use angzarr_router::router::ProjectorHandler;
+use angzarr_router::cpb::{ProjectRequest, ProjectorService};
+use angzarr_router::Deadline;
 
 use super::catalog::Catalog;
 use super::error::KernelError;
@@ -112,6 +112,8 @@ use angzarr_ports::Time;
 /// is recorded after its book is handed, and a failed record keeps the
 /// stream owed.
 pub struct CatchUp<P> {
+    /// Its component name: what its positions are kept under.
+    name: String,
     projector: P,
     sources: Vec<String>,
     record: Record,
@@ -225,17 +227,27 @@ impl Caught {
     }
 }
 
-impl<P: ProjectorHandler> CatchUp<P> {
-    /// `projector` over the streams of `sources`, its positions held in
-    /// memory. Refused for no source, as registering one is
+impl<P: ProjectorService> CatchUp<P> {
+    /// `projector`, named `name`, over the streams of `sources`, its
+    /// positions held in memory. Refused for no source, as registering one is
     /// ([`Misconfigured::NoInputAggregate`]).
-    pub fn new(sources: &[&str], projector: P) -> Result<CatchUp<P>, Misconfigured> {
-        Self::kept(sources, projector, Record::Held(HeldRecord::default()))
+    pub fn new(
+        name: impl Into<String>,
+        sources: &[&str],
+        projector: P,
+    ) -> Result<CatchUp<P>, Misconfigured> {
+        Self::kept(
+            name.into(),
+            sources,
+            projector,
+            Record::Held(HeldRecord::default()),
+        )
     }
 
-    /// `projector` over the streams of `sources`, its positions in
-    /// `tracker`, under its name. Refused for no source.
+    /// `projector`, named `name`, over the streams of `sources`, its
+    /// positions in `tracker`, under its name. Refused for no source.
     pub fn tracked(
+        name: impl Into<String>,
         sources: &[&str],
         projector: P,
         tracker: Arc<dyn Positions>,
@@ -244,19 +256,25 @@ impl<P: ProjectorHandler> CatchUp<P> {
             positions: tracker,
             marks: None,
         });
-        Self::kept(sources, projector, record)
+        Self::kept(name.into(), sources, projector, record)
     }
 
-    fn kept(sources: &[&str], projector: P, record: Record) -> Result<CatchUp<P>, Misconfigured> {
+    fn kept(
+        name: String,
+        sources: &[&str],
+        projector: P,
+        record: Record,
+    ) -> Result<CatchUp<P>, Misconfigured> {
         if sources.is_empty() {
             return Err(Misconfigured::NoInputAggregate {
-                component: projector.name().to_string(),
+                component: name,
                 kind: angzarr_proto::v1::ComponentKind::Projector
                     .as_str_name()
                     .to_string(),
             });
         }
         Ok(CatchUp {
+            name,
             projector,
             sources: sources.iter().map(|source| source.to_string()).collect(),
             record,
@@ -317,7 +335,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
             return Ok(());
         };
         if tracked.marks.is_none() {
-            let listed = tracked.positions.marks(self.projector.name()).await?;
+            let listed = tracked.positions.marks(&self.name).await?;
             let marks = listed.iter().map(|(cover, mark)| (key(cover), *mark));
             tracked.marks = Some(marks.collect());
         }
@@ -475,7 +493,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
                 return Ok(false);
             }
         };
-        if let Err(error) = self.projector.dispatch(&request).await {
+        if let Err(error) = self.projector.project(&request, Deadline::NONE).await {
             caught.failures.push((cover, KernelError::Router(error)));
             return Ok(false);
         }
@@ -532,7 +550,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
     async fn handed(&mut self, cover: &Cover, next: u64) -> Result<(), StoreError> {
         match &mut self.record {
             Record::Tracked(tracked) => {
-                let name = self.projector.name();
+                let name = &self.name;
                 let from = (tracked.marks.as_ref())
                     .and_then(|marks| marks.get(&key(cover)).copied())
                     .unwrap_or(0);

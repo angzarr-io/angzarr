@@ -30,7 +30,6 @@ use angzarr_embedded::angzarr_bus::{
     Body, Bus, Credit, Delivery, Feed, Following, Opening, OrderingKey, PullTransport, Pumped,
     Report, Scope, Settle, Subscription,
 };
-use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use angzarr_embedded::angzarr_ports::{
@@ -444,7 +443,7 @@ async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
         body: Body::Reference,
     });
     let (name, projected) = w.projectors.iter().next().expect("a projector");
-    let projector: Box<dyn DynProjectorHandler> = Box::new(projected.recording(name));
+    let projector = angzarr_embedded::Projector::new(name, projected.recording());
     let registry = w.registry();
     let kernel = w.kernel(&registry);
     let host = Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);

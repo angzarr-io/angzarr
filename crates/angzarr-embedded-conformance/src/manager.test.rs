@@ -1,5 +1,5 @@
 //! A process manager's business process, as its coordinator sees it: a
-//! scripted angzarr-router `ProcessManagerHandler`, registered with
+//! scripted `CommandHandlerService`, registered with
 //! `Registry::described_process_manager` by the descriptor its definition
 //! stands in for (decision 14.136). It is handed events only, each wrapped
 //! as the fact `RecordTrigger` (a refusal of a command it sent as
@@ -11,9 +11,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::cpb::{self, RecordRequest, RecordResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::ProcessManagerHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, EventBook, ProcessManagerDescriptor, RefusedCommand,
     Sequence, StateDescriptor,
@@ -146,7 +148,6 @@ impl ManagerDef {
     /// Its handler, answering its script.
     pub(crate) fn handler(&self) -> Manager {
         Manager {
-            name: self.name.clone(),
             aggregate: self.aggregate.clone(),
             rules_version: self.rules_version.clone(),
             script: Arc::clone(&self.script),
@@ -156,36 +157,37 @@ impl ManagerDef {
 
 /// A process manager's handler.
 pub(crate) struct Manager {
-    name: String,
     aggregate: String,
     rules_version: String,
     script: Arc<Mutex<ManagerScript>>,
 }
 
-impl ProcessManagerHandler for Manager {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn record(&self, request: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        let payload = (request.fact.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.clone())
-            .unwrap_or_default();
-        if bare(&payload) == "RecordRefusal" {
-            let wrapped = <cpb::RecordRefusal as prost::Message>::decode(payload.value);
-            let handed = RefusalHanded {
-                refused: wrapped.expect("a refusal").refused,
+impl CommandHandlerService for Manager {
+    fn record<'a>(
+        &'a self,
+        request: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            let payload = (request.fact.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.clone())
+                .unwrap_or_default();
+            if bare(&payload) == "RecordRefusal" {
+                let wrapped = <cpb::RecordRefusal as prost::Message>::decode(payload.value);
+                let handed = RefusalHanded {
+                    refused: wrapped.expect("a refusal").refused,
+                    history: request.history.clone(),
+                };
+                return self.on_refusal(handed);
+            }
+            let wrapped = <cpb::RecordTrigger as prost::Message>::decode(payload.value);
+            let handed = Handed {
+                events: wrapped.expect("a trigger").trigger,
                 history: request.history.clone(),
             };
-            return self.on_refusal(handed);
-        }
-        let wrapped = <cpb::RecordTrigger as prost::Message>::decode(payload.value);
-        let handed = Handed {
-            events: wrapped.expect("a trigger").trigger,
-            history: request.history.clone(),
-        };
-        self.on_trigger(handed)
+            self.on_trigger(handed)
+        })
     }
 }
 

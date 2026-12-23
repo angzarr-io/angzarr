@@ -65,8 +65,9 @@ use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, StoreError, Time};
 use angzarr_proto::v1::{Cover, EventBook, Projection};
+use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::{Code, CodedError};
-use angzarr_router::router::DynProjectorHandler;
+use angzarr_router::Deadline;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::error::KernelError;
@@ -177,7 +178,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// unwound. A panicked future is not polled again.
 pub(crate) async fn guarded_dispatch(
     name: &str,
-    handler: &dyn DynProjectorHandler,
+    handler: &dyn ProjectorService,
     request: &angzarr_router::cpb::ProjectRequest,
     handed: Handed,
 ) -> Result<angzarr_router::cpb::ProjectResponse, CodedError> {
@@ -188,7 +189,7 @@ pub(crate) async fn guarded_dispatch(
         }
         .coded()
     };
-    let dispatch = || super::route::handing(handed, || handler.dispatch(request));
+    let dispatch = || super::route::handing(handed, || handler.project(request, Deadline::NONE));
     let mut work = match catch_unwind(AssertUnwindSafe(dispatch)) {
         Ok(work) => work,
         Err(payload) => return Err(panicked(payload)),
@@ -300,7 +301,7 @@ impl<'w> Waited<'w> {
     pub(crate) async fn project(
         &mut self,
         name: &str,
-        handler: &dyn DynProjectorHandler,
+        handler: &dyn ProjectorService,
         (book, handed): (&EventBook, Handed),
         kept: bool,
     ) -> Result<(), Report> {

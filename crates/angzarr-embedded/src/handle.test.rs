@@ -6,6 +6,8 @@
 //! next event arrives or at a triggered catch-up, deduplicated by its
 //! derived command id. The call waits for the chain to settle.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
@@ -727,26 +729,34 @@ impl Deposits {
     }
 }
 
-impl angzarr_router::router::ProjectorHandler for Deposits {
+impl angzarr_router::cpb::ProjectorService for Deposits {
+    fn project<'a>(
+        &'a self,
+        request: &'a angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError>,
+    > {
+        Box::pin(async move {
+            for page in request.events.iter().flat_map(|events| &events.pages) {
+                let any = angzarr_router::page_event(page)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Ok(crate::toys::AccountEvent::Deposited(cents)) =
+                    crate::toys::AccountEvent::from_any(&any)
+                {
+                    self.0.lock().unwrap().push(cents);
+                }
+            }
+            Ok(angzarr_router::cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Deposits {
     fn name(&self) -> &str {
         self.1
-    }
-
-    async fn dispatch(
-        &self,
-        request: &angzarr_router::cpb::ProjectRequest,
-    ) -> Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError> {
-        for page in request.events.iter().flat_map(|events| &events.pages) {
-            let any = angzarr_router::page_event(page)
-                .cloned()
-                .unwrap_or_default();
-            if let Ok(crate::toys::AccountEvent::Deposited(cents)) =
-                crate::toys::AccountEvent::from_any(&any)
-            {
-                self.0.lock().unwrap().push(cents);
-            }
-        }
-        Ok(angzarr_router::cpb::ProjectResponse::default())
     }
 }
 
@@ -785,16 +795,22 @@ fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
 /// A projector that panics on every book.
 struct Panicking;
 
-impl angzarr_router::router::ProjectorHandler for Panicking {
+impl angzarr_router::cpb::ProjectorService for Panicking {
+    fn project<'a>(
+        &'a self,
+        _: &'a angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError>,
+    > {
+        Box::pin(async move { panic!("the view is corrupt") })
+    }
+}
+
+impl crate::toys::Named for Panicking {
     fn name(&self) -> &str {
         "boom"
-    }
-
-    async fn dispatch(
-        &self,
-        _: &angzarr_router::cpb::ProjectRequest,
-    ) -> Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError> {
-        panic!("the view is corrupt")
     }
 }
 
@@ -847,28 +863,36 @@ fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
 struct Tombstones(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>);
 
 #[cfg(feature = "purge")]
-impl angzarr_router::router::ProjectorHandler for Tombstones {
+impl angzarr_router::cpb::ProjectorService for Tombstones {
+    fn project<'a>(
+        &'a self,
+        request: &'a angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError>,
+    > {
+        Box::pin(async move {
+            if let Some(book) = &request.events {
+                for page in book
+                    .pages
+                    .iter()
+                    .filter(|p| angzarr_ports::tombstone::is(p))
+                {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((page.plain_sequence(), book.head()));
+                }
+            }
+            Ok(angzarr_router::cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Tombstones {
     fn name(&self) -> &str {
         "tombstones"
-    }
-
-    async fn dispatch(
-        &self,
-        request: &angzarr_router::cpb::ProjectRequest,
-    ) -> Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError> {
-        if let Some(book) = &request.events {
-            for page in book
-                .pages
-                .iter()
-                .filter(|p| angzarr_ports::tombstone::is(p))
-            {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push((page.plain_sequence(), book.head()));
-            }
-        }
-        Ok(angzarr_router::cpb::ProjectResponse::default())
     }
 }
 
@@ -3138,7 +3162,36 @@ impl Unchecked {
     }
 }
 
-impl crate::angzarr_router::router::PolicyComponent for Unchecked {
+impl crate::angzarr_router::cpb::PolicyService for Unchecked {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let trigger = request.events.clone().unwrap_or_default();
+            Ok(cpb::ReactResponse {
+                outputs: caused_by_first(&trigger, (self.answer)(&trigger)),
+            })
+        })
+    }
+    fn handle_refusal<'a>(
+        &'a self,
+        request: &'a angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            let trigger = request.trigger.clone().unwrap_or_default();
+            let answer = (self.translated)(request)?;
+            Ok(cpb::HandleRefusalResponse {
+                state: None,
+                outputs: caused_by_first(&trigger, answer.outputs),
+            })
+        })
+    }
+}
+
+impl crate::toys::Named for Unchecked {
     fn name(&self) -> &str {
         "unchecked"
     }
@@ -3152,23 +3205,6 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
             crate::toys::account::fact::PaymentReceived,
             crate::toys::account::Opened,
         )
-    }
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let trigger = request.events.clone().unwrap_or_default();
-        Ok(cpb::ReactResponse {
-            outputs: caused_by_first(&trigger, (self.answer)(&trigger)),
-        })
-    }
-    async fn handle_refusal(
-        &self,
-        request: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        let trigger = request.trigger.clone().unwrap_or_default();
-        let answer = (self.translated)(request)?;
-        Ok(cpb::HandleRefusalResponse {
-            state: None,
-            outputs: caused_by_first(&trigger, answer.outputs),
-        })
     }
 }
 
@@ -3733,22 +3769,26 @@ fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
 /// its key, and every command a business status.
 struct RejectsMalformed(&'static str);
 
-impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
-    fn name(&self) -> &str {
-        "ledger"
+impl crate::angzarr_router::cpb::CommandHandlerService for RejectsMalformed {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move { Err(toy_refused()) })
     }
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Err(toy_refused())
-    }
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Err(CodedError {
-            errors: Vec::new(),
-            key: self.0.to_string(),
-            args: Default::default(),
-            code: crate::angzarr_router::error::Code::InvalidArgument,
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Err(CodedError {
+                errors: Vec::new(),
+                key: self.0.to_string(),
+                args: Default::default(),
+                code: crate::angzarr_router::error::Code::InvalidArgument,
+            })
         })
     }
 }
@@ -3862,23 +3902,27 @@ fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
 /// key of its own: a handler blaming its caller.
 struct PickyLedger;
 
-impl crate::angzarr_router::router::CommandHandler for PickyLedger {
-    fn name(&self) -> &str {
-        "ledger"
-    }
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Err(CodedError {
-            errors: Vec::new(),
-            key: "TOY_PICKY".to_string(),
-            args: Default::default(),
-            code: crate::angzarr_router::error::Code::InvalidArgument,
+impl crate::angzarr_router::cpb::CommandHandlerService for PickyLedger {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Err(CodedError {
+                errors: Vec::new(),
+                key: "TOY_PICKY".to_string(),
+                args: Default::default(),
+                code: crate::angzarr_router::error::Code::InvalidArgument,
+            })
         })
     }
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the ledger takes no facts here")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the ledger takes no facts here") })
     }
 }
 
@@ -3946,18 +3990,20 @@ fn a_fact_rejected(
 /// though a fact is never refused.
 struct RefusesAll;
 
-impl crate::angzarr_router::router::CommandHandler for RefusesAll {
-    fn name(&self) -> &str {
-        "ledger"
+impl crate::angzarr_router::cpb::CommandHandlerService for RefusesAll {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move { Err(toy_refused()) })
     }
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Err(toy_refused())
-    }
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Err(toy_refused())
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { Err(toy_refused()) })
     }
 }
 
@@ -4087,26 +4133,30 @@ fn a_clients_fact_answered_with_a_status_is_answered_and_never_dead_lettered() {
 /// handler_failures.test.rs).
 pub(super) struct FailsFacts(pub(super) CodedError);
 
-impl crate::angzarr_router::router::CommandHandler for FailsFacts {
-    fn name(&self) -> &str {
-        "account"
-    }
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![crate::toys::AccountEvent::Opened.to_any()],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "v2".to_string(),
+impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![crate::toys::AccountEvent::Opened.to_any()],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "v2".to_string(),
+            })
         })
     }
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Err(self.0.clone())
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { Err(self.0.clone()) })
     }
 }
 
@@ -4599,45 +4649,46 @@ fn a_duplicates_mark_never_moves_a_position_back_over_what_another_chain_settled
 /// [`TwoLedgers`]' ledgers and records every other command.
 struct FaultsFirstLedger;
 
-impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
-    fn name(&self) -> &str {
-        "ledger"
-    }
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-    async fn handle(
-        &self,
-        request: &cpb::HandleRequest,
-    ) -> Result<cpb::HandleResponse, CodedError> {
-        let root = (request.command.as_ref())
-            .and_then(|book| book.cover.as_ref())
-            .and_then(|cover| cover.root.clone());
-        if root == Some(two_ledgers_root(0)) {
-            return Err(CodedError {
-                errors: Vec::new(),
-                key: "toy-ledger-fault".to_string(),
-                args: Default::default(),
-                code: crate::angzarr_router::error::Code::Internal,
-            });
-        }
-        let recorded = ledger::Recorded {
-            source_sequence: 0,
-            cents: 1,
-        };
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![recorded.to_any()],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "v2".to_string(),
+impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
+    fn handle<'a>(
+        &'a self,
+        request: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let root = (request.command.as_ref())
+                .and_then(|book| book.cover.as_ref())
+                .and_then(|cover| cover.root.clone());
+            if root == Some(two_ledgers_root(0)) {
+                return Err(CodedError {
+                    errors: Vec::new(),
+                    key: "toy-ledger-fault".to_string(),
+                    args: Default::default(),
+                    code: crate::angzarr_router::error::Code::Internal,
+                });
+            }
+            let recorded = ledger::Recorded {
+                source_sequence: 0,
+                cents: 1,
+            };
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![recorded.to_any()],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "v2".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the ledger takes no facts here")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the ledger takes no facts here") })
     }
 }
 
@@ -4961,7 +5012,41 @@ fn an_answer_shows_its_arm() {
 /// payment fact for account 2, in that edition.
 struct PaymentToTwo;
 
-impl crate::angzarr_router::router::PolicyComponent for PaymentToTwo {
+impl crate::angzarr_router::cpb::PolicyService for PaymentToTwo {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            if book.cover != Some(cover_in("account", 1, "what-if")) {
+                return Ok(cpb::ReactResponse::default());
+            }
+            let fact = crate::angzarr_router::policy::fact(
+                cover("account", 2).root,
+                crate::toys::AccountFact::PaymentReceived(5).to_any(),
+            );
+            let first = (book.pages.first()).and_then(|page| page.sequence);
+            Ok(cpb::ReactResponse {
+                outputs: crate::angzarr_router::policy::caused_by(
+                    vec![fact],
+                    first.unwrap_or_default(),
+                ),
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-translates-nothing", [])) })
+    }
+}
+
+impl crate::toys::Named for PaymentToTwo {
     fn name(&self) -> &str {
         "payment-to-two"
     }
@@ -4972,31 +5057,6 @@ impl crate::angzarr_router::router::PolicyComponent for PaymentToTwo {
 
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        if book.cover != Some(cover_in("account", 1, "what-if")) {
-            return Ok(cpb::ReactResponse::default());
-        }
-        let fact = crate::angzarr_router::policy::fact(
-            cover("account", 2).root,
-            crate::toys::AccountFact::PaymentReceived(5).to_any(),
-        );
-        let first = (book.pages.first()).and_then(|page| page.sequence);
-        Ok(cpb::ReactResponse {
-            outputs: crate::angzarr_router::policy::caused_by(
-                vec![fact],
-                first.unwrap_or_default(),
-            ),
-        })
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
 

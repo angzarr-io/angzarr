@@ -95,8 +95,8 @@
 //! handlers have tasks of their own, and for the aggregates.
 //!
 //! The handler types are the implementation's ([`Bus::Projector`],
-//! [`Bus::Policy`]): angzarr-router's `ProjectorHandler` and
-//! `PolicyComponent` depend on this workspace, so nothing here names them.
+//! [`Bus::Policy`]): the generated `ProjectorService` and
+//! `PolicyService` depend on this workspace, so nothing here names them.
 //!
 //! # Features
 //!

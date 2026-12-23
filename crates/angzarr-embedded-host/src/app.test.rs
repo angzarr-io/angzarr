@@ -345,16 +345,18 @@ fn the_app_is_shareable() {
 }
 
 /// In-process aggregates for the concurrency and exposure tests,
-/// hand-written as the router's `CommandHandler`, and the books they take.
+/// hand-written `CommandHandlerService`s, and the books they take.
 pub(crate) mod fixtures {
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
+    use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
     use angzarr_embedded::angzarr_router::cpb::{
         handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
     };
     use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::router::CommandHandler;
+    use angzarr_embedded::angzarr_router::send::BoxFuture;
+    use angzarr_embedded::angzarr_router::Deadline;
     use angzarr_embedded::v1::{
         command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
         CommandPage, ComponentDescriptor, ComponentKind, Cover, ProcessManagerDescriptor,
@@ -510,22 +512,24 @@ pub(crate) mod fixtures {
     /// when it waited out [`WITHIN`] alone.
     pub struct Meeting(pub std::sync::Arc<Rendezvous>);
 
-    impl CommandHandler for Meeting {
-        fn name(&self) -> &str {
-            "Meeting"
+    impl CommandHandlerService for Meeting {
+        fn handle<'a>(
+            &'a self,
+            _: &'a HandleRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+            Box::pin(async move {
+                let met = self.0.meet();
+                Ok(decided(if met { MET } else { ALONE }, VERSION))
+            })
         }
 
-        fn command_types(&self) -> Vec<String> {
-            vec!["test.meet.v1.Meet".to_string()]
-        }
-
-        async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-            let met = self.0.meet();
-            Ok(decided(if met { MET } else { ALONE }, VERSION))
-        }
-
-        async fn record(&self, req: &RecordRequest) -> Result<RecordResponse, CodedError> {
-            no_facts(req)
+        fn record<'a>(
+            &'a self,
+            req: &'a RecordRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+            Box::pin(async move { no_facts(req) })
         }
     }
 }
@@ -807,7 +811,7 @@ mod parts {
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-    use angzarr_embedded::{DeadLetterStore, MemoryDeadLetters, ProjectorHandler, StreamRef};
+    use angzarr_embedded::{DeadLetterStore, MemoryDeadLetters, StreamRef};
 
     use super::fixtures::*;
     use super::*;
@@ -911,36 +915,38 @@ mod parts {
     /// state its descriptor registers.
     struct Stated;
 
-    impl angzarr_embedded::angzarr_router::router::CommandHandler for Stated {
-        fn name(&self) -> &str {
-            "stated"
-        }
-
-        fn command_types(&self) -> Vec<String> {
-            Vec::new()
-        }
-
-        async fn handle(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::HandleRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::HandleResponse, CodedError> {
-            use angzarr_embedded::angzarr_router::cpb;
-            Ok(cpb::HandleResponse {
-                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                    events: vec![any(MET)],
-                    state: Some(any("/test.stated.v1.State")),
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
-                })),
-                rules_version: VERSION.to_string(),
+    impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for Stated {
+        fn handle<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::HandleRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::HandleResponse, CodedError>,
+        > {
+            Box::pin(async move {
+                use angzarr_embedded::angzarr_router::cpb;
+                Ok(cpb::HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                        events: vec![any(MET)],
+                        state: Some(any("/test.stated.v1.State")),
+                        outputs: Vec::new(),
+                        causes: Vec::new(),
+                    })),
+                    rules_version: VERSION.to_string(),
+                })
             })
         }
 
-        async fn record(
-            &self,
-            req: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError> {
-            no_facts(req)
+        fn record<'a>(
+            &'a self,
+            req: &'a angzarr_embedded::angzarr_router::cpb::RecordRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError>,
+        > {
+            Box::pin(async move { no_facts(req) })
         }
     }
 
@@ -1182,17 +1188,25 @@ mod parts {
     /// retryable failure.
     struct Away;
 
-    impl ProjectorHandler for Away {
+    impl angzarr_embedded::angzarr_router::cpb::ProjectorService for Away {
+        fn project<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError>,
+        > {
+            Box::pin(async move {
+                let away = angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable;
+                Err(CodedError::retryable_bug(away, "toy-view-away", []))
+            })
+        }
+    }
+
+    impl crate::described::Named for Away {
         fn name(&self) -> &str {
             "left-view"
-        }
-
-        async fn dispatch(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
-            let away = angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable;
-            Err(CodedError::retryable_bug(away, "toy-view-away", []))
         }
     }
 
@@ -1419,17 +1433,25 @@ mod parts {
     #[derive(Clone, Default)]
     struct Counted(Arc<Mutex<usize>>);
 
-    impl ProjectorHandler for Counted {
+    impl angzarr_embedded::angzarr_router::cpb::ProjectorService for Counted {
+        fn project<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError>,
+        > {
+            Box::pin(async move {
+                *self.0.lock().unwrap() += 1;
+                Ok(Default::default())
+            })
+        }
+    }
+
+    impl crate::described::Named for Counted {
         fn name(&self) -> &str {
             "counted"
-        }
-
-        async fn dispatch(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
-            *self.0.lock().unwrap() += 1;
-            Ok(Default::default())
         }
     }
 
@@ -1604,27 +1626,24 @@ mod parts {
     /// elsewhere.
     struct HoldsFirst;
 
-    impl ProjectorHandler for HoldsFirst {
-        fn name(&self) -> &str {
-            "left-view"
+    impl angzarr_embedded::angzarr_router::cpb::ProjectorService for HoldsFirst {
+        fn project<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError>,
+        > {
+            Box::pin(async move {
+                Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
+            })
         }
 
-        async fn dispatch(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
-            Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
-        }
-
-        fn keeper(&self) -> Option<&dyn angzarr_embedded::angzarr_router::router::PositionKeeper> {
-            Some(self)
-        }
-    }
-
-    impl angzarr_embedded::angzarr_router::router::PositionKeeper for HoldsFirst {
         fn positions<'a>(
             &'a self,
             req: &'a angzarr_embedded::angzarr_router::cpb::PositionsRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
         ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
             'a,
             Result<angzarr_embedded::angzarr_router::cpb::PositionsResponse, CodedError>,
@@ -1642,6 +1661,7 @@ mod parts {
         fn list_positions<'a>(
             &'a self,
             _: &'a angzarr_embedded::angzarr_router::cpb::ListPositionsRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
         ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
             'a,
             Result<angzarr_embedded::angzarr_router::cpb::ListPositionsResponse, CodedError>,
@@ -1652,6 +1672,7 @@ mod parts {
         fn clear<'a>(
             &'a self,
             _: &'a angzarr_embedded::angzarr_router::cpb::ClearRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
         ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
             'a,
             Result<angzarr_embedded::angzarr_router::cpb::ClearResponse, CodedError>,
@@ -1662,11 +1683,22 @@ mod parts {
         fn advance<'a>(
             &'a self,
             _: &'a angzarr_embedded::angzarr_router::cpb::AdvanceRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
         ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
             'a,
             Result<angzarr_embedded::angzarr_router::cpb::AdvanceResponse, CodedError>,
         > {
             Box::pin(std::future::ready(Ok(Default::default())))
+        }
+    }
+
+    impl crate::described::Named for HoldsFirst {
+        fn name(&self) -> &str {
+            "left-view"
+        }
+
+        fn keeps_position(&self) -> bool {
+            true
         }
     }
 

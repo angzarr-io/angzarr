@@ -1,13 +1,15 @@
 //! A process manager through the kernel, events only, each wrapped as a
 //! fact it records (decisions 14.136 and 14.168): `onboarding`, written by
-//! hand on angzarr-router's `ProcessManagerHandler`, follows the account.
+//! hand on the generated `CommandHandlerService`, follows the account.
 //! Each test says which rule of `docs/design/process-managers.md` it holds
 //! the kernel to.
 
 use std::sync::{Arc, Mutex};
 
+use crate::angzarr_router::cpb::CommandHandlerService;
 use crate::angzarr_router::error::CodedError;
-use crate::angzarr_router::router::ProcessManagerHandler;
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::prelude::*;
 use crate::toys::{
     at, command, cover, cover_in, fork, ledger, ledger_root, no_retries, Account, AccountCmd,
@@ -150,42 +152,42 @@ fn folded(req: &Handed) -> u64 {
     offered + history.pages.len() as u64
 }
 
-/// The process manager, named `name` (its instances' aggregate too): its
-/// answers, and every request it was handed.
+/// The process manager: its answers, and every request it was handed.
 struct Onboarding {
-    name: &'static str,
     answers: Answers,
     handed: Arc<Mutex<Vec<Handed>>>,
 }
 
-impl ProcessManagerHandler for Onboarding {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        let (fact, name) = fact_of(req);
-        let payload = fact.payload.clone().unwrap_or_default();
-        if name == "io.angzarr.component.v1.RecordRefusal" {
-            let wrapped = <cpb::RecordRefusal as prost::Message>::decode(payload.value);
-            let wrapped = wrapped.expect("a refusal");
-            let handed = Refused {
+impl CommandHandlerService for Onboarding {
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            let (fact, name) = fact_of(req);
+            let payload = fact.payload.clone().unwrap_or_default();
+            if name == "io.angzarr.component.v1.RecordRefusal" {
+                let wrapped = <cpb::RecordRefusal as prost::Message>::decode(payload.value);
+                let wrapped = wrapped.expect("a refusal");
+                let handed = Refused {
+                    fact,
+                    refused: wrapped.refused,
+                    history: req.history.clone(),
+                    recorded_at: req.recorded_at,
+                };
+                return self.on_refusal(&handed);
+            }
+            let wrapped = <cpb::RecordTrigger as prost::Message>::decode(payload.value);
+            let wrapped = wrapped.expect("a trigger");
+            let handed = Handed {
                 fact,
-                refused: wrapped.refused,
+                events: wrapped.trigger,
                 history: req.history.clone(),
                 recorded_at: req.recorded_at,
             };
-            return self.on_refusal(&handed);
-        }
-        let wrapped = <cpb::RecordTrigger as prost::Message>::decode(payload.value);
-        let wrapped = wrapped.expect("a trigger");
-        let handed = Handed {
-            fact,
-            events: wrapped.trigger,
-            history: req.history.clone(),
-            recorded_at: req.recorded_at,
-        };
-        self.on_trigger(&handed)
+            self.on_trigger(&handed)
+        })
     }
 }
 
@@ -371,7 +373,6 @@ fn registered_as(
 ) -> (Registry, Arc<Mutex<Vec<Handed>>>) {
     let handed = Arc::default();
     let onboarding = Onboarding {
-        name,
         answers,
         handed: Arc::clone(&handed),
     };
@@ -2771,7 +2772,6 @@ fn a_process_manager_declaring_no_state_is_never_snapshotted() {
     };
     let handed = Arc::default();
     let onboarding = Onboarding {
-        name: NAME,
         answers,
         handed: Arc::clone(&handed),
     };

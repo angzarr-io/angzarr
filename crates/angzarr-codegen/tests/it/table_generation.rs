@@ -256,7 +256,7 @@ fn test_generated_register_composes_with_a_hand_written_component() {
     let app = format!(
         "{generated}\n\
          pub struct HandWrittenLedger;\n\
-         impl ::angzarr_embedded::router::ProjectorHandler for HandWrittenLedger {{}}\n\
+         impl ::angzarr_embedded::angzarr_router::cpb::ProjectorService for HandWrittenLedger {{}}\n\
          /// The application's registration: the generated, then its own.\n\
          pub fn register_all(\n\
              registry: &mut ::angzarr_embedded::Registry,\n\
@@ -267,13 +267,13 @@ fn test_generated_register_composes_with_a_hand_written_component() {
              Ok(())\n\
          }}\n"
     );
-    let stub = "pub mod router { pub trait ProjectorHandler {} }\n\
+    let stub = "pub mod angzarr_router { pub mod cpb { pub trait ProjectorService {} } }\n\
                 pub mod v1 { pub struct ComponentDescriptor; }\n\
                 pub struct Misconfigured;\n\
                 pub struct MessageCodec; impl MessageCodec { pub fn new() -> MessageCodec { MessageCodec } }\n\
                 pub struct Registry; impl Registry {\n\
                     pub fn codec(&mut self, _codec: MessageCodec) -> &mut Self { self }\n\
-                    pub fn described_projector(&mut self, _descriptor: crate::v1::ComponentDescriptor, _p: impl crate::router::ProjectorHandler + 'static) -> Result<&mut Self, Misconfigured> { Ok(self) }\n\
+                    pub fn described_projector(&mut self, _descriptor: crate::v1::ComponentDescriptor, _p: impl crate::angzarr_router::cpb::ProjectorService + 'static) -> Result<&mut Self, Misconfigured> { Ok(self) }\n\
                 }";
     if let Err(diagnostics) = compile_with_stub(stub, &app) {
         panic!("{app}\n{diagnostics}");

@@ -6,8 +6,10 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use coded_diagnostic::Diagnostic as _;
 
 use super::{checked, Component, Routes};
@@ -282,27 +284,21 @@ fn order(events: &[&str]) -> ComponentDescriptor {
 /// what these tests read.
 struct Business;
 
-impl CommandHandler for Business {
-    fn name(&self) -> &str {
-        "order"
+impl CommandHandlerService for Business {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, angzarr_router::error::CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(
-        &self,
-        _: &cpb::HandleRequest,
-    ) -> Result<cpb::HandleResponse, angzarr_router::error::CodedError> {
-        Ok(Default::default())
-    }
-
-    async fn record(
-        &self,
-        _: &cpb::RecordRequest,
-    ) -> Result<cpb::RecordResponse, angzarr_router::error::CodedError> {
-        Ok(Default::default())
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, angzarr_router::error::CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
     }
 }
 

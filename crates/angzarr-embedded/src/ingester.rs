@@ -68,6 +68,7 @@ use angzarr_ports::{BoxFuture, FeedPark, FeedParkMark, MaybeSync, Store, StoreEr
 use angzarr_proto::v1::{Cover, FactOrigin, ReferenceBook};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
+use angzarr_router::Deadline;
 
 use super::book::ReferenceBookExt;
 use super::check::Sampled;
@@ -375,7 +376,11 @@ impl<'h, S: Store> Ingest<'h, S> {
         };
         let mut attempt = 0_u32;
         while !on.stops.fired() {
-            match on.stops.until(on.entry.handler.positions(&asked)).await? {
+            match on
+                .stops
+                .until(on.entry.handler.positions(&asked, Deadline::NONE))
+                .await?
+            {
                 Ok(answered) => return Some(answered.positions),
                 Err(error) => {
                     let error = super::kept::unanswered(&on.entry.name, &error);
@@ -419,7 +424,11 @@ impl<'h, S: Store> Ingest<'h, S> {
                 feed: feed.clone(),
                 from: held.clone(),
             };
-            let batch = match on.stops.until(on.entry.handler.read(&request)).await {
+            let batch = match on
+                .stops
+                .until(on.entry.handler.read(&request, Deadline::NONE))
+                .await
+            {
                 None => Batch::Stopped,
                 Some(Ok(answer)) => self.batch(on, (&feed, &mut held), answer).await,
                 Some(Err(error)) => {
@@ -613,7 +622,11 @@ impl<'h, S: Store> Ingest<'h, S> {
             held: held.clone(),
             store: self.stamp(),
         };
-        match on.stops.until(on.entry.handler.advance(&request)).await {
+        match on
+            .stops
+            .until(on.entry.handler.advance(&request, Deadline::NONE))
+            .await
+        {
             None => false,
             Some(Ok(_)) => {
                 *held = Some(past);
@@ -730,7 +743,7 @@ pub(crate) async fn pass_parked(
         held: mark.held.as_ref().map(cursor),
         store: store.as_ref().map(super::kept::stamp),
     };
-    match entry.handler.advance(&request).await {
+    match entry.handler.advance(&request, Deadline::NONE).await {
         Ok(_) => Ok(()),
         Err(error) => Err(super::kept::faulted(&entry.name, None, &error)),
     }

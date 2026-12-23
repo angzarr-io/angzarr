@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::ReactorService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::reactor::ReactorComponent;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::ids::reaction_id;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, CommandBook, ComponentDescriptor, ConflictMode, Cover,
@@ -281,35 +283,44 @@ impl Desk {
     }
 }
 
-impl ReactorComponent for Desk {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
-        let book = req.trigger.clone().unwrap_or_default();
-        let deposit = (book.pages.iter()).find(|page| page.plain_sequence() == TRIGGER);
-        let outputs: Vec<cpb::Output> = (deposit.into_iter())
-            .map(|page| hold(self.expecting).output(&book, page))
-            .map(|output| cpb::Output {
-                cover: book.cover.clone(),
-                ..output
+impl ReactorService for Desk {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move {
+            let book = req.trigger.clone().unwrap_or_default();
+            let deposit = (book.pages.iter()).find(|page| page.plain_sequence() == TRIGGER);
+            let outputs: Vec<cpb::Output> = (deposit.into_iter())
+                .map(|page| hold(self.expecting).output(&book, page))
+                .map(|output| cpb::Output {
+                    cover: book.cover.clone(),
+                    ..output
+                })
+                .collect();
+            locked(&self.calls).answered += outputs.len();
+            Ok(cpb::ReactorResponse {
+                state: None,
+                outputs,
             })
-            .collect();
-        locked(&self.calls).answered += outputs.len();
-        Ok(cpb::ReactorResponse {
-            state: None,
-            outputs,
         })
     }
 
-    async fn handle_refusal(
-        &self,
-        req: &cpb::ReactorRefusal,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        let refused = req.refusal.clone().unwrap_or_default();
-        let trigger = refused.trigger.clone().unwrap_or_default();
-        locked(&self.calls).refused.push(refused);
-        let output = |page| missed().output(&trigger, page);
-        Ok(cpb::HandleRefusalResponse {
-            state: None,
-            outputs: trigger.pages.iter().map(output).collect(),
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a cpb::ReactorRefusal,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            let refused = req.refusal.clone().unwrap_or_default();
+            let trigger = refused.trigger.clone().unwrap_or_default();
+            locked(&self.calls).refused.push(refused);
+            let output = |page| missed().output(&trigger, page);
+            Ok(cpb::HandleRefusalResponse {
+                state: None,
+                outputs: trigger.pages.iter().map(output).collect(),
+            })
         })
     }
 }

@@ -2,8 +2,9 @@
 //! policies and projectors written in another language (or another
 //! process) run as child processes speaking gRPC on a Unix socket, in the
 //! HashiCorp go-plugin model, and reach the kernel beside its in-process
-//! ones: an aggregate as an angzarr-router [`CommandHandler`], a policy as a
-//! [`PolicyComponent`], a projector as a [`ProjectorHandler`].
+//! ones, each as its service's generated trait, which an in-process one is
+//! too: an aggregate a [`CommandHandlerService`], a policy a
+//! [`PolicyService`], a projector a [`ProjectorService`].
 //!
 //! For each remote `component` entry of a [`HostConfig`], [`Host::start`]:
 //!
@@ -89,9 +90,9 @@
 //! it with: the conformance check a client library runs against its own
 //! child shim.
 //!
-//! [`CommandHandler`]: angzarr_router::router::CommandHandler
-//! [`PolicyComponent`]: angzarr_router::router::PolicyComponent
-//! [`ProjectorHandler`]: angzarr_router::router::ProjectorHandler
+//! [`CommandHandlerService`]: angzarr_router::cpb::CommandHandlerService
+//! [`PolicyService`]: angzarr_router::cpb::PolicyService
+//! [`ProjectorService`]: angzarr_router::cpb::ProjectorService
 
 pub mod app;
 pub mod bus;

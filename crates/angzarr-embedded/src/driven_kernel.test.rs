@@ -2,6 +2,8 @@
 //! reaction run, as an App given no bus runs them (decision 14.171).
 
 use super::*;
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::testing::{MemoryStore, Samples};
 use crate::toys::prelude::*;
 use crate::toys::{command, cover, Account, AccountCmd, Bookkeeping, Edit as _};
@@ -73,28 +75,38 @@ struct Flaky {
     handed: std::sync::Arc<std::sync::Mutex<u32>>,
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Flaky {
+impl crate::angzarr_router::cpb::ProjectorService for Flaky {
+    fn project<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            crate::angzarr_router::cpb::ProjectResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
+    > {
+        Box::pin(async move {
+            *self.handed.lock().unwrap() += 1;
+            let mut failing = self.failing.lock().unwrap();
+            if *failing == 0 {
+                return Ok(Default::default());
+            }
+            *failing -= 1;
+            let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
+            Err(crate::angzarr_router::error::CodedError::retryable_bug(
+                unavailable,
+                "toy-flaky-away",
+                [],
+            ))
+        })
+    }
+}
+
+impl crate::toys::Named for Flaky {
     fn name(&self) -> &str {
         "flaky"
-    }
-
-    async fn dispatch(
-        &self,
-        _: &crate::angzarr_router::cpb::ProjectRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, crate::angzarr_router::error::CodedError>
-    {
-        *self.handed.lock().unwrap() += 1;
-        let mut failing = self.failing.lock().unwrap();
-        if *failing == 0 {
-            return Ok(Default::default());
-        }
-        *failing -= 1;
-        let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
-        Err(crate::angzarr_router::error::CodedError::retryable_bug(
-            unavailable,
-            "toy-flaky-away",
-            [],
-        ))
     }
 }
 
@@ -205,6 +217,17 @@ impl Gate {
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Ready once it is open; parked, and said so, while it is closed.
+    fn passed(&self) -> std::task::Poll<()> {
+        match self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            true => {
+                self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
+                std::task::Poll::Pending
+            }
+            false => std::task::Poll::Ready(()),
+        }
+    }
+
     fn parked(&self) -> bool {
         self.parked.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -214,36 +237,38 @@ impl Gate {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Gate {
+impl crate::angzarr_router::cpb::ProjectorService for Gate {
+    fn project<'a>(
+        &'a self,
+        request: &'a crate::angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            crate::angzarr_router::cpb::ProjectResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
+    > {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let cover = book.cover.unwrap_or_default();
+            let root = cover.root.and_then(|root| root.value.last().copied());
+            let root = root.unwrap_or_default();
+            for page in &book.pages {
+                let sequence = page.sequence.as_ref().map_or(0, |at| at.sequence);
+                if (root, sequence) == self.gated {
+                    std::future::poll_fn(|_| self.passed()).await;
+                }
+                self.handed.lock().unwrap().push((root, sequence));
+            }
+            Ok(Default::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Gate {
     fn name(&self) -> &str {
         "gate"
-    }
-
-    async fn dispatch(
-        &self,
-        request: &crate::angzarr_router::cpb::ProjectRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, crate::angzarr_router::error::CodedError>
-    {
-        let book = request.events.clone().unwrap_or_default();
-        let cover = book.cover.unwrap_or_default();
-        let root = cover.root.and_then(|root| root.value.last().copied());
-        let root = root.unwrap_or_default();
-        for page in &book.pages {
-            let sequence = page.sequence.as_ref().map_or(0, |at| at.sequence);
-            if (root, sequence) == self.gated {
-                let closed = &self.closed;
-                std::future::poll_fn(|_| match closed.load(std::sync::atomic::Ordering::SeqCst) {
-                    true => {
-                        self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
-                        std::task::Poll::Pending
-                    }
-                    false => std::task::Poll::Ready(()),
-                })
-                .await;
-            }
-            self.handed.lock().unwrap().push((root, sequence));
-        }
-        Ok(Default::default())
     }
 }
 

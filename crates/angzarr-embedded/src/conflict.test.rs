@@ -23,9 +23,11 @@
 
 use std::sync::Mutex;
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
 use angzarr_router::error::{Code, CodedError};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, mismatch_of, Edit};
@@ -66,7 +68,7 @@ struct Seen {
     window: Vec<(u64, String)>,
 }
 
-/// The `order` aggregate, hand-written as the router's `CommandHandler`:
+/// The `order` aggregate, hand-written as the generated `CommandHandlerService`:
 /// AddItem answers ItemAdded, ChangeShippingAddress answers
 /// ShippingAddressChanged, or `refusal` when one is scripted; while it
 /// decides each of its first `races` deliveries, `racing` lands on the
@@ -130,60 +132,64 @@ impl Orders {
     }
 }
 
-impl CommandHandler for &'static Orders {
-    fn name(&self) -> &str {
-        "Order"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![ADD_ITEM.to_string(), CHANGE_ADDRESS.to_string()]
-    }
-
-    async fn handle(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        let head = request.history.as_ref().map_or(0, |e| e.head());
-        let window = (request.window.iter())
-            .map(|page| (page.plain_sequence(), event_type(page)))
-            .collect();
-        let races = {
-            let mut seen = self.seen.lock().unwrap();
-            seen.push(Seen { head, window });
-            seen.len() <= self.races
-        };
-        if races {
-            self.land(self.racing).await;
-        }
-        if let Some(refusal) = self.refusal {
-            return Ok(HandleResponse {
-                answer: Some(cpb::handle_response::Answer::Refused(any(refusal))),
+impl CommandHandlerService for &'static Orders {
+    fn handle<'a>(
+        &'a self,
+        request: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let head = request.history.as_ref().map_or(0, |e| e.head());
+            let window = (request.window.iter())
+                .map(|page| (page.plain_sequence(), event_type(page)))
+                .collect();
+            let races = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(Seen { head, window });
+                seen.len() <= self.races
+            };
+            if races {
+                self.land(self.racing).await;
+            }
+            if let Some(refusal) = self.refusal {
+                return Ok(HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Refused(any(refusal))),
+                    rules_version: "order-1".to_string(),
+                });
+            }
+            let command = (request.command.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref())
+                .map(|payload| crate::type_name(&payload.type_url).to_string())
+                .unwrap_or_default();
+            let event = match command.as_str() {
+                CHANGE_ADDRESS => ADDRESS_CHANGED,
+                _ => ITEM_ADDED,
+            };
+            Ok(HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(event)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
                 rules_version: "order-1".to_string(),
-            });
-        }
-        let command = (request.command.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.as_ref())
-            .map(|payload| crate::type_name(&payload.type_url).to_string())
-            .unwrap_or_default();
-        let event = match command.as_str() {
-            CHANGE_ADDRESS => ADDRESS_CHANGED,
-            _ => ITEM_ADDED,
-        };
-        Ok(HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(event)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "order-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        Err(CodedError {
-            errors: Vec::new(),
-            key: "toy-order-takes-no-fact".to_string(),
-            args: Default::default(),
-            code: Code::Internal,
+    fn record<'a>(
+        &'a self,
+        _: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Err(CodedError {
+                errors: Vec::new(),
+                key: "toy-order-takes-no-fact".to_string(),
+                args: Default::default(),
+                code: Code::Internal,
+            })
         })
     }
 }
