@@ -14,15 +14,14 @@ Few teams work this way, because the plumbing is hard: getting every event to ev
 
 angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
 
-It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The interfaces are the same gRPC services in both.
+It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The embedded host is a Rust program; logic in another language runs as its child process. The interfaces are the same gRPC services in both.
 
 The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
-- **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader touches the write side, and no command writes a read model.
+- **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader sends a command to learn something, and no command writes a read model.
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
 - **Components pass messages.** Handlers are told of events and react with commands and facts. Direct calls, through the coordinator, are the exception.
-- **Business logic sits behind gRPC.** angzarr drives all of it by calling gRPC services, so it can be written in any language and run in angzarr's process or its own.
 - **The system is eventually consistent.** A handler that missed something catches up on one stream when that stream's next event arrives, or when a person asks for it.
 
 ## Target Users
@@ -36,24 +35,24 @@ What angzarr promises those who build on it:
 
 1. **You write only business logic**: accept or refuse, what happened, and what to send. In any language.
 2. **What is recorded is never lost or changed.\*** A mistake is corrected by a later event.
-3. **Order holds.** No handler is given one stream's events out of order.
-4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The one exception: after a crash, an event may wait unannounced until its stream's next event or a backfill.
+3. **Order holds.** While the host runs one copy of a handler, angzarr never gives it one stream's events out of order. A person's replay may.
+4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The exception is what angzarr never got to try: after a crash, while a handler was away, or before it was added, an event waits unannounced for its stream's next event or a backfill. After a wipe, only a backfill finds it.
 5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
-6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day. Loading one thing into a cache costs as much as that one stream is long.
+6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day. Working on one stream for the first time, or without a usable snapshot, costs as much as that stream is long.
 
 \* Unless someone deliberately erases it:
 
-- **Personal data** can always be erased, in every build: it is shredded, by destroying the key it was encrypted with. In a purge build, the unreadable remains are then deleted too.
+- **Personal data** that was marked as such can always be erased from the record, in every build: it is shredded, by destroying the key it was encrypted with. In a purge build, the unreadable remains are then deleted too. Copies in read models and outside are their owner's to erase.
 - **A whole aggregate root** can be wiped, with every fork of it, in a purge build only.
 
 ## Non-Goals
 
-- Exactly-once effects outside angzarr. A handler's outside effect may be repeated after a crash.
-- Finding by itself, after a crash, what was never handled.
+- Giving a handler each event exactly once. After an interruption it may be given one again; a projector must recognise it, and a reactor's outside effect may be repeated.
 - Resolving bugs or long outages. angzarr retries and alerts; monitoring and people do the rest.
 - Guaranteeing that only one copy of a component runs. The host does.
 - A second implementation of angzarr in another language.
 - Storing encryption keys.
+- Noticing that a store was restored from an older copy. Its handlers' places in the streams must go back with it.
 - A web interface for operators, for now.
 
 ## Tenets
@@ -121,7 +120,7 @@ flowchart LR
 
 The host makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, or a broker.
+- **The bus**: in process, gRPC to another process, or a broker.
 - **The store**: SQLite, or Postgres.
 
 | | Embedded | Distributed |
@@ -155,11 +154,9 @@ No start, connection or read lists or replays the store. The alternative, compar
 A reader never asks for a read model to be brought up to date. There are two kinds of read model:
 
 - **Kept**, in files or a database. It is whole after a restart, and can list and search.
-- **Cached**, in memory, for looking up one thing by its cover. It is a projection known to be transient. A lookup that misses loads that one stream from the event store through the projector, and answers as if the data had always been there. A thing does not exist only when the event store has no stream for it.
+- **Cached**, in memory, for looking up one thing by its cover. It is a projection known to be transient. A lookup that misses loads that one stream from the event store through the projector, and answers as if the data had always been there. It answers "does not exist" only after asking the event store. If the stream cannot be loaded, it says so.
 
-The reader itself never reads the event store; the projection does.
-
-A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
+A caller that must see its own write uses the synchronous command, whose answer carries the projector's result. If the projector cannot answer, the call fails but the command stands; sent again, it gets a sequence error.
 
 ### Transient first, durable when it is needed
 A projector or a reactor may keep what it knows in memory (transient) or in a store (durable). Transient is the usual choice for prototyping and early development, and may stay the right one where traffic is low. It fails under high traffic, since each load reads a whole stream. Moving to durable is an easy swap that changes no business logic. For a reactor the long-term choice also depends on its actions: a transient one may act again on old events after a restart, so it may stay transient only if its actions are idempotent, meaning that doing them twice changes nothing more than doing them once.
@@ -171,16 +168,16 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transients or bugs
-A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person to fix, replay or delete. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender. Once a failure is a bug, or a transient has outlasted a few quick tries, angzarr alerts as loudly as it can, at every failure. Grouping and quieting alerts is monitoring's work.
+A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person: after a corrected release they replay it, or have the handler skip it. A restart does neither. angzarr can tell only by the answer: logic that crashes or hangs looks like a transient, and is tried again. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender. Once a failure is a bug, or a transient has outlasted a few quick tries, angzarr alerts as loudly as it can, at every failure. Grouping and quieting alerts is monitoring's work.
 
 ### A stuck stream waits, and says so
-While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message, however long it is stuck, until a person deletes it. No failure stops a whole handler; only a person may suspend one.
+While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message until it is handled, or a person has the handler skip it. No failure that a handler answers with stops its other streams; only a person may suspend one.
 
 ### Components communicate by passing messages
 Commands, facts and events, carried by the bus, are the way components communicate. Two things are direct gRPC calls to the coordinator instead, because someone is waiting for the answer: a synchronous call, and an exception callback, such as the one that tells a sender its command was refused. Components never call each other. Using calls throughout was the alternative; it ties a component to others being up at the same moment.
 
 ### The coordinator has the final say
-Within angzarr, routing, addressing and storage are never left to business code.
+Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.
 
 ### The host is in control
 angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
@@ -190,9 +187,9 @@ All of an application's business logic, in any language and of every kind (aggre
 
 ## Success Metrics
 
-- No start, connection or read gets slower as the store grows.
+- No start or connection, and no read of a kept read model, gets slower as the store grows.
 - Every moving part in the code traces to a rule, and every rule to these documents. One that does not is removed.
-- The code gets dramatically smaller. It now has about 360,000 lines of Rust, some 225,000 of them tests, in about 40 crates.
+- The code gets dramatically smaller.
 
 ## References
 
