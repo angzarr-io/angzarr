@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 use std::process::Command;
 
-/// `cargo tree`'s package names under this crate, every edge kind (its own
-/// dev-dependencies included), at `depth` (all of them when `None`), with the
+/// `cargo tree`'s package names under this crate, over `edges` (`all`: every
+/// kind, its own dev-dependencies included), at `depth` (all of them when `None`), with the
 /// default features, or with `features` alone (`--no-default-features`).
-fn tree(depth: Option<u32>, features: Option<&str>) -> BTreeSet<String> {
+fn tree(edges: &str, depth: Option<u32>, features: Option<&str>) -> BTreeSet<String> {
     let mut command = Command::new(env!("CARGO"));
     command
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -17,7 +17,7 @@ fn tree(depth: Option<u32>, features: Option<&str>) -> BTreeSet<String> {
             "--locked",
             "--offline",
             "-e",
-            "all",
+            edges,
             "--prefix",
             "none",
         ])
@@ -58,7 +58,7 @@ const DIRECT: [&str; 4] = [
 /// the closure.
 #[test]
 fn coordinator_depends_on_no_transport_or_runtime() {
-    let every = tree(None, None);
+    let every = tree("all", None, None);
     let angzarr: BTreeSet<_> = every
         .iter()
         .filter(|name| name.starts_with("angzarr-") && *name != env!("CARGO_PKG_NAME"))
@@ -82,6 +82,10 @@ fn coordinator_depends_on_no_transport_or_runtime() {
     // The generators a build script runs to write the services' code: neither
     // is linked, and neither is a transport.
     let generators = ["tonic-build", "tonic-prost-build"];
+    let linked = tree("normal", None, None);
+    for generator in generators {
+        assert!(!linked.contains(generator), "{generator} is linked");
+    }
     for banned in [
         "tonic",
         "tokio",
@@ -109,7 +113,7 @@ fn coordinator_depends_on_no_transport_or_runtime() {
 /// other third-party crate.
 #[test]
 fn coordinator_links_no_third_party_crate_of_its_own() {
-    let direct = tree(Some(1), None);
+    let direct = tree("all", Some(1), None);
     let own: BTreeSet<_> = direct
         .into_iter()
         .filter(|name| name != env!("CARGO_PKG_NAME"))
@@ -127,10 +131,10 @@ fn coordinator_links_no_third_party_crate_of_its_own() {
 /// links the engine and the base vocabulary alone.
 #[test]
 fn the_reads_engine_is_linked_by_the_reads_feature_alone() {
-    let commands_only = tree(None, Some("commands"));
+    let commands_only = tree("all", None, Some("commands"));
     assert!(!commands_only.contains("angzarr-reads"));
-    let reads_only = tree(None, Some("reads"));
+    let reads_only = tree("all", None, Some("reads"));
     assert!(reads_only.contains("angzarr-reads"));
-    let neither = tree(None, Some(""));
+    let neither = tree("all", None, Some(""));
     assert!(!neither.contains("angzarr-reads"));
 }
