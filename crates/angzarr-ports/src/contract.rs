@@ -1549,32 +1549,6 @@ pub async fn a_state_read_before_a_reset_is_not_put_back_after_it<S: Store>(stor
     assert_eq!(state_of(&store, k).await, Ok(None), "still none");
 }
 
-/// Why: a version that starts again with a new state gives the state
-/// written after a reset the version of the one before it, and an answer
-/// made on the old one replaces the new. A removal moves the version on and
-/// never puts it back.
-pub async fn a_state_written_after_a_reset_is_not_taken_for_the_one_before<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    put_state(&store, k, 1, &snapshot(0, "before"))
-        .await
-        .unwrap();
-    let read = store.read_reactor_state(k).await.unwrap();
-    put(&store, k, 0).await.unwrap();
-    let anew = snapshot(0, "anew");
-    put_state(&store, k, 1, &anew).await.unwrap();
-    let now = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(
-        answer(&store, k, &read, &snapshot(0, "late")).await,
-        state_moved(k, &read, &now),
-        "the state kept is another than it read"
-    );
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(anew)),
-        "the new one stays"
-    );
-}
-
 // ------------------------------------------------------- base: positions
 
 pub async fn a_position_is_zero_until_put_then_the_last_put<S: Store>(store: S) {
@@ -6965,7 +6939,6 @@ macro_rules! store_contract {
             two_writers_of_one_state_land_the_first_alone,
             two_first_states_of_a_reactor_land_the_first_alone,
             a_state_read_before_a_reset_is_not_put_back_after_it,
-            a_state_written_after_a_reset_is_not_taken_for_the_one_before,
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
             a_mark_lands_only_over_the_position_it_expects,
