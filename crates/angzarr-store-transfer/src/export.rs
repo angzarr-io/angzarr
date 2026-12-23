@@ -268,6 +268,7 @@ impl<'p> Writer<'p> {
                 cover: self.cover(stream, &at)?,
                 handler: handler.clone(),
                 next: Count(position.next),
+                waiting: (position.waiting.as_ref()).map(|waiting| waiting.code().to_string()),
             }),
             ExportRow::ReactorState {
                 stream,

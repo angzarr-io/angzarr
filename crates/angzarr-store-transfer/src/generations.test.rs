@@ -20,14 +20,14 @@ fn v1_file(lines: &[Value]) -> v1::Export {
 }
 
 /// `file`, carried to the current version.
-fn current(file: v1::Export) -> Migrated<v7::Export> {
+fn current(file: v1::Export) -> Migrated<v8::Export> {
     registry()
         .migrate_from(file, 1)
         .expect("version 1 migrates")
 }
 
 /// The current records as JSON.
-fn json_of(export: &v7::Export) -> Vec<Value> {
+fn json_of(export: &v8::Export) -> Vec<Value> {
     (export.records.iter())
         .map(|r| serde_json::to_value(&r.record).unwrap())
         .collect()
@@ -561,7 +561,8 @@ fn v6_file(lines: &[Value]) -> v6::Export {
 
 /// WHY: version 6 holds no reactor's state: its step carries every record
 /// as it was, its letters' marks and replays among them, and the end counts
-/// no state on each stream, so the file is held to its end as before.
+/// no state on each stream, so the file is held to its end as before. The
+/// one stream its letter parks is marked by the step after.
 #[test]
 fn version_6_steps_to_7_with_every_record_as_it_was_and_no_reactors_state() {
     let cover = json!({"aggregate": "tasks", "root": uuid(1)});
@@ -585,7 +586,13 @@ fn version_6_steps_to_7_with_every_record_as_it_was_and_no_reactors_state() {
         .expect("version 6 migrates");
     assert_eq!(migrated.applied, [6, 7]);
     let mut expected = given.to_vec();
-    expected[5]["end"]["streams"][0]["reactorStates"] = json!("0");
+    let end = &mut expected[5]["end"];
+    end["records"] = json!("6");
+    end["streams"][0]["reactorStates"] = json!("0");
+    end["streams"][0]["positions"] = json!("2");
+    let marked = json!({"position": {"cover": cover, "handler": "c", "next": "0",
+        "waiting": "dead-lettered"}});
+    expected.insert(2, marked);
     assert_eq!(json_of(&migrated.object), expected);
 }
 
@@ -603,4 +610,88 @@ fn a_reactors_state_in_a_version_6_file_is_refused() {
         "head": "0", "positions": "0", "deadLetters": "0", "reactorStates": "0"}]}});
     assert!(serde_json::from_value::<v6::Record>(end.clone()).is_err());
     assert!(serde_json::from_value::<v7::Record>(end).is_ok());
+}
+
+/// `lines`, records of version 7, each at line 2 on.
+fn v7_file(lines: &[Value]) -> v7::Export {
+    v7::Export {
+        records: (2u64..)
+            .zip(lines)
+            .map(|(line, record)| Lined {
+                line,
+                record: serde_json::from_value(record.clone()).expect("a version 7 record"),
+            })
+            .collect(),
+        left_out: Vec::new(),
+    }
+}
+
+/// WHY: the marks the step adds must land where a store exports them, or an
+/// upgraded file is not the export of the store it becomes: beside the
+/// position the receiver has; among its stream's positions by handler; as
+/// the first of a stream known by a letter alone; and after every stream
+/// for one the file held nothing of, which the end then counts. A stream
+/// two letters park is marked once; a letter parking nothing marks nothing,
+/// and a handler no letter names waits on nothing.
+#[test]
+fn version_7_steps_to_8_marking_each_parked_stream_in_its_place() {
+    let cover = |n| json!({"aggregate": "tasks", "root": uuid(n)});
+    let position = |n, handler: &str, next: &str| json!({"position": {"cover": cover(n), "handler": handler, "next": next}});
+    let marked = |n, handler: &str, next: &str| {
+        let mut position = position(n, handler, next);
+        position["position"]["waiting"] = json!("dead-lettered");
+        position
+    };
+    let letter = |n, id: &str, by: &str, parks: Option<Value>| {
+        let mut letter = json!({"deadLetter": {"cover": cover(n), "at": {"sequence": id},
+            "letter": {"sourceComponent": by}, "id": id}});
+        if let Some(parks) = parks {
+            letter["deadLetter"]["parks"] = parks;
+        }
+        letter
+    };
+    let letters = [
+        letter(1, "1", "b", Some(cover(1))),
+        letter(1, "2", "b", Some(cover(1))),
+        letter(1, "3", "c", Some(cover(1))),
+        letter(1, "4", "d", None),
+        letter(1, "5", "e", Some(cover(3))),
+    ];
+    let known_by_its_letter = letter(2, "6", "b", Some(cover(2)));
+    let suspension = json!({"suspension": {"aggregate": "tasks"}});
+    let count = |n, positions: &str, letters: &str| {
+        json!({"cover": cover(n), "pages": "0", "head": "0", "positions": positions,
+            "reactorStates": "0", "deadLetters": letters})
+    };
+    let end = |records: &str, streams: Vec<Value>| json!({"end": {"records": records, "streams": streams}});
+    let given = [
+        vec![
+            position(1, "a", "1"),
+            position(1, "b", "2"),
+            position(1, "z", "9"),
+        ],
+        letters.to_vec(),
+        vec![known_by_its_letter.clone(), suspension.clone()],
+        vec![end("10", vec![count(1, "3", "5"), count(2, "0", "1")])],
+    ]
+    .concat();
+    let migrated = registry()
+        .migrate_from(v7_file(&given), 7)
+        .expect("version 7 migrates");
+    assert_eq!(migrated.applied, [7]);
+    let counts = vec![count(1, "4", "5"), count(2, "1", "1"), count(3, "1", "0")];
+    let expected = [
+        vec![position(1, "a", "1"), marked(1, "b", "2")],
+        vec![marked(1, "c", "0"), position(1, "z", "9")],
+        letters.to_vec(),
+        vec![marked(2, "b", "0"), known_by_its_letter],
+        vec![marked(3, "e", "0"), suspension, end("13", counts)],
+    ]
+    .concat();
+    assert_eq!(json_of(&migrated.object), expected);
+    let lines: Vec<u64> = (migrated.object.records.iter())
+        .filter(|r| matches!(&r.record, v8::Record::Position(p) if p.next == Count(0)))
+        .map(|r| r.line)
+        .collect();
+    assert_eq!(lines, [7, 10, 9], "each at the letter that parks it");
 }

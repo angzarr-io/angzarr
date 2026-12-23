@@ -17,10 +17,10 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 7, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 8, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
-//! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
+//! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N", "waiting": "..."}}`, `waiting` absent while it waits on nothing | position above 0 or waiting |
 //! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
 //! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay], "parks": Cover}}`, `replays` absent with none, `parks` absent while it parks none | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "component": "..."}}`, `root` absent for the whole aggregate, `component` for every event handler | suspension in place |
@@ -50,6 +50,10 @@
 //!   the reactor keeps on a stream it reacts to, which no other row gives
 //!   again. It is no snapshot of the stream, and its record says whose it
 //!   is.
+//! - **What a handler waits on crosses with its position**: `waiting` is the
+//!   stable code of the failure that stopped it on the stream, or `""` for
+//!   work it has not finished, and holds nothing of an event or a message.
+//!   A handler stopped at a stream's first event is a position at `"0"`.
 //! - **A park mark crosses with its letters** (decision 14.168): a letter
 //!   in its receiver's park mark says the stream it parks (`parks`), and
 //!   a store landing the file puts it back in that mark.
@@ -145,12 +149,13 @@ pub use prost_reflect::DescriptorPool;
 pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes, and every older
-/// one it reads is stepped to: a header's `schema_version`. Version 7:
+/// one it reads is stepped to: a header's `schema_version`. Version 8:
 /// version 3's records (the 2026-12-10 spec draft's messages, whose events
 /// are identified by a `Sequence` and whose streams name their aggregate,
 /// `Cover.aggregate`), the runtime's suspensions, each dead letter's id
-/// and replays, the park marks, and each reactor's state.
-pub const SCHEMA_VERSION: tidemark::Version = 7;
+/// and replays, the park marks, each reactor's state, and what each
+/// handler waits on.
+pub const SCHEMA_VERSION: tidemark::Version = 8;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).
