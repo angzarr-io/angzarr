@@ -84,7 +84,8 @@ A **stream** is the events of one thing, such as one order, in order. A **Cover*
 | **Process manager** | the same, for a flow with several steps; remembers where it is. Elsewhere often called a saga | none |
 | **Reactor** | does something outside, then reports what it found | its purpose |
 | **Ingester** | turns an outside feed into facts | only reads it |
-| **Upcaster** | turns an old event into its current form | none |
+
+An **upcaster** is a helper, not a component. It is business logic that turns an old event into its current form, and a coordinator calls it when it reads one. It has no coordinator of its own and receives no messages.
 
 ### Components and coordinators
 
@@ -168,7 +169,7 @@ Within angzarr, routing, addressing and storage are never left to business code.
 angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, upcaster), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
 
 ## Success Metrics
 
