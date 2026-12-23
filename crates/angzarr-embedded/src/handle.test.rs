@@ -4183,6 +4183,55 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
     );
 }
 
+/// A policy's refusal callback may send its trigger's own stream a fact,
+/// its compensation, and never a command (decision 14.71, as amended by
+/// 14.184): one is its bug, POLICY_TARGETS_ITS_TRIGGER, nothing sent and
+/// the refusal dead-lettered. Guards a policy commanding the very
+/// aggregate it reacts to by way of its refusal, a loop of its own.
+#[test]
+fn a_refusal_callbacks_command_to_its_triggers_own_stream_is_the_policys_bug() {
+    let mut registry = registry();
+    registry
+        .component_policy(Unchecked {
+            answer: |_| {
+                vec![crate::angzarr_router::policy::command(
+                    Some(ledger_root()),
+                    crate::pack(&ledger::Record {
+                        source_sequence: 0,
+                        cents: LEDGER_LIMIT + 1,
+                    }),
+                )]
+            },
+            translated: |_| {
+                Ok(cpb::ReactResponse {
+                    outputs: vec![crate::angzarr_router::policy::command(
+                        cover("account", 1).root,
+                        AccountCmd::Open.to_any(),
+                    )],
+                })
+            },
+        })
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let store = MemoryStore::new();
+    let open = command(cover("account", 1), AccountCmd::Open.to_any());
+    let _reported = crate::Driven::new(Kernel::new(&registry).log_with(&log))
+        .handle::<Account, _>(&store, open, &at(30))
+        .ready();
+    let letter = crate::toys::one_letter(log.letters());
+    assert!(
+        crate::dead_letter_line(&letter).contains("ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER"),
+        "{letter:?}"
+    );
+    assert!(
+        matches!(
+            &letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+        ),
+        "the refusal callback's request: {letter:?}"
+    );
+}
+
 /// A refusal fact its source's business process answers with a business
 /// status (decision 14.72): a bug of that process, as a failing handler
 /// is; the refusal fact is the policy's fact, never dead-lettered

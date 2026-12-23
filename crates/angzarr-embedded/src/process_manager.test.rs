@@ -39,6 +39,10 @@ struct Answers {
     event: Option<angzarr_proto::Any>,
     /// The cause every output names in place of its page.
     cause: Option<Option<Sequence>>,
+    /// The causes its events name in place of their pages, one per event.
+    event_causes: Option<Vec<Sequence>>,
+    /// The sequence of its stream the ledger's `Record` expects.
+    expects: Option<u64>,
     fails: Option<CodedError>,
     /// How many of its first calls `fails` fails: every one when `None`.
     fails_times: Option<usize>,
@@ -82,6 +86,8 @@ impl Default for Answers {
             reported: VERSION,
             event: None,
             cause: None,
+            event_causes: None,
+            expects: None,
             fails: None,
             fails_times: None,
             cents: 0,
@@ -187,6 +193,8 @@ impl ProcessManagerHandler for Onboarding {
 #[derive(Default)]
 struct Answer {
     events: Vec<angzarr_proto::Any>,
+    /// The event that caused each of `events`.
+    causes: Vec<Sequence>,
     state: Option<angzarr_proto::Any>,
     outputs: Vec<cpb::Output>,
 }
@@ -198,7 +206,7 @@ impl Answer {
                 events: self.events,
                 state: self.state,
                 outputs: self.outputs,
-                causes: Vec::new(),
+                causes: self.causes,
             }),
             rules_version: rules_version.to_string(),
         }
@@ -238,6 +246,7 @@ impl Onboarding {
             };
             let event = (self.answers.event.clone()).unwrap_or_else(|| crate::pack(&recorded));
             response.events.push(event);
+            response.causes.push(at);
             let opened = crate::angzarr_router::page_event(page)
                 .is_some_and(|event| event.type_url.ends_with(OPENED));
             if opened && self.answers.pays {
@@ -267,7 +276,7 @@ impl Onboarding {
                     }),
                     body: Some(body),
                     cause,
-                    expected_sequence: None,
+                    expected_sequence: self.answers.expects.map(Sequence::at),
                 };
                 if self.answers.twice {
                     let first = cpb::Output {
@@ -281,6 +290,9 @@ impl Onboarding {
                 }
                 response.outputs.push(output);
             }
+        }
+        if let Some(causes) = &self.answers.event_causes {
+            response.causes = causes.clone();
         }
         Ok(response.accepted(self.answers.reported))
     }
@@ -302,6 +314,10 @@ impl Onboarding {
         };
         let answer = Answer {
             events: vec![crate::pack(&recorded)],
+            causes: (req.refused.as_ref())
+                .and_then(|refused| refused.trigger.as_ref()?.pages.first()?.sequence)
+                .into_iter()
+                .collect(),
             outputs: self.answers.refusal_output.clone().into_iter().collect(),
             ..Answer::default()
         };
@@ -587,7 +603,8 @@ fn a_non_starting_event_with_no_instance_is_skipped() {
 /// appended or sent, the handed book is dead-lettered as rejected_events
 /// under the check's reason, and the position parks at it (the failure
 /// setting's default, PARK; decision 14.163): an event not of its own (C-1092), a cause naming
-/// no page of the book (C-1079), and another rules version (C-0559).
+/// no page of the book (C-1079), an output's or an event's, an event with
+/// no cause or a cause with no event, and another rules version (C-0559).
 #[test]
 fn an_answer_failing_a_check_dead_letters_the_book() {
     let foreign = crate::pack(&ledger::Record {
@@ -605,6 +622,27 @@ fn an_answer_failing_a_check_dead_letters_the_book() {
         (
             Answers {
                 cause: Some(Some(Sequence::at(7))),
+                ..Answers::default()
+            },
+            "ANGZARR_REASON_CAUSE_NOT_IN_BOOK",
+        ),
+        (
+            Answers {
+                event_causes: Some(vec![Sequence::at(7)]),
+                ..Answers::default()
+            },
+            "ANGZARR_REASON_CAUSE_NOT_IN_BOOK",
+        ),
+        (
+            Answers {
+                event_causes: Some(Vec::new()),
+                ..Answers::default()
+            },
+            "ANGZARR_REASON_CAUSE_NOT_IN_BOOK",
+        ),
+        (
+            Answers {
+                event_causes: Some(vec![Sequence::at(0); 2]),
                 ..Answers::default()
             },
             "ANGZARR_REASON_CAUSE_NOT_IN_BOOK",
@@ -1261,6 +1299,45 @@ fn a_refused_command_comes_back_to_the_refusal_callback() {
     assert!(log.letters().is_empty(), "{:?}", log.letters());
     let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
     assert!(owed.is_empty(), "the refused command's entry is cleared");
+}
+
+/// Decision 14.196, C-1489: a process manager's command that expected a
+/// sequence its target is not at comes back to its refusal callback once,
+/// saying that the target has moved, expected and actual, with no refusal;
+/// the target records nothing, and the command is neither sent again nor
+/// dead-lettered, retries on or off. Guards the same number sent again to
+/// the retry cap and then lettered, its instance never told.
+#[test]
+fn a_moved_target_comes_back_to_the_refusal_callback_once() {
+    let answers = Answers {
+        expects: Some(5),
+        ..Answers::default()
+    };
+    let refusals = Arc::clone(&answers.refusals);
+    let (registry, _handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let waits = crate::handle::retries_tests::Waits::default();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let _answered = kernel
+        .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+        .ready();
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    let refusals = refusals.lock().unwrap().clone();
+    assert_eq!(refusals.len(), 1, "told once");
+    let refused = refusals[0].refused.clone().unwrap();
+    let moved = refused.moved.expect("that the target has moved");
+    assert_eq!(moved.expected, Some(Sequence::at(5)));
+    assert_eq!(moved.actual, Some(Sequence::at(0)));
+    assert_eq!(refused.refusal, None, "no refusal beside it");
+    assert!(
+        streams(&store).iter().all(|s| s.aggregate != "ledger"),
+        "the target records nothing"
+    );
+    assert_eq!(
+        pages(&store, &instance(None)).len(),
+        2,
+        "the callback's too"
+    );
 }
 
 /// The refusal callback is handed its instance's head as React is: its
@@ -1992,6 +2069,41 @@ mod failing_destinations {
         };
         crate::Upcaster::new("account-upcaster", "account")
             .split::<crate::toys::account::v0::Credited>(&parts, split)
+    }
+
+    /// Each event a process manager answers is caused by the page it names
+    /// (`Accepted.causes`; decision 14.187), not by its book's first: here
+    /// a split's two parts, one own event each. Guards every event of a
+    /// book caused by its first page, the audit trail naming the wrong one.
+    #[test]
+    fn each_event_is_caused_by_the_page_it_names() {
+        let mut toys = Registry::new();
+        crate::toys::register::<Account>(&mut toys, splitting([DEPOSITED, OPENED])).unwrap();
+        crate::toys::register::<crate::toys::Ledger>(
+            &mut toys,
+            crate::Upcaster::new("ledger-upcaster", "ledger"),
+        )
+        .unwrap();
+        let (registry, _handed) = registered_on(toys, DEPOSITED, Answers::default());
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        stored_credited(&store);
+        let kernel = crate::Driven::new(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .on_retryable(no_retries()),
+        );
+        let _caught = crate::toys::triggered(&kernel, &store, NAME, &at(2));
+        assert!(log.letters().is_empty(), "{:?}", log.letters());
+        let causes: Vec<Option<Sequence>> = (pages(&store, &instance(None)).into_iter())
+            .map(|page| {
+                let Some(event_meta::Causation::Event(cause)) = page.meta?.causation else {
+                    return None;
+                };
+                cause.produced?.causation?.sequence
+            })
+            .collect();
+        let parts: Vec<Option<u32>> = causes.iter().map(|at| at.map(|at| at.sub)).collect();
+        assert_eq!(parts, [Some(0), Some(1)]);
     }
 
     /// An owed output whose trigger is a split's part (decision 14.123),

@@ -50,6 +50,8 @@ enum Scripted {
     /// Its declared event, and a command sent beside it.
     Sends(&'static str),
     Refusal(&'static str),
+    /// Its declared event, naming the sequence that caused it.
+    Caused(u64),
 }
 
 /// The `order` aggregate, hand-written: every input
@@ -80,12 +82,17 @@ impl Order {
                 }],
             ),
             Scripted::Refusal(_) => (Vec::new(), Vec::new()),
+            Scripted::Caused(_) => (vec![any(ITEM_ADDED)], Vec::new()),
+        };
+        let causes = match &self.answer {
+            Scripted::Caused(at) => vec![crate::v1::Sequence::at(*at)],
+            _ => Vec::new(),
         };
         cpb::Accepted {
             events,
             state: None,
             outputs,
-            causes: Vec::new(),
+            causes,
         }
     }
 }
@@ -105,7 +112,7 @@ impl CommandHandler for &'static Order {
     async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
         let answer = match &self.answer {
             Scripted::Refusal(refusal) => cpb::handle_response::Answer::Refused(any(refusal)),
-            Scripted::Events(_) | Scripted::Sends(_) => {
+            Scripted::Events(_) | Scripted::Sends(_) | Scripted::Caused(_) => {
                 cpb::handle_response::Answer::Accepted(self.accepted())
             }
         };
@@ -210,6 +217,32 @@ fn an_aggregate_answered_with_an_output_is_a_bug() {
     assert_eq!(coded.code, Code::Internal);
     assert_eq!(arg(coded, reason_args::COMPONENT), "order");
     assert_eq!(arg(coded, reason_args::OUTPUT_TYPE), CANCEL_ORDER);
+    assert!(pages(&store, &stream()).is_empty(), "nothing is persisted");
+}
+
+/// C-1448: `Accepted.causes` is a process manager's only: an aggregate's
+/// events are caused by the command it was handed. One naming a cause is
+/// its bug, INTERNAL CAUSE_NOT_IN_BOOK naming it, the stream and sequence
+/// empty (it was handed no book), and nothing of its answer is stored.
+/// Guards the cause dropped silently, its author believing it recorded.
+#[test]
+fn an_aggregates_event_naming_a_cause_is_a_bug() {
+    let order = Order::answering(Scripted::Caused(0), REGISTERED);
+    let registry = registry_of(order, aggregate_descriptor());
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let book = command(stream(), any(ADD_ITEM)).id(1);
+    let failure = kernel
+        .handle_any(&store, book, &at(10))
+        .ready()
+        .expect_err("a failure");
+    let coded = coded(&failure);
+    assert_eq!(coded.key, AngzarrReason::CauseNotInBook.as_str_name());
+    assert_eq!(coded.code, Code::Internal);
+    assert_eq!(arg(coded, reason_args::COMPONENT), "order");
+    assert_eq!(arg(coded, reason_args::STREAM), "");
+    assert_eq!(arg(coded, reason_args::SEQUENCE), "");
     assert!(pages(&store, &stream()).is_empty(), "nothing is persisted");
 }
 
