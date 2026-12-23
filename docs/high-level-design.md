@@ -1,6 +1,6 @@
 # High-Level Design: angzarr
 
-Lines marked `[inferred]` are not yet confirmed by the owner.
+This page says what angzarr should be, which may differ from what is built. Lines marked `[inferred]` are not yet confirmed by the owner.
 
 ## Problem
 
@@ -35,8 +35,8 @@ What angzarr promises those who build on it:
 
 1. **You write only business logic**: accept or refuse, what happened, and what to send. In any language.
 2. **What is recorded is never lost or changed.\*** A mistake is corrected by a later event.
-3. **Order holds.** While the host runs one copy of a handler, angzarr never gives it one stream's events out of order. A person's replay may.
-4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The exception is what angzarr never got to try: after a crash, while a handler was away, or before it was added, an event waits unannounced for its stream's next event or a backfill. After a wipe, only a backfill finds it.
+3. **Order holds.** No handler is given one stream's events out of order, unless a person asks for it.
+4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it.
 5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
 6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day. Working on one stream for the first time, or without a usable snapshot, costs as much as that stream is long.
 
@@ -147,7 +147,7 @@ Every bus passes one shared set of tests, and so does every store.
 ## Key Design Decisions
 
 ### Nothing sweeps the store
-No start, connection or read lists or replays the store. The alternative, comparing every stream at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet stream waits for its next event or for a person.
+No start, connection or read lists or replays the store. The alternative, comparing every stream at a start or on connecting, floods the system exactly when it is weakest. The accepted cost: an event a handler was never offered, because of a crash or because the handler was away or came later, waits for its stream's next event or for a person.
 
 ### A reader reads what is there
 A reader never asks for a read model to be brought up to date. There are two kinds of read model:
@@ -175,10 +175,10 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transients or bugs
-A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person: after a corrected release they replay it, or have the handler skip it. A restart does neither. angzarr can tell only by the answer: logic that crashes or hangs looks like a transient, and is tried again. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender. Once a failure is a bug, or a transient has outlasted a few quick tries, angzarr alerts as loudly as it can, at every failure. Grouping and quieting alerts is monitoring's work.
+A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person: after a corrected release they replay it, or have the handler skip it. A restart does neither. Logic that crashes or hangs on the same event again and again is a bug too `[inferred]`. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender. Once a failure is a bug, or a transient has outlasted a few quick tries, angzarr alerts as loudly as it can, at every failure. Grouping and quieting alerts is monitoring's work.
 
 ### A stuck stream waits, and says so
-While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message until it is handled, or a person has the handler skip it. No failure that a handler answers with stops its other streams; only a person may suspend one.
+While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message until it is handled, or a person has the handler skip it. No failure stops a whole handler; only a person may suspend one.
 
 ### Components communicate by passing messages
 Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate, by a gRPC call to its coordinator, and the answer comes back the same way: accepted, or refused. If the target is away, the message waits and is tried again; an outbox keeps it through a crash. Sending commands through a broker was the alternative; every aggregate would need a queue of its own, and a way back for refusals.
