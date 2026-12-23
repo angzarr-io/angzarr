@@ -1,0 +1,113 @@
+# High-Level Design: angzarr
+
+Lines marked `[inferred]` are not yet confirmed by the owner.
+
+## Problem
+
+An application that records what happened, rather than only its latest state, gets history, audit and independent readers. It also needs plumbing: storing events, delivering them in order, retrying, detecting repeats, and recovering. Written again in each application, that plumbing is large, subtly wrong, and mixed into the business rules. `[inferred]`
+
+## Approach
+
+angzarr is that plumbing as a library. The application writes small pieces of business code; angzarr stores their events, routes messages between them, and delivers each root's events in order.
+
+- **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
+- **Events drive everything else.** Handlers are told of events and react.
+- **The system is eventually consistent.** A handler that missed something catches up on one root when that root's next event arrives, or when a person asks for it.
+
+## Target Users
+
+- **Application authors**, who write business code and choose how it is hosted. Today: ctxloom and taskloom, both in one process.
+- **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not. `[inferred]`
+
+## Goals
+
+- Business code stays minimal: accept or refuse, and what to send.
+- Moving an application between one process and several changes one builder call and no business code.
+- One root's events are never handled out of order by a handler.
+- Once an aggregate has recorded an event, it is handled, or a person can see that it is not.
+- Starting, connecting and reading never cost more as history grows.
+- One person can hold the whole design in their head: this document and one short design for each part.
+
+## Non-Goals
+
+- Exactly-once effects outside angzarr. A handler's outside effect may be repeated after a crash.
+- Finding by itself, after a crash, what was never handled.
+- Resolving bugs or long outages. angzarr retries and alerts; monitoring and people do the rest.
+- Guaranteeing that only one copy of a component runs. The host does.
+- Storing encryption keys.
+- A web interface for operators, for now.
+
+## Tenets
+
+- **Less mechanism over more coverage.** A rare loss that is documented and that a person can repair is better than another moving part.
+- **Order over progress.** A root waits rather than skip an event.
+- **Eventual over immediate.** Stale data is normal; work is not added to hide it.
+- **Standards over our own.** `[inferred]`
+
+## System Design
+
+```mermaid
+flowchart LR
+  caller[Caller] -->|command| agg[Aggregates]
+  agg -->|events| store[(Store)]
+  store -->|what was committed| bus[Bus]
+  bus --> proj[Projectors]
+  bus --> react[Policies, reactors, process managers]
+  react -->|commands, facts| agg
+  proj --> model[(Read models)]
+  reader[Reader] --> model
+  person[Operator] --> manage[Management]
+  manage --> store
+  manage --> bus
+```
+
+| Part | Responsible for | Not responsible for |
+|---|---|---|
+| **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
+| **Handlers** (projectors, policies, reactors, process managers) | Business reactions; choosing where their messages go | Delivery, order, retry |
+| **Bus** | Who wants an event, order for each root, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
+| **Transports** (in process, gRPC, NATS) | Moving events, and answering "done" or "again later" | Order, retry policy |
+| **Store** | Events; separately, each handler's positions | Checking one against the other |
+| **Management** | What a person does: look, replay, delete, backfill, purge | Anything automatic |
+| **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
+| **Sealing** | Personal data that can be erased by destroying a key | Holding the keys |
+
+## Key Design Decisions
+
+### Nothing sweeps the store
+No start, connection or read lists or replays the store. The alternative, comparing every root at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet root waits for its next event or for a person.
+
+### A reader reads what is there
+A reader never asks for a read model to be brought up to date. A read model kept in memory is a cache: when an event arrives, that root alone catches up. A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
+
+### Decisions belong to aggregates
+No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
+
+### One bus, with transports beneath it
+Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
+
+### A stuck root waits, and says so
+When a handler cannot handle an event, that root alone waits for that handler. It is saved with its cause and target, retried without limit unless the host sets one, and shown in readiness. Skipping is not offered, because later events would then be handled out of order.
+
+### Refusals go straight back
+A refused command returns to its sender as a direct call, not through the bus.
+
+### The coordinator has the final say
+Within angzarr, routing, addressing and storage are never left to business code.
+
+### The host is in control
+angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
+
+### Every contract between components is a gRPC service
+In one process the same calls are made without the network, never through a second interface.
+
+## Success Metrics
+
+- No start, connection or read gets slower as the store grows.
+- Every moving part in the code traces to a rule, and every rule to these documents. One that does not is removed.
+- The code gets dramatically smaller. It now has about 360,000 lines of Rust, some 225,000 of them tests, in about 40 crates.
+- ctxloom and taskloom each move to it once, and run on nothing it is about to remove.
+
+## References
+
+- Wire contract and scenarios: the `angzarr-project` repository (`proto/`, `features/`). A requirement is a Gherkin `Rule:` there.
