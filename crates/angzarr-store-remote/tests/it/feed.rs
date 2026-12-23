@@ -25,9 +25,10 @@ use angzarr_ports::{
     PositionStore, Processed, Purge, StoreError, StreamRef, Waiting, Write,
 };
 use angzarr_proto::google::rpc::Code;
+use angzarr_proto::split::splice;
 use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use angzarr_proto::{Any, CodedError};
-use angzarr_reads::angzarr_coordinator_base::{Input, Key, Upcast, UpcastError, Upcasted};
+use angzarr_reads::angzarr_coordinator_base::UpcastPages;
 use angzarr_reads::Reads;
 use angzarr_store_remote::{RemoteStore, SubscribeFeed};
 use tokio::sync::{mpsc, oneshot};
@@ -517,31 +518,30 @@ async fn a_busy_handler_is_never_dropped_as_too_slow() {
 /// stream, telling them apart by their value.
 struct Splits;
 
-impl Upcast for Splits {
-    fn upcast<'a>(
+impl UpcastPages for Splits {
+    fn upcast_pages<'a>(
         &'a self,
         _aggregate: &'a str,
-        input: Input<'a>,
-    ) -> BoxFuture<'a, Result<Vec<Upcasted>, UpcastError>> {
-        let Input::Pages(pages) = input else {
-            panic!("a read upcasts pages");
-        };
-        let events = pages.iter().flat_map(|page| {
+        pages: Vec<EventPage>,
+    ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
+        let answers = pages.iter().flat_map(|page| {
             let sequence = page.plain_sequence();
             let parts: u32 = if sequence == 0 { 2 } else { 1 };
-            (0..parts).map(move |sub| Upcasted {
-                key: Key::Sequence(Sequence {
+            (0..parts).map(move |sub| {
+                let at = Sequence {
                     sequence,
                     sub,
                     sub_count: (parts > 1 && sub == 0).then_some(parts),
-                }),
-                payload: Any {
+                };
+                let part = Any {
                     type_url: "type.invalid/contract.v1.Part".to_string(),
                     value: vec![sub as u8].into(),
-                },
+                };
+                (at, part)
             })
         });
-        Box::pin(std::future::ready(Ok(events.collect())))
+        let upcast = splice(&pages, answers.collect::<Vec<_>>()).expect("each page is answered");
+        Box::pin(std::future::ready(Ok(upcast)))
     }
 }
 
