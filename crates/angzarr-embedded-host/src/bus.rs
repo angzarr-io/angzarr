@@ -90,15 +90,13 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
 use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded::{
-    Bus, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox, Processed,
-    Projector, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
+    Bus, CommitNotify, Host as BusHost, Kernel, KernelError, Misconfigured, Observed, Outbox,
+    Processed, Projector, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
 
-use crate::app::Core;
 use crate::error::HostError;
-use crate::open::Held;
 use crate::spawn::{spawned, Joined};
 
 /// What a transport's failure is, as the store's `Unavailable`'s cause.
@@ -318,13 +316,39 @@ pub(crate) type Ended = Result<(), KernelError>;
 /// bus that serves, or the subscription refused.
 type Subscribed = Result<Standing, HostError>;
 
-/// A bus's serve, type-erased: given the App's parts, its store's wedge
-/// watch, its subscriptions,
+/// What a bus's serve runs on: its store's kernel, and what the host says
+/// of the serve itself.
+#[derive(Clone)]
+pub(crate) struct Hosting {
+    pub(crate) kernel: Kernel,
+    /// The runtime's own conditions: what the serve pauses on.
+    pub(crate) conditions: RuntimeConditions,
+    /// The backoff a serve that ended on a failure rejoins on
+    /// ([`AppBuilder::rejoin_on`](crate::AppBuilder::rejoin_on)).
+    pub(crate) rejoin: Backoff,
+    /// The host's report callback
+    /// ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)).
+    pub(crate) report: OnReport,
+}
+
+impl Hosting {
+    /// How the serve rejoins after a failure.
+    fn rejoin(&self) -> Rejoin<'_> {
+        Rejoin {
+            backoff: self.rejoin,
+            time: self.kernel.time(),
+            metrics: self.kernel.measured_by(),
+            report: &*self.report,
+        }
+    }
+}
+
+/// A bus's serve, type-erased: given what it runs on, its store's wedge
+/// watch,
 /// its stop and where to say how its subscriptions came out, the serve.
 pub(crate) type Launch = Box<
     dyn FnOnce(
-            Arc<Core>,
-            Held,
+            Hosting,
             Arc<WriteWatch>,
             Stop,
             oneshot::Sender<Subscribed>,
@@ -436,8 +460,12 @@ impl Rejoin<'_> {
 /// angzarr-project's `health.md` §3 to §5; [`Observed`]). A write the
 /// medium refuses fails its delivery, which the bus holds and retries in
 /// place.
-pub(crate) fn observed<S>(store: Arc<S>, core: &Core, watch: Arc<WriteWatch>) -> Observed<Arc<S>> {
-    Observed::new(store, core.conditions()).watched(watch)
+fn observed<S>(
+    store: Arc<S>,
+    conditions: &RuntimeConditions,
+    watch: Arc<WriteWatch>,
+) -> Observed<Arc<S>> {
+    Observed::new(store, conditions.clone()).watched(watch)
 }
 
 /// `store`'s identity, what a self-positioned projector is asked under
@@ -482,27 +510,26 @@ where
     P: PullTransport + Send + Sync + 'static,
     P::Error: Diagnostic,
 {
-    Box::new(move |core, held, watch, stop, told| {
+    Box::new(move |hosting: Hosting, watch, stop, told| {
         Box::pin(async move {
-            let store = observed(store, &core, watch);
+            let store = observed(store, &hosting.conditions, watch);
             let identified = match identity(&store).await {
                 Ok(identified) => identified,
                 Err(cause) => return refused(told, store_refused(&cause)),
             };
-            let kernel = core.kernel(held);
             let host = BusHost::new(
                 &store,
-                &kernel,
-                core.time(),
+                &hosting.kernel,
+                hosting.kernel.time(),
                 Duration::MAX,
                 Following::FullScan,
             )
             .restarting(&store, &store)
             .identified(identified)
-            .paused_by(core.conditions());
+            .paused_by(hosting.conditions.clone());
             let paused = Paused {
                 transport: Reported(transport),
-                conditions: core.conditions(),
+                conditions: hosting.conditions.clone(),
             };
             let mut bus = Bus::over(Pumped::new(paused), host);
             let names = match bus.registered() {
@@ -510,7 +537,7 @@ where
                 Err(misconfigured) => return refused(told, register_refused(&misconfigured)),
             };
             let standing = bus.standing();
-            let rejoin = core.rejoin(&kernel);
+            let rejoin = hosting.rejoin();
             serve(bus, names, (standing, rejoin), stop, told).await
         })
     })
@@ -533,29 +560,33 @@ where
         + Sync
         + 'static,
 {
-    Box::new(move |core, held, watch, stop, told| {
+    Box::new(move |hosting: Hosting, watch, stop, told| {
         Box::pin(async move {
-            let store = observed(store, &core, watch);
+            let store = observed(store, &hosting.conditions, watch);
             let identified = match identity(&store).await {
                 Ok(identified) => identified,
                 Err(cause) => return refused(told, store_refused(&cause)),
             };
-            let kernel = core.kernel(held);
             let host = BusHost::new(
                 &store,
-                &kernel,
-                core.time(),
+                &hosting.kernel,
+                hosting.kernel.time(),
                 every,
                 Following::Changes(&store),
             )
             .restarting(&store, &store)
             .identified(identified)
-            .paused_by(core.conditions());
-            let own = StoreTransport::new(&store, core.time(), every, Following::Changes(&store))
-                .pushed_by(&store);
+            .paused_by(hosting.conditions.clone());
+            let own = StoreTransport::new(
+                &store,
+                hosting.kernel.time(),
+                every,
+                Following::Changes(&store),
+            )
+            .pushed_by(&store);
             let paused = Paused {
                 transport: own,
-                conditions: core.conditions(),
+                conditions: hosting.conditions.clone(),
             };
             let mut bus = Bus::over(Pumped::new(paused), host);
             let names = match bus.registered() {
@@ -563,7 +594,7 @@ where
                 Err(misconfigured) => return refused(told, register_refused(&misconfigured)),
             };
             let standing = bus.standing();
-            let rejoin = core.rejoin(&kernel);
+            let rejoin = hosting.rejoin();
             serve(bus, names, (standing, rejoin), stop, told).await
         })
     })
@@ -593,18 +624,17 @@ pub(crate) enum Started {
 const DROPPED: &str = "the host's spawner dropped the bus's serve before its end";
 
 /// `planned` launched on a task handed to `spawn`, the host's spawner,
-/// through `core`'s kernel: once every subscription is subscribed (or one
+/// on `hosting`: once every subscription is subscribed (or one
 /// refused), what it came to.
 pub(crate) async fn start(
     planned: Planned,
-    core: Arc<Core>,
-    held: Held,
+    hosting: Hosting,
     watch: Arc<WriteWatch>,
     spawn: &dyn Spawn,
 ) -> Started {
     let (stop_handle, stop) = angzarr_bus::stop();
     let (told, said) = oneshot::channel();
-    let serving = (planned.launch)(core, held, watch, stop, told);
+    let serving = (planned.launch)(hosting, watch, stop, told);
     let task = spawned(spawn, serving);
     match said.await {
         Ok(Ok(standing)) => Started::Serving(Hosted {

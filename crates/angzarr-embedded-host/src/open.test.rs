@@ -2,16 +2,18 @@
 
 use std::sync::Arc;
 
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{Mark, Park, Waiting};
 use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
 use angzarr_embedded::v1::{Cover, HeldStream, ReadinessCondition};
 use angzarr_embedded::{
-    DeadLetter, DeadLetterAt, EventStore, Registry, Settings, StoreError, StreamRef, Write, Written,
+    DeadLetter, DeadLetterAt, EventStore, Kernel, Registry, Settings, StoreError, StreamRef, Write,
+    WriteWatches, Written,
 };
 use angzarr_ports::contract::{dead_letter, main_stream};
 use angzarr_ports::memory::MemoryStore;
 
-use super::Open;
+use super::{Open, Opening};
 use crate::app::tests::fixtures::{descriptor, Meeting, Rendezvous, MET};
 use crate::described::Described as _;
 
@@ -34,7 +36,19 @@ fn registry() -> Registry {
 
 /// `store`, open, with the application's settings and nothing else of it.
 fn opened(store: MemoryStore) -> Open<MemoryStore> {
-    Open::new(Arc::new(Settings::new(registry())), store)
+    let settings = Arc::new(Settings::new(registry()));
+    let conditions = RuntimeConditions::new();
+    let kernel = Kernel::of_store(&settings, "memory");
+    let backoff = settings.retryable().backoff;
+    let opening = Opening {
+        settings,
+        watches: WriteWatches::new(conditions.clone()),
+        conditions,
+        wedged_write_factor: 1,
+        backoff,
+        spawn: crate::counted::current(),
+    };
+    opening.open("memory", kernel, store)
 }
 
 /// What the store says of `HANDLER` at the start of `stream`: it waits

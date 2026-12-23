@@ -1146,6 +1146,65 @@ mod parts {
             .is_empty());
     }
 
+    /// [`Projects`], each open asked of it counted, its first refused.
+    #[derive(Default)]
+    struct RefusedOnce {
+        projects: Projects,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Stores for RefusedOnce {
+        type Key = String;
+        type Store = Arc<MemoryStore>;
+
+        async fn store(&self, key: &String) -> Result<Arc<MemoryStore>, StoreError> {
+            match self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err(StoreError::MigrationsPending { pending: 1 }),
+                _ => self.projects.store(key).await,
+            }
+        }
+
+        fn named(&self, key: &String) -> String {
+            key.clone()
+        }
+
+        fn at_start(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// Why: opening a store costs a connection and starts the tasks that
+    /// run beside it, so a store opened per call, or twice by calls that
+    /// race for it, would grow both with traffic; and an open refused once
+    /// (its migrations pending) must not refuse the store for good.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_is_opened_once_whatever_is_called_and_again_only_if_refused() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let spawner = crate::counted::Counting::on(tokio::runtime::Handle::current());
+        let app = App::builder(RefusedOnce::default(), registry)
+            .spawn_on(spawner.clone())
+            .start()
+            .await
+            .expect("the app starts");
+        let asked = || (app.stores().asked).load(std::sync::atomic::Ordering::SeqCst);
+        let (key, at) = ("a".to_string(), sampled(1));
+        let refused = app.handle_in(&key, meet("left", 1), &at).await;
+        assert!(refused.is_err(), "the open was refused");
+        assert_eq!((asked(), spawner.spawned()), (1, 0), "nothing beside it");
+
+        let (one, two) = tokio::join!(
+            app.handle_in(&key, meet("left", 1), &at),
+            app.handle_in(&key, meet("left", 2), &at),
+        );
+        one.expect("opened now");
+        two.expect("the same store");
+        app.events_in(&key, &cover("left", 1)).await.unwrap();
+
+        assert_eq!(asked(), 2, "one open for every call since");
+        assert_eq!(spawner.spawned(), 1, "one task: its medium's tests");
+    }
+
     /// `left-right`, a policy of `left` whose every answer is a bug.
     fn buggy() -> PolicyDispatch {
         PolicyDispatch::new("left-right").on_event("left", MET.trim_start_matches('/'), |_, _| {
@@ -2203,7 +2262,7 @@ mod wedge {
         go: Arc<tokio::sync::Notify>,
     }
 
-    impl Time for Held {
+    impl angzarr_embedded::Time for Held {
         fn sleep(&self, backoff: Duration) -> BoxFuture<'_, ()> {
             self.waits.lock().unwrap().push(backoff);
             Box::pin(self.go.notified())

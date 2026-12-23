@@ -10,14 +10,15 @@ use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
     Backoff, DeadLetterLog, HandlerFailures, Misconfigured, OnHandlerFailure, OnRetryable,
-    Publishes, Sampled, Settings, SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
+    Publishes, Settings, SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
 };
 use angzarr_proto::v1::RuntimeCondition;
 use coded_diagnostic::Report;
 
-use crate::app::{App, Core};
+use crate::app::App;
 use crate::error::HostError;
 use crate::host::Host;
+use crate::open::Opening;
 use crate::stores::Stores;
 
 /// An [`App`] being built from its parts: its registry, its [`Stores`],
@@ -290,34 +291,33 @@ impl<R: Stores> AppBuilder<R> {
             Some(keys) => keys,
             None => self.stores.at_start(),
         };
-        let core = Arc::new(Core {
-            settings: Arc::new(self.settings),
-            may_block: self.may_block,
-            rejoin: self.rejoin,
-            serve_report: self.serve_report,
-            conditions: self.conditions.clone(),
-            watches: WriteWatches::new(self.conditions.clone()),
-        });
+        let Some(spawn) = self.spawn else {
+            self.conditions.set(RuntimeCondition::Stopping, None);
+            self.host.shutdown().await;
+            let _closed = self.stores.close_opened().await;
+            return Err(HostError::Register {
+                cause: Report::of(&Misconfigured::NoSpawner),
+            });
+        };
         let mut app = App {
             host: self.host,
             bus: None,
             driven: self.bus.is_none(),
-            core,
+            may_block: self.may_block,
+            serve_report: self.serve_report,
+            opening: Opening {
+                settings: Arc::new(self.settings),
+                watches: WriteWatches::new(self.conditions.clone()),
+                conditions: self.conditions,
+                wedged_write_factor: self.wedged_write_factor,
+                backoff: self.rejoin,
+                spawn,
+            },
             stores: self.stores,
             exposure: self.exposure,
             resumed: Vec::new(),
             lifted: Vec::new(),
-            memories: Mutex::new(Vec::new()),
-            conditions: self.conditions,
-            watched: Mutex::new(Vec::new()),
-            factor: self.wedged_write_factor,
-            spawn: self.spawn.clone(),
-        };
-        let Some(spawn) = self.spawn else {
-            app.shutdown().await;
-            return Err(HostError::Register {
-                cause: Report::of(&Misconfigured::NoSpawner),
-            });
+            opened: Mutex::new(Vec::new()),
         };
         if let Err(cause) = app.opened_at_start(&at_start).await {
             app.shutdown().await;
@@ -325,7 +325,7 @@ impl<R: Stores> AppBuilder<R> {
                 cause: Report::of(&cause),
             });
         }
-        let sampled = Sampled::at(app.core.time());
+        let sampled = app.sample();
         let mut failed = Vec::new();
         for key in &at_start {
             if let Err(failure) = app.resume_in(key, &sampled).await {
@@ -340,9 +340,8 @@ impl<R: Stores> AppBuilder<R> {
             });
         }
         if let Some((key, planned)) = self.bus {
-            let held = app.held_of(&key);
-            let watch = match app.watched_store(&key).await {
-                Ok((_, watch)) => watch,
+            let open = match app.open_in(&key).await {
+                Ok(open) => open,
                 Err(cause) => {
                     app.shutdown().await;
                     return Err(HostError::Store {
@@ -350,16 +349,27 @@ impl<R: Stores> AppBuilder<R> {
                     });
                 }
             };
-            match crate::bus::start(planned, app.core.clone(), held, watch, &*spawn).await {
-                crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
+            let hosting = crate::bus::Hosting {
+                kernel: open.kernel.clone(),
+                conditions: app.runtime_conditions(),
+                rejoin: self.rejoin,
+                report: Arc::clone(&app.serve_report),
+            };
+            let (watch, spawn) = (Arc::clone(&open.watch), &*app.opening.spawn);
+            match crate::bus::start(planned, hosting, watch, spawn).await {
+                crate::bus::Started::Serving(hosted) => {
+                    open.standing.get_or_init(|| hosted.standing.clone());
+                    app.bus = Some(hosted);
+                }
                 crate::bus::Started::Refused(refused) => {
+                    drop(open);
                     app.shutdown().await;
                     return Err(refused);
                 }
             }
         }
         app.lift_at_start(&at_start, &sampled).await;
-        app.conditions.clear(RuntimeCondition::Starting);
+        app.opening.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
     }
 }

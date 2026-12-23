@@ -1,180 +1,108 @@
-//! One open store as the application runs over it ([`Open`]): the store and
-//! the settings its calls run on. It stands on no [`App`](crate::App), so
-//! what it does for one store is built and tested over that store alone.
+//! One open store as the application runs over it ([`Open`]): the store,
+//! observed, the kernel its calls and its bus's steps run through, its
+//! wedge watch and the tasks that run beside it. It stands on no
+//! [`App`](crate::App), so what it does for one store is built and tested
+//! over that store alone; an App holds one per key ([`Slot`]).
 
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock};
 
-#[cfg(test)]
-use angzarr_embedded::{angzarr_ports::Holds, v1::ComponentReadiness, DeadLetterStore, Settings};
-use angzarr_embedded::{EventStore, KernelError, Observed, RuntimeMemory, StoreError, WriteWatch};
+use angzarr_embedded::angzarr_bus::Standing;
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::{
+    Backoff, Kernel, Observed, Settings, Spawn, Store, WriteWatch, WriteWatches,
+};
+use tokio::sync::OnceCell;
 
-use crate::app::App;
-use crate::stores::Stores;
+use crate::wedged::{self, Watching};
+
+/// What every store of an application is opened with: its settings, its
+/// conditions, and what runs beside an open store.
+pub(crate) struct Opening {
+    pub(crate) settings: Arc<Settings>,
+    /// The runtime's own conditions, which every open store's outcomes set
+    /// and clear.
+    pub(crate) conditions: RuntimeConditions,
+    /// The runtime's watches of its stores' writes ([`crate::wedged`]).
+    pub(crate) watches: Arc<WriteWatches>,
+    /// The wedge bound's multiple of each store's lock wait.
+    pub(crate) wedged_write_factor: u32,
+    /// The backoff a store whose medium refused a write is tested on.
+    pub(crate) backoff: Backoff,
+    /// The host's spawner: what runs beside a store runs on it.
+    pub(crate) spawn: Arc<dyn Spawn>,
+}
+
+/// One store by its key: its kernel, from the first call that names it, and
+/// the store itself, opened once.
+pub(crate) struct Slot<S> {
+    pub(crate) kernel: Kernel,
+    pub(crate) open: OnceCell<Arc<Open<S>>>,
+}
 
 /// One open store. See the module.
-#[cfg(test)]
 pub(crate) struct Open<S> {
-    settings: Arc<Settings>,
-    store: S,
-}
-
-#[cfg(test)]
-impl<S> Open<S> {
-    /// `store`, open, for the application of `settings`.
-    pub(crate) fn new(settings: Arc<Settings>, store: S) -> Open<S> {
-        Open { settings, store }
-    }
-}
-
-#[cfg(test)]
-impl<S: DeadLetterStore> Open<S> {
-    /// Component `component`'s readiness now, read from this store. `None`
-    /// for a name no component of the application has.
-    pub(crate) async fn readiness(
-        &self,
-        component: &str,
-    ) -> Result<Option<ComponentReadiness>, StoreError> {
-        let Some(kind) = self.settings.registry().kind_of(component) else {
-            return Ok(None);
-        };
-        let letters = self.store.letter_counts().await?.of(component);
-        Ok(Some(letters.readiness(component, kind, Holds::default())))
-    }
-}
-
-/// One store's watch: the hook every write to it is made with; its
-/// ticking, while the store has a write lock of this process's; and the
-/// tests of its medium while it refuses writes.
-pub(crate) struct Watched<K> {
-    pub(crate) key: K,
+    /// Its kernel, holding what the runtime remembers of its handlers'
+    /// failures (decision 14.165) and its view of the state cache.
+    pub(crate) kernel: Kernel,
+    /// Every write and read made on it sets and clears the runtime's
+    /// conditions ([`Observed`]).
+    pub(crate) store: Arc<Observed<S>>,
+    /// The hook every write to it is made with.
     pub(crate) watch: Arc<WriteWatch>,
-    pub(crate) ticking: Option<crate::wedged::Watching>,
-    pub(crate) recovering: Option<crate::wedged::Watching>,
+    /// Where its bus's subscriptions stand, once one is served over it.
+    pub(crate) standing: OnceLock<Standing>,
+    /// The watch's ticking, while the store has a write lock of this
+    /// process's.
+    ticking: Option<Watching>,
+    /// The tests of its medium while it refuses writes.
+    recovering: Watching,
 }
 
-/// What the runtime holds in memory of one store: what it keeps of its
-/// handlers' failures (decision 14.165), and the store's name, whose view
-/// of the state cache its kernels keep states in.
-#[derive(Clone)]
-pub(crate) struct Held {
-    pub(crate) memory: Arc<RuntimeMemory>,
-    pub(crate) store: String,
-}
-
-impl<R: Stores> App<R> {
-    /// What the application holds in memory of the store of `key`: its
-    /// handlers' failures ([`App::memory_of`]) and its name, its view of
-    /// the state cache.
-    pub(crate) fn held_of(&self, key: &R::Key) -> Held {
-        Held {
-            memory: self.memory_of(key),
-            store: self.stores.named(key),
-        }
-    }
-
-    /// What the application holds in memory of the failures of the store
-    /// of `key`'s handlers ([`RuntimeMemory`]): one per store, from its
-    /// first call on, gone with the application: a restart starts with
-    /// none.
-    pub(crate) fn memory_of(&self, key: &R::Key) -> Arc<RuntimeMemory> {
-        let mut memories = (self.memories.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, memory)) = memories.iter().find(|(k, _)| k == key) {
-            return Arc::clone(memory);
-        }
-        let memory = Arc::new(RuntimeMemory::new());
-        memories.push((key.clone(), Arc::clone(&memory)));
-        memory
-    }
-
-    /// The store of `key`, as [`Stores::store`] opens it, watched from
-    /// then on ([`App::watched_store`]).
-    pub(crate) async fn opened(&self, key: &R::Key) -> Result<R::Store, StoreError> {
-        Ok(self.watched_store(key).await?.0)
-    }
-
-    /// The store of `key`, as [`Stores::store`] opens it, and its wedge
-    /// watch (decision 14.164; the owner's ruling of 2026-12-16): every
-    /// store has its own, named by [`Stores::named`], begun the first time
-    /// the App opens it, at start or lazily on a call, and ticking every
-    /// `wedged_write_factor` of its lock waits on the host's timer, on a
-    /// task of the host's spawner, until [`App::shutdown`]. A store with no
-    /// write lock of this process's
-    /// ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
-    /// `None`) is watched but never ticks: nothing of it can wedge.
+impl Opening {
+    /// `store`, named `name`, open: watched (decision 14.164; the owner's
+    /// ruling of 2026-12-16) and its kernel `kernel`. Begun with it, on the
+    /// host's spawner and time, until [`Open::stopped`]:
     ///
-    /// Begun with it, through one handle of the runtime's own on the store,
-    /// opened first, so that a store that cannot be opened twice is not
-    /// taken for one watched: the tests of the store's medium while it
-    /// refuses writes ([`crate::wedged::recovering`]), on a task for as
-    /// long, and the resend of owed outputs ([`crate::owed`]), on the host's
-    /// clock. None of them without a spawner (an App refused at start).
-    pub(crate) async fn watched_store(
-        &self,
-        key: &R::Key,
-    ) -> Result<(R::Store, Arc<WriteWatch>), StoreError> {
-        let store = self.stores.store(key).await?;
-        let watch = match self.watch_of(key) {
-            Some(watch) => watch,
-            None => self.watch_begun(key, self.stores.store(key).await?),
-        };
-        Ok((store, watch))
-    }
-
-    /// The watch of the store of `key`, once begun ([`App::watched_store`]).
-    fn watch_of(&self, key: &R::Key) -> Option<Arc<WriteWatch>> {
-        let watched = (self.watched.lock()).unwrap_or_else(PoisonError::into_inner);
-        let found = watched.iter().find(|w| &w.key == key)?;
-        Some(Arc::clone(&found.watch))
-    }
-
-    /// The watch of the store of `key` begun, `own` the runtime's own handle
-    /// on it ([`App::watched_store`]); the one another call began meanwhile,
-    /// if one did.
-    fn watch_begun(&self, key: &R::Key, own: R::Store) -> Arc<WriteWatch> {
-        let mut watched = (self.watched.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = watched.iter().find(|w| &w.key == key) {
-            return Arc::clone(&found.watch);
+    /// - its watch, ticking every `wedged_write_factor` of its lock waits; a
+    ///   store with no write lock of this process's
+    ///   ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
+    ///   `None`) never ticks: nothing of it can wedge;
+    /// - the tests of its medium while it refuses writes
+    ///   ([`wedged::recovering`]).
+    ///
+    /// And the resend of owed outputs, told by the kernel's memory
+    /// ([`crate::owed`]).
+    pub(crate) fn open<S>(&self, name: &str, kernel: Kernel, store: S) -> Open<S>
+    where
+        S: Store + Send + Sync + 'static,
+    {
+        let time = || Arc::clone(self.settings.time());
+        let watch = self.watches.watch_of(name);
+        let ticking = store.lock_wait().map(|lock_wait| {
+            let bound = angzarr_embedded::wedge_bound(lock_wait, self.wedged_write_factor);
+            wedged::start(Arc::clone(&watch), time(), bound, &*self.spawn)
+        });
+        let observed = Observed::new(store, self.conditions.clone()).watched(Arc::clone(&watch));
+        let store = Arc::new(observed);
+        let recovering = wedged::recovering(Arc::clone(&store), time(), self.backoff, &*self.spawn);
+        crate::owed::resend_on(self, name, &kernel, Arc::clone(&store));
+        Open {
+            kernel,
+            store,
+            watch,
+            standing: OnceLock::new(),
+            ticking,
+            recovering,
         }
-        let watch = self.core.watches.watch_of(self.stores.named(key));
-        let mut begun = Watched {
-            key: key.clone(),
-            watch: Arc::clone(&watch),
-            ticking: None,
-            recovering: None,
-        };
-        if let Some(spawn) = &self.spawn {
-            let time = || Arc::clone(self.core.settings.time());
-            begun.ticking = own.lock_wait().map(|lock_wait| {
-                let bound = angzarr_embedded::wedge_bound(lock_wait, self.factor);
-                crate::wedged::start(Arc::clone(&watch), time(), bound, &**spawn)
-            });
-            let own = Observed::new(own, self.conditions.clone()).watched(Arc::clone(&watch));
-            let own = Arc::new(own);
-            let backoff = self.core.rejoin;
-            let recovering = crate::wedged::recovering(Arc::clone(&own), time(), backoff, &**spawn);
-            begun.recovering = Some(recovering);
-            crate::owed::resend_on(&self.core, &self.held_of(key), own, spawn);
+    }
+}
+
+impl<S> Open<S> {
+    /// What runs beside it stopped, each awaited.
+    pub(crate) async fn stopped(self) {
+        for watching in self.ticking.into_iter().chain([self.recovering]) {
+            watching.stopped().await;
         }
-        watched.push(begun);
-        watch
-    }
-
-    /// The store of `key`, observed: every write and read the kernel makes
-    /// on it sets and clears the runtime's conditions ([`Observed`]).
-    pub(crate) async fn observed_of(
-        &self,
-        key: &R::Key,
-    ) -> Result<Observed<R::Store>, KernelError> {
-        self.observed_store(key).await.map_err(KernelError::Store)
-    }
-
-    /// [`App::observed_of`], its store's failure as the store answered it.
-    pub(crate) async fn observed_store(
-        &self,
-        key: &R::Key,
-    ) -> Result<Observed<R::Store>, StoreError> {
-        let (store, watch) = self.watched_store(key).await?;
-        Ok(Observed::new(store, self.conditions.clone()).watched(watch))
     }
 }
 

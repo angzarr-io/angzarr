@@ -381,7 +381,7 @@ impl Kernel {
 
     /// What the runtime keeps in memory, this kernel's or the one it was
     /// given ([`Kernel::remember_in`]).
-    pub(crate) fn memory(&self) -> &RuntimeMemory {
+    pub fn memory(&self) -> &Arc<RuntimeMemory> {
         &self.memory
     }
 

@@ -39,34 +39,31 @@
 
 use angzarr_embedded::angzarr_bus::MaybeSync;
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes, FeedCursors};
-use angzarr_embedded::{Driven, Observed, Outbox, Processed, Store, Undriven};
+use angzarr_embedded::{Driven, Kernel, Observed, Outbox, Processed, Store, Undriven};
 
-use crate::app::Core;
 use crate::bus::Report;
-use crate::open::Held;
 
 /// The bus over `store`, every receiver of the registry subscribed, driven
 /// from `since` (the start's restart read, when `None`) until it is quiet
 /// ([`Driven::drive`], the one drive of the sync inline configuration):
-/// each report counted on the kernel's metrics and told to the host's
+/// each report counted on `kernel`'s metrics and told to `told`, the host's
 /// report callback.
 pub(crate) async fn drive<S>(
-    core: &Core,
+    kernel: &Kernel,
+    told: &(dyn Fn(&Report<'_>) + Send + Sync),
     store: &Observed<S>,
-    held: Held,
     since: Option<&ChangeCursor>,
     excused: Option<(&[String], &angzarr_embedded::v1::Cover)>,
 ) -> Result<(), Undriven>
 where
     S: Store + Outbox + Processed + Changes + FeedCursors + MaybeSync,
 {
-    let kernel = core.kernel(held);
-    let (told, metrics) = (core.report(), core.settings.measured_by());
+    let metrics = kernel.measured_by();
     let report = move |report: &angzarr_embedded::angzarr_bus::Report<'_>| {
-        crate::bus::counted(report, &**metrics);
+        crate::bus::counted(report, metrics);
         told(&Report::Served(report));
     };
-    let driven = Driven::new(kernel).told(&report);
+    let driven = Driven::new(kernel.clone()).told(&report);
     // Boxed: a bus's drive is a large future, awaited deep in a host's own
     // (an App's start, each call), whose layout would pass the compiler's
     // query depth.

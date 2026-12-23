@@ -83,23 +83,25 @@ use angzarr_coordinator::angzarr_coordinator_base::UpcastPages;
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_bus::Standing;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::{Answer, HandledSync, Misconfigured};
-use angzarr_embedded::{
-    Backoff, EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, RuntimeMemory,
-    Sampled, Settings, Spawn, StateCache, StoreError, StreamRef, Time, WriteWatches,
-};
 use angzarr_embedded::{CatchUpError, Lifted};
+use angzarr_embedded::{
+    EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, Sampled, Settings,
+    StateCache, StoreError, StreamRef, Undriven,
+};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
 use angzarr_store_sqlite::SqliteStore;
+use tokio::sync::OnceCell;
 
 pub use crate::builder::AppBuilder;
 use crate::host::{ChildExit, Host};
-use crate::open::{Held, Watched};
+use crate::open::{Open, Opening, Slot};
 use crate::stores::Stores;
 use crate::time::TokioTime;
 
@@ -124,6 +126,9 @@ async fn off_worker<F: Future>(may_block: bool, work: F) -> F::Output {
     .await
 }
 
+/// An application's stores by key, each from the first call that names it.
+type Opened<R> = Mutex<Vec<(<R as Stores>::Key, Arc<Slot<<R as Stores>::Store>>)>>;
+
 /// A running application: its registry, its stores, its kernel's settings
 /// and its remote components. `Send + Sync`: shared (an `Arc`) by every
 /// task that sends it commands, and by the host's listener. `App` alone
@@ -137,8 +142,13 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     /// Whether each call drives its bus: no bus served (decision 14.171,
     /// [`crate::driven`]).
     pub(crate) driven: bool,
-    /// What its kernel is built of, shared with its bus's serve.
-    pub(crate) core: Arc<Core>,
+    /// Whether business code may block its thread
+    /// ([`AppBuilder::business_may_block`]).
+    pub(crate) may_block: bool,
+    /// The host's report callback ([`AppBuilder::on_serve_report`]).
+    pub(crate) serve_report: crate::bus::OnReport,
+    /// What each of its stores is opened with.
+    pub(crate) opening: Opening,
     pub(crate) stores: R,
     /// Who may reach each aggregate from outside.
     pub(crate) exposure: Exposure,
@@ -146,20 +156,8 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     pub(crate) resumed: Vec<(R::Key, Failure<Infallible>)>,
     /// The handlers its start caught up, their halts lifted, by store.
     pub(crate) lifted: Vec<(R::Key, Lifted)>,
-    /// What it holds in memory of each store's handlers' failures, by
-    /// the store's key ([`App::kernel_in`]).
-    pub(crate) memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
-    /// The runtime's own conditions ([`App::runtime_conditions`]).
-    pub(crate) conditions: RuntimeConditions,
-    /// Each store's wedge watch, by its key, from when the App first opens
-    /// it ([`App::watched_store`]), ticking while its store has a write
-    /// lock to wedge.
-    pub(crate) watched: Mutex<Vec<Watched<R::Key>>>,
-    /// The wedge bound's multiple of each store's lock wait.
-    pub(crate) factor: u32,
-    /// The host's spawner: what each store's watches and its resend run on
-    /// (none only in an application refused at start).
-    pub(crate) spawn: Option<Arc<dyn Spawn>>,
+    /// Its stores by key, each opened once ([`App::open_in`]).
+    pub(crate) opened: Opened<R>,
 }
 
 impl<R: Stores> App<R> {
@@ -190,14 +188,14 @@ impl<R: Stores> App<R> {
     /// and the runtime's memory of that store's handlers' failures
     /// (decision 14.165).
     pub fn kernel_in(&self, key: &R::Key) -> Kernel {
-        self.core.kernel(self.held_of(key))
+        self.slot(key).kernel.clone()
     }
 
     /// The state cache its kernels keep the streams' latest states in, when
     /// the host gave it one ([`AppBuilder::state_cache`]): how much it
     /// holds, against its budget.
     pub fn state_cache(&self) -> Option<&StateCache> {
-        self.core.settings.cache()
+        self.opening.settings.cache()
     }
 
     /// Where its bus's subscriptions stand, by name (served by a running
@@ -209,66 +207,6 @@ impl<R: Stores> App<R> {
     }
 }
 
-/// What an [`App`]'s bus runs on, shared with its serve: its kernels'
-/// settings and what the host says of the bus itself.
-pub(crate) struct Core {
-    pub(crate) settings: Arc<Settings>,
-    /// The runtime's own conditions ([`App::runtime_conditions`]): what its
-    /// bus's serve pauses on.
-    pub(crate) conditions: RuntimeConditions,
-    /// The runtime's watches of its stores' writes, one per store
-    /// ([`App::watched_store`], [`crate::wedged`]).
-    pub(crate) watches: Arc<WriteWatches>,
-    /// Whether business code may block its thread
-    /// ([`AppBuilder::business_may_block`]).
-    pub(crate) may_block: bool,
-    /// The backoff a bus serve that ended on a failure rejoins on
-    /// ([`AppBuilder::rejoin_on`]).
-    pub(crate) rejoin: Backoff,
-    /// The host's report callback ([`AppBuilder::on_serve_report`]).
-    pub(crate) serve_report: crate::bus::OnReport,
-}
-
-impl Core {
-    /// The kernel over the settings, holding what it keeps of one store's
-    /// handlers' failures and states as `held` says.
-    pub(crate) fn kernel(&self, held: Held) -> Kernel {
-        Kernel::of_store(&self.settings, &held.store).remember_in(held.memory)
-    }
-
-    /// The host's report callback ([`AppBuilder::on_serve_report`]).
-    pub(crate) fn report(&self) -> &(dyn Fn(&crate::bus::Report<'_>) + Send + Sync) {
-        &*self.serve_report
-    }
-
-    /// The runtime's own conditions, shared.
-    pub(crate) fn conditions(&self) -> RuntimeConditions {
-        self.conditions.clone()
-    }
-
-    /// The kernel's retry backoff (the config's `retry`): what the host's
-    /// resend of owed outputs waits on ([`crate::owed`]).
-    pub(crate) fn retry_backoff(&self) -> angzarr_embedded::Backoff {
-        self.settings.retryable().backoff
-    }
-
-    /// The host's time, which the kernel's retries take.
-    pub(crate) fn time(&self) -> &dyn Time {
-        &**self.settings.time()
-    }
-
-    /// How its bus's serve rejoins after a failure, measuring through
-    /// `kernel`'s metrics.
-    pub(crate) fn rejoin<'k>(&'k self, kernel: &'k Kernel) -> crate::bus::Rejoin<'k> {
-        crate::bus::Rejoin {
-            backoff: self.rejoin,
-            time: self.time(),
-            metrics: kernel.measured_by(),
-            report: self.report(),
-        }
-    }
-}
-
 impl<R: Stores> App<R> {
     /// A sample of the host's time ([`AppBuilder::time_with`]) for one
     /// input and its chain: its now, and a UUIDv7 of it from its draws
@@ -276,7 +214,7 @@ impl<R: Stores> App<R> {
     /// start), and what a caller samples a call with when it holds no
     /// sample of its own.
     pub fn sample(&self) -> Sampled {
-        Sampled::at(self.core.time())
+        Sampled::at(&**self.opening.settings.time())
     }
 
     /// Every store of `keys` (those the start resumes), opened, in their
@@ -286,9 +224,58 @@ impl<R: Stores> App<R> {
     /// open is the operator's to fix, as migrations pending are.
     pub(crate) async fn opened_at_start(&self, keys: &[R::Key]) -> Result<(), StoreError> {
         for key in keys {
-            self.opened(key).await?;
+            self.open_in(key).await?;
         }
         Ok(())
+    }
+
+    /// The one place a store of the application is found: that of `key`,
+    /// its kernel made (its memory of its handlers' failures, decision
+    /// 14.165, gone with the application) and the store not opened yet.
+    fn slot(&self, key: &R::Key) -> Arc<Slot<R::Store>> {
+        let mut opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, slot)) = opened.iter().find(|(k, _)| k == key) {
+            return Arc::clone(slot);
+        }
+        let slot = Arc::new(Slot {
+            kernel: Kernel::of_store(&self.opening.settings, &self.stores.named(key)),
+            open: OnceCell::new(),
+        });
+        opened.push((key.clone(), Arc::clone(&slot)));
+        slot
+    }
+
+    /// The store of `key`, open: by the first call that needs it, at start
+    /// or lazily, as [`Stores::store`] opens it, and held until
+    /// [`App::shutdown`]. An open refused is the call's failure, and the
+    /// next call opens again.
+    pub(crate) async fn open_in(&self, key: &R::Key) -> Result<Arc<Open<R::Store>>, StoreError> {
+        let slot = self.slot(key);
+        let opened = slot.open.get_or_try_init(|| async {
+            let store = self.stores.store(key).await?;
+            let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
+            Ok(Arc::new(self.opening.open(&name, kernel, store)))
+        });
+        opened.await.map(Arc::clone)
+    }
+
+    /// `call`, over `open`, off the worker when business code may block it,
+    /// and then, with no bus served, the bus driven from the change feed's
+    /// cursor read before it (its commit), until every reaction has run
+    /// ([`crate::driven`]); `excused` the projectors a SIMPLE call waited
+    /// for and its stream. Every call that writes a stream is made so.
+    async fn driving<T>(
+        &self,
+        open: &Open<R::Store>,
+        excused: Option<(&[String], &Cover)>,
+        call: impl Future<Output = T>,
+    ) -> T {
+        let cursor = self.drive_cursor(open).await;
+        let answered = off_worker(self.may_block, call).await;
+        if let Some(cursor) = cursor {
+            let _undriven = self.drive(open, Some(&cursor), excused).await;
+        }
+        answered
     }
 
     /// The start's drive of an App with no bus served
@@ -297,90 +284,64 @@ impl<R: Stores> App<R> {
     /// the drive itself is reported, as a call's is.
     pub(crate) async fn drive_at_start(&self, at_start: &[R::Key]) -> Result<(), Misconfigured> {
         for key in at_start {
-            if let Some(angzarr_embedded::Undriven::Refused(refused)) =
-                self.drive_from(key, None, None).await
-            {
+            let open = match self.open_in(key).await {
+                Ok(open) => open,
+                Err(_) => continue,
+            };
+            if let Some(Undriven::Refused(refused)) = self.drive(&open, None, None).await {
                 return Err(refused);
             }
         }
         Ok(())
     }
 
-    /// The change feed's cursor of the store of `key` a call's drive starts
-    /// after, read before its commit, when no bus is served: `None` else,
-    /// or when the store cannot say (the work then runs at its stream's
-    /// next event).
-    async fn drive_cursor(
-        &self,
-        key: &R::Key,
-    ) -> Option<angzarr_embedded::angzarr_ports::ChangeCursor> {
+    /// The change feed's cursor of `open` a call's drive starts after, read
+    /// before its commit, when no bus is served: `None` else, or when the
+    /// store cannot say (the work then runs at its stream's next event).
+    async fn drive_cursor(&self, open: &Open<R::Store>) -> Option<ChangeCursor> {
         if !self.driven {
             return None;
         }
-        let read = match self.observed_store(key).await {
-            Ok(store) => angzarr_embedded::angzarr_ports::Changes::changes_cursor(&store).await,
-            Err(failure) => Err(failure),
-        };
-        read.map_err(|failure| self.drive_failed(key, &KernelError::Store(failure)))
+        let read = open.store.changes_cursor().await;
+        read.map_err(|failure| self.drive_failed(open, &KernelError::Store(failure)))
             .ok()
     }
 
-    /// The bus of the store of `key` driven from `since` (the restart
-    /// read, when `None`) until it is quiet, when no bus is served: why it
-    /// did not run, if it did not. A failure is reported, never the
-    /// caller's ([`crate::driven`]).
-    async fn drive_from(
+    /// The bus over `open` driven from `since` (the restart read, when
+    /// `None`) until it is quiet, when no bus is served: why it did not
+    /// run, if it did not. A failure is reported, never the caller's
+    /// ([`crate::driven`]).
+    async fn drive(
         &self,
-        key: &R::Key,
-        since: Option<&angzarr_embedded::angzarr_ports::ChangeCursor>,
+        open: &Open<R::Store>,
+        since: Option<&ChangeCursor>,
         excused: Option<(&[String], &Cover)>,
-    ) -> Option<angzarr_embedded::Undriven> {
+    ) -> Option<Undriven> {
         if !self.driven {
             return None;
         }
-        let store = match self.observed_store(key).await {
-            Ok(store) => store,
-            Err(failure) => {
-                self.drive_failed(key, &KernelError::Store(failure));
-                return None;
-            }
-        };
-        let driven = crate::driven::drive(&self.core, &store, self.held_of(key), since, excused);
+        let report = &*self.serve_report;
+        let driven = crate::driven::drive(&open.kernel, report, &open.store, since, excused);
         let undriven = driven.await.err()?;
-        if let angzarr_embedded::Undriven::Failed(failure) = &undriven {
-            self.drive_failed(key, failure);
+        if let Undriven::Failed(failure) = &undriven {
+            self.drive_failed(open, failure);
         }
         Some(undriven)
     }
 
-    /// A drive's own failure over the store of `key`, logged, counted
+    /// A drive's own failure over `open`, logged, counted
     /// (`angzarr.serve_failed`, through the kernel's metrics) and told to
     /// the host's report callback as a serve's is.
-    fn drive_failed(&self, key: &R::Key, failure: &KernelError) {
+    fn drive_failed(&self, open: &Open<R::Store>, failure: &KernelError) {
         let subscriptions = [String::from("sync-inline")];
         angzarr_embedded::log::serve_failed(&subscriptions[0], failure);
-        let kernel = self.core.kernel(self.held_of(key));
         let reason = coded_diagnostic::Diagnostic::code(failure).to_string();
-        kernel
-            .measured_by()
-            .serve_failed(&subscriptions[0], &reason);
-        (self.core.report())(&crate::bus::Report::ServeFailed {
+        let metrics = open.kernel.measured_by();
+        metrics.serve_failed(&subscriptions[0], &reason);
+        (self.serve_report)(&crate::bus::Report::ServeFailed {
             subscriptions: &subscriptions,
             failure,
         });
-    }
-
-    /// A call's drive after its kernel answered, from `cursor`, read
-    /// before its commit ([`App::drive_cursor`]).
-    async fn drive_after(
-        &self,
-        key: &R::Key,
-        cursor: Option<angzarr_embedded::angzarr_ports::ChangeCursor>,
-        excused: Option<(&[String], &Cover)>,
-    ) {
-        if let Some(cursor) = cursor {
-            let _undriven = self.drive_from(key, Some(&cursor), excused).await;
-        }
     }
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
@@ -390,13 +351,13 @@ impl<R: Stores> App<R> {
     /// ([`Observed`]); WRITER_WEDGED by each store's wedge watch, naming the store. A
     /// component's conditions are never here ([`App::readiness`]).
     pub fn runtime_conditions(&self) -> RuntimeConditions {
-        self.conditions.clone()
+        self.opening.conditions.clone()
     }
 
     /// The runtime's own readiness now: [`App::runtime_conditions`]'
     /// conditions and their failures.
     pub fn runtime_readiness(&self) -> RuntimeReadiness {
-        self.conditions.readiness()
+        self.opening.conditions.readiness()
     }
 
     /// Sends the outbox entries a crash left unsent in the store of `key`
@@ -409,9 +370,8 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel_in(key);
-        off_worker(self.core.may_block, kernel.resume(&store, sampled)).await
+        let open = self.open_in(key).await.map_err(unopened)?;
+        off_worker(self.may_block, open.kernel.resume(&*open.store, sampled)).await
     }
 
     /// Each handler of each store of `keys` (those the start resumed:
@@ -436,11 +396,11 @@ impl<R: Stores> App<R> {
     /// [`Kernel::lift_at_restart`] over the store of `key`, at `sampled`;
     /// a store that cannot be opened lifts nothing.
     async fn lift_in(&self, key: &R::Key, sampled: &Sampled) -> Vec<Lifted> {
-        let Ok(store) = self.observed_store(key).await else {
+        let Ok(open) = self.open_in(key).await else {
             return Vec::new();
         };
-        let kernel = self.kernel_in(key);
-        off_worker(self.core.may_block, kernel.lift_at_restart(&store, sampled)).await
+        let lifting = open.kernel.lift_at_restart(&*open.store, sampled);
+        off_worker(self.may_block, lifting).await
     }
 
     /// The handlers the start caught up, their halts lifted at the
@@ -461,11 +421,13 @@ impl<R: Stores> App<R> {
         component: &str,
         aggregate: Option<&str>,
     ) -> Result<Vec<BehindStream>, CatchUpError> {
-        let store = self.observed_store(key).await;
-        let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-        let kernel = self.kernel_in(key);
-        let behind = kernel.behind_streams(&store, component, aggregate);
-        off_worker(self.core.may_block, behind).await
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
+
+        let behind = open
+            .kernel
+            .behind_streams(&*open.store, component, aggregate);
+        off_worker(self.may_block, behind).await
     }
 
     /// CatchUp, in process (decision 14.167): event handler `component`
@@ -481,11 +443,13 @@ impl<R: Stores> App<R> {
         scope: Scope,
         sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
-        let store = self.observed_store(key).await;
-        let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-        let kernel = self.kernel_in(key);
-        let caught = kernel.catch_up(&store, component, scope, sampled);
-        off_worker(self.core.may_block, caught).await
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
+
+        let caught = open
+            .kernel
+            .catch_up(&*open.store, component, scope, sampled);
+        off_worker(self.may_block, caught).await
     }
 
     /// CatchUp from the start, in process (`CatchUpRequest.from_start`;
@@ -501,11 +465,13 @@ impl<R: Stores> App<R> {
         scope: Scope,
         sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
-        let store = self.observed_store(key).await;
-        let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-        let kernel = self.kernel_in(key);
-        let caught = kernel.catch_up_from_start(&store, component, scope, sampled);
-        off_worker(self.core.may_block, caught).await
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
+
+        let caught = open
+            .kernel
+            .catch_up_from_start(&*open.store, component, scope, sampled);
+        off_worker(self.may_block, caught).await
     }
 
     /// The resumes at start that failed, by the key of their store
@@ -520,7 +486,7 @@ impl<R: Stores> App<R> {
     }
 
     pub fn registry(&self) -> &Registry {
-        self.core.settings.registry()
+        self.opening.settings.registry()
     }
 
     /// Who may reach each aggregate from outside ([`AppBuilder::exposed`]):
@@ -548,16 +514,9 @@ impl<R: Stores> App<R> {
         book: CommandBook,
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel_in(key);
-        let cursor = self.drive_cursor(key).await;
-        let answered = off_worker(
-            self.core.may_block,
-            kernel.handle_any(&store, book, sampled),
-        )
-        .await;
-        self.drive_after(key, cursor, None).await;
-        answered
+        let open = self.open_in(key).await.map_err(unopened)?;
+        let call = open.kernel.handle_any(&*open.store, book, sampled);
+        self.driving(&open, None, call).await
     }
 
     /// Records one fact in the store of `key`, for any aggregate, and every
@@ -569,16 +528,9 @@ impl<R: Stores> App<R> {
         book: ReferenceBook,
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel_in(key);
-        let cursor = self.drive_cursor(key).await;
-        let answered = off_worker(
-            self.core.may_block,
-            kernel.record_any(&store, book, sampled),
-        )
-        .await;
-        self.drive_after(key, cursor, None).await;
-        answered
+        let open = self.open_in(key).await.map_err(unopened)?;
+        let call = open.kernel.record_any(&*open.store, book, sampled);
+        self.driving(&open, None, call).await
     }
 
     /// [`App::handle_in`], answered once each projector `projectors` names
@@ -591,18 +543,10 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel_in(key);
-        let cursor = self.drive_cursor(key).await;
+        let open = self.open_in(key).await.map_err(unopened)?;
         let stream = book.cover.clone().unwrap_or_default();
-        let answered = off_worker(
-            self.core.may_block,
-            kernel.handle_sync(&store, book, projectors, sampled),
-        )
-        .await;
-        self.drive_after(key, cursor, Some((projectors, &stream)))
-            .await;
-        answered
+        let call = (open.kernel).handle_sync(&*open.store, book, projectors, sampled);
+        (self.driving(&open, Some((projectors, &stream)), call)).await
     }
 
     /// [`App::record_in`], answered once each projector `projectors` names
@@ -614,18 +558,10 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel_in(key);
-        let cursor = self.drive_cursor(key).await;
+        let open = self.open_in(key).await.map_err(unopened)?;
         let stream = book.cover.clone().unwrap_or_default();
-        let answered = off_worker(
-            self.core.may_block,
-            kernel.record_sync(&store, book, projectors, sampled),
-        )
-        .await;
-        self.drive_after(key, cursor, Some((projectors, &stream)))
-            .await;
-        answered
+        let call = (open.kernel).record_sync(&*open.store, book, projectors, sampled);
+        (self.driving(&open, Some((projectors, &stream)), call)).await
     }
 
     /// **Enabled by the `purge` feature, visible in every build.** Without
@@ -670,16 +606,10 @@ impl<R: Stores> App<R> {
     {
         let stream =
             StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-        let store = (self.opened(key).await).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-        let kernel = self.kernel_in(key);
-        let cursor = self.drive_cursor(key).await;
-        let purged = off_worker(
-            self.core.may_block,
-            kernel.purge(&store, stream, expected, sampled),
-        )
-        .await;
-        self.drive_after(key, cursor, None).await;
-        purged
+        let open = self.open_in(key).await.map_err(unopened)?;
+        let store = open.store.inner();
+        let call = open.kernel.purge(store, stream, expected, sampled);
+        self.driving(&open, None, call).await
     }
 
     /// [`App::purge_in`] where purge is not enabled: refused at once, no
@@ -715,11 +645,11 @@ impl<R: Stores> App<R> {
     where
         R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
     {
-        let store = self.opened(key).await?;
-        let kernel = self.kernel_in(key);
+        let open = self.open_in(key).await?;
+        let store = &**open.store.inner();
         off_worker(
-            self.core.may_block,
-            kernel.end_edition(&*store, name, sampled),
+            self.may_block,
+            open.kernel.end_edition(store, name, sampled),
         )
         .await
     }
@@ -749,9 +679,9 @@ impl<R: Stores> App<R> {
         from: u64,
     ) -> Result<Vec<EventPage>, KernelError> {
         let stream = StreamRef::try_from(cover)?;
-        let store = self.opened(key).await?;
-        let pages = store.read(stream, from, None).await?.pages;
-        self.core
+        let open = self.open_in(key).await?;
+        let pages = open.store.inner().read(stream, from, None).await?.pages;
+        self.opening
             .settings
             .registry()
             .catalog()
@@ -774,22 +704,26 @@ impl<R: Stores> App<R> {
     /// after this returns. How the bus's serve ended, how each child
     /// ended, and whether the stores closed.
     pub async fn shutdown(self) -> Shutdown {
-        self.conditions.set(RuntimeCondition::Stopping, None);
+        self.opening
+            .conditions
+            .set(RuntimeCondition::Stopping, None);
         let App {
             host,
             stores,
             bus,
-            watched,
+            opened,
             ..
         } = self;
         let bus = match bus {
             Some(bus) => Some(bus.stopped().await),
             None => None,
         };
-        let watched = watched.into_inner().unwrap_or_else(PoisonError::into_inner);
-        for store in watched {
-            for watching in store.ticking.into_iter().chain(store.recovering) {
-                watching.stopped().await;
+        let opened = opened.into_inner().unwrap_or_else(PoisonError::into_inner);
+        for (_, slot) in opened {
+            // No call is left to hold either: each borrowed the App.
+            let open = Arc::into_inner(slot).and_then(|slot| slot.open.into_inner());
+            if let Some(open) = open.and_then(Arc::into_inner) {
+                open.stopped().await;
             }
         }
         let children = host.shutdown().await;
@@ -800,6 +734,11 @@ impl<R: Stores> App<R> {
             stores,
         }
     }
+}
+
+/// A store that could not be opened, as a call answers it.
+fn unopened(failure: StoreError) -> Failure<Infallible> {
+    Failure::Kernel(KernelError::Store(failure))
 }
 
 /// How an application stopped ([`App::shutdown`]): how its bus's serve
@@ -826,7 +765,7 @@ impl<R: Stores> UpcastPages for App<R> {
         aggregate: &'a str,
         pages: Vec<EventPage>,
     ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
-        let catalog = self.core.settings.registry().catalog();
+        let catalog = self.opening.settings.registry().catalog();
         Box::pin(async move {
             catalog
                 .upcast_pages(aggregate, pages)

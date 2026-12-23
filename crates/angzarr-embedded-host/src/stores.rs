@@ -19,11 +19,11 @@ use angzarr_embedded::{EventStore, ListStreams, Outbox, Processed, Store, StoreE
 /// related to each other (ordering is per stream only).
 pub trait Stores: Send + Sync {
     /// What a call names its store by: `()` for one store, a tenant or a
-    /// project for many. Compared to find the store's memory of its
-    /// handlers' failures (`App::kernel_in`).
+    /// project for many. Compared to find the store it opened already.
     type Key: Clone + PartialEq + Send + Sync;
-    /// A store as a call holds it: opened by [`Stores::store`], dropped
-    /// when the call is done. A store that is an angzarr-ports
+    /// A store as the application holds it: opened by [`Stores::store`] at
+    /// the first call that names its key, and held until
+    /// [`App::shutdown`](crate::App::shutdown). A store that is an angzarr-ports
     /// `DeadLetterStore` keeps the call's dead letters durably. It keeps
     /// the policies' record of what they processed and lists its streams,
     /// so a resume tells a policy of a stream purged since (decision
@@ -42,8 +42,10 @@ pub trait Stores: Send + Sync {
         + 'static;
 
     /// The store of `key`, opened (and migrated, backed up first, as every
-    /// open of a store does) if it is not open already. A store that cannot
-    /// be had fails the call ([`StoreError`]).
+    /// open of a store does) if it is not open already. Asked once per key:
+    /// the application runs every call of `key` over the store answered. A
+    /// store that cannot be had fails the call ([`StoreError`]), and the
+    /// next call asks again.
     fn store(
         &self,
         key: &Self::Key,

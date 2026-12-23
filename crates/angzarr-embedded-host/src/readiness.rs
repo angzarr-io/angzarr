@@ -3,12 +3,119 @@
 
 use std::future::Future;
 
-use angzarr_embedded::angzarr_ports::{held_at_failure, HeldCovers, Holds, LetterCount};
-use angzarr_embedded::v1::{ComponentReadiness, Cover};
-use angzarr_embedded::{CommitNotify, DeadLetterStore, StoreError};
+use angzarr_embedded::angzarr_bus::Standing;
+use angzarr_embedded::angzarr_ports::{
+    held_at_failure, Changes, FeedCursors, HeldCovers, Holds, LetterCount,
+};
+use angzarr_embedded::v1::{ComponentKind, ComponentReadiness, Cover};
+use angzarr_embedded::{
+    CommitNotify, DeadLetterStore, ListStreams, Outbox, Processed, Sampled, Store, StoreError,
+};
 
 use crate::app::App;
+use crate::open::Open;
 use crate::stores::Stores;
+
+impl<S> Open<S>
+where
+    S: Store + DeadLetterStore + Outbox + ListStreams + Processed + Changes + FeedCursors,
+{
+    /// Component `component`'s readiness now ([`App::readiness_in`]).
+    /// `None` for a name no component of the application has.
+    pub(crate) async fn readiness(
+        &self,
+        component: &str,
+    ) -> Result<Option<ComponentReadiness>, StoreError> {
+        let Some(kind) = self.kernel.registry().kind_of(component) else {
+            return Ok(None);
+        };
+        // A replay a self-positioned projector applied before a crash lost
+        // its record is settled from its position before its letters are
+        // read (decision 14.172; `Kernel::settle_replays`). A failure to
+        // settle is the kernel's to log: the letters are read as they are.
+        let (store, sampled) = (self.store.inner(), Sampled::at(self.kernel.time()));
+        let _unsettled = self.kernel.settle_replays(store, component, &sampled).await;
+        // A receiver of a served bus stands as the bus says; an aggregate,
+        // and a receiver of a driven one, as the store and memory say.
+        let receiver = kind != ComponentKind::Aggregate;
+        let Some(standing) = self.standing.get().filter(|_| receiver) else {
+            let (letters, parked, halted) = self.halts(component).await?;
+            let mut held = parked.clone();
+            for stream in self.kernel.held_in_memory(component) {
+                if !held.contains(&stream) {
+                    held.push(stream);
+                }
+            }
+            let holds = Holds {
+                streams: held,
+                halted,
+            };
+            let ready = letters.readiness(component, kind, holds);
+            return Ok(Some(marking_parked(ready, &parked)));
+        };
+        loop {
+            // The bus holds a stream only once the park mark its failure
+            // wrote has landed: a hold read before the store has its mark
+            // in the store's answer. A hold or release landing between
+            // the two reads is read again, never answered beside marks
+            // read before it (a held stream not yet halted).
+            let before = standing.held(component);
+            let (letters, parked, halted) = self.halts(component).await?;
+            let ready = standing.readiness(component, kind, letters, halted);
+            if ready.held_covers() == before {
+                return Ok(Some(marking_parked(ready, &parked)));
+            }
+        }
+    }
+
+    /// Component `component`'s letters counted in the store, the streams
+    /// its letters hold (a parked stream among them), and so whether its
+    /// failure setting halts it (decision 14.163).
+    async fn halts(&self, component: &str) -> Result<(LetterCount, Vec<Cover>, bool), StoreError> {
+        let store = self.store.inner();
+        let letters = store.letter_counts().await?.of(component);
+        let aggregates = self.kernel.registry().catalog().aggregates();
+        let held = held_at_failure(store, component, aggregates).await?;
+        let halted = self.kernel.halted(component, held.len());
+        Ok((letters, held, halted))
+    }
+
+    /// Component `component`'s readiness once it differs from `last`
+    /// ([`App::readiness_change_in`]).
+    async fn readiness_change(
+        &self,
+        component: &str,
+        last: &ComponentReadiness,
+    ) -> Result<Option<ComponentReadiness>, StoreError>
+    where
+        S: CommitNotify,
+    {
+        loop {
+            // Armed before the read: a change after it ends the wait.
+            let committed = self.store.next_commit();
+            let remembered = self.kernel.memory().changed();
+            let standing = self.standing.get().map(Standing::changed);
+            let now = self.readiness(component).await?;
+            if now.as_ref() != Some(last) {
+                return Ok(now);
+            }
+            let mut committed = std::pin::pin!(committed);
+            let mut remembered = std::pin::pin!(remembered);
+            let mut standing = standing.map(Box::pin);
+            std::future::poll_fn(|cx| {
+                let moved = standing
+                    .as_mut()
+                    .is_some_and(|wait| wait.as_mut().poll(cx).is_ready())
+                    || remembered.as_mut().poll(cx).is_ready();
+                match moved || committed.as_mut().poll(cx).is_ready() {
+                    true => std::task::Poll::Ready(()),
+                    false => std::task::Poll::Pending,
+                }
+            })
+            .await;
+        }
+    }
+}
 
 /// Readiness (decision 14.159): each component's second status, beside the
 /// host's `grpc.health.v1`, which it never changes: a component is SERVING
@@ -42,66 +149,10 @@ where
         key: &R::Key,
         component: &str,
     ) -> Result<Option<ComponentReadiness>, StoreError> {
-        let Some(kind) = self.registry().kind_of(component) else {
+        if self.registry().kind_of(component).is_none() {
             return Ok(None);
-        };
-        // A receiver of a served bus stands as the bus says; an aggregate,
-        // and a receiver of a driven one, as the store and memory say.
-        let receiver = kind != angzarr_embedded::v1::ComponentKind::Aggregate;
-        let on_bus = (self.bus.as_ref())
-            .filter(|_| receiver)
-            .map(|bus| (&bus.standing, kind));
-        let store = self.opened(key).await?;
-        // A replay a self-positioned projector applied before a crash lost
-        // its record is settled from its position before its letters are
-        // read (decision 14.172; `Kernel::settle_replays`). A failure to
-        // settle is the kernel's to log: the letters are read as they are.
-        let (kernel, sampled) = (self.kernel_in(key), self.sample());
-        let _unsettled = kernel.settle_replays(&store, component, &sampled).await;
-        let Some((standing, kind)) = on_bus else {
-            let (letters, parked, halted) = self.halts_in(key, &store, component).await?;
-            let mut held = parked.clone();
-            for stream in self.kernel_in(key).held_in_memory(component) {
-                if !held.contains(&stream) {
-                    held.push(stream);
-                }
-            }
-            let holds = Holds {
-                streams: held,
-                halted,
-            };
-            let ready = letters.readiness(component, kind, holds);
-            return Ok(Some(marking_parked(ready, &parked)));
-        };
-        loop {
-            // The bus holds a stream only once the park mark its failure
-            // wrote has landed: a hold read before the store has its mark
-            // in the store's answer. A hold or release landing between
-            // the two reads is read again, never answered beside marks
-            // read before it (a held stream not yet halted).
-            let before = standing.held(component);
-            let (letters, parked, halted) = self.halts_in(key, &store, component).await?;
-            let ready = standing.readiness(component, kind, letters, halted);
-            if ready.held_covers() == before {
-                return Ok(Some(marking_parked(ready, &parked)));
-            }
         }
-    }
-
-    /// Component `component`'s letters counted in `store`, the store of
-    /// `key`, the streams its letters hold (a parked stream among them),
-    /// and so whether its failure setting halts it (decision 14.163).
-    async fn halts_in(
-        &self,
-        key: &R::Key,
-        store: &R::Store,
-        component: &str,
-    ) -> Result<(LetterCount, Vec<Cover>, bool), StoreError> {
-        let letters = store.letter_counts().await?.of(component);
-        let aggregates = self.registry().catalog().aggregates();
-        let held = held_at_failure(store, component, aggregates).await?;
-        let halted = self.kernel_in(key).halted(component, held.len());
-        Ok((letters, held, halted))
+        self.open_in(key).await?.readiness(component).await
     }
 
     /// Component `component`'s readiness once it differs from `last`: at
@@ -120,31 +171,8 @@ where
     where
         R::Store: CommitNotify,
     {
-        let store = self.opened(key).await?;
-        loop {
-            // Armed before the read: a change after it ends the wait.
-            let committed = store.next_commit();
-            let remembered = self.memory_of(key).changed();
-            let standing = self.bus.as_ref().map(|bus| bus.standing.changed());
-            let now = self.readiness_in(key, component).await?;
-            if now.as_ref() != Some(last) {
-                return Ok(now);
-            }
-            let mut committed = std::pin::pin!(committed);
-            let mut remembered = std::pin::pin!(remembered);
-            let mut standing = standing.map(Box::pin);
-            std::future::poll_fn(|cx| {
-                let moved = standing
-                    .as_mut()
-                    .is_some_and(|wait| wait.as_mut().poll(cx).is_ready())
-                    || remembered.as_mut().poll(cx).is_ready();
-                match moved || committed.as_mut().poll(cx).is_ready() {
-                    true => std::task::Poll::Ready(()),
-                    false => std::task::Poll::Pending,
-                }
-            })
-            .await;
-        }
+        let open = self.open_in(key).await?;
+        open.readiness_change(component, last).await
     }
 }
 

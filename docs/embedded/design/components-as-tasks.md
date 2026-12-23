@@ -131,9 +131,10 @@ angzarr code starts its own runtime.
   application runs, its marks in memory (`HeldRecord`) or in a `Positions`
   tracker the subscriber supplies (`CatchUp::tracked`).
 - **The App** (angzarr-embedded-host `app.rs`):
-  - `App<R: Stores>` holds its `Host`, its stores, and an `Arc`-shared
-    `Core` (the kernels' `Settings`, what the host says of the bus) that its
-    bus's serve shares. Every public call builds a `Kernel` over the core.
+  - `App<R: Stores>` holds its `Host`, its stores, and one `Open` per key
+    (`open.rs`): the store, observed, its `Kernel`, its wedge watch and the
+    tasks beside it, opened once at the first call that names the key. A
+    call runs through that kernel; the bus's serve holds a clone of it.
   - `off_worker` wraps a call in `tokio::task::block_in_place` when
     `business_may_block`.
   - **The App hosts the bus.** `AppBuilder::bus_over(transport)`
