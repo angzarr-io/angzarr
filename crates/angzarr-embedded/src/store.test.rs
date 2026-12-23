@@ -312,6 +312,7 @@ fn logged_step<T>(
 
 const POSITION_MOVED: &str = "angzarr-ports-store-position-moved";
 const CONFLICT: &str = "angzarr-ports-store-conflict";
+const STATE_MOVED: &str = "angzarr-ports-store-reactor-state-moved";
 
 /// The owner's ruling: a write refused for contention is logged at warn.
 /// A mark another instance covered is the loser's result discarded: it
@@ -381,6 +382,33 @@ fn an_answered_stale_append_is_logged_at_warn() {
     assert!(stepped.is_err(), "{stepped:?}");
     let answered =
         crate::toys::Contended::warned("account", &account, (0, 2), CONFLICT, "answered");
+    assert_eq!(logged, [answered]);
+}
+
+/// Why: two copies of a reactor answering at once is contention as two
+/// marks are, and its loser's write, which moves no position, is never
+/// covered: it is answered to the caller, to run again on the state the
+/// other left, and logged, or the race leaves no trace.
+#[test]
+fn an_answered_stale_reactor_state_is_logged_at_warn() {
+    let store = store_at(0);
+    let account = cover("account", 1);
+    let state = angzarr_ports::angzarr_proto::v1::Snapshot::default();
+    let write = Write {
+        reactor_state: Some(angzarr_ports::StateWrite {
+            stream: StreamRef::try_from(&account).unwrap(),
+            expected: 0,
+            state: &state,
+        }),
+        ..Write::by(READER)
+    };
+    let (first, logged) = logged_step(step_write(&store, write));
+    assert!(matches!(first, Ok(Stepped::Landed)), "{first:?}");
+    assert_eq!(logged, []);
+    let (second, logged) = logged_step(step_write(&store, write));
+    assert!(second.is_err(), "{second:?}");
+    let answered =
+        crate::toys::Contended::warned(READER, &account, (0, 1), STATE_MOVED, "answered");
     assert_eq!(logged, [answered]);
 }
 

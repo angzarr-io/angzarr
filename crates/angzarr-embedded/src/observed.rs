@@ -182,6 +182,7 @@ fn sure(error: &StoreError) -> bool {
         error.first(),
         StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
+            | StoreError::ReactorStateMoved { .. }
             | StoreError::NotPending { .. }
     )
 }

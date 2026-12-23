@@ -331,8 +331,8 @@ remove.
   reason in the crate's docs, and it passes `just lint-deps`.
 - **Positions across processes.** Two processes serving one component
   duplicate work rather than lease or claim streams; a store write refused
-  for sequence contention (`StoreError::Conflict`, `PositionMoved`) is
-  logged at warn or above.
+  for sequence contention (`StoreError::Conflict`, `PositionMoved`,
+  `ReactorStateMoved`) is logged at warn or above.
 
 ## 4. Public contract changes
 

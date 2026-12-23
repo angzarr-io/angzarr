@@ -79,6 +79,27 @@ async fn a_refusal_the_store_is_sure_of_clears_unwritable() {
     assert!(!conditions.holds(RuntimeCondition::Unwritable));
 }
 
+/// Why: a reactor's stale state is refused because another copy's write
+/// committed, so the medium takes writes. Left out of the refusals the
+/// store is sure of, it would keep a runtime drained over a disk that has
+/// room again.
+#[test]
+fn a_stale_reactor_state_refused_clears_unwritable() {
+    let (store, conditions) = observed();
+    let full: Result<(), StoreError> = Err(StoreError::unwritable(cause()));
+    assert!(store.wrote(full).is_err());
+    assert!(conditions.holds(RuntimeCondition::Unwritable));
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    let moved: Result<(), StoreError> = Err(StoreError::reactor_state_moved(
+        "order-mailer",
+        stream,
+        1,
+        2,
+    ));
+    assert!(store.wrote(moved).is_err());
+    assert!(!conditions.holds(RuntimeCondition::Unwritable));
+}
+
 /// `health.md` §3 and §5: a read the medium refuses is STORE_UNREADABLE,
 /// never UNWRITABLE, cleared by the next read answered; a store lost on
 /// any call is STORE_LOST, which takes liveness down; damage is

@@ -26,12 +26,14 @@
 //!   unreachable until a description passes.
 //!
 //! - a store write refused for contention: another write moved the
-//!   stream's length ([`StoreError::Conflict`]) or the reader's position
-//!   ([`StoreError::PositionMoved`]) between the step's read and its write,
-//!   as when two processes run the same component on one store. Logged
-//!   under [`CONTENTION`] at each refusal, naming the component that lost,
-//!   the stream, the sequence it expected, the one the store holds, the
-//!   refusal's code and what became of the step (`covered`: another
+//!   stream's length ([`StoreError::Conflict`]), the reader's position
+//!   ([`StoreError::PositionMoved`]) or the reactor's state
+//!   ([`StoreError::ReactorStateMoved`]) between the step's read and its
+//!   write, as when two processes run the same component on one store.
+//!   Logged under [`CONTENTION`] at each refusal, naming the component that
+//!   lost, the stream, the sequence it expected (of a state, the version),
+//!   the one the store holds, the refusal's code and what became of the
+//!   step (`covered`: another
 //!   instance did it and this one's result is discarded; `answered`: handed
 //!   to the step's caller, which runs it again under the race re-run cap
 //!   or answers it; `rerun`: run again on the new head; `given_up`: at the
@@ -206,7 +208,8 @@ pub const PARKED: &str = "parked";
 pub const STREAM: &str = "stream";
 /// The field naming a command's conflict mode.
 pub const MODE: &str = "mode";
-/// The field naming a stale command's expected sequence.
+/// The field naming a stale command's expected sequence, or what a refused
+/// write expected.
 pub const EXPECTED: &str = "expected";
 /// The field naming the stream's head the command was accepted at.
 pub const HEAD: &str = "head";
@@ -232,7 +235,8 @@ pub const SIDECAR: &str = "sidecar";
 /// The field naming an aggregate.
 pub const AGGREGATE: &str = "aggregate";
 /// The field naming what the store held where a refused write expected
-/// [`EXPECTED`]: the stream's length, or the reader's position.
+/// [`EXPECTED`]: the stream's length, the reader's position, or the
+/// version of the reactor's state.
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
 /// (`covered`, `answered`, `rerun` or `given_up`), or of an item a bus
@@ -384,9 +388,9 @@ pub(crate) fn publish_given_up(
     );
 }
 
-/// `component`'s write `refused` for contention (a [`StoreError::Conflict`]
-/// or a [`StoreError::PositionMoved`], or a cascade that is one first; any
-/// other refusal logs nothing), its step come to `lost`: at error when
+/// `component`'s write `refused` for contention (a [`StoreError::Conflict`],
+/// a [`StoreError::PositionMoved`] or a [`StoreError::ReactorStateMoved`],
+/// or a cascade that is one first; any other refusal logs nothing), its step come to `lost`: at error when
 /// given up, at warn otherwise.
 pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
     let (stream, expected, actual) = match refused.first() {
@@ -396,6 +400,12 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
             actual,
         }
         | StoreError::PositionMoved {
+            stream,
+            expected,
+            actual,
+            ..
+        }
+        | StoreError::ReactorStateMoved {
             stream,
             expected,
             actual,
