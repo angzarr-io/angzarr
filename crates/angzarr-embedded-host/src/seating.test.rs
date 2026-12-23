@@ -226,10 +226,3 @@ impl Named for Broken {
         BROKEN
     }
 }
-
-/// The dead letters kept on `stream` in `store`.
-pub(crate) fn letters(store: &MemoryStore, stream: &Cover) -> Vec<angzarr_embedded::DeadLetter> {
-    let stream = StreamRef::try_from(stream).unwrap();
-    let read = angzarr_embedded::DeadLetterStore::dead_letters(store, stream);
-    futures_ready(read).unwrap()
-}

@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{Outcome, Report};
-use angzarr_embedded::angzarr_ports::{Cause, EventStore as _, Outbox, OutboxEntry, Uuid, Write};
+use angzarr_embedded::angzarr_ports::{
+    Cause, EventStore as _, KeptLetter, Outbox, OutboxEntry, Uuid, Write,
+};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
@@ -33,8 +35,8 @@ use tokio::sync::Notify;
 use crate::counted::{current, Living};
 use crate::described::Described as _;
 use crate::seating::{
-    cover, held, letters, pages, registry, sampled, seating, seating_descriptor, send, Broken,
-    BROKEN, SAT_DOWN, SEATED,
+    cover, held, pages, registry, sampled, seating, seating_descriptor, send, Broken, BROKEN,
+    SAT_DOWN, SEATED,
 };
 use crate::App;
 
@@ -508,8 +510,8 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
 
 /// Why: the halt a handler meets is read from its store's park marks
 /// (decision 14.176), as the App reads that handler's readiness: under PARK
-/// with a bound of one, two parked streams report it HALTED, and clearing one
-/// letter of two lifts it at once, the other stream still held. Guards a halt
+/// with a bound of one, two parked streams report it HALTED, and an operator's
+/// delete of one letter of two lifts it, the other stream still held. Guards a halt
 /// kept in a memory of the runtime's (the hysteresis that held it until no
 /// letter did).
 #[tokio::test(flavor = "multi_thread")]
@@ -535,10 +537,14 @@ async fn a_halt_lifts_in_readiness_once_the_parked_streams_are_within_the_bound(
         "two parked past a bound of one: {ready:?}"
     );
 
-    let player = letters(&store, &cover("player"));
-    let keys: Vec<_> = player.iter().map(|l| l.key().unwrap()).collect();
-    let removed = DeadLetterStore::remove_dead_letters(&store, &keys);
-    assert_eq!(removed.await, Ok(1));
+    let kept = store.kept_letters(None, 10).await.unwrap();
+    let players = |kept: &&KeptLetter| kept.letter.stream.aggregate == "player";
+    let player = kept.iter().find(players).expect("the player's").id;
+    let kernel = app.kernel();
+    let now = sampled(3);
+    let deleted = kernel.delete_dead_letter(&store, player, &now);
+    deleted.await.expect("deleted");
+    app.quiet().await;
     let ready = app.readiness(BROKEN).await.unwrap().expect("a component");
     let conditions: Vec<_> = ready.conditions().collect();
     assert_eq!(conditions, [ReadinessCondition::Degraded], "{ready:?}");
