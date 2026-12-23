@@ -1,3 +1,4 @@
+use angzarr_embedded::Settings;
 use angzarr_ports::HeldCovers as _;
 use std::path::{Path, PathBuf};
 
@@ -825,9 +826,9 @@ mod resume {
                 .unwrap();
             let mut registry = Registry::new();
             left(&mut registry);
-            let log = MemoryDeadLetters::new();
-            Kernel::new(&registry)
-                .log_with(&log)
+            let registry = Arc::new(registry);
+            let log = Arc::new(MemoryDeadLetters::new());
+            Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
                 .handle_any(
                     &store,
                     book("left", 1, 1, "/test.meet.v1.Meet"),
@@ -1641,9 +1642,9 @@ mod parts {
             let store = projects.store(&key.to_string()).await.unwrap();
             let mut registry = Registry::new();
             meeting(&mut registry, "left");
-            let log = MemoryDeadLetters::new();
-            Kernel::new(&registry)
-                .log_with(&log)
+            let registry = Arc::new(registry);
+            let log = Arc::new(MemoryDeadLetters::new());
+            Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
                 .handle_any(
                     &*store,
                     book("left", root, 1, "/test.meet.v1.Meet"),
@@ -2452,7 +2453,7 @@ async fn told_unstarted(
 ) -> Vec<angzarr_embedded::testing::LoggedEvent> {
     let logged = angzarr_embedded::testing::Logged::new();
     let report = angzarr_embedded::angzarr_bus::Report::Unstarted(unstarted);
-    let told = async { (builder.seams.serve_report)(&crate::bus::Report::Served(&report)) };
+    let told = async { (builder.serve_report)(&crate::bus::Report::Served(&report)) };
     logged.during(told).await;
     logged.of(angzarr_embedded::log::BUS)
 }

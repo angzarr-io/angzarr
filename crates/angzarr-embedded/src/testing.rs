@@ -23,6 +23,7 @@
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 pub use angzarr_ports::faulty::{At, Fault, FaultyStore, Meanwhile, WriteRecord, INJECTED};
@@ -43,7 +44,7 @@ use crate::v1::{
 };
 use crate::{
     Aggregate, Answer, CommandBookExt, Driven, EventStore, Failure, Handled, Kernel, OnRetryable,
-    Payload, Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
+    Payload, Registry, Rejected, Sampled, Settings, Stream, StreamRef, Timestamp, Write,
 };
 
 /// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
@@ -132,7 +133,7 @@ impl Samples {
 /// Given/when/then on the stream `cover` of the aggregate `D`, through the
 /// kernel over an in-memory store that fails what the test says.
 pub struct Harness<D: Aggregate> {
-    registry: Registry,
+    registry: Arc<Registry>,
     cover: Cover,
     store: FaultyStore<MemoryStore>,
     samples: Samples,
@@ -147,7 +148,7 @@ impl<D: Aggregate> Harness<D> {
     /// returns.
     pub fn new(registry: Registry, cover: Cover) -> Harness<D> {
         Harness {
-            registry,
+            registry: Arc::new(registry),
             cover,
             store: FaultyStore::default(),
             samples: Samples::starting_at(0),
@@ -209,10 +210,12 @@ impl<D: Aggregate> Harness<D> {
     /// **When**: `book` handled as sent, at the next sample.
     pub fn when_book(&mut self, book: CommandBook) -> Then<D> {
         let sampled = self.samples.next_sample();
-        let kernel = Driven::new(Kernel::new(&self.registry).on_retryable(OnRetryable {
-            max_retries: 0,
-            ..OnRetryable::default()
-        }));
+        let kernel = Driven::new(Kernel::new(
+            Settings::new(Arc::clone(&self.registry)).on_retryable(OnRetryable {
+                max_retries: 0,
+                ..OnRetryable::default()
+            }),
+        ));
         Then {
             handled: kernel.handle::<D, _>(&self.store, book, &sampled).ready(),
             cover: self.cover.clone(),

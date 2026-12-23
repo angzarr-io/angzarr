@@ -14,7 +14,7 @@
 //!   `wasm32-unknown-unknown`.
 //! - `opentelemetry`, with the `opentelemetry` feature (off by default; its
 //!   metrics API only, through angzarr-ports' `opentelemetry` feature): the
-//!   kernel's default measure ([`Kernel::metrics`]), the owner's choice of
+//!   kernel's default measure ([`Settings::metrics`]), the owner's choice of
 //!   metrics API, so refusal counts and causation depths reach whatever
 //!   exporter the application installs; no SDK and no exporter is linked,
 //!   and it builds for `wasm32-unknown-unknown`. Without it the kernel
@@ -67,7 +67,7 @@
 //!    pipeline.md §5): STRICT answers anything but the head ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`;
 //!    AGGREGATE_HANDLES hands the handler the window to resolve;
 //!    COMMUTATIVE accepts only declared commuting event pairs. A window
-//!    ahead of the head or past [`Kernel::window_cap`] is the mismatch.
+//!    ahead of the head or past [`Settings::window_cap`] is the mismatch.
 //! 5. **Dispatch**: the aggregate's `CommandHandlerService` gets
 //!    the `HandleRequest` (the snapshot, the events, upcast, and the input)
 //!    and runs its handler: a command's, which may refuse with a typed
@@ -213,7 +213,7 @@ pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// `angzarr_ports::EN_US`.
 pub use angzarr_ports;
 /// The host's time: what the kernel waits, times and draws on
-/// ([`Kernel::time_with`]); and the curve every backoff waits on.
+/// ([`Settings::time_with`]); and the curve every backoff waits on.
 pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
 pub use angzarr_ports::Spawn;
 /// A payload in memory, and the application's codec port: what the kernel

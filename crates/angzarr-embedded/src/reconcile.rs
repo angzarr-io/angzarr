@@ -32,7 +32,7 @@ use angzarr_ports::{Against, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome, 
 
 use super::*;
 
-impl Kernel<'_> {
+impl Kernel {
     /// Projector `handler`'s letters a crash left unsettled
     /// (`Kernel::applied_before`) recorded APPLIED, each released as a
     /// landed replay releases its letter; the ids settled. One a replay

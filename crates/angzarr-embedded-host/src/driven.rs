@@ -61,9 +61,9 @@ where
     S: Store + Outbox + Processed + Changes + FeedCursors + MaybeSync,
 {
     let kernel = core.kernel(held);
-    let (told, metrics) = (core.report(), kernel.measured_by());
+    let (told, metrics) = (core.report(), core.settings.measured_by());
     let report = move |report: &angzarr_embedded::angzarr_bus::Report<'_>| {
-        crate::bus::counted(report, metrics);
+        crate::bus::counted(report, &**metrics);
         told(&Report::Served(report));
     };
     let driven = Driven::new(kernel).told(&report);

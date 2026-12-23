@@ -9,6 +9,7 @@
 
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
+use crate::Settings;
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
@@ -136,18 +137,23 @@ fn projecting(projector: &Sequences) -> Registry {
 /// failures the bus reported.
 fn handled(
     store: &impl crate::toys::Fed,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     seconds: i64,
 ) -> (
     Result<crate::Answer, Failure<std::convert::Infallible>>,
     Vec<angzarr_bus::Failed>,
 ) {
-    let (log, reports) = (MemoryDeadLetters::new(), crate::toys::Reports::new());
-    let kernel = Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(crate::OnHandlerFailure::Skip);
+    let (log, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        crate::toys::Reports::new(),
+    );
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Skip),
+    );
     let answered = crate::Driven::serving(kernel)
         .told(reports.told())
         .handle::<Account, _>(store, book, &at(seconds))
@@ -161,12 +167,17 @@ fn handled(
 #[track_caller]
 fn driven(
     store: &impl crate::toys::Fed,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     seconds: i64,
 ) -> Vec<angzarr_bus::Failed> {
-    let (log, reports) = (MemoryDeadLetters::new(), crate::toys::Reports::new());
-    let kernel = crate::Driven::new(Kernel::new(registry).log_with(&log));
+    let (log, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        crate::toys::Reports::new(),
+    );
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let answered = (kernel.told(reports.told()))
         .handle::<Account, _>(store, book, &at(seconds))
         .ready();
@@ -178,7 +189,7 @@ fn driven(
 #[track_caller]
 fn stands(
     store: &impl crate::toys::Fed,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     seconds: i64,
 ) -> Vec<angzarr_bus::Failed> {
@@ -189,7 +200,7 @@ fn stands(
 
 /// [`handled`], which must answer and report no failure.
 #[track_caller]
-fn sound(store: &impl crate::toys::Fed, registry: &Registry, book: CommandBook, seconds: i64) {
+fn sound(store: &impl crate::toys::Fed, registry: &Arc<Registry>, book: CommandBook, seconds: i64) {
     let (answered, reported) = handled(store, registry, book, seconds);
     assert!(answered.is_ok(), "{answered:?}");
     assert!(reported.is_empty(), "{reported:?}");
@@ -198,14 +209,16 @@ fn sound(store: &impl crate::toys::Fed, registry: &Registry, book: CommandBook, 
 /// `registry`'s resume over `store`, with no retries.
 fn resumed(
     store: &MemoryStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
 ) -> Result<crate::Recorded, Failure<std::convert::Infallible>> {
-    let log = MemoryDeadLetters::new();
-    Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .resume(store, &at(50))
-        .ready()
+    let log = Arc::new(MemoryDeadLetters::new());
+    Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    )
+    .resume(store, &at(50))
+    .ready()
 }
 
 /// Account 1's command `n`: its opening for 1, a deposit of `n` cents
@@ -226,12 +239,12 @@ fn nth(n: u128) -> CommandBook {
 #[test]
 fn a_projector_registered_after_history_is_handed_it_with_the_next_event() {
     let store = MemoryStore::new();
-    let without = registry();
+    let without = Arc::new(registry());
     sound(&store, &without, nth(1), 1);
     sound(&store, &without, nth(2), 2);
 
     let seen = Sequences::default();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     resumed(&store, &ours).expect("resumed");
     assert!(seen.books().is_empty(), "a start hands nothing");
     sound(&store, &ours, nth(3), 3);
@@ -251,14 +264,14 @@ fn a_projector_registered_after_history_is_handed_it_with_the_next_event() {
 fn a_restart_resumes_each_projector_from_its_mark() {
     let store = MemoryStore::new();
     let first = Sequences::default();
-    let before = projecting(&first);
+    let before = Arc::new(projecting(&first));
     sound(&store, &before, nth(1), 1);
     sound(&store, &before, nth(2), 2);
     resumed(&store, &before).expect("resumed");
     assert_eq!(first.books(), [vec![0], vec![1]], "each once");
 
     let restarted = Sequences::default();
-    let after = projecting(&restarted);
+    let after = Arc::new(projecting(&restarted));
     resumed(&store, &after).expect("resumed");
     assert!(restarted.books().is_empty(), "{:?}", restarted.books());
     sound(&store, &after, nth(3), 3);
@@ -275,9 +288,9 @@ fn a_restart_resumes_each_projector_from_its_mark() {
 fn a_projector_behind_a_gap_is_caught_up_before_the_commit() {
     let store = MemoryStore::new();
     let seen = Sequences::default();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     sound(&store, &ours, nth(1), 1);
-    sound(&store, &registry(), nth(2), 2);
+    sound(&store, &Arc::new(registry()), nth(2), 2);
     sound(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0], vec![1], vec![2]]);
     assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
@@ -292,7 +305,7 @@ fn a_projector_behind_a_gap_is_caught_up_before_the_commit() {
 fn a_failing_projectors_mark_moves_past_with_its_dead_letter() {
     let store = MemoryStore::new();
     let seen = Sequences::failing_on(0);
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     let failure = stands(&store, &ours, nth(1), 1);
     assert!(
         failure.iter().any(|failed| failed.subscription == SEEN),
@@ -482,11 +495,11 @@ impl crate::Outbox for Faulted {
 
 /// A projector at its mark 1 on account 1, with the account's event 1
 /// committed by a writer without it: what a commit of event 2 finds.
-fn behind_a_gap(seen: &Sequences) -> (Faulted, Registry) {
+fn behind_a_gap(seen: &Sequences) -> (Faulted, Arc<Registry>) {
     let store = Faulted::default();
-    let ours = projecting(seen);
+    let ours = Arc::new(projecting(seen));
     sound(&store, &ours, nth(1), 1);
-    sound(&store, &registry(), nth(2), 2);
+    sound(&store, &Arc::new(registry()), nth(2), 2);
     (store, ours)
 }
 
@@ -548,7 +561,7 @@ fn a_gap_the_store_cannot_read_leaves_the_commit_owed_in_order() {
 fn a_projector_at_its_mark_is_handed_the_commit_without_a_read() {
     let store = Faulted::default();
     let seen = Sequences::default();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     sound(&store, &ours, nth(1), 1);
     store.at_seen(AtSeen::GapFails);
     let _reported = stands(&store, &ours, nth(2), 2);
@@ -571,7 +584,7 @@ fn letters(store: &MemoryStore) -> usize {
 fn a_book_another_instance_handed_is_not_handed_again() {
     let store = Faulted::default();
     let seen = Sequences::default();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     sound(&store, &ours, nth(1), 1);
     store.at_seen(AtSeen::MovedTo(2));
     sound(&store, &ours, nth(2), 2);
@@ -588,7 +601,7 @@ fn a_book_another_instance_handed_is_not_handed_again() {
 fn a_retryable_failure_driven_leaves_the_book_owed() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).retryable().once();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     let failure = driven(&store, &ours, nth(1), 1);
     assert!(
         failure.iter().any(|failed| failed.subscription == SEEN),
@@ -611,7 +624,7 @@ fn a_retryable_failure_driven_leaves_the_book_owed() {
 fn a_covered_mark_keeps_the_projectors_dead_letter() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0);
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     store.at_seen(AtSeen::Then(Box::new(|faulty| {
         faulty.before(At::Write, |memory| {
             let stream = cover("account", 1);
@@ -643,7 +656,7 @@ fn a_covered_mark_keeps_the_projectors_dead_letter() {
 fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).once();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     store.at_seen(AtSeen::Then(Box::new(|faulty| {
         faulty.fail([Fault::Unavailable]);
     })));
@@ -716,6 +729,7 @@ fn the_books_after_a_failed_one_in_a_commit_are_handed_under_skip() {
     let mut ours = registry();
     ours.declared_policy(Twice).unwrap();
     ours.handler_projector(&["ledger"], seen.clone()).unwrap();
+    let ours = Arc::new(ours);
     sound(&store, &ours, nth(1), 1);
     let _failed = stands(&store, &ours, nth(2), 2);
     let ledger = Cover {
@@ -739,16 +753,18 @@ fn the_books_after_a_failed_one_in_a_commit_are_handed_under_skip() {
 /// `seconds`, naming the projector [`SEEN`], with no retries.
 fn synced(
     store: &impl Store,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     seconds: i64,
 ) -> Result<crate::HandledSync, Failure<std::convert::Infallible>> {
-    let log = MemoryDeadLetters::new();
-    let answer = Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .handle_sync(store, book, &[SEEN.to_string()], &at(seconds))
-        .ready()?;
+    let log = Arc::new(MemoryDeadLetters::new());
+    let answer = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    )
+    .handle_sync(store, book, &[SEEN.to_string()], &at(seconds))
+    .ready()?;
     Ok(answer.accepted().expect("accepted"))
 }
 
@@ -760,7 +776,7 @@ fn synced(
 fn a_projector_named_in_a_simple_call_is_handed_each_event_once() {
     let store = Faulted::default();
     let seen = Sequences::default();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     synced(&store, &ours, nth(1), 1).expect("the SIMPLE call");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "marked");
@@ -857,9 +873,10 @@ fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
     let mut ours = registry();
     ours.handler_projector(&["account"], Down).unwrap();
     ours.handler_projector(&["account"], seen.clone()).unwrap();
+    let ours = Arc::new(ours);
     store.at_seen(AtSeen::Fails);
     let named = [DOWN.to_string(), SEEN.to_string()];
-    let kernel = Kernel::new(&ours).on_retryable(no_retries());
+    let kernel = Kernel::new(Settings::new(ours.clone()).on_retryable(no_retries()));
     let failure = kernel
         .handle_sync(&store, nth(1), &named, &at(1))
         .ready()
@@ -884,7 +901,7 @@ fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
 fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     let store = Faulted::default();
     let seen = Sequences::default();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     sound(&store, &ours, nth(1), 1);
     store.at_seen(AtSeen::Then(Box::new(|faulty| {
         faulty.fail([Fault::Unavailable]);
@@ -906,7 +923,7 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
 fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).once();
-    let ours = projecting(&seen);
+    let ours = Arc::new(projecting(&seen));
     synced(&store, &ours, nth(1), 1).err().expect("failed");
     assert_eq!(letters(store.memory()), 0, "not dead-lettered");
     let stream = cover("account", 1);

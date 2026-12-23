@@ -9,14 +9,13 @@ use angzarr_embedded::angzarr_bus::{Publish, PullTransport};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, DeadLetterLog, FailureSetting, HandlerFailures, Misconfigured, OnHandlerFailure,
-    OnRetryable, Publishes, Registry, Sampled, SnapshotPolicy, Spawn, StateCache, Time,
-    WriteWatches,
+    Backoff, DeadLetterLog, HandlerFailures, Misconfigured, OnHandlerFailure, OnRetryable,
+    Publishes, Sampled, Settings, SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
 };
 use angzarr_proto::v1::RuntimeCondition;
 use coded_diagnostic::Report;
 
-use crate::app::{App, Core, Seams};
+use crate::app::{App, Core};
 use crate::error::HostError;
 use crate::host::Host;
 use crate::stores::Stores;
@@ -27,15 +26,17 @@ use crate::stores::Stores;
 /// [`AppBuilder::start`] starts it.
 pub struct AppBuilder<R: Stores> {
     pub(crate) host: Host,
-    pub(crate) registry: Registry,
+    /// What its kernels run on, its registry among it.
+    pub(crate) settings: Settings,
     pub(crate) stores: R,
-    pub(crate) seams: Seams,
-    /// The application's failure setting, and each handler's own.
-    pub(crate) failure: FailureSetting,
-    pub(crate) failures: HandlerFailures,
-    pub(crate) retry: OnRetryable,
-    pub(crate) snapshots: SnapshotPolicy,
-    pub(crate) cache: Option<StateCache>,
+    /// Whether business code may block its thread
+    /// ([`AppBuilder::business_may_block`]).
+    pub(crate) may_block: bool,
+    /// The backoff a bus serve that ended on a failure rejoins on
+    /// ([`AppBuilder::rejoin_on`]).
+    pub(crate) rejoin: Backoff,
+    /// The host's report callback ([`AppBuilder::on_serve_report`]).
+    pub(crate) serve_report: crate::bus::OnReport,
     pub(crate) exposure: Exposure,
     /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
     /// [`AppBuilder::bus_from_store`]), with the key of the store it
@@ -66,12 +67,12 @@ impl<R: Stores> AppBuilder<R> {
     /// Where each dead letter's line goes, beside the store, which keeps
     /// the letters when it can: nowhere until given.
     pub fn dead_letter_log(mut self, log: Arc<dyn DeadLetterLog>) -> AppBuilder<R> {
-        self.seams.log = Some(log);
+        self.settings = self.settings.log_with(log);
         self
     }
 
     /// The host's time ([`Time`]): what the kernel waits out a backoff
-    /// and times a SIMPLE call on ([`Kernel::time_with`]), what its bus
+    /// and times a SIMPLE call on ([`Settings::time_with`]), what its bus
     /// waits on and stamps a served step with, and what its wedge watch
     /// ticks on. Until given, [`TokioTime`], on the timer of the host's
     /// tokio runtime, with no thread of its own. Its draw is the host's
@@ -79,7 +80,7 @@ impl<R: Stores> AppBuilder<R> {
     /// its bus's held deliveries, its rejoin and its test writes
     /// ([`TokioTime::drawing`] gives the host's own).
     pub fn time_with(mut self, time: Arc<dyn Time>) -> AppBuilder<R> {
-        self.seams.time = time;
+        self.settings = self.settings.time_with(time);
         self
     }
 
@@ -93,7 +94,7 @@ impl<R: Stores> AppBuilder<R> {
     /// `health.md` §4), back to the first once work lands. Until given,
     /// gRPC's connection backoff (`crate::bus::REJOIN`).
     pub fn rejoin_on(mut self, backoff: Backoff) -> AppBuilder<R> {
-        self.seams.rejoin = backoff;
+        self.rejoin = backoff;
         self
     }
 
@@ -125,38 +126,38 @@ impl<R: Stores> AppBuilder<R> {
         mut self,
         report: impl Fn(&crate::bus::Report<'_>) + Send + Sync + 'static,
     ) -> AppBuilder<R> {
-        self.seams.serve_report = crate::bus::logged(Arc::new(report));
+        self.serve_report = crate::bus::logged(Arc::new(report));
         self
     }
 
-    /// What the kernel measures through ([`Kernel::metrics`]): the global
+    /// What the kernel measures through ([`Settings::metrics`]): the global
     /// OpenTelemetry meter provider's until given.
     pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> AppBuilder<R> {
-        self.seams.metrics = Some(metrics);
+        self.settings = self.settings.metrics(metrics);
         self
     }
 
     /// Where each step's committed events are published, right after its
-    /// write lands ([`Kernel::publish_to`]: a publish that fails retried
+    /// write lands ([`Settings::publish_to`]: a publish that fails retried
     /// as the kernel retries, then reported): a bus's transport, say.
     /// Nowhere until given.
     pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
-        self.seams.publish = Some(publish);
+        self.settings = self.settings.publish_to(publish);
         self
     }
 
     /// How long a SIMPLE call waits for the projectors it names
-    /// ([`Kernel::sync_within`]; `None`, as long as they take): the
+    /// ([`Settings::sync_within`]; `None`, as long as they take): the
     /// kernel's default until given.
     pub fn sync_within(mut self, deadline: Option<Duration>) -> AppBuilder<R> {
-        self.seams.sync_deadline = Some(deadline);
+        self.settings = self.settings.sync_within(deadline);
         self
     }
 
     /// The longest window a stale command is judged against
-    /// ([`Kernel::window_cap`]): the kernel's default until given.
+    /// ([`Settings::window_cap`]): the kernel's default until given.
     pub fn window_cap(mut self, cap: u64) -> AppBuilder<R> {
-        self.seams.window_cap = Some(cap);
+        self.settings = self.settings.window_cap(cap);
         self
     }
 
@@ -168,37 +169,37 @@ impl<R: Stores> AppBuilder<R> {
     /// business code never blocks says `false`, and its calls are polled
     /// as any future is, with no thread handed work.
     pub fn business_may_block(mut self, may_block: bool) -> AppBuilder<R> {
-        self.seams.may_block = may_block;
+        self.may_block = may_block;
         self
     }
 
     /// What an event handler's own failure does once dead-lettered, for
     /// every handler not given its own setting
-    /// ([`Kernel::on_handler_failure`]; decision 14.163).
+    /// ([`Settings::on_handler_failure`]; decision 14.163).
     pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> AppBuilder<R> {
-        self.failure.mode = mode;
+        self.settings = self.settings.on_handler_failure(mode);
         self
     }
 
     /// How many streams one event handler may park before a failure halts
     /// it, for every handler not given its own setting
-    /// ([`Kernel::park_bound`]).
+    /// ([`Settings::park_bound`]).
     pub fn park_bound(mut self, bound: NonZeroU32) -> AppBuilder<R> {
-        self.failure.park_bound = bound;
+        self.settings = self.settings.park_bound(bound);
         self
     }
 
     /// Each handler `failures` names follows its own failure setting
-    /// there, in place of the application's ([`Kernel::handler_failures`];
+    /// there, in place of the application's ([`Settings::handler_failures`];
     /// decision 14.163). None by default.
     pub fn handler_failures(mut self, failures: HandlerFailures) -> AppBuilder<R> {
-        self.failures = failures;
+        self.settings = self.settings.handler_failures(failures);
         self
     }
 
-    /// How a step's retryable failure is retried ([`Kernel::on_retryable`]).
+    /// How a step's retryable failure is retried ([`Settings::on_retryable`]).
     pub fn on_retryable(mut self, retry: OnRetryable) -> AppBuilder<R> {
-        self.retry = retry;
+        self.settings = self.settings.on_retryable(retry);
         self
     }
 
@@ -208,14 +209,14 @@ impl<R: Stores> AppBuilder<R> {
     /// [`StateCache`]): filled on demand, never warmed at a start. None
     /// until given.
     pub fn state_cache(mut self, budget: usize) -> AppBuilder<R> {
-        self.cache = Some(StateCache::new(budget));
+        self.settings = self.settings.state_cache(StateCache::new(budget));
         self
     }
 
     /// Which of the snapshots each aggregate's state offers are stored, per
-    /// aggregate ([`Kernel::snapshot_policy`]): one at every write until given.
+    /// aggregate ([`Settings::snapshot_policy`]): one at every write until given.
     pub fn snapshot_policy(mut self, snapshots: SnapshotPolicy) -> AppBuilder<R> {
-        self.snapshots = snapshots;
+        self.settings = self.settings.snapshot_policy(snapshots);
         self
     }
 
@@ -290,13 +291,10 @@ impl<R: Stores> AppBuilder<R> {
             None => self.stores.at_start(),
         };
         let core = Arc::new(Core {
-            registry: self.registry,
-            seams: self.seams,
-            failure: self.failure,
-            failures: self.failures,
-            retry: self.retry,
-            snapshots: self.snapshots,
-            cache: self.cache,
+            settings: Arc::new(self.settings),
+            may_block: self.may_block,
+            rejoin: self.rejoin,
+            serve_report: self.serve_report,
             conditions: self.conditions.clone(),
             watches: WriteWatches::new(self.conditions.clone()),
         });
@@ -419,7 +417,7 @@ where
         <P as PullTransport>::Error: coded_diagnostic::Diagnostic,
         <P as Publish>::Error: angzarr_embedded::PublishFailure,
     {
-        self.seams.publish = Some(Arc::new(transport.clone()));
+        self.settings = self.settings.publish_to(Arc::new(transport.clone()));
         let planned = crate::bus::Planned {
             launch: crate::bus::over(Arc::clone(&self.stores), transport),
         };

@@ -3,6 +3,7 @@
 //! and driven alike, a verdict taken before every effect, its outputs
 //! keyed by their reaction ids, and nothing it handled handed again.
 
+use crate::Settings;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -363,7 +364,7 @@ impl Time for Soon {
 /// 14.166). `push` is the store whose commits wake the bus.
 async fn served<'h, S>(
     (store, push): (&'h S, &'h MemoryStore),
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     live: impl FnOnce(),
     mut done: impl FnMut() -> bool,
 ) where
@@ -408,7 +409,7 @@ async fn served<'h, S>(
 /// Account 1 opened, then 5 deposited, written through a registry with no
 /// reactor, so nothing reacts to them while they are written.
 fn opened_plainly(store: &MemoryStore) {
-    opened(store, &registry(), 1, 5);
+    opened(store, &Arc::new(registry()), 1, 5);
 }
 
 // ------------------------------------------------------------ registration
@@ -486,7 +487,7 @@ fn a_reactor_is_registered_by_its_descriptor_and_refused_as_a_reader_is() {
 fn driven_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
     let store = MemoryStore::new();
     let booker = Booker::delivering();
-    let registry = with(&booker);
+    let registry = Arc::new(with(&booker));
     opened(&store, &registry, 1, 5);
     let booked: Vec<Seen> = (booker.seen().into_iter())
         .filter(|seen| matches!(seen, Seen::Booked(..)))
@@ -502,8 +503,9 @@ fn driven_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
 async fn served_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
     let store = MemoryStore::new();
     let booker = Booker::delivering();
-    let registry = with(&booker);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let past = || position(&store, BOOKER, &account()) >= 2;
     served((&store, &store), &kernel, || opened_plainly(&store), past).await;
     assert_eq!(booker.booked(), [0, 1]);
@@ -519,20 +521,26 @@ async fn served_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
 async fn a_restarted_reactor_runs_no_effect_for_what_it_handled() {
     let store = MemoryStore::new();
     let first = Booker::delivering();
-    let registry = with(&first);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&first));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let store = &store;
     let past = |at| move || position(store, BOOKER, &account()) >= at;
     served((store, store), &kernel, || opened_plainly(store), past(2)).await;
     assert_eq!(first.booked(), [0, 1]);
 
     let rebuilt = Booker::delivering();
-    let again = with(&rebuilt);
-    let kernel = Kernel::new(&again).on_retryable(crate::toys::no_retries());
+    let again = Arc::new(with(&rebuilt));
+    let kernel = Kernel::new(Settings::new(again.clone()).on_retryable(crate::toys::no_retries()));
     let deposit = || {
         let book = crate::toys::command(account(), AccountCmd::Deposit(7).to_any()).id(3);
-        crate::toys::handle::<crate::toys::Account>(store, &crate::toys::registry(), book, &at(30))
-            .unwrap();
+        crate::toys::handle::<crate::toys::Account>(
+            store,
+            &Arc::new(crate::toys::registry()),
+            book,
+            &at(30),
+        )
+        .unwrap();
     };
     served((store, store), &kernel, deposit, past(3)).await;
     assert_eq!(rebuilt.booked(), [2], "only the event it had not handled");
@@ -556,7 +564,9 @@ async fn a_reactors_undeclared_output_is_refused_and_nothing_is_sent() {
         declared.sends = vec!["toy.ledger.cmd.v1.Other".to_string()];
     }
     registry.reactor(undeclared, booker.clone()).unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(registry);
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let lettered = || !letters(&store).is_empty();
     served(
         (&store, &store),
@@ -583,8 +593,9 @@ async fn a_reactors_undeclared_output_is_refused_and_nothing_is_sent() {
 async fn a_deliver_verdict_is_asked_with_the_triggers_key_before_its_effect() {
     let store = MemoryStore::new();
     let booker = Booker::delivering();
-    let registry = with(&booker);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let past = || position(&store, BOOKER, &account()) >= 2;
     served((&store, &store), &kernel, || opened_plainly(&store), past).await;
     assert_eq!(
@@ -605,8 +616,9 @@ async fn a_deliver_verdict_is_asked_with_the_triggers_key_before_its_effect() {
 async fn a_skip_verdict_runs_no_effect_and_its_outputs_are_sent() {
     let store = MemoryStore::new();
     let booker = Booker::new(|outputs| Ok(verdict(cpb::ReactorVerdict::Skip, outputs)));
-    let registry = with(&booker);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let past = || position(&store, BOOKER, &account()) >= 2;
     served((&store, &store), &kernel, || opened_plainly(&store), past).await;
     assert_eq!(booker.booked(), [0u64; 0], "no effect run");
@@ -625,8 +637,9 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
         let caused = angzarr_router::caused_by(vec![output], Sequence::at(0));
         Ok(verdict(cpb::ReactorVerdict::Skip, caused))
     });
-    let registry = with(&booker);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let lettered = || !letters(&store).is_empty();
     served(
         (&store, &store),
@@ -667,9 +680,12 @@ async fn a_failed_verdict_follows_the_failure_setting() {
                 [],
             ))
         });
-        let registry = with(&booker);
-        let kernel = (Kernel::new(&registry).on_retryable(crate::toys::no_retries()))
-            .on_handler_failure(mode);
+        let registry = Arc::new(with(&booker));
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .on_retryable(crate::toys::no_retries())
+                .on_handler_failure(mode),
+        );
         let settled = || match mode {
             OnHandlerFailure::Skip => position(&store, BOOKER, &account()) >= 2,
             _ => !letters(&store).is_empty(),
@@ -713,8 +729,9 @@ async fn an_invalid_verdict_is_the_reactors_bug() {
     ] {
         let store = MemoryStore::new();
         let booker = Booker::new(answer);
-        let registry = with(&booker);
-        let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+        let registry = Arc::new(with(&booker));
+        let kernel =
+            Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
         let lettered = || !letters(&store).is_empty();
         served(
             (&store, &store),
@@ -758,13 +775,19 @@ async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
             }
         }
     });
-    let registry = with(&booker);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let inner = store.inner();
     let live = || {
         let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
-        crate::toys::handle::<crate::toys::Account>(inner, &crate::toys::registry(), book, &at(10))
-            .unwrap();
+        crate::toys::handle::<crate::toys::Account>(
+            inner,
+            &Arc::new(crate::toys::registry()),
+            book,
+            &at(10),
+        )
+        .unwrap();
         // The step's one write, after the effect, is lost.
         store.fail([Fault::Unavailable]);
     };
@@ -786,13 +809,14 @@ async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
 async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
     let store = MemoryStore::new();
     let booker = Booker::new(|outputs| Ok(verdict(cpb::ReactorVerdict::Skip, outputs)));
-    let registry = with(&booker);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let live = || {
         let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
             &store,
-            &crate::toys::registry(),
+            &Arc::new(crate::toys::registry()),
             book,
             &at(10),
         )
@@ -806,8 +830,13 @@ async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
         if let Some(page) = sent.page.as_mut() {
             page.command_id = reaction(0);
         }
-        crate::toys::handle::<crate::toys::Ledger>(&store, &crate::toys::registry(), sent, &at(11))
-            .unwrap();
+        crate::toys::handle::<crate::toys::Ledger>(
+            &store,
+            &Arc::new(crate::toys::registry()),
+            sent,
+            &at(11),
+        )
+        .unwrap();
     };
     let past = || position(&store, BOOKER, &account()) >= 1;
     served((&store, &store), &kernel, live, past).await;
@@ -828,12 +857,19 @@ async fn an_idempotent_reactor_is_never_asked_and_runs_on_every_delivery() {
     registry
         .idempotent_reactor(descriptor(BOOKER, true), mailer)
         .unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(registry);
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let inner = store.inner();
     let live = || {
         let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
-        crate::toys::handle::<crate::toys::Account>(inner, &crate::toys::registry(), book, &at(10))
-            .unwrap();
+        crate::toys::handle::<crate::toys::Account>(
+            inner,
+            &Arc::new(crate::toys::registry()),
+            book,
+            &at(10),
+        )
+        .unwrap();
         store.fail([Fault::Unavailable]);
     };
     let past = || position(inner, BOOKER, &account()) >= 1;
@@ -856,13 +892,14 @@ async fn a_refusal_is_verdicted_before_its_effect() {
     let mut booker = Booker::delivering();
     // Over the ledger's limit: the ledger refuses the Record.
     booker.cents = Some(crate::toys::LEDGER_LIMIT + 1);
-    let registry = with(&booker);
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let live = || {
         let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
             &store,
-            &crate::toys::registry(),
+            &Arc::new(crate::toys::registry()),
             book,
             &at(10),
         )
@@ -895,16 +932,18 @@ async fn a_moved_target_comes_back_to_the_reactor_once() {
     let store = MemoryStore::new();
     let mut booker = Booker::delivering();
     booker.expects = Some(5);
-    let registry = with(&booker);
+    let registry = Arc::new(with(&booker));
     let retrying = crate::OnRetryable::default();
-    let kernel = Kernel::new(&registry)
-        .on_retryable(retrying)
-        .time_with(&Soon);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(retrying)
+            .time_with(Arc::new(Soon)),
+    );
     let live = || {
         let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
             &store,
-            &crate::toys::registry(),
+            &Arc::new(crate::toys::registry()),
             book,
             &at(10),
         )
@@ -961,6 +1000,7 @@ fn a_reactor_reports_back_to_the_stream_that_triggered_it() {
             .to_vec();
         }
         registry.reactor(declared, booker.clone()).unwrap();
+        let registry = Arc::new(registry);
         opened(&store, &registry, 1, 5);
         assert_eq!(letters(&store), [], "{named}: nothing dead-lettered");
         assert_eq!(

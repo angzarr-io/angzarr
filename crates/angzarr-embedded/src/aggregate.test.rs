@@ -6,6 +6,7 @@ mod ingest {
     use crate::toys::prelude::*;
     use crate::v1::ReferenceBook;
     use crate::{ids, Payload};
+    use std::sync::Arc;
 
     use crate::toys::{
         account, at, command, cover, fact, handle, opened, payloads, record, refused, registry,
@@ -22,7 +23,7 @@ mod ingest {
 
     #[test]
     fn ingest_gets_a_read_only_context() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
 
@@ -53,7 +54,7 @@ mod ingest {
 
     #[test]
     fn a_fact_is_never_refused() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
 
         // The account was never opened: a Deposit command would be refused.
@@ -75,7 +76,7 @@ mod ingest {
 
     #[test]
     fn a_fact_is_stamped_at_the_head() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
         let handled = record::<Account>(&store, &registry, payment(1, "pi_9"), &at(40)).unwrap();
@@ -88,6 +89,8 @@ mod tx {
     //! accessor into its event, reached as a policy's target so it has a
     //! causation too.
     use crate::toys::prelude::*;
+    use crate::Settings;
+    use std::sync::Arc;
 
     use std::convert::Infallible;
 
@@ -366,12 +369,17 @@ mod tx {
     /// version, the stream, that instant and the ids the reaction derives.
     #[test]
     fn decide_reads_the_rules_version_the_stream_the_instant_and_the_ids() {
-        let plain = registry();
+        let plain = Arc::new(registry());
         let mut registry = registry();
         registry.declared_policy(Probing).unwrap();
-        let log = MemoryDeadLetters::new();
-        let clock = crate::toys::Clock::at(50);
-        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
+        let registry = Arc::new(registry);
+        let log = Arc::new(MemoryDeadLetters::new());
+        let clock = Arc::new(crate::toys::Clock::at(50));
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .time_with(clock.clone()),
+        ));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -437,7 +445,12 @@ mod tx {
 
     /// What the probe saw deciding `book`, a client's command, at
     /// `seconds`.
-    fn probed(store: &MemoryStore, registry: &Registry, book: CommandBook, seconds: i64) -> Probed {
+    fn probed(
+        store: &MemoryStore,
+        registry: &Arc<Registry>,
+        book: CommandBook,
+        seconds: i64,
+    ) -> Probed {
         let answer = handle::<ProbeAggregate>(store, registry, book, &at(seconds)).unwrap();
         probes(&accepted(answer).books()).remove(0)
     }
@@ -446,7 +459,7 @@ mod tx {
     /// correlation, as a client sent them, reach the handler.
     #[test]
     fn the_stream_command_id_and_correlation_reach_the_handler() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let book = command(probe_cover(), Probe {}.to_any())
             .id(2)
@@ -465,7 +478,7 @@ mod tx {
     /// the command with.
     #[test]
     fn a_handler_receives_the_context() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let probe = |id: u128| command(probe_cover(), Probe {}.to_any()).id(id);
         let context = |seen: Probed| (seen.first, seen.had_prior_events, seen.expected_sequence);
@@ -536,15 +549,17 @@ mod tx {
     /// before it stand.
     #[test]
     fn a_two_deep_chain_reports_a_failure_at_the_step_that_failed() {
-        let plain = registry();
-        let registry = two_deep(1);
-        let log = MemoryDeadLetters::new();
+        let plain = Arc::new(registry());
+        let registry = Arc::new(two_deep(1));
+        let log = Arc::new(MemoryDeadLetters::new());
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
 
-        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone()).log_with(log.clone()),
+        ));
         kernel
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready()
@@ -572,13 +587,15 @@ mod tx {
 
         // Too large for the ledger, which refuses it, and the policy does
         // not translate: its bug, two deep.
-        let registry = two_deep(crate::toys::LEDGER_LIMIT + 1);
+        let registry = Arc::new(two_deep(crate::toys::LEDGER_LIMIT + 1));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let reports = crate::toys::Reports::new();
-        let refusing =
-            crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+        let refusing = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone()).log_with(log.clone()),
+        ))
+        .told(reports.told());
         let handled = refusing
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready();
@@ -617,6 +634,7 @@ mod applier {
     //! replayed.
     use std::cell::RefCell;
     use std::convert::Infallible;
+    use std::sync::Arc;
 
     use crate::angzarr_router::aggregate::Emit;
     use crate::toys::prelude::*;
@@ -756,7 +774,7 @@ mod applier {
     /// step decides on is the state replayed.
     #[test]
     fn an_applier_reads_where_each_event_sits() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let badge = cover("badge", 1);
         let issue = |id: u128| command(badge.clone(), Issue {}.to_any()).id(id);

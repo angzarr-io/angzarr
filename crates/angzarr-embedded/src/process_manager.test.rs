@@ -4,6 +4,7 @@
 //! Each test says which rule of `docs/design/process-managers.md` it holds
 //! the kernel to.
 
+use crate::Settings;
 use std::sync::{Arc, Mutex};
 
 use crate::angzarr_router::cpb::CommandHandlerService;
@@ -351,7 +352,7 @@ fn descriptor(name: &str, starting: &str) -> ComponentDescriptor {
 
 /// The toys with `onboarding` answering `answers`, started by `starting`:
 /// the registry and what the process manager was handed.
-fn registered(starting: &str, answers: Answers) -> (Registry, Arc<Mutex<Vec<Handed>>>) {
+fn registered(starting: &str, answers: Answers) -> (Arc<Registry>, Arc<Mutex<Vec<Handed>>>) {
     registered_on(crate::toys::registry(), starting, answers)
 }
 
@@ -360,8 +361,9 @@ fn registered_on(
     registry: Registry,
     starting: &str,
     answers: Answers,
-) -> (Registry, Arc<Mutex<Vec<Handed>>>) {
-    registered_as(registry, NAME, starting, answers)
+) -> (Arc<Registry>, Arc<Mutex<Vec<Handed>>>) {
+    let (registry, handed) = registered_as(registry, NAME, starting, answers);
+    (Arc::new(registry), handed)
 }
 
 /// [`registered_on`], the process manager named `name`.
@@ -413,16 +415,16 @@ fn instance(edition: Option<&str>) -> Cover {
 /// `payload` handled through a kernel over `store` logging to `log`.
 fn run(
     store: &MemoryStore,
-    registry: &Registry,
-    log: &MemoryDeadLetters,
+    registry: &Arc<Registry>,
+    log: &Arc<MemoryDeadLetters>,
     payload: AccountCmd,
     n: u128,
 ) {
-    let kernel = crate::Driven::new(
-        Kernel::new(registry)
-            .log_with(log)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let _answered = kernel
         .handle::<Account, _>(store, to_account(payload, n, None), &at(n as i64))
         .ready();
@@ -437,7 +439,7 @@ fn run(
 #[test]
 fn a_starting_event_starts_an_instance_and_its_answer_lands() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let handed = handed.lock().unwrap().clone();
     assert_eq!(handed.len(), 1);
@@ -489,7 +491,7 @@ fn a_trigger_and_a_refusal_are_wrapped_as_produced_facts() {
     };
     let refusals = Arc::clone(&answers.refusals);
     let (registry, handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let trigger = crate::v1::EventRef {
         stream: Some(cover("account", 1)),
@@ -532,7 +534,7 @@ fn a_trigger_and_a_refusal_are_wrapped_as_produced_facts() {
 #[test]
 fn an_event_of_an_instance_is_handed_its_history() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
     let handed = handed.lock().unwrap().clone();
@@ -559,9 +561,13 @@ fn recorded_seconds(store: &MemoryStore) -> Vec<i64> {
 #[test]
 fn a_process_managers_events_are_never_recorded_before_its_streams_last() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let clock = crate::toys::Clock::default();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+    let clock = Arc::new(crate::toys::Clock::default());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .time_with(clock.clone()),
+    ));
     for (n, payload, seconds) in [(1, AccountCmd::Open, 10), (2, AccountCmd::Deposit(5), 5)] {
         clock.set(seconds);
         let (book, sampled) = (to_account(payload, n, None), at(seconds));
@@ -582,14 +588,14 @@ fn a_process_managers_events_are_never_recorded_before_its_streams_last() {
 #[test]
 fn a_non_starting_event_with_no_instance_is_skipped() {
     let (registry, handed) = registered(DEPOSITED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let metrics = angzarr_ports::metrics::Recorder::new();
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+    let metrics = Arc::new(angzarr_ports::metrics::Recorder::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries())
-            .metrics(&metrics),
-    );
+            .metrics(metrics.clone()),
+    ));
     let _answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
@@ -658,7 +664,7 @@ fn an_answer_failing_a_check_dead_letters_the_book() {
     ];
     for (answers, reason) in cases {
         let (registry, _) = registered(OPENED, answers);
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
         run(&store, &registry, &log, AccountCmd::Open, 1);
         assert!(pages(&store, &instance(None)).is_empty(), "{reason}");
         assert!(
@@ -696,7 +702,7 @@ fn a_failing_handler_dead_letters_the_book() {
         ..Answers::default()
     };
     let (registry, _) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     assert!(pages(&store, &instance(None)).is_empty());
     let letters = log.letters();
@@ -755,14 +761,14 @@ fn under_park_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
             ..Answers::default()
         };
         let (registry, _) = registered(OPENED, answers);
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
         let reports = crate::toys::Reports::new();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(crate::OnHandlerFailure::Park),
-        )
+        ))
         .told(reports.told());
         let failed = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
@@ -805,7 +811,8 @@ fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
     // The account's write lands; the letter's write fails.
     store.fail([Fault::Sound, Fault::Unavailable]);
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
+    let kernel =
+        crate::Driven::new(Kernel::new(Settings::new(registry.clone()))).told(reports.told());
     let answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
@@ -830,11 +837,14 @@ fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
 #[test]
 fn an_instance_not_forked_in_the_edition_holds_the_position() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     let account = cover_in("account", 1, "what-if");
     fork(&store, &account);
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
     let answered = kernel
         .handle::<Account, _>(
             &store,
@@ -871,17 +881,17 @@ fn an_instance_not_forked_in_the_edition_holds_the_position() {
 #[test]
 fn an_editions_process_manager_starts_at_the_sources_fork() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     assert_eq!(handed.lock().unwrap().len(), 1, "main's Opened");
     let account = cover_in("account", 1, "what-if");
     fork(&store, &account);
     fork(&store, &instance(Some("what-if")));
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     kernel
         .handle::<Account, _>(
             &store,
@@ -991,10 +1001,15 @@ impl angzarr_ports::PositionStore for Unkept {
 #[test]
 fn a_process_manager_over_a_store_with_no_outbox_is_refused() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (Unkept(MemoryStore::new()), MemoryDeadLetters::new());
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let (store, log) = (
+        Unkept(MemoryStore::new()),
+        Arc::new(MemoryDeadLetters::new()),
+    );
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    );
     let answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
@@ -1025,7 +1040,7 @@ fn an_output_left_in_the_outbox_is_sent_on_resume() {
     let (registry, _handed) = registered(OPENED, Answers::default());
     let (store, log) = (
         FaultyStore::new(MemoryStore::new()),
-        MemoryDeadLetters::new(),
+        Arc::new(MemoryDeadLetters::new()),
     );
     let ledger = Cover {
         aggregate: "ledger".to_string(),
@@ -1033,11 +1048,11 @@ fn an_output_left_in_the_outbox_is_sent_on_resume() {
         edition: None,
     };
     store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let _answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
@@ -1073,14 +1088,14 @@ fn an_owed_entry_that_does_not_decode_is_dead_lettered_and_cleared() {
     let (registry, _handed) = registered(OPENED, Answers::default());
     let (store, log) = (
         FaultyStore::new(MemoryStore::new()),
-        MemoryDeadLetters::new(),
+        Arc::new(MemoryDeadLetters::new()),
     );
     store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let _answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
@@ -1165,12 +1180,12 @@ fn an_owed_entry_with_no_trigger_on_record_that_does_not_decode_is_lettered_and_
     use crate::v1::angzarr_dead_letter::Payload as Letter;
     use angzarr_ports::{OutboxEntry, Write};
     let (registry, _handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let corrupt = OutboxEntry {
         id: angzarr_ports::Uuid::from_bytes([7; 16]),
         origin: NAME.to_string(),
@@ -1219,18 +1234,20 @@ fn an_owed_entry_with_no_trigger_on_record_that_does_not_decode_is_lettered_and_
 #[test]
 fn a_catch_up_runs_a_step_owed_by_position() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let bare = crate::toys::registry();
-    let kernel = crate::Driven::new(Kernel::new(&bare).on_retryable(no_retries()));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+    let bare = Arc::new(crate::toys::registry());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(bare.clone()).on_retryable(no_retries()),
+    ));
     let _answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
     assert!(handed.lock().unwrap().is_empty());
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     kernel.resume(&store, &at(2)).ready().unwrap();
     assert!(handed.lock().unwrap().is_empty(), "a start runs no step");
     let caught = crate::toys::triggered(&kernel, &store, NAME, &at(3));
@@ -1247,19 +1264,21 @@ fn a_catch_up_runs_a_step_owed_by_position() {
 #[test]
 fn a_catch_up_runs_every_step_owed_on_a_stream() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let bare = crate::toys::registry();
-    let kernel = crate::Driven::new(Kernel::new(&bare).on_retryable(no_retries()));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+    let bare = Arc::new(crate::toys::registry());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(bare.clone()).on_retryable(no_retries()),
+    ));
     for (n, payload) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(5))] {
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(payload, n, None), &at(n as i64))
             .ready();
     }
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let caught = crate::toys::triggered(&kernel, &store, NAME, &at(3));
     assert_eq!(
         (caught.len(), caught[0].outcome(), caught[0].position),
@@ -1289,7 +1308,7 @@ fn a_refused_command_comes_back_to_the_refusal_callback() {
     };
     let refusals = Arc::clone(&answers.refusals);
     let (registry, _handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let refusals = refusals.lock().unwrap().clone();
     assert_eq!(refusals.len(), 1, "called once");
@@ -1330,9 +1349,13 @@ fn a_moved_target_comes_back_to_the_refusal_callback_once() {
     };
     let refusals = Arc::clone(&answers.refusals);
     let (registry, _handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let waits = crate::handle::retries_tests::Waits::default();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+    let waits = Arc::new(crate::handle::retries_tests::Waits::default());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .time_with(waits.clone()),
+    ));
     let _answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
@@ -1368,7 +1391,7 @@ fn a_refusal_callback_is_handed_its_instances_head() {
     };
     let refusals = Arc::clone(&answers.refusals);
     let (registry, handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let react = handed.lock().unwrap()[0].history.clone().unwrap();
     assert_eq!(react.next_sequence, Some(Sequence::at(0)), "React's head");
@@ -1393,7 +1416,7 @@ fn a_failing_refusal_callback_dead_letters_the_refused_command() {
         ..Answers::default()
     };
     let (registry, _handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     assert_eq!(pages(&store, &instance(None)).len(), 1, "React's alone");
     let letters = log.letters();
@@ -1426,7 +1449,7 @@ fn an_output_the_kernel_cannot_route_is_refused_at_the_step() {
     let upcaster = crate::Upcaster::new("account-upcaster", "account");
     crate::toys::register::<Account>(&mut accounts, upcaster).unwrap();
     let (registry, _) = registered_on(accounts, OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let letters = log.letters();
     assert_eq!(letters.len(), 1, "{letters:?}");
@@ -1471,7 +1494,7 @@ fn a_refusal_callbacks_malformed_output_is_lettered_rejected_refusal() {
         ..Answers::default()
     };
     let (registry, _handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     assert_eq!(pages(&store, &instance(None)).len(), 1, "React's alone");
     let letters = log.letters();
@@ -1516,15 +1539,17 @@ mod races {
     /// on `waits`: what the call answered.
     fn handled(
         store: &FaultyStore<MemoryStore>,
-        registry: &Registry,
-        (log, waits): (&MemoryDeadLetters, &Waits),
+        registry: &Arc<Registry>,
+        (log, waits): (&Arc<MemoryDeadLetters>, &Arc<Waits>),
         retry: OnRetryable,
         payload: AccountCmd,
     ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
-        let kernel = Kernel::new(registry)
-            .log_with(log)
-            .on_retryable(retry)
-            .time_with(waits);
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(retry)
+                .time_with(waits.clone()),
+        );
         crate::Driven::new(kernel)
             .handle::<Account, _>(store, to_account(payload, 1, None), &at(1))
             .ready()
@@ -1546,7 +1571,10 @@ mod races {
     fn a_process_manager_losing_a_race_runs_again_and_lands() {
         let (registry, handed) = registered(OPENED, Answers::default());
         let store = FaultyStore::new(MemoryStore::new());
-        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let (log, waits) = (
+            Arc::new(MemoryDeadLetters::new()),
+            Arc::new(Waits::default()),
+        );
         store.fail(losing(1));
         let answered = handled(
             &store,
@@ -1571,7 +1599,10 @@ mod races {
     fn a_process_managers_lost_race_is_logged_at_warn() {
         let (registry, _handed) = registered(OPENED, Answers::default());
         let store = FaultyStore::new(MemoryStore::new());
-        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let (log, waits) = (
+            Arc::new(MemoryDeadLetters::new()),
+            Arc::new(Waits::default()),
+        );
         store.fail(losing(1));
         let logged = crate::testing::Logged::new();
         let answered = tracing::dispatcher::with_default(&logged.dispatch(), || {
@@ -1602,7 +1633,10 @@ mod races {
     fn a_process_manager_losing_every_race_stops_at_the_race_rerun_cap() {
         let (registry, handed) = registered(OPENED, Answers::default());
         let store = FaultyStore::new(MemoryStore::new());
-        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let (log, waits) = (
+            Arc::new(MemoryDeadLetters::new()),
+            Arc::new(Waits::default()),
+        );
         store.fail(losing(5));
         let _answered = handled(
             &store,
@@ -1618,7 +1652,7 @@ mod races {
 
     /// `onboarding` sending a `Record` the ledger refuses: its refusal
     /// callback runs.
-    fn refused() -> (Registry, Arc<Mutex<Vec<Refused>>>) {
+    fn refused() -> (Arc<Registry>, Arc<Mutex<Vec<Refused>>>) {
         let answers = Answers {
             cents: crate::toys::LEDGER_LIMIT + 1,
             ..Answers::default()
@@ -1643,7 +1677,10 @@ mod races {
     fn a_refusal_callback_losing_a_race_runs_again_and_lands() {
         let (registry, refusals) = refused();
         let store = FaultyStore::new(MemoryStore::new());
-        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let (log, waits) = (
+            Arc::new(MemoryDeadLetters::new()),
+            Arc::new(Waits::default()),
+        );
         store.fail(callback_losing(1));
         let answered = handled(
             &store,
@@ -1670,7 +1707,10 @@ mod races {
     fn a_refusal_callback_losing_every_race_stops_at_the_race_rerun_cap() {
         let (registry, refusals) = refused();
         let store = FaultyStore::new(MemoryStore::new());
-        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let (log, waits) = (
+            Arc::new(MemoryDeadLetters::new()),
+            Arc::new(Waits::default()),
+        );
         store.fail(callback_losing(5));
         let _answered = handled(
             &store,
@@ -1714,10 +1754,10 @@ mod failing_destinations {
 
     /// `onboarding`, sending its `Record` to a ledger answering `how`, run
     /// on an `Opened` with retrying off: the store, and the letters raised.
-    fn sent_to(how: fn() -> HandlerError) -> (MemoryStore, MemoryDeadLetters) {
+    fn sent_to(how: fn() -> HandlerError) -> (MemoryStore, Arc<MemoryDeadLetters>) {
         let failing = crate::toys::failing_ledger(how);
         let (registry, _handed) = registered_on(failing, OPENED, Answers::default());
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
         run(&store, &registry, &log, AccountCmd::Open, 1);
         (store, log)
     }
@@ -1725,7 +1765,7 @@ mod failing_destinations {
     /// `onboarding` and a second process manager, `welcoming`, both
     /// started by `Opened`, on `registry`, in that order.
     fn two_on(registry: Registry) -> Registry {
-        let (registry, _handed) = registered_on(registry, OPENED, Answers::default());
+        let (registry, _handed) = registered_as(registry, NAME, OPENED, Answers::default());
         registered_as(registry, "welcoming", OPENED, Answers::default()).0
     }
 
@@ -1738,13 +1778,13 @@ mod failing_destinations {
     #[test]
     fn a_store_failure_resuming_after_a_steps_own_failure_is_answered() {
         use angzarr_ports::faulty::{Fault, FaultyStore};
-        let registry = two_on(crate::toys::registry());
+        let registry = Arc::new(two_on(crate::toys::registry()));
         let store = FaultyStore::new(MemoryStore::new());
         // The account's write, then each manager's write and its send
         // failing, `onboarding`'s then `welcoming`'s.
         let failing = [Fault::Sound, Fault::Unavailable];
         store.fail([[Fault::Sound].as_slice(), &failing, &failing].concat());
-        let kernel = crate::Driven::new(Kernel::new(&registry));
+        let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -1753,8 +1793,10 @@ mod failing_destinations {
             owed.len()
         };
         assert_eq!(owed(store.inner()), 2, "{:?}", store.writes());
-        let down_once = two_on(crate::toys::ledger_failing_first(down));
-        let kernel = crate::Driven::new(Kernel::new(&down_once).on_retryable(no_retries()));
+        let down_once = Arc::new(two_on(crate::toys::ledger_failing_first(down)));
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(down_once.clone()).on_retryable(no_retries()),
+        ));
         store.fail([Fault::Unavailable]);
         let resumed = kernel.resume(&store, &at(3)).ready();
         assert!(
@@ -1804,10 +1846,12 @@ mod failing_destinations {
         };
         let down_once = crate::toys::ledger_failing_first(down);
         let (registry, _handed) = registered_as(down_once, NAME, OPENED, twice);
+        let registry = Arc::new(registry);
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
         script(&store);
         let reports = crate::toys::Reports::new();
-        let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
+        let kernel =
+            crate::Driven::new(Kernel::new(Settings::new(registry.clone()))).told(reports.told());
         let answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -1888,7 +1932,7 @@ mod failing_destinations {
             ..Answers::default()
         };
         let (registry, _handed) = registered(OPENED, answers);
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
         run(&store, &registry, &log, AccountCmd::Open, 1);
         assert_eq!(owed(&store), 0, "its entry is done: {:?}", log.letters());
         let letter = crate::toys::one_letter(log.letters());
@@ -1903,11 +1947,11 @@ mod failing_destinations {
             "the destination's reason: {:?}",
             letter.why
         );
-        let kernel = crate::Driven::new(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries()),
-        );
+        ));
         for n in [2, 3] {
             let resumed = kernel.resume(&store, &at(n)).ready();
             assert!(resumed.is_ok(), "{:?}", resumed.err());
@@ -1930,13 +1974,13 @@ mod failing_destinations {
             ..Answers::default()
         };
         let (registry, _handed) = registered(OPENED, answers);
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-        let kernel = crate::Driven::new(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(crate::OnHandlerFailure::Park),
-        );
+        ));
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -1974,9 +2018,13 @@ mod failing_destinations {
         let refusals = Arc::clone(&answers.refusals);
         let down_once = crate::toys::ledger_failing_first(down);
         let (registry, _handed) = registered_on(down_once, OPENED, answers);
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-        let clock = crate::toys::Clock::default();
-        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+        let clock = Arc::new(crate::toys::Clock::default());
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .time_with(clock.clone()),
+        ));
         let book = to_account(AccountCmd::Open, 1, None);
         clock.set(10);
         let _owed = kernel.handle::<Account, _>(&store, book, &at(10)).ready();
@@ -2028,13 +2076,13 @@ mod failing_destinations {
         let refusals = Arc::clone(&answers.refusals);
         let down_once = crate::toys::ledger_failing_first_upcasting(down, upcaster);
         let (registry, _handed) = registered_on(down_once, starting, answers);
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
         stored_credited(&store);
-        let kernel = crate::Driven::new(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries()),
-        );
+        ));
         let _owed = crate::toys::triggered(&kernel, &store, NAME, &at(2));
         assert_eq!(owed(&store), 1, "its Record is owed: {:?}", log.letters());
         let resumed = kernel.resume(&store, &at(3)).ready();
@@ -2100,13 +2148,13 @@ mod failing_destinations {
         )
         .unwrap();
         let (registry, _handed) = registered_on(toys, DEPOSITED, Answers::default());
-        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
         stored_credited(&store);
-        let kernel = crate::Driven::new(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries()),
-        );
+        ));
         let _caught = crate::toys::triggered(&kernel, &store, NAME, &at(2));
         assert!(log.letters().is_empty(), "{:?}", log.letters());
         let causes: Vec<Option<Sequence>> = (pages(&store, &instance(None)).into_iter())
@@ -2166,17 +2214,19 @@ mod retries {
 
     /// `answers`' React through a kernel retrying `max_retries` times,
     /// waiting on `waits`, over `store`.
-    fn run_retrying(store: &MemoryStore, answers: Answers, waits: &Waits) -> usize {
+    fn run_retrying(store: &MemoryStore, answers: Answers, waits: &Arc<Waits>) -> usize {
         let (registry, handed) = registered(OPENED, answers);
-        let log = MemoryDeadLetters::new();
+        let log = Arc::new(MemoryDeadLetters::new());
         let retry = OnRetryable {
             max_retries: 3,
             ..OnRetryable::default()
         };
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(retry)
-            .time_with(waits);
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(retry)
+                .time_with(waits.clone()),
+        );
         let _answered = crate::Driven::serving(kernel)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -2199,7 +2249,7 @@ mod retries {
             fails_times: Some(2),
             ..Answers::default()
         };
-        let (store, waits) = (MemoryStore::new(), Waits::default());
+        let (store, waits) = (MemoryStore::new(), Arc::new(Waits::default()));
         assert_eq!(run_retrying(&store, answers, &waits), 3);
         let retry = OnRetryable::default();
         let backoffs = vec![retry.backoff.delay(0, 0.5), retry.backoff.delay(1, 0.5)];
@@ -2220,7 +2270,7 @@ mod retries {
             fails: Some(CodedError::bug("ONBOARDING_BROKEN", [])),
             ..Answers::default()
         };
-        let (store, waits) = (MemoryStore::new(), Waits::default());
+        let (store, waits) = (MemoryStore::new(), Arc::new(Waits::default()));
         assert_eq!(run_retrying(&store, answers, &waits), 1, "run once");
     }
 
@@ -2231,7 +2281,7 @@ mod retries {
     fn refused_retrying(
         store: &MemoryStore,
         fail_first: Option<usize>,
-        waits: &Waits,
+        waits: &Arc<Waits>,
     ) -> (usize, Vec<crate::v1::AngzarrDeadLetter>) {
         let answers = Answers {
             cents: crate::toys::LEDGER_LIMIT + 1,
@@ -2245,15 +2295,17 @@ mod retries {
         };
         let refusals = Arc::clone(&answers.refusals);
         let (registry, _handed) = registered(OPENED, answers);
-        let log = MemoryDeadLetters::new();
+        let log = Arc::new(MemoryDeadLetters::new());
         let retry = OnRetryable {
             max_retries: 3,
             ..OnRetryable::default()
         };
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(retry)
-            .time_with(waits);
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(retry)
+                .time_with(waits.clone()),
+        );
         let _answered = crate::Driven::serving(kernel)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -2268,7 +2320,7 @@ mod retries {
     /// retryable bug dead-lettered at once where React's is retried.
     #[test]
     fn a_retryable_refusal_callback_failure_is_run_again_and_lands() {
-        let (store, waits) = (MemoryStore::new(), Waits::default());
+        let (store, waits) = (MemoryStore::new(), Arc::new(Waits::default()));
         let (calls, letters) = refused_retrying(&store, Some(2), &waits);
         assert_eq!(calls, 3);
         let retry = OnRetryable::default();
@@ -2287,7 +2339,7 @@ mod retries {
     /// (decision 14.151), and nothing of it is appended.
     #[test]
     fn a_retryable_refusal_callback_failure_at_the_cap_is_dead_lettered_with_its_retries() {
-        let (store, waits) = (MemoryStore::new(), Waits::default());
+        let (store, waits) = (MemoryStore::new(), Arc::new(Waits::default()));
         let (calls, letters) = refused_retrying(&store, None, &waits);
         assert_eq!(calls, 4, "the first run and three retries");
         let letter = crate::toys::one_letter(letters);
@@ -2312,7 +2364,10 @@ mod retries {
         use angzarr_ports::faulty::{Fault, FaultyStore};
         let (registry, _handed) = registered(OPENED, Answers::default());
         let store = FaultyStore::new(MemoryStore::new());
-        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let (log, waits) = (
+            Arc::new(MemoryDeadLetters::new()),
+            Arc::new(Waits::default()),
+        );
         let mut faults = vec![Fault::Sound, Fault::Sound];
         faults.extend(std::iter::repeat_with(|| Fault::Unavailable).take(3));
         store.fail(faults);
@@ -2320,10 +2375,12 @@ mod retries {
             max_retries: 2,
             ..OnRetryable::default()
         };
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(retry)
-            .time_with(&waits);
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(retry)
+                .time_with(waits.clone()),
+        );
         let _answered = crate::Driven::serving(kernel)
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -2359,7 +2416,10 @@ mod retries {
         };
         let (registry, _handed) = registered(OPENED, answers);
         let store = FaultyStore::new(MemoryStore::new());
-        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let (log, waits) = (
+            Arc::new(MemoryDeadLetters::new()),
+            Arc::new(Waits::default()),
+        );
         let mut faults = vec![Fault::Sound, Fault::Sound];
         faults.extend(std::iter::repeat_with(|| Fault::Unavailable).take(3));
         store.fail(faults);
@@ -2367,12 +2427,12 @@ mod retries {
             max_retries: 2,
             ..OnRetryable::default()
         };
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(retry)
-                .time_with(&waits),
-        );
+                .time_with(waits.clone()),
+        ));
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -2394,13 +2454,13 @@ mod retries {
 
 /// `registry`'s kernel on a served bus, logging to `log`, its handlers'
 /// failures moved past (SKIP).
-fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> crate::Driven<'k> {
-    crate::Driven::serving(
-        Kernel::new(registry)
-            .log_with(log)
+fn skipping<'k>(registry: &'k Arc<Registry>, log: &'k Arc<MemoryDeadLetters>) -> crate::Driven<'k> {
+    crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries())
             .on_handler_failure(crate::OnHandlerFailure::Skip),
-    )
+    ))
 }
 
 /// Decision 14.163, SKIP (C-1157): a call whose process manager, behind
@@ -2411,12 +2471,12 @@ fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> crate::Dr
 /// stream's next commit or a resume (the shape an inline projector had).
 #[test]
 fn under_skip_a_call_manages_its_own_event_after_a_passed_catch_up() {
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     // Opened (0), its instance started, the process manager at 1.
     let (started, _) = registered(OPENED, Answers::default());
     run(&store, &started, &log, AccountCmd::Open, 1);
     // A deposit (1) committed without the process manager: it is behind.
-    let bare = crate::toys::registry();
+    let bare = Arc::new(crate::toys::registry());
     run(&store, &bare, &log, AccountCmd::Deposit(5), 2);
     assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
     let answers = Answers {
@@ -2475,7 +2535,7 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
         ..Answers::default()
     };
     let (registry, handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     let kernel = skipping(&registry, &log);
     let open = to_account(AccountCmd::Open, 1, None);
     let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
@@ -2533,7 +2593,7 @@ fn a_resequenced_replay_its_start_rule_refuses_is_recorded_pm_no_instance() {
         ..Answers::default()
     };
     let (registry, _) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     let kernel = skipping(&registry, &log);
     let open = to_account(AccountCmd::Open, 1, None);
     let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
@@ -2578,7 +2638,7 @@ fn a_process_managers_refusal_letters_replay_runs_the_callback_once() {
     };
     let refusals = Arc::clone(&answers.refusals);
     let (registry, _) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     let kernel = skipping(&registry, &log);
     let open = to_account(AccountCmd::Open, 1, None);
     let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
@@ -2637,7 +2697,7 @@ fn a_process_managers_state_is_snapshotted_and_offered_with_its_next_step() {
         ..Answers::default()
     };
     let (registry, handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
     run(&store, &registry, &log, AccountCmd::Deposit(6), 3);
@@ -2671,12 +2731,12 @@ fn run_snapshotting(
     let (registry, _handed) = registered(OPENED, answers);
     let of = |n| std::num::NonZeroU64::new(n).unwrap();
     let policy = crate::SnapshotPolicy::every(of(1000)).aggregate(NAME, of(events));
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
             .on_retryable(no_retries())
-            .snapshot_policy(&policy)
+            .snapshot_policy(policy.clone())
             .state_cache(cache.clone()),
-    );
+    ));
     for (n, payload) in (1..).zip(payloads) {
         let book = to_account(payload.clone(), n, None);
         let _answered = kernel
@@ -2783,6 +2843,7 @@ fn a_process_manager_declaring_no_state_is_never_snapshotted() {
     registry
         .described_process_manager(stateless, onboarding)
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let cache = crate::StateCache::new(64 * 1024);
     run_cached(&store, &registry, &cache, AccountCmd::Open, 1);
@@ -2801,7 +2862,7 @@ fn a_process_manager_declaring_no_state_is_never_snapshotted() {
 #[test]
 fn an_instances_snapshot_under_another_rules_version_is_not_offered() {
     let (registry, handed) = registered(OPENED, Answers::default());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let snapshot = crate::v1::Snapshot {
         sequence: Some(Sequence::at(0)),
@@ -2825,18 +2886,18 @@ fn an_instances_snapshot_under_another_rules_version_is_not_offered() {
 /// `cache` and storing a snapshot only every thousand events.
 fn run_cached(
     store: &MemoryStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     cache: &crate::StateCache,
     payload: AccountCmd,
     n: u128,
 ) {
     let rarely = crate::SnapshotPolicy::every(std::num::NonZeroU64::new(1000).unwrap());
-    let kernel = crate::Driven::new(
-        Kernel::new(registry)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
             .on_retryable(no_retries())
-            .snapshot_policy(&rarely)
+            .snapshot_policy(rarely.clone())
             .state_cache(cache.clone()),
-    );
+    ));
     let _answered = kernel
         .handle::<Account, _>(store, to_account(payload, n, None), &at(n as i64))
         .ready();
@@ -2898,7 +2959,7 @@ fn a_new_cache_is_empty_until_a_step_loads_a_stream() {
         ..Answers::default()
     };
     let (registry, handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let cache = crate::StateCache::new(64 * 1024);
     assert_eq!(cache.held(), 0, "nothing at its start");
@@ -2923,11 +2984,13 @@ async fn a_parked_process_managers_letter_replays_on_the_bus() {
         ..Answers::default()
     };
     let (registry, handed) = registered(OPENED, answers);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(crate::OnHandlerFailure::Park);
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Park),
+    );
     let driven = crate::Driven::serving(kernel);
     let open = to_account(AccountCmd::Open, 1, None);
     let _answered = driven.handle::<Account, _>(&store, open, &at(1)).await;

@@ -34,9 +34,6 @@ pub struct SnapshotPolicy {
     aggregates: BTreeMap<String, NonZeroU64>,
 }
 
-/// The default policy: a snapshot at every write, of every aggregate.
-pub(crate) static EVERY_WRITE: SnapshotPolicy = SnapshotPolicy::every_write();
-
 /// The state a step's events leave its stream in, in snapshot form, as the
 /// policy judged it before the step's write.
 #[derive(Clone, Copy, Debug)]

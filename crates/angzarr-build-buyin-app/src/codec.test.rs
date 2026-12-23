@@ -4,7 +4,9 @@
 //! codec does not know would reach its handlers as bytes, each decoding.
 
 use angzarr_embedded::Codec as _;
+use angzarr_embedded::Settings;
 use angzarr_embedded::markup::{message_of, pack_message};
+use std::sync::Arc;
 
 use crate::domain::{BuyInStarted, Deposited, Seated};
 
@@ -71,7 +73,10 @@ fn a_facts_events_reach_the_handlers_through_the_codec_once_each() {
     let mut registry = angzarr_embedded::Registry::new();
     crate::register(&mut registry).expect("the app registers");
     registry.codec(counted.clone());
-    let kernel = angzarr_embedded::Driven::new(angzarr_embedded::Kernel::new(&registry));
+    let registry = Arc::new(registry);
+    let kernel = angzarr_embedded::Driven::new(angzarr_embedded::Kernel::new(Settings::new(
+        registry.clone(),
+    )));
     let store = angzarr_embedded::testing::MemoryStore::new();
     let wallet = crate::fixtures::cover_of("wallet", crate::fixtures::root(1));
     let table = crate::fixtures::cover_of("table", crate::fixtures::root(2));

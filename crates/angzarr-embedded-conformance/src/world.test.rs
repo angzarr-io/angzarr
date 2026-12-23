@@ -5,6 +5,7 @@
 //! inputs, keeping each answer and what the dead-letter log was told;
 //! thens read the answers, the deliveries and the store.
 
+use angzarr_embedded::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
@@ -86,7 +87,7 @@ pub(crate) struct Coordinator {
     pub(crate) store: MemoryStore,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
-    pub(crate) waits: Waits,
+    pub(crate) waits: Arc<Waits>,
     /// Shared: an App the scenario hosts writes to it too.
     pub(crate) log: Arc<MemoryDeadLetters>,
     /// Inputs given, not yet handled.
@@ -170,7 +171,7 @@ pub(crate) struct Coordinator {
     /// The projections the last synchronous call answered.
     pub(crate) projections: Vec<angzarr_embedded::v1::Projection>,
     /// What the kernel measured through the metrics port.
-    pub(crate) metrics: angzarr_embedded::angzarr_ports::metrics::Recorder,
+    pub(crate) metrics: Arc<angzarr_embedded::angzarr_ports::metrics::Recorder>,
     /// The kernel's store served to subscribers, and what they received.
     pub(crate) subscribed: Option<crate::tests::subscriptions::Subscribed>,
     /// The kernel's store served to a caller of ListStreams, and what it
@@ -383,7 +384,7 @@ impl Coordinator {
             store: MemoryStore::new(),
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
-            waits: Waits::default(),
+            waits: Arc::new(Waits::default()),
             log: Arc::new(MemoryDeadLetters::new()),
             pending: Vec::new(),
             handled: Vec::new(),
@@ -975,7 +976,7 @@ impl Coordinator {
             + angzarr_embedded::angzarr_ports::FeedCursors,
     {
         let input = input.into();
-        let registry = self.registry();
+        let registry = Arc::new(self.registry());
         let mut sampled = self.samples.next_sample();
         if let Some(now) = self.clock {
             sampled.now = now;
@@ -1003,6 +1004,7 @@ impl Coordinator {
         if !self.configured.registered {
             self.register_projectors(&mut registry);
         }
+        let registry = Arc::new(registry);
         let sampled = self.samples.next_sample();
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
@@ -1051,19 +1053,19 @@ impl Coordinator {
     }
 
     /// The kernel over `registry`, as the scenario configures it.
-    pub(crate) fn kernel<'k>(&'k self, registry: &'k Registry) -> angzarr_embedded::Driven<'k> {
-        let kernel = Kernel::new(registry)
-            .metrics(&self.metrics)
-            .log_with(&*self.log)
+    pub(crate) fn kernel(&self, registry: &Arc<Registry>) -> angzarr_embedded::Driven<'_> {
+        let settings = Settings::new(registry.clone())
+            .metrics(self.metrics.clone())
+            .log_with(self.log.clone())
             .on_retryable(self.retry)
             .on_handler_failure(self.failure_setting)
-            .handler_failures(&self.failures)
-            .remember_in(std::sync::Arc::clone(&self.memory))
-            .time_with(&self.waits);
-        let kernel = match self.window_cap {
-            Some(cap) => kernel.window_cap(cap),
-            None => kernel,
+            .handler_failures(self.failures.clone())
+            .time_with(self.waits.clone());
+        let settings = match self.window_cap {
+            Some(cap) => settings.window_cap(cap),
+            None => settings,
         };
+        let kernel = Kernel::new(settings).remember_in(Arc::clone(&self.memory));
         // Its receivers run sync inline, as an App given no bus runs them
         // (decision 14.171), or, for a feature of the async
         // configuration's failure handling, as a served in-process bus
@@ -1095,7 +1097,7 @@ impl Coordinator {
         store: E,
         name: &str,
     ) {
-        let registry = self.registry();
+        let registry = Arc::new(self.registry());
         let sampled = self.samples.next_sample();
         let ended = self
             .kernel(&registry)
@@ -1112,7 +1114,7 @@ impl Coordinator {
     pub(crate) async fn catch_up_all(
         &mut self,
     ) -> Vec<angzarr_proto_transport_distributed::v1::StreamCatchUp> {
-        let registry = self.registry();
+        let registry = Arc::new(self.registry());
         let names: Vec<String> = (self.policies.iter())
             .map(|def| def.name.clone())
             .filter(|name| !self.readied.on_bus(name))
@@ -1140,7 +1142,7 @@ impl Coordinator {
     /// park bound caught up ([`Kernel::lift_at_restart`]), and no other.
     /// What the two read is counted for the start.
     pub(crate) async fn resume(&mut self) -> Result<Recorded, Failure<Infallible>> {
-        let registry = self.registry();
+        let registry = Arc::new(self.registry());
         let sampled = self.samples.next_sample();
         let store = crate::tests::catch_up::Counted::over(self.store.clone());
         let kernel = self.kernel(&registry);

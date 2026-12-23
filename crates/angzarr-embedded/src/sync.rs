@@ -50,7 +50,7 @@
 //!   and the answer clears when the letters parking the projector are
 //!   replayed or deleted;
 //! - its run is bounded by the kernel's deadline
-//!   ([`Kernel::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named
+//!   ([`Settings::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named
 //!   projector still running when it passes fails the call as a failure of
 //!   its own would, its cause [`DeadlinePassed`].
 //!

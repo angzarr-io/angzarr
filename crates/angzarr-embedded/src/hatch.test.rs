@@ -10,6 +10,7 @@
 //! The descriptors here are written as angzarr-build generates them, and
 //! looked up in a table of the shape of its `angzarr-descriptors.rs`.
 
+use crate::Settings;
 use angzarr_router::cpb;
 use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::CodedError;
@@ -18,6 +19,7 @@ use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 use prost::Message;
 use prost::Name as _;
+use std::sync::Arc;
 
 use crate::toys::prelude::*;
 use crate::toys::{
@@ -179,13 +181,15 @@ fn a_hand_written_component_is_found_by_its_proto_name() {
 #[test]
 fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
     let table = generated(&[ledger_descriptor(&[&recorded()], &["toy.v1.ToyRefusal"])]);
-    let registry = registry_with_ledger(&table);
+    let registry = Arc::new(registry_with_ledger(&table));
     assert_eq!(
         registry.catalog().rules_version("ledger").as_deref(),
         Some(GENERATED)
     );
     let store = MemoryStore::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let Answer::Accepted(_) = kernel
         .handle::<Ledger, _>(&store, record_command(5), &at(1))
         .ready()
@@ -206,14 +210,14 @@ fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
 #[test]
 fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
     let table = generated(&[ledger_descriptor(&[], &["toy.v1.ToyRefusal"])]);
-    let registry = registry_with_ledger(&table);
+    let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let failure = kernel
         .handle::<Ledger, _>(&store, record_command(5), &at(1))
         .ready()
@@ -231,14 +235,14 @@ fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
 #[test]
 fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
     let table = generated(&[ledger_descriptor(&[&recorded()], &[])]);
-    let registry = registry_with_ledger(&table);
+    let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let failure = kernel
         .handle::<Ledger, _>(&store, record_command(LEDGER_LIMIT + 1), &at(1))
         .ready()
@@ -326,13 +330,15 @@ fn open() -> crate::v1::CommandBook {
 #[test]
 fn a_hand_written_policy_runs_under_its_descriptors_name_sources_and_target() {
     let table = generated(&[policy_descriptor("bookkeeping", &[&record()])]);
-    let registry = registry_with_policy(&table, "bookkeeping");
+    let registry = Arc::new(registry_with_policy(&table, "bookkeeping"));
     assert_eq!(
         registry.catalog().policy_names().collect::<Vec<_>>(),
         ["bookkeeping"]
     );
     let store = MemoryStore::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     for (seconds, book) in [(1, open()), (2, deposit(7))] {
         kernel
             .handle::<Account, _>(&store, book, &at(seconds))
@@ -369,11 +375,14 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
         "bookkeeping",
         &["toy.ledger.v1.Reconcile"],
     )]);
-    let registry = registry_with_policy(&table, "bookkeeping");
+    let registry = Arc::new(registry_with_policy(&table, "bookkeeping"));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
     kernel
         .handle::<Account, _>(&store, open(), &at(1))
         .ready()
@@ -446,12 +455,15 @@ fn a_hand_written_projector_is_named_and_sourced_by_its_descriptor() {
     registry
         .described_projector(table.descriptor("balances").unwrap(), counting)
         .unwrap();
+    let registry = Arc::new(registry);
     assert_eq!(
         registry.catalog().projector_names().collect::<Vec<_>>(),
         ["balances"]
     );
     let store = MemoryStore::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     kernel
         .handle::<Account, _>(&store, open(), &at(1))
         .ready()

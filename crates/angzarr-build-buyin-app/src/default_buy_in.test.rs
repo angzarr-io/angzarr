@@ -3,6 +3,7 @@
 //! with a served bus's semantics and served; a plain one dead-lettered at
 //! once, as its bug setting says.
 
+use angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -148,12 +149,14 @@ fn registry(switch: Option<&Switch>) -> Registry {
 
 /// The wallet funded with 100 by command 1, through `registry`, retrying
 /// nothing.
-fn funded(store: &Mem, registry: &Registry) {
+fn funded(store: &Mem, registry: &Arc<Registry>) {
     let deposit = book::<adapters::Wallet, _>(1, wallet(), Deposit { cents: 100 });
-    let kernel = Kernel::new(registry).on_retryable(angzarr_embedded::OnRetryable {
-        max_retries: 0,
-        ..angzarr_embedded::OnRetryable::default()
-    });
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(
+        angzarr_embedded::OnRetryable {
+            max_retries: 0,
+            ..angzarr_embedded::OnRetryable::default()
+        },
+    ));
     let handled = block_on_ready(kernel.handle::<adapters::Wallet, _>(store, deposit, &sampled(1)));
     assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
 }
@@ -190,19 +193,23 @@ struct Joined {
 /// retrying as [`two_retries`], the buy-in on `switch` registered, its bus
 /// driven with a served bus's semantics.
 fn joined_retrying(switch: &Switch) -> Joined {
-    let registry = registry(Some(switch));
+    let registry = Arc::new(registry(Some(switch)));
     let store = Mem::new();
     funded(&store, &registry);
-    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
-    let kernel = Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let (log, waits, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Reports::new(),
+    );
+    let kernel = Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(two_retries())
             // SKIP, so a dead-lettered trigger is passed, never held for
             // its letter's operator (PARK, the default).
             .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-            .time_with(&waits),
-    )
+            .time_with(waits.clone()),
+    ))
     .told(reports.told());
     let answered = block_on(kernel.handle::<adapters::Table, _>(&store, join(), &sampled(2)));
     Joined {
@@ -291,23 +298,27 @@ fn served_retrying(
     switch: &Switch,
     store: &Mem,
 ) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
-    let served = registry(Some(switch));
-    let registry = registry(None);
+    let served = Arc::new(registry(Some(switch)));
+    let registry = Arc::new(registry(None));
     funded(store, &registry);
-    let kernel = Kernel::new(&registry).on_retryable(angzarr_embedded::OnRetryable {
-        max_retries: 0,
-        ..angzarr_embedded::OnRetryable::default()
-    });
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(
+        angzarr_embedded::OnRetryable {
+            max_retries: 0,
+            ..angzarr_embedded::OnRetryable::default()
+        },
+    ));
     let asked = block_on_ready(kernel.handle::<adapters::Table, _>(store, join(), &sampled(2)));
     assert!(matches!(asked, Ok(Answer::Accepted(_))), "{asked:?}");
-    let waits = Waits::default();
+    let waits = Arc::new(Waits::default());
     // SKIP, so a dead-lettered trigger is passed and the drain reaches the
     // head; under PARK (the default) the parked stream waits for its
     // letter's operator.
-    let kernel = Kernel::new(&served)
-        .on_retryable(two_retries())
-        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-        .time_with(&waits);
+    let kernel = Kernel::new(
+        Settings::new(served.clone())
+            .on_retryable(two_retries())
+            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
+            .time_with(waits.clone()),
+    );
     let every = Duration::from_secs(3600);
     let host = Host::new(
         store,

@@ -87,7 +87,7 @@ use super::registry::IngesterEntry;
 /// setting ([`Kernel::failure_setting`]).
 pub struct Ingest<'h, S> {
     store: &'h S,
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     identity: Option<angzarr_proto::uuid::Uuid>,
 }
 
@@ -219,7 +219,7 @@ enum Recorded {
 impl<'h, S: Store> Ingest<'h, S> {
     /// Served from `store` through `kernel`, asked under no store's
     /// identity until told ([`Ingest::identified`]).
-    pub fn new(store: &'h S, kernel: &'h Kernel<'h>) -> Ingest<'h, S> {
+    pub fn new(store: &'h S, kernel: &'h Kernel) -> Ingest<'h, S> {
         Ingest {
             store,
             kernel,

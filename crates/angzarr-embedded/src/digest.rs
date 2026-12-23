@@ -23,7 +23,7 @@ pub struct Folded {
     pub state: Option<Any>,
 }
 
-impl Kernel<'_> {
+impl Kernel {
     /// Every stream of `D` in `store` holding events of its own, in every
     /// edition, in the store's order ([`covers`](angzarr_ports::EventStore::covers)), each loaded
     /// as [`Kernel::load`] loads it (its newest usable snapshot, then its

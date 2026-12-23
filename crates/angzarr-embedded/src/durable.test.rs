@@ -9,8 +9,10 @@
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
+use crate::Settings;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
+use std::sync::Arc;
 
 /// The in-memory store, failing what a test says.
 type Recording = FaultyStore<MemoryStore>;
@@ -59,16 +61,17 @@ fn kept(store: &Recording, stream: &Cover) -> Vec<crate::DeadLetter> {
 /// keeps any, and it is the very letter the log was handed.
 #[test]
 fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Skip),
-    )
+    ))
     .told(reports.told());
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
@@ -127,15 +130,16 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
 /// 14.118).
 #[test]
 fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Skip),
-    );
+    ));
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
@@ -181,15 +185,16 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
 /// letter stays the one kept and is not raised again.
 #[test]
 fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park),
-    );
+    ));
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
@@ -224,9 +229,11 @@ fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
 /// nothing is written, no letter kept or answered.
 #[test]
 fn a_fact_whose_handler_fails_is_answered_and_never_dead_lettered() {
-    let registry = registry();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let registry = Arc::new(registry());
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let store = Recording::default();
     let bad = fact(
         cover("account", 1),
@@ -253,8 +260,8 @@ fn a_fact_whose_handler_fails_is_answered_and_never_dead_lettered() {
 /// stream, the fact's type, its fact_id and the reason.
 #[test]
 fn a_fact_not_recorded_is_logged_with_its_stream_type_and_id() {
-    let registry = registry();
-    let kernel = crate::Driven::serving(Kernel::new(&registry));
+    let registry = Arc::new(registry());
+    let kernel = crate::Driven::serving(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     let bad = fact(
         cover("account", 1),
@@ -302,8 +309,11 @@ fn a_fact_not_recorded_is_logged_with_its_stream_type_and_id() {
 fn a_policys_refused_command_is_never_logged_as_a_fact_not_recorded() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     let ledger = Cover {
@@ -348,12 +358,16 @@ impl crate::toys::Named for Broken {
 /// letter the log was handed.
 #[test]
 fn a_projectors_bug_is_kept_and_answered() {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.handler_projector(&["account"], Broken).unwrap();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
@@ -382,13 +396,17 @@ fn a_projectors_bug_is_kept_and_answered() {
 fn a_fact_given_up_at_the_race_cap_is_answered_and_never_kept() {
     // The race fixture is races.test.rs's; here, the fact's own: a store
     // that loses its one race.
-    let registry = registry();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry());
+    let log = Arc::new(MemoryDeadLetters::new());
     let retry = crate::OnRetryable {
         max_race_runs: std::num::NonZeroU32::MIN,
         ..crate::OnRetryable::default()
     };
-    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(retry));
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(retry),
+    ));
     let store = Recording::default();
     opened(store.inner(), &registry, 1, 0);
     let account = cover("account", 1);
@@ -459,12 +477,17 @@ fn memory_dead_letters_drain_takes_what_was_written_once() {
 /// handed and the one the store keeps alike.
 #[test]
 fn a_dead_letter_occurs_at_its_steps_sampled_instant() {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
-    let log = MemoryDeadLetters::new();
-    let clock = crate::toys::Clock::at(1_700_000_123);
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let clock = Arc::new(crate::toys::Clock::at(1_700_000_123));
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .time_with(clock.clone()),
+    ));
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));

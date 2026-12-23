@@ -8,6 +8,7 @@
 
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
+use crate::Settings;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -93,15 +94,17 @@ fn registered(seen: &Seen) -> Registry {
 }
 
 /// A kernel: no retry, letters logged.
-fn fed<'k>(registry: &'k Registry, letters: &'k MemoryDeadLetters) -> Kernel<'k> {
-    Kernel::new(registry)
-        .log_with(letters)
-        .on_retryable(no_retries())
+fn fed<'k>(registry: &'k Arc<Registry>, letters: &'k Arc<MemoryDeadLetters>) -> Kernel {
+    Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(letters.clone())
+            .on_retryable(no_retries()),
+    )
 }
 
 /// The bus over `store` on `kernel`, every receiver of the registry
 /// subscribed, its change feed and restart cursors the store's.
-fn bus<'h>(store: &'h MemoryStore, kernel: &'h Kernel<'h>) -> Bus<'h, MemoryStore> {
+fn bus<'h>(store: &'h MemoryStore, kernel: &'h Kernel) -> Bus<'h, MemoryStore> {
     let following = angzarr_bus::Following::Changes(store);
     let host = Host::new(store, kernel, &Never, Duration::from_secs(3600), following);
     let mut bus = Bus::new(host.restarting(store, store).pushed_by(store));
@@ -113,7 +116,7 @@ fn bus<'h>(store: &'h MemoryStore, kernel: &'h Kernel<'h>) -> Bus<'h, MemoryStor
 /// driven from before it: the sync inline call, as a host makes it.
 async fn call(
     store: &MemoryStore,
-    kernel: &Kernel<'_>,
+    kernel: &Kernel,
     bus: &Bus<'_, MemoryStore>,
     (n, cmd, id): (u128, AccountCmd, u128),
 ) -> crate::Answer {
@@ -144,9 +147,9 @@ async fn a_kernel_fed_by_the_bus_runs_no_receiver_in_its_call() {
     let (store, seen, letters) = (
         MemoryStore::new(),
         Seen::default(),
-        MemoryDeadLetters::new(),
+        Arc::new(MemoryDeadLetters::new()),
     );
-    let registry = registered(&seen);
+    let registry = Arc::new(registered(&seen));
     let kernel = fed(&registry, &letters);
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     let answer = kernel.handle::<Account, _>(&store, book, &at(11)).await;
@@ -162,9 +165,9 @@ async fn a_driven_call_returns_after_every_reaction_ran() {
     let (store, seen, letters) = (
         MemoryStore::new(),
         Seen::default(),
-        MemoryDeadLetters::new(),
+        Arc::new(MemoryDeadLetters::new()),
     );
-    let registry = registered(&seen);
+    let registry = Arc::new(registered(&seen));
     let kernel = fed(&registry, &letters);
     let bus = bus(&store, &kernel);
     call(&store, &kernel, &bus, (1, AccountCmd::Open, 1)).await;
@@ -194,12 +197,13 @@ async fn a_downstream_failure_is_owed_and_handed_at_its_streams_next_event() {
     let (store, seen, letters) = (
         MemoryStore::new(),
         Seen::default(),
-        MemoryDeadLetters::new(),
+        Arc::new(MemoryDeadLetters::new()),
     );
     let mut registry = crate::toys::registry();
     registry
         .handler_projector(&["account"], seen.clone())
         .unwrap();
+    let registry = Arc::new(registry);
     let kernel = fed(&registry, &letters);
     let bus = bus(&store, &kernel);
     seen.fail(true);
@@ -237,12 +241,13 @@ async fn owed_work_is_handed_at_the_next_start() {
     let (store, seen, letters) = (
         MemoryStore::new(),
         Seen::default(),
-        MemoryDeadLetters::new(),
+        Arc::new(MemoryDeadLetters::new()),
     );
     let mut registry = crate::toys::registry();
     registry
         .handler_projector(&["account"], seen.clone())
         .unwrap();
+    let registry = Arc::new(registry);
     let kernel = fed(&registry, &letters);
     {
         let bus = bus(&store, &kernel);
@@ -269,9 +274,9 @@ async fn the_same_registration_runs_served() {
     let (store, seen, letters) = (
         MemoryStore::new(),
         Seen::default(),
-        MemoryDeadLetters::new(),
+        Arc::new(MemoryDeadLetters::new()),
     );
-    let registry = registered(&seen);
+    let registry = Arc::new(registered(&seen));
     let kernel = fed(&registry, &letters);
     let mut bus = bus(&store, &kernel);
     let standing = bus.standing();
@@ -338,9 +343,10 @@ impl crate::toys::Named for Away {
 #[tokio::test]
 async fn a_failure_report_carries_the_failing_steps_reason_and_status() {
     use angzarr_proto::google::rpc::Code;
-    let (store, letters) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let (store, letters) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     let mut registry = crate::toys::registry();
     registry.handler_projector(&["account"], Away).unwrap();
+    let registry = Arc::new(registry);
     let kernel = fed(&registry, &letters);
     let bus = bus(&store, &kernel);
     let cursor = store.changes_cursor().await.unwrap();

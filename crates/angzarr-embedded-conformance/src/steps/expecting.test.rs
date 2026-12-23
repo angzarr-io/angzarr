@@ -465,7 +465,7 @@ async fn handed(w: &mut Coordinator, name: String) {
     let marked = angzarr_embedded::testing::mark(&w.store, &name, sref(&cover), TRIGGER);
     marked.await.expect("the position is written");
     let since: Option<ChangeCursor> = w.deposited.clone();
-    let (registry, store) = (w.registry(), w.store.clone());
+    let (registry, store) = (Arc::new(w.registry()), w.store.clone());
     let kernel = w.kernel(&registry);
     let drive = kernel.drive(&store, since.as_ref(), None);
     w.logged.during(drive).await.expect("the drive ends");

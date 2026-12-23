@@ -4,10 +4,12 @@
 //! and folded by this kernel, gives the fold the older build's kernel gave
 //! of the source, stream by stream.
 
+use crate::Settings;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{EventStore, Imported, StreamRef};
 use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{compare_digests, descriptor_pool, import, write_digest, Digested};
+use std::sync::Arc;
 
 use crate::toys::{registry, Account};
 use crate::Kernel;
@@ -61,8 +63,8 @@ async fn a_store_exported_at_82f01b8_imports_and_folds_as_it_did_there() {
         "the tombstone, as the spec's: {read:?}"
     );
 
-    let registry = registry();
-    let folded = Kernel::new(&registry)
+    let registry = Arc::new(registry());
+    let folded = Kernel::new(Settings::new(registry.clone()))
         .fold_digest::<Account, _>(&store)
         .await
         .unwrap();

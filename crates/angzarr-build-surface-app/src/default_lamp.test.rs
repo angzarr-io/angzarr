@@ -1,10 +1,12 @@
 //! The lamp declares no state: it takes no snapshots, and refuses one
 //! (decision 14.170).
 
+use angzarr_embedded::Settings;
 use angzarr_embedded::coded_diagnostic::{Diagnostic as _, Report};
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::{Sequence, Snapshot};
 use angzarr_embedded::{KernelError, NotSnapshotted, State, Stream, pack};
+use std::sync::Arc;
 
 use crate::adapters;
 use crate::domain::*;
@@ -15,7 +17,7 @@ use crate::wire;
 /// replays, and its descriptor registers no state type to snapshot.
 #[test]
 fn an_aggregate_declaring_no_state_takes_no_snapshot() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let mut lamp = stream::<adapters::Lamp>();
 
     let on = run(&mut lamp, &registry, 1, any(SwitchOn {}));
@@ -94,9 +96,10 @@ impl Lamp for Flickering {
 fn another_implementation_registers_through_the_generic_adapter() {
     let mut flickering = angzarr_embedded::Registry::new();
     crate::register_lamp(&mut flickering, || Flickering).unwrap();
+    let flickering = Arc::new(flickering);
     let mut other = stream::<adapters::Lamp<Flickering>>();
     let mut first = stream::<adapters::Lamp>();
-    let default = registry();
+    let default = Arc::new(registry());
     for n in 1..=2 {
         assert_eq!(
             run(&mut other, &flickering, n, any(SwitchOn {})),
@@ -113,7 +116,7 @@ fn another_implementation_registers_through_the_generic_adapter() {
 /// folded into the state.
 #[test]
 fn a_cover_field_crosses_the_wire_as_angzarrs_own_type() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let mut lamp = stream::<adapters::Lamp>();
     let at = angzarr_embedded::v1::Cover {
         aggregate: "wallet".to_string(),
@@ -142,7 +145,7 @@ fn a_cover_field_crosses_the_wire_as_angzarrs_own_type() {
 #[test]
 fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
     use angzarr_embedded::testing::block_on_ready;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let lit = Some((0, at(3)));
 
     let mut decided = stream::<adapters::Lamp>();
@@ -150,10 +153,11 @@ fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
     assert_eq!(decided.state().0.lit, lit, "folded at decide time");
 
     let store = Mem::new();
-    let log = angzarr_embedded::MemoryDeadLetters::new();
+    let log = Arc::new(angzarr_embedded::MemoryDeadLetters::new());
     let book = send("lamp", 3, any(SwitchOn {}), None);
     let cover = book.cover.clone().unwrap();
-    let kernel = angzarr_embedded::Kernel::new(&registry).log_with(&log);
+    let kernel =
+        angzarr_embedded::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let angzarr_embedded::Answer::Accepted(handled) =
         block_on_ready(kernel.handle_any(&store, book, &sampled(3))).unwrap()
     else {
@@ -245,11 +249,12 @@ mod upcast {
 
     #[test]
     fn a_load_reads_the_old_events_through_the_upcaster() {
-        let registry = upcast_registry();
+        let registry = Arc::new(upcast_registry());
         let (store, cover) = stored(&old_log());
-        let (lamp, head) =
-            block_on_ready(Kernel::new(&registry).load::<adapters::Lamp, _>(&store, &cover))
-                .unwrap();
+        let (lamp, head) = block_on_ready(
+            Kernel::new(Settings::new(registry.clone())).load::<adapters::Lamp, _>(&store, &cover),
+        )
+        .unwrap();
         assert_eq!(head, 1);
         assert_eq!(lamp.state().0, lit());
     }
@@ -259,14 +264,16 @@ mod upcast {
     /// from the same history.
     #[test]
     fn a_command_decides_and_leaves_the_state_on_the_upcast_history() {
-        let registry = upcast_registry();
+        let registry = Arc::new(upcast_registry());
         let (store, cover) = stored(&old_log());
-        let log = MemoryDeadLetters::new();
+        let log = Arc::new(MemoryDeadLetters::new());
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(&registry)
-                .log_with(&log)
-                .handle_any(&store, book, &sampled(6)),
+            Kernel::new(Settings::new(registry.clone()).log_with(log.clone())).handle_any(
+                &store,
+                book,
+                &sampled(6),
+            ),
         )
         .unwrap() else {
             panic!("a lamp is switched on");
@@ -346,11 +353,12 @@ mod upcast {
     /// of an in-process upcaster.
     #[test]
     fn a_load_reads_the_old_events_through_a_sidecar() {
-        let registry = sidecar_registry();
+        let registry = Arc::new(sidecar_registry());
         let (store, cover) = stored(&old_log());
-        let (lamp, head) =
-            block_on_ready(Kernel::new(&registry).load::<adapters::Lamp, _>(&store, &cover))
-                .unwrap();
+        let (lamp, head) = block_on_ready(
+            Kernel::new(Settings::new(registry.clone())).load::<adapters::Lamp, _>(&store, &cover),
+        )
+        .unwrap();
         assert_eq!(head, 1);
         assert_eq!(lamp.state().0, lit());
     }
@@ -359,14 +367,16 @@ mod upcast {
     /// decided on, which the sidecar upcast: one upcaster for both.
     #[test]
     fn a_command_leaves_the_state_on_the_history_a_sidecar_upcast() {
-        let registry = sidecar_registry();
+        let registry = Arc::new(sidecar_registry());
         let (store, cover) = stored(&old_log());
-        let log = MemoryDeadLetters::new();
+        let log = Arc::new(MemoryDeadLetters::new());
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(&registry)
-                .log_with(&log)
-                .handle_any(&store, book, &sampled(6)),
+            Kernel::new(Settings::new(registry.clone()).log_with(log.clone())).handle_any(
+                &store,
+                book,
+                &sampled(6),
+            ),
         )
         .unwrap() else {
             panic!("a lamp is switched on");

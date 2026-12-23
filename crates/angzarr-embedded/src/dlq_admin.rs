@@ -145,7 +145,7 @@ fn unavailable(cause: StoreError) -> DlqAdminError {
     DlqAdminError::StoreUnavailable { cause }
 }
 
-impl<'k> Kernel<'k> {
+impl Kernel {
     /// ListDeadLetters: the letters `store` keeps, on every stream and the
     /// no-origin place, in id order, those after `after` (from the first
     /// with none), at most `limit`; each the StoredDeadLetter
@@ -308,7 +308,7 @@ impl<'k> Kernel<'k> {
         // 14.172; `reconcile.rs`): it is settled APPLIED, nothing handed.
         let applied = self.applied_before(store, &kept).await;
         let applied = applied.map_err(unavailable)?;
-        let replay = match self.registry.kind_of(handler) {
+        let replay = match self.registry().kind_of(handler) {
             None => receiver_unknown(letter, sampled),
             // A letter a replay of which landed is handled: the new replay
             // is recorded DUPLICATE and nothing is delivered (decision
@@ -364,7 +364,7 @@ impl<'k> Kernel<'k> {
         name: &str,
         mark: &FeedParkMark,
     ) -> Result<(), DlqAdminError> {
-        let Some(entry) = self.registry.ingester(name) else {
+        let Some(entry) = self.registry().ingester(name) else {
             return Ok(());
         };
         let identity = store.identity().await.map_err(unavailable)?;
@@ -386,7 +386,7 @@ impl<'k> Kernel<'k> {
         };
         match &letter.payload {
             Some(Payload::RejectedEvents(book)) => {
-                let Some(receiver) = receiver(self.registry, letter) else {
+                let Some(receiver) = receiver(self.registry(), letter) else {
                     return Ok(receiver_unknown(letter, sampled));
                 };
                 match self.held_at(store, kept).await.map_err(unavailable)? {
@@ -414,7 +414,7 @@ impl<'k> Kernel<'k> {
                 Ok(resent_as(resent, sampled))
             }
             Some(Payload::RejectedRefusal(request)) => {
-                let Some(callback) = receiver(self.registry, letter).and_then(Receiver::callback)
+                let Some(callback) = receiver(self.registry(), letter).and_then(Receiver::callback)
                 else {
                     return Ok(receiver_unknown(letter, sampled));
                 };
@@ -444,9 +444,9 @@ impl<'k> Kernel<'k> {
             stream: stream.clone(),
             position: held.position,
         });
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
-        let projector = (self.registry.projectors().iter()).any(|entry| entry.name == handler);
+        let projector = (self.registry().projectors().iter()).any(|entry| entry.name == handler);
         let ran = match projector {
             true => {
                 let projected =
@@ -500,7 +500,7 @@ impl<'k> Kernel<'k> {
             next: past,
         }];
         let moved: &[Advance<'_>] = if stays { &advance } else { &[] };
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, sampled, &letters);
         let ran = run.refusal_again(&mut port, callback, request, moved).await;
@@ -544,7 +544,7 @@ impl<'k> Kernel<'k> {
                 payload: "rejected_events".to_string(),
             });
         }
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         let refused = |report: Report| Replay {
             why: Some(Why::Reason(report.to_wire())),
@@ -622,7 +622,7 @@ impl<'k> Kernel<'k> {
         if let Some(by) = parked_by {
             return Ok(Checked::Held(by));
         }
-        let pages = (self.registry.catalog())
+        let pages = (self.registry().catalog())
             .upcast_pages(&stream.aggregate, book.pages.clone())
             .await;
         let pages = match pages {
@@ -722,23 +722,10 @@ impl<'k> Kernel<'k> {
     }
 
     /// This kernel, its run re-delivering `replaying`'s letter.
-    fn replaying(&self, replaying: Replaying) -> Kernel<'k> {
+    fn replaying(&self, replaying: Replaying) -> Kernel {
         Kernel {
-            registry: self.registry,
-            dead_letters: self.dead_letters,
-            failure: self.failure,
-            failures: self.failures,
-            memory: Arc::clone(&self.memory),
-            retry: self.retry,
-            time: self.time,
-            sync_deadline: self.sync_deadline,
-            timed: self.timed,
-            snapshots: self.snapshots,
-            cache: self.cache.clone(),
-            publish: self.publish,
-            window_cap: self.window_cap,
-            metrics: self.metrics,
             replaying: Some(replaying),
+            ..self.clone()
         }
     }
 
@@ -753,7 +740,7 @@ impl<'k> Kernel<'k> {
         handler: &str,
         stream: &Cover,
     ) -> Result<(), Report> {
-        let projector = (self.registry.projectors().iter()).find(|entry| entry.name == handler);
+        let projector = (self.registry().projectors().iter()).find(|entry| entry.name == handler);
         let Some(entry) = projector else {
             return Ok(());
         };
@@ -791,11 +778,11 @@ impl<'k> Kernel<'k> {
             .await
             .map_err(|e| Report::of(&e))?;
         let policy = self
-            .registry
+            .registry()
             .all_policies()
             .find(|entry| entry.name() == handler);
         let manager = self
-            .registry
+            .registry()
             .all_managers()
             .find(|entry| entry.name == handler);
         let mut recorded = held;
@@ -841,16 +828,16 @@ impl<'k> Kernel<'k> {
             + angzarr_ports::Changes
             + angzarr_ports::FeedCursors,
     {
-        let letters = CallLetters::new(self.dead_letters, None);
+        let letters = CallLetters::new(self.settings.dead_letters(), None);
         let mut port = self.port(store, &letters);
-        let sources = self.registry.sources_of(handler);
+        let sources = self.registry().sources_of(handler);
         let Ok(held) = port.held_streams(handler, &sources).await else {
             return;
         };
         let setting = self.failure_setting(handler);
         let halted = setting.halts_at(held.len());
         if setting.mode != crate::OnHandlerFailure::Skip {
-            self.metrics.handler_halted(handler, halted);
+            self.measured_by().handler_halted(handler, halted);
         }
         if halted || self.handler_named(handler).is_err() {
             return;
@@ -933,7 +920,7 @@ impl Run<'_> {
         let trigger = request.trigger.clone().unwrap_or_default();
         let returned = Returned::of(request);
         let command = request.command.clone().unwrap_or_default();
-        let checked = check(command, self.registry.catalog());
+        let checked = check(command, self.kernel.registry().catalog());
         let checked = checked.map_err(|m| Report::of(&KernelError::Malformed(m)))?;
         let refused = (&returned, &checked.identify(self.sampled));
         match callback {
@@ -988,12 +975,12 @@ async fn held_on<S: DeadLetterStore>(
     }
 }
 
-impl Kernel<'_> {
+impl Kernel {
     /// The positions projector `handler` keeps itself (decision 14.172),
     /// its own tracker ([`KeptPositions`]); `None` for any other handler,
     /// whose positions the store keeps.
     fn kept(&self, handler: &str) -> Option<KeptPositions> {
-        let projector = (self.registry.projectors().iter()).find(|entry| entry.name == handler);
+        let projector = (self.registry().projectors().iter()).find(|entry| entry.name == handler);
         KeptPositions::of(projector?.handler.clone())
     }
 

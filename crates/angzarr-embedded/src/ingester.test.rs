@@ -6,6 +6,7 @@
 //! end in one poll, and an interleaving is one the fake injects, never a
 //! sleep.
 
+use crate::Settings;
 use std::future::Future as _;
 use std::sync::{Arc, Mutex};
 
@@ -341,7 +342,7 @@ fn recorded(store: &MemoryStore) -> Vec<String> {
 /// one's debug line.
 fn served(
     store: &MemoryStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     db: &Arc<Mutex<Db>>,
 ) -> (Result<Ingested, Misconfigured>, Vec<String>) {
     let served = served_under(
@@ -366,7 +367,7 @@ struct Served {
 /// it reports one parked, as an operator would find it.
 fn served_under(
     store: &MemoryStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     db: &Arc<Mutex<Db>>,
     under: (OnHandlerFailure, crate::OnRetryable),
 ) -> Served {
@@ -376,7 +377,7 @@ fn served_under(
 /// [`served_under`] over any store.
 async fn serve_on<S: crate::Store>(
     store: &S,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     db: &Arc<Mutex<Db>>,
     under: (OnHandlerFailure, crate::OnRetryable),
 ) -> Served {
@@ -387,18 +388,20 @@ async fn serve_on<S: crate::Store>(
 /// `stop_at_park`: else when a feed it reads has nothing left.
 async fn serve_until<S: crate::Store>(
     store: &S,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     db: &Arc<Mutex<Db>>,
     ((mode, retry), stop_at_park): ((OnHandlerFailure, crate::OnRetryable), bool),
 ) -> Served {
     let (handle, stop) = angzarr_bus::stop();
     db.lock().unwrap().stop = Some(handle.clone());
     let failures = failures(mode);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(registry)
-        .on_retryable(retry)
-        .handler_failures(&failures)
-        .log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(retry)
+            .handler_failures(failures.clone())
+            .log_with(log.clone()),
+    );
     let reports = Mutex::new(Vec::new());
     let report = |seen: &Ingesting<'_>| {
         let line = format!("{seen:?}");
@@ -431,7 +434,7 @@ fn failures(mode: OnHandlerFailure) -> HandlerFailures {
 #[test]
 fn serving_an_unregistered_ingester_is_refused() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     let (ended, _) = served(&store, &registry, &Arc::default());
     assert_eq!(
         ended,
@@ -452,7 +455,7 @@ fn an_ingester_resumes_from_its_own_position() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
 
     let (ended, _) = served(&store, &registry, &db);
 
@@ -475,7 +478,7 @@ fn a_record_read_again_is_recorded_once() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
     let (first, _) = served(&store, &registry, &db);
     assert_eq!(first, Ok(Ingested::Stopped));
     assert_eq!(recorded(&store), ["pi_4"]);
@@ -507,7 +510,7 @@ fn an_ingester_that_cannot_say_where_it_is_reads_nothing() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
 
     let (ended, reports) = served(&store, &registry, &db);
 
@@ -531,7 +534,7 @@ fn rootless_pi_3(mode: OnHandlerFailure) -> (Served, MemoryStore, Arc<Mutex<Db>>
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
     let served = served_under(&store, &registry, &db, (mode, no_retries()));
     (served, store, db)
 }
@@ -737,7 +740,7 @@ fn an_ingester_is_advanced_only_after_its_facts_are_recorded() {
         watched: Some(store.clone()),
         ..Db::default()
     }));
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
 
     let (ended, _) = served(&store, &registry, &db);
 
@@ -764,7 +767,7 @@ fn a_fact_its_destination_cannot_record_is_retried_then_lettered_and_passed() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_account_down(&db);
+    let registry = Arc::new(with_account_down(&db));
     let retry = crate::OnRetryable {
         max_retries: 2,
         ..crate::OnRetryable::default()
@@ -808,6 +811,7 @@ fn a_fact_its_sends_do_not_list_is_the_ingesters_bug() {
     registry
         .described_ingester(sends_nothing, ingester)
         .unwrap();
+    let registry = Arc::new(registry);
 
     let served = served_under(
         &store,
@@ -838,7 +842,7 @@ fn a_read_that_fails_holds_the_feed_and_reads_it_again() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
 
     let served = served_under(
         &store,
@@ -883,7 +887,7 @@ fn an_advance_refused_as_moved_asks_where_the_ingester_is() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
 
     let (ended, _) = served(&store, &registry, &db);
 
@@ -910,8 +914,8 @@ fn every_ask_carries_the_stores_identity() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(with_payments(&db));
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let (handle, stop) = angzarr_bus::stop();
     db.lock().unwrap().stop = Some(handle);
     let identity = angzarr_proto::uuid::Uuid::from_bytes([9; 16]);
@@ -958,7 +962,7 @@ async fn sqlite_keeps_the_letter_of_a_fact_with_no_root() {
         rootless: Some(3),
         ..Db::default()
     }));
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
     let under = (OnHandlerFailure::Park, no_retries());
 
     let served = serve_on(&store, &registry, &db, under).await;
@@ -1011,7 +1015,7 @@ fn a_parked_feed_stays_parked_across_a_restart() {
 
     let again = served_under(
         &store,
-        &with_payments(&db),
+        &Arc::new(with_payments(&db)),
         &db,
         (OnHandlerFailure::Park, no_retries()),
     );
@@ -1041,7 +1045,7 @@ fn a_halted_ingester_halts_again_at_a_restart() {
 
     let again = served_under(
         &store,
-        &with_payments(&db),
+        &Arc::new(with_payments(&db)),
         &db,
         (OnHandlerFailure::Halt, no_retries()),
     );
@@ -1063,11 +1067,11 @@ fn a_halted_ingester_halts_again_at_a_restart() {
 #[test]
 fn deleting_the_letter_moves_the_ingester_past_its_record_and_releases_the_feed() {
     let (_, store, db) = rootless_pi_3(OnHandlerFailure::Park);
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
     let [letter] = ingester_letters(&store)[..] else {
         panic!("one letter kept: {:?}", ingester_letters(&store));
     };
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let sampled = crate::Sampled::at(kernel.time());
 
     let deleted = kernel.delete_dead_letter(&store, letter, &sampled).ready();
@@ -1101,13 +1105,15 @@ fn a_serve_holding_a_parked_feed_reads_it_again_once_its_letter_is_deleted() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
     let (handle, stop) = angzarr_bus::stop();
     db.lock().unwrap().stop = Some(handle);
     let failures = failures(OnHandlerFailure::Park);
-    let kernel = Kernel::new(&registry)
-        .on_retryable(no_retries())
-        .handler_failures(&failures);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(no_retries())
+            .handler_failures(failures.clone()),
+    );
     let ingest = Ingest::new(&store, &kernel);
     let mut serve = std::pin::pin!(ingest.serve(INGESTER, stop, |_: &Ingesting<'_>| {}));
     let mut cx = Context::from_waker(Waker::noop());
@@ -1140,7 +1146,7 @@ fn a_parked_feed_holds_only_itself() {
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db);
+    let registry = Arc::new(with_payments(&db));
     let under = ((OnHandlerFailure::Park, no_retries()), false);
 
     let served = settled(serve_until(&store, &registry, &db, under));
@@ -1169,6 +1175,7 @@ fn a_replay_that_lands_moves_the_ingester_past_its_record_and_releases_the_feed(
     let ingester = Payments { db: db.clone() };
     let sends_nothing = ingester_descriptor(INGESTER, &[]);
     (registry.described_ingester(sends_nothing, ingester)).unwrap();
+    let registry = Arc::new(registry);
     let under = (OnHandlerFailure::Park, no_retries());
     let parked = served_under(&store, &registry, &db, under);
     assert_eq!(
@@ -1180,7 +1187,7 @@ fn a_replay_that_lands_moves_the_ingester_past_its_record_and_releases_the_feed(
     let [letter] = ingester_letters(&store)[..] else {
         panic!("one letter kept: {:?}", ingester_letters(&store));
     };
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let sampled = crate::Sampled::at(kernel.time());
 
     let replayed = kernel.replay_dead_letter(&store, letter, &sampled).ready();

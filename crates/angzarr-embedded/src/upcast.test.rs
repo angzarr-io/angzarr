@@ -7,7 +7,9 @@ use crate::angzarr_router::cpb::{
 use crate::toys::prelude::*;
 use crate::toys::Declares as _;
 use crate::v1::{event_page, EventMeta, EventPage};
+use crate::Settings;
 use crate::{pack, EventStore, Failure, KernelError, Misconfigured, Registry, Stream, Upcaster};
+use std::sync::Arc;
 
 use crate::toys::{
     accepted, account, account_upcaster, at, command, command_id, cover, handle, instant, opened,
@@ -314,7 +316,7 @@ fn an_unknown_event_type_fails_replay_naming_it() {
 
 #[test]
 fn an_old_command_is_upcast_then_decided() {
-    let registry = registry_with_upcasters();
+    let registry = Arc::new(registry_with_upcasters());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
 
@@ -329,7 +331,7 @@ fn an_old_command_is_upcast_then_decided() {
         [AccountEvent::Deposited(200)]
     );
 
-    let without = crate::toys::registry();
+    let without = Arc::new(crate::toys::registry());
     let old = command(
         cover("account", 1),
         pack(&account::cmd::v0::Credit { euros: 2 }),
@@ -471,7 +473,7 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
                 crate::toys::handlers::<crate::toys::Account>(),
             )
             .unwrap();
-        registry
+        Arc::new(registry)
     };
     let store = MemoryStore::new();
     let failure = handle::<Account>(
@@ -560,6 +562,7 @@ fn an_upcaster_taking_a_current_type_is_refused_when_registered() {
         registry.upcast_with("account", same()).err(),
         Some(refusal.clone())
     );
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 300);
     let deposit = command(
@@ -593,6 +596,7 @@ fn an_upcaster_taking_a_current_type_is_refused_when_registered() {
 fn an_upcaster_whose_chains_end_in_current_types_is_registered_and_upcasts() {
     let mut registry = registry();
     registry.upcast_with("account", account_upcaster()).unwrap();
+    let registry = Arc::new(registry);
     assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
@@ -874,6 +878,7 @@ fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
     sidecar(&mut registry, splitting_account_upcaster());
+    let registry = Arc::new(registry);
     let log = [
         stored_at(0, 1, pack(&account::Opened {})),
         stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
@@ -884,9 +889,10 @@ fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
     (store.write(Write::append("account", sref(&account), 0, &log)))
         .ready()
         .unwrap();
-    let (stream, head) = (crate::Kernel::new(&registry).load::<Account, _>(&store, &account))
-        .ready()
-        .unwrap();
+    let (stream, head) = (crate::Kernel::new(Settings::new(registry.clone()))
+        .load::<Account, _>(&store, &account))
+    .ready()
+    .unwrap();
     assert_eq!((stream.state().cents, stream.len(), head), (306, 3, 3));
     let mut in_process = Registry::new();
     crate::toys::register::<Account>(&mut in_process, splitting_account_upcaster()).unwrap();
@@ -907,11 +913,12 @@ fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
 #[test]
 fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
     use crate::toys::{caught_up, ledger, Bookkeeping, Ledger};
-    let plain = registry_with_upcasters();
+    let plain = Arc::new(registry_with_upcasters());
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, splitting_account_upcaster()).unwrap();
     crate::toys::register::<Ledger>(&mut registry, Upcaster::new("l", "ledger")).unwrap();
     registry.declared_policy(Bookkeeping).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let account = cover("account", 1);
     opened(&store, &plain, 1, 0);
@@ -922,8 +929,8 @@ fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
         .ready()
         .unwrap();
 
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = crate::Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(crate::MemoryDeadLetters::new());
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     crate::toys::triggered(&kernel, &store, "bookkeeping", &at(30));
 
     let ledger_cover = crate::v1::Cover {

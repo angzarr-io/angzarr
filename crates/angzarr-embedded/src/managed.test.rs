@@ -3,6 +3,7 @@
 //! adapter is, follows the account. Each test says which rule it holds the
 //! typed side to; the kernel's own rules are process_manager.test.rs's.
 
+use crate::Settings;
 use std::sync::{Arc, Mutex};
 
 use crate::angzarr_router::process_manager::Reaction;
@@ -194,8 +195,8 @@ fn instance() -> Cover {
 /// kernel over `store` logging to `log`.
 fn run(
     store: &MemoryStore,
-    registry: &Registry,
-    log: &MemoryDeadLetters,
+    registry: &Arc<Registry>,
+    log: &Arc<MemoryDeadLetters>,
     payload: AccountCmd,
     n: u128,
 ) {
@@ -203,11 +204,11 @@ fn run(
     let page = book.page.as_mut().unwrap();
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(n));
-    let kernel = crate::Driven::new(
-        Kernel::new(registry)
-            .log_with(log)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let _answered = kernel
         .handle::<Account, _>(store, book, &at(n as i64))
         .ready();
@@ -230,8 +231,8 @@ fn own(store: &MemoryStore) -> Vec<ledger::Recorded> {
 /// output reaches the destination (decision 14.118).
 #[test]
 fn a_typed_process_manager_answers_on_its_state_folded_from_its_stream() {
-    let registry = registered(Tracking::default);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let registry = Arc::new(registered(Tracking::default));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
     assert_eq!(
@@ -272,8 +273,8 @@ fn a_refused_command_comes_back_to_its_refusal_callback_on_its_state() {
         refusals: Arc::clone(&refusals),
         ..Tracking::default()
     };
-    let registry = registered(move || tracking.clone());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let registry = Arc::new(registered(move || tracking.clone()));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let refusals = refusals.lock().unwrap();
     assert_eq!(refusals.len(), 1, "called once");
@@ -307,8 +308,8 @@ fn an_applier_sees_an_event_alike_deciding_and_on_replay() {
         folds: Arc::clone(&folds),
         ..Tracking::default()
     };
-    let registry = registered(move || tracking.clone());
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let registry = Arc::new(registered(move || tracking.clone()));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
     assert!(log.letters().is_empty(), "{:?}", log.letters());
@@ -338,8 +339,8 @@ fn one_with_no_refusal_callback_dead_letters_the_refusal() {
         cents: crate::toys::LEDGER_LIMIT + 1,
         ..Tracking::default()
     };
-    let registry = registered(move || Untranslating(tracking.clone()));
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let registry = Arc::new(registered(move || Untranslating(tracking.clone())));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     let letters = log.letters();
     assert_eq!(letters.len(), 1, "{letters:?}");
@@ -378,8 +379,8 @@ fn garbled(store: &MemoryStore, instance: &Cover) {
 /// nothing owed.
 #[test]
 fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
-    let registry = registered(Tracking::default);
-    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let registry = Arc::new(registered(Tracking::default));
+    let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
     assert!(log.letters().is_empty(), "{:?}", log.letters());
     garbled(&store, &instance());
@@ -388,12 +389,12 @@ fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(2));
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries())
             .on_handler_failure(crate::OnHandlerFailure::Park),
-    )
+    ))
     .told(reports.told());
     let handled = kernel.handle::<Account, _>(&store, book, &at(2)).ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");

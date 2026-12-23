@@ -5,6 +5,7 @@
 //! between a fact and the aggregate's `ingest`. These tests exist to fail if
 //! the kernel ever refuses such a fact before the aggregate has decided.
 use crate::toys::prelude::*;
+use std::sync::Arc;
 
 use std::convert::Infallible;
 
@@ -244,7 +245,7 @@ fn outcome(turn: &str) -> ReferenceBook {
     )
 }
 
-fn say(store: &MemoryStore, registry: &Registry, cmd: RunCmd, id: u128, seconds: i64) {
+fn say(store: &MemoryStore, registry: &Arc<Registry>, cmd: RunCmd, id: u128, seconds: i64) {
     handle::<Run>(
         store,
         registry,
@@ -266,7 +267,7 @@ fn recorded(books: &[crate::v1::EventBook]) -> Vec<Recorded> {
 
 #[test]
 fn a_fact_on_an_ended_stream_is_recorded_when_the_aggregate_accepts_it() {
-    let (registry, store) = (registry(), MemoryStore::new());
+    let (registry, store) = (Arc::new(registry()), MemoryStore::new());
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
 
@@ -289,7 +290,7 @@ fn a_fact_on_an_ended_stream_is_recorded_when_the_aggregate_accepts_it() {
 
 #[test]
 fn a_fact_arriving_after_further_events_and_a_stale_clock_is_still_decided_by_the_aggregate() {
-    let (registry, store) = (registry(), MemoryStore::new());
+    let (registry, store) = (Arc::new(registry()), MemoryStore::new());
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
     record::<Run>(&store, &registry, outcome("t1"), &at(40)).unwrap();

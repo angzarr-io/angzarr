@@ -78,21 +78,18 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use angzarr_coordinator::angzarr_coordinator_base::UpcastPages;
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_bus::Standing;
-use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::{Answer, HandledSync, Misconfigured};
 use angzarr_embedded::{
-    Backoff, DeadLetterLog, EventStore, Failure, FailureSetting, Handled, HandlerFailures, Kernel,
-    KernelError, OnRetryable, Publishes, Recorded, Registry, RuntimeMemory, Sampled,
-    SnapshotPolicy, Spawn, StateCache, StoreError, StreamRef, Time, WriteWatches,
+    Backoff, EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, RuntimeMemory,
+    Sampled, Settings, Spawn, StateCache, StoreError, StreamRef, Time, WriteWatches,
 };
 use angzarr_embedded::{CatchUpError, Lifted};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
@@ -125,40 +122,6 @@ async fn off_worker<F: Future>(may_block: bool, work: F) -> F::Output {
         false => work.as_mut().poll(cx),
     })
     .await
-}
-
-/// The kernel's ports and settings an [`App`] passes it, each the kernel's
-/// own until set ([`AppBuilder`]), but its time: [`TokioTime`].
-#[derive(Clone)]
-pub(crate) struct Seams {
-    pub(crate) log: Option<Arc<dyn DeadLetterLog>>,
-    pub(crate) time: Arc<dyn Time>,
-    pub(crate) metrics: Option<Arc<dyn Metrics>>,
-    pub(crate) publish: Option<Arc<dyn Publishes + Send + Sync>>,
-    pub(crate) sync_deadline: Option<Option<Duration>>,
-    pub(crate) window_cap: Option<u64>,
-    pub(crate) may_block: bool,
-    /// The backoff a bus serve that ended on a failure rejoins on
-    /// ([`AppBuilder::rejoin_on`]).
-    pub(crate) rejoin: Backoff,
-    /// The host's report callback ([`AppBuilder::on_serve_report`]).
-    pub(crate) serve_report: crate::bus::OnReport,
-}
-
-impl Default for Seams {
-    fn default() -> Seams {
-        Seams {
-            log: None,
-            time: Arc::new(TokioTime::new()),
-            metrics: None,
-            publish: None,
-            sync_deadline: None,
-            window_cap: None,
-            may_block: true,
-            rejoin: crate::bus::REJOIN,
-            serve_report: crate::bus::logged(crate::bus::unheard()),
-        }
-    }
 }
 
 /// A running application: its registry, its stores, its kernel's settings
@@ -208,14 +171,11 @@ impl<R: Stores> App<R> {
     pub fn builder(stores: R, registry: Registry) -> AppBuilder<R> {
         AppBuilder {
             host: Host::none(),
-            registry,
+            settings: Settings::new(registry).time_with(Arc::new(TokioTime::new())),
             stores,
-            seams: Seams::default(),
-            failure: FailureSetting::default(),
-            failures: HandlerFailures::new(),
-            retry: OnRetryable::default(),
-            snapshots: SnapshotPolicy::default(),
-            cache: None,
+            may_block: true,
+            rejoin: crate::bus::REJOIN,
+            serve_report: crate::bus::logged(crate::bus::unheard()),
             exposure: Exposure::default(),
             bus: None,
             spawn: None,
@@ -229,7 +189,7 @@ impl<R: Stores> App<R> {
     /// `key`, with its settings, every port it was given ([`AppBuilder`])
     /// and the runtime's memory of that store's handlers' failures
     /// (decision 14.165).
-    pub fn kernel_in(&self, key: &R::Key) -> Kernel<'_> {
+    pub fn kernel_in(&self, key: &R::Key) -> Kernel {
         self.core.kernel(self.held_of(key))
     }
 
@@ -237,7 +197,7 @@ impl<R: Stores> App<R> {
     /// the host gave it one ([`AppBuilder::state_cache`]): how much it
     /// holds, against its budget.
     pub fn state_cache(&self) -> Option<&StateCache> {
-        self.core.cache.as_ref()
+        self.core.settings.cache()
     }
 
     /// Where its bus's subscriptions stand, by name (served by a running
@@ -249,64 +209,36 @@ impl<R: Stores> App<R> {
     }
 }
 
-/// What an [`App`]'s kernel is built of: its registry, its ports and its
-/// settings. Shared by the App and its bus's serve.
+/// What an [`App`]'s bus runs on, shared with its serve: its kernels'
+/// settings and what the host says of the bus itself.
 pub(crate) struct Core {
-    pub(crate) registry: Registry,
-    pub(crate) seams: Seams,
-    pub(crate) failure: FailureSetting,
-    pub(crate) failures: HandlerFailures,
-    pub(crate) retry: OnRetryable,
-    pub(crate) snapshots: SnapshotPolicy,
-    /// The streams' latest states, when the host keeps them
-    /// ([`AppBuilder::state_cache`]): one budget, each store its own view.
-    pub(crate) cache: Option<StateCache>,
+    pub(crate) settings: Arc<Settings>,
     /// The runtime's own conditions ([`App::runtime_conditions`]): what its
     /// bus's serve pauses on.
     pub(crate) conditions: RuntimeConditions,
     /// The runtime's watches of its stores' writes, one per store
     /// ([`App::watched_store`], [`crate::wedged`]).
     pub(crate) watches: Arc<WriteWatches>,
+    /// Whether business code may block its thread
+    /// ([`AppBuilder::business_may_block`]).
+    pub(crate) may_block: bool,
+    /// The backoff a bus serve that ended on a failure rejoins on
+    /// ([`AppBuilder::rejoin_on`]).
+    pub(crate) rejoin: Backoff,
+    /// The host's report callback ([`AppBuilder::on_serve_report`]).
+    pub(crate) serve_report: crate::bus::OnReport,
 }
 
 impl Core {
-    /// The kernel over the registry, with its settings and every port,
-    /// holding what it keeps of one store's handlers' failures and states
-    /// as `held` says.
-    pub(crate) fn kernel(&self, held: Held) -> Kernel<'_> {
-        let seams = &self.seams;
-        let mut kernel = Kernel::new(&self.registry)
-            .on_handler_failure(self.failure.mode)
-            .park_bound(self.failure.park_bound)
-            .handler_failures(&self.failures)
-            .remember_in(held.memory)
-            .on_retryable(self.retry)
-            .snapshot_policy(&self.snapshots)
-            .time_with(&*seams.time);
-        if let Some(log) = &seams.log {
-            kernel = kernel.log_with(&**log);
-        }
-        if let Some(metrics) = &seams.metrics {
-            kernel = kernel.metrics(&**metrics);
-        }
-        if let Some(publish) = &seams.publish {
-            kernel = kernel.publish_to(&**publish);
-        }
-        if let Some(deadline) = seams.sync_deadline {
-            kernel = kernel.sync_within(deadline);
-        }
-        if let Some(cap) = seams.window_cap {
-            kernel = kernel.window_cap(cap);
-        }
-        if let Some(cache) = &self.cache {
-            kernel = kernel.state_cache(cache.for_store(&held.store));
-        }
-        kernel
+    /// The kernel over the settings, holding what it keeps of one store's
+    /// handlers' failures and states as `held` says.
+    pub(crate) fn kernel(&self, held: Held) -> Kernel {
+        Kernel::of_store(&self.settings, &held.store).remember_in(held.memory)
     }
 
     /// The host's report callback ([`AppBuilder::on_serve_report`]).
     pub(crate) fn report(&self) -> &(dyn Fn(&crate::bus::Report<'_>) + Send + Sync) {
-        &*self.seams.serve_report
+        &*self.serve_report
     }
 
     /// The runtime's own conditions, shared.
@@ -317,19 +249,19 @@ impl Core {
     /// The kernel's retry backoff (the config's `retry`): what the host's
     /// resend of owed outputs waits on ([`crate::owed`]).
     pub(crate) fn retry_backoff(&self) -> angzarr_embedded::Backoff {
-        self.retry.backoff
+        self.settings.retryable().backoff
     }
 
     /// The host's time, which the kernel's retries take.
     pub(crate) fn time(&self) -> &dyn Time {
-        &*self.seams.time
+        &**self.settings.time()
     }
 
     /// How its bus's serve rejoins after a failure, measuring through
     /// `kernel`'s metrics.
-    pub(crate) fn rejoin<'k>(&'k self, kernel: &Kernel<'k>) -> crate::bus::Rejoin<'k> {
+    pub(crate) fn rejoin<'k>(&'k self, kernel: &'k Kernel) -> crate::bus::Rejoin<'k> {
         crate::bus::Rejoin {
-            backoff: self.seams.rejoin,
+            backoff: self.rejoin,
             time: self.time(),
             metrics: kernel.measured_by(),
             report: self.report(),
@@ -479,7 +411,7 @@ impl<R: Stores> App<R> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
-        off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
+        off_worker(self.core.may_block, kernel.resume(&store, sampled)).await
     }
 
     /// Each handler of each store of `keys` (those the start resumed:
@@ -508,11 +440,7 @@ impl<R: Stores> App<R> {
             return Vec::new();
         };
         let kernel = self.kernel_in(key);
-        off_worker(
-            self.core.seams.may_block,
-            kernel.lift_at_restart(&store, sampled),
-        )
-        .await
+        off_worker(self.core.may_block, kernel.lift_at_restart(&store, sampled)).await
     }
 
     /// The handlers the start caught up, their halts lifted at the
@@ -537,7 +465,7 @@ impl<R: Stores> App<R> {
         let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
         let kernel = self.kernel_in(key);
         let behind = kernel.behind_streams(&store, component, aggregate);
-        off_worker(self.core.seams.may_block, behind).await
+        off_worker(self.core.may_block, behind).await
     }
 
     /// CatchUp, in process (decision 14.167): event handler `component`
@@ -557,7 +485,7 @@ impl<R: Stores> App<R> {
         let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
         let kernel = self.kernel_in(key);
         let caught = kernel.catch_up(&store, component, scope, sampled);
-        off_worker(self.core.seams.may_block, caught).await
+        off_worker(self.core.may_block, caught).await
     }
 
     /// CatchUp from the start, in process (`CatchUpRequest.from_start`;
@@ -577,7 +505,7 @@ impl<R: Stores> App<R> {
         let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
         let kernel = self.kernel_in(key);
         let caught = kernel.catch_up_from_start(&store, component, scope, sampled);
-        off_worker(self.core.seams.may_block, caught).await
+        off_worker(self.core.may_block, caught).await
     }
 
     /// The resumes at start that failed, by the key of their store
@@ -592,7 +520,7 @@ impl<R: Stores> App<R> {
     }
 
     pub fn registry(&self) -> &Registry {
-        &self.core.registry
+        self.core.settings.registry()
     }
 
     /// Who may reach each aggregate from outside ([`AppBuilder::exposed`]):
@@ -624,7 +552,7 @@ impl<R: Stores> App<R> {
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
         let answered = off_worker(
-            self.core.seams.may_block,
+            self.core.may_block,
             kernel.handle_any(&store, book, sampled),
         )
         .await;
@@ -645,7 +573,7 @@ impl<R: Stores> App<R> {
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
         let answered = off_worker(
-            self.core.seams.may_block,
+            self.core.may_block,
             kernel.record_any(&store, book, sampled),
         )
         .await;
@@ -668,7 +596,7 @@ impl<R: Stores> App<R> {
         let cursor = self.drive_cursor(key).await;
         let stream = book.cover.clone().unwrap_or_default();
         let answered = off_worker(
-            self.core.seams.may_block,
+            self.core.may_block,
             kernel.handle_sync(&store, book, projectors, sampled),
         )
         .await;
@@ -691,7 +619,7 @@ impl<R: Stores> App<R> {
         let cursor = self.drive_cursor(key).await;
         let stream = book.cover.clone().unwrap_or_default();
         let answered = off_worker(
-            self.core.seams.may_block,
+            self.core.may_block,
             kernel.record_sync(&store, book, projectors, sampled),
         )
         .await;
@@ -746,7 +674,7 @@ impl<R: Stores> App<R> {
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
         let purged = off_worker(
-            self.core.seams.may_block,
+            self.core.may_block,
             kernel.purge(&store, stream, expected, sampled),
         )
         .await;
@@ -790,7 +718,7 @@ impl<R: Stores> App<R> {
         let store = self.opened(key).await?;
         let kernel = self.kernel_in(key);
         off_worker(
-            self.core.seams.may_block,
+            self.core.may_block,
             kernel.end_edition(&*store, name, sampled),
         )
         .await
@@ -824,7 +752,8 @@ impl<R: Stores> App<R> {
         let store = self.opened(key).await?;
         let pages = store.read(stream, from, None).await?.pages;
         self.core
-            .registry
+            .settings
+            .registry()
             .catalog()
             .upcast_pages(&cover.aggregate, pages)
             .await
@@ -897,7 +826,7 @@ impl<R: Stores> UpcastPages for App<R> {
         aggregate: &'a str,
         pages: Vec<EventPage>,
     ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
-        let catalog = self.core.registry.catalog();
+        let catalog = self.core.settings.registry().catalog();
         Box::pin(async move {
             catalog
                 .upcast_pages(aggregate, pages)
@@ -909,7 +838,7 @@ impl<R: Stores> UpcastPages for App<R> {
 
 impl<R: Stores<Key = ()>> App<R> {
     /// [`App::kernel_in`] the one store.
-    pub fn kernel(&self) -> Kernel<'_> {
+    pub fn kernel(&self) -> Kernel {
         self.kernel_in(&())
     }
 

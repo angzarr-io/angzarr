@@ -143,14 +143,14 @@ impl<R: Stores> App<R> {
             recovering: None,
         };
         if let Some(spawn) = &self.spawn {
-            let time = || Arc::clone(&self.core.seams.time);
+            let time = || Arc::clone(self.core.settings.time());
             begun.ticking = own.lock_wait().map(|lock_wait| {
                 let bound = angzarr_embedded::wedge_bound(lock_wait, self.factor);
                 crate::wedged::start(Arc::clone(&watch), time(), bound, &**spawn)
             });
             let own = Observed::new(own, self.conditions.clone()).watched(Arc::clone(&watch));
             let own = Arc::new(own);
-            let backoff = self.core.seams.rejoin;
+            let backoff = self.core.rejoin;
             let recovering = crate::wedged::recovering(Arc::clone(&own), time(), backoff, &**spawn);
             begun.recovering = Some(recovering);
             crate::owed::resend_on(&self.core, &self.held_of(key), own, spawn);

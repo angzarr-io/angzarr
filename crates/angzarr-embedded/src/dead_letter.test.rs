@@ -4,10 +4,12 @@ use super::{Cause, Component};
 use crate::toys::prelude::*;
 use crate::v1::angzarr_dead_letter::Why;
 use crate::v1::{angzarr_dead_letter, AngzarrDeadLetter, ComponentKind, Diagnostic};
+use crate::Settings;
 use crate::{
     check, dead_letter_line, pack, DeadLetterLog, Failure, Kernel, KernelError, MemoryDeadLetters,
     DEAD_LETTER_PREFIX,
 };
+use std::sync::Arc;
 
 use crate::toys::{account, at, command, cover, fact, reason, registry, Account, Edit};
 use crate::DiagnosticToWire;
@@ -128,9 +130,11 @@ fn a_line_shows_each_arm_of_its_why() {
 /// retries; nothing is written and no letter is placed.
 #[test]
 fn a_panicking_ingest_is_answered_to_its_sender_and_never_dead_lettered() {
-    let registry = registry();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
+    let registry = Arc::new(registry());
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let store = MemoryStore::new();
 
     let bad = fact(

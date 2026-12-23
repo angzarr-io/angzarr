@@ -99,12 +99,13 @@ mod payloads {
 
 mod emits {
     use super::*;
+    use std::sync::Arc;
 
     /// Two events joined by `and` are recorded and applied in their
     /// order.
     #[test]
     fn events_joined_by_and_are_recorded_and_applied_in_order() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = stream::<adapters::Wallet>();
 
         let events = run(&mut wallet, &registry, 1, any(Open { bonus: 5 }));
@@ -127,7 +128,7 @@ mod emits {
     /// the command.
     #[test]
     fn any_number_of_events_are_recorded_and_applied_in_order() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 25);
 
         let events = run(&mut wallet, &registry, 2, any(Sweep { chunk: 10 }));
@@ -146,7 +147,7 @@ mod emits {
     /// One event, or `none()`: no event, and nothing committed.
     #[test]
     fn none_records_and_commits_nothing() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 0);
 
         let first = run(&mut wallet, &registry, 2, any(Close {}));
@@ -161,13 +162,14 @@ mod emits {
 
 mod continuation {
     use super::*;
+    use std::sync::Arc;
 
     /// The `then` step runs on the wallet with the deposit applied: 120
     /// deposited is at the reward's threshold only once it is in the
     /// balance, and both events are one command's.
     #[test]
     fn a_step_sees_the_state_after_the_events_before_it() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 0);
 
         let events = run(&mut wallet, &registry, 2, any(Deposit { cents: 120 }));
@@ -200,7 +202,7 @@ mod continuation {
     /// handler returned is not committed either.
     #[test]
     fn a_refusal_in_a_step_refuses_the_whole_decision() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 5);
         let before = wallet.state().0.clone();
 
@@ -215,16 +217,23 @@ mod continuation {
 
 mod construction {
     use super::*;
+    use std::sync::Arc;
 
     /// Replay starts from the registered factory, not `Default`: the
     /// rebuilt wallet's implementation carries the factory's
     /// configuration, and its handlers and steps decide under it.
     #[test]
     fn replay_starts_from_the_registered_factory() {
-        let mut original = opened(&registry(), 0);
-        run(&mut original, &registry(), 2, any(Deposit { cents: 50 })).unwrap();
+        let mut original = opened(&Arc::new(registry()), 0);
+        run(
+            &mut original,
+            &Arc::new(registry()),
+            2,
+            any(Deposit { cents: 50 }),
+        )
+        .unwrap();
         let pages: Vec<_> = original.events().iter().map(Envelope::page).collect();
-        let registry = configured(WalletConfig { limit: 60 });
+        let registry = Arc::new(configured(WalletConfig { limit: 60 }));
 
         let mut rebuilt =
             Stream::<adapters::Wallet>::replay(original.cover().clone(), &pages, &registry)
@@ -242,7 +251,7 @@ mod construction {
     /// snapshot holds, survives.
     #[test]
     fn a_resumed_aggregate_keeps_its_factorys_configuration() {
-        let registry = configured(WalletConfig { limit: 60 });
+        let registry = Arc::new(configured(WalletConfig { limit: 60 }));
         let mut wallet = Stream::<adapters::Wallet>::replay(
             stream::<adapters::Wallet>().cover().clone(),
             &[],
@@ -274,13 +283,14 @@ mod construction {
 
 mod registration {
     use super::*;
+    use std::sync::Arc;
 
     /// A generated aggregate's rules version is its crate's build version
     /// (`CARGO_PKG_VERSION`, the version angzarr-build writes into its
     /// descriptor), and its events are recorded under it.
     #[test]
     fn its_events_carry_its_crates_build_version() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         assert_eq!(
             registry.catalog().rules_version("wallet").as_deref(),
             Some(env!("CARGO_PKG_VERSION"))
@@ -295,6 +305,7 @@ mod registration {
 
 mod snapshot {
     use super::*;
+    use std::sync::Arc;
 
     /// An implementation of its interface's `snapshot` and `restore`
     /// offers its state as its declared state's wire type, the state
@@ -302,7 +313,7 @@ mod snapshot {
     /// state.
     #[test]
     fn an_overriding_implementation_offers_its_anchor_and_resumes_from_it() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 0);
         run(&mut wallet, &registry, 2, any(Deposit { cents: 120 })).unwrap();
 
@@ -372,13 +383,14 @@ mod snapshot {
 
 mod refusals {
     use super::*;
+    use std::sync::Arc;
 
     /// `?` on the wallet's own refusal inside an interface method refuses
     /// the command with it (the generated `Failed` takes it by `From`),
     /// as returning it does; nothing is committed or applied.
     #[test]
     fn the_aggregates_own_refusal_refuses_by_question_mark() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 5);
         let before = wallet.state().0.clone();
 
@@ -405,6 +417,7 @@ mod refusals {
 
 mod conflict {
     use super::*;
+    use std::sync::Arc;
 
     /// The proto's conflict declarations reach the kernel (decision
     /// 14.122): Note is COMMUTATIVE and Noted commutes with Noted, so a
@@ -412,8 +425,8 @@ mod conflict {
     /// ABORTED.
     #[test]
     fn a_commutative_command_is_accepted_at_the_head_when_stale() {
-        let registry = registry();
-        let (store, log) = (Mem::new(), MemoryDeadLetters::new());
+        let registry = Arc::new(registry());
+        let (store, log) = (Mem::new(), Arc::new(MemoryDeadLetters::new()));
         let open = send("wallet", 1, any(Open { bonus: 0 }), None);
         handle::<adapters::Wallet>(&store, &registry, &log, 1, open).unwrap();
         let cover = send("wallet", 1, any(Note {}), None).cover.unwrap();

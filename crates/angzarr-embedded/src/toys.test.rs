@@ -11,8 +11,10 @@
 //!   amounts, for the chain. Its state is a plain Rust type whose snapshot
 //!   form is a prost message, as a generated aggregate state's is.
 
+use crate::Settings;
 use std::convert::Infallible;
 use std::fmt;
+use std::sync::Arc;
 
 pub use angzarr_ports::memory::MemoryStore;
 
@@ -1775,14 +1777,16 @@ pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
 /// reads.
 pub fn handle<D: Aggregate>(
     store: &impl Fed,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     sampled: &Sampled,
 ) -> Result<crate::Answer, crate::Failure<Infallible>> {
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = crate::Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let log = Arc::new(crate::MemoryDeadLetters::new());
+    let kernel = crate::Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    );
     let driven = crate::Driven::new(kernel);
     driven.handle::<D, _>(store, book, sampled).ready()
 }
@@ -1791,14 +1795,16 @@ pub fn handle<D: Aggregate>(
 /// command.
 pub fn record<D: Aggregate>(
     store: &impl Fed,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: ReferenceBook,
     sampled: &Sampled,
 ) -> Result<crate::Handled, crate::Failure<Infallible>> {
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = crate::Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let log = Arc::new(crate::MemoryDeadLetters::new());
+    let kernel = crate::Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    );
     let driven = crate::Driven::new(kernel);
     driven.record::<D, _>(store, book, sampled).ready()
 }
@@ -1937,7 +1943,7 @@ pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u6
 /// triggers it (decision 14.166): a start catches nothing up, and a test
 /// that wants a handler's owed work run asks for it. Each stream's answer.
 pub fn triggered<S: Fed + angzarr_ports::ListStreams>(
-    kernel: &crate::Kernel<'_>,
+    kernel: &crate::Kernel,
     store: &S,
     handler: &str,
     sampled: &Sampled,
@@ -1993,7 +1999,7 @@ pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
 
 /// An open account `n` holding `cents`, through the kernel: commands 1 and
 /// 2 (open, then deposit) at seconds 10 and 11.
-pub fn opened(store: &impl Fed, registry: &Registry, n: u128, cents: i64) {
+pub fn opened(store: &impl Fed, registry: &Arc<Registry>, n: u128, cents: i64) {
     handle::<Account>(
         store,
         registry,

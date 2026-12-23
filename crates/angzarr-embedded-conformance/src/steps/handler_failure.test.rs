@@ -1,6 +1,6 @@
 //! handler_failure.feature (decision 14.163): an event handler's own
 //! failure under its own setting, SKIP, PARK or HALT, each handler's in
-//! `Coordinator::failures` (`Kernel::handler_failures`). The policies and
+//! `Coordinator::failures` (`Settings::handler_failures`). The policies and
 //! projectors here run inline, in their trigger's chain, so an event a
 //! Given records is handed to them as it is recorded; a When that hands
 //! them the events of a stream is a resume, which hands them what is owed.
@@ -13,6 +13,7 @@
 
 use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::EventStore;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
@@ -69,7 +70,7 @@ async fn halted(w: &Coordinator, name: &str) -> bool {
     let aggregates = sources.iter().map(String::as_str);
     let held = angzarr_embedded::angzarr_ports::held_by_marks(letters, name, aggregates);
     let held = held.await.expect("the letters are read");
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     w.kernel(&registry).halted(name, held.len())
 }
 
@@ -127,7 +128,7 @@ async fn cleared(w: &mut Coordinator, name: &str, cover: &Cover) {
 /// call deletes one: each one's position moved past its event, the
 /// letter removed, and what it held released. How many it removed.
 pub(crate) async fn deleted(w: &mut Coordinator, name: &str, streams: Option<&[Cover]>) -> usize {
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let mut removed = 0;
     for letter in kept_ids(w, name, streams).await {
         let sampled = w.next_sample();
@@ -148,7 +149,7 @@ async fn kept_ids(
     name: &str,
     streams: Option<&[Cover]>,
 ) -> Vec<angzarr_embedded::angzarr_ports::LetterId> {
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
     let listed = kernel.list_dead_letters(&w.store, None, usize::MAX);
     let about = |stream: &Cover| streams.is_none_or(|streams| streams.contains(stream));
@@ -170,7 +171,7 @@ fn stream_of(stored: &angzarr_proto_transport_distributed::v1::StoredDeadLetter)
 /// `name`'s letters about `cover`'s stream replayed through the DLQ admin,
 /// each replay's outcome.
 pub(crate) async fn replayed(w: &mut Coordinator, name: &str, cover: &Cover) -> Vec<ReplayOutcome> {
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let mut outcomes = Vec::new();
     for letter in kept_ids(w, name, Some(std::slice::from_ref(cover))).await {
         let sampled = w.next_sample();
@@ -582,7 +583,7 @@ async fn cleared_but(w: &mut Coordinator, kept: String) {
 
 /// The streams of the letters `name` keeps, as the DLQ admin lists them.
 async fn kept_streams(w: &Coordinator, name: &str) -> Vec<Cover> {
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
     let listed = kernel.list_dead_letters(&w.store, None, usize::MAX);
     (listed.await.expect("listed").into_iter())

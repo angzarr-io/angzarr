@@ -4,6 +4,7 @@
 //! kernel over angzarr-ports' in-memory store, as an application does;
 //! and the timer and runner a retry test drives the kernel or a bus with.
 
+use angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
@@ -137,7 +138,7 @@ pub fn execute<D: Aggregate>(
 /// Run command `n` on `stream`, as [`execute`], with no correlation.
 pub fn run<D: Aggregate>(
     stream: &mut Stream<D>,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     n: u8,
     payload: Any,
 ) -> Result<Vec<Any>, Failure<Rejected>> {
@@ -150,7 +151,7 @@ pub fn stream<D: Aggregate>() -> Stream<D> {
 }
 
 /// A wallet opened with `bonus` by command 1.
-pub fn opened(registry: &Registry, bonus: i64) -> Stream<adapters::Wallet> {
+pub fn opened(registry: &Arc<Registry>, bonus: i64) -> Stream<adapters::Wallet> {
     let mut wallet = stream();
     run(&mut wallet, registry, 1, any(crate::domain::Open { bonus })).unwrap();
     wallet
@@ -184,8 +185,8 @@ pub fn sampled(n: u8) -> Sampled {
 /// the call returns), retrying nothing; `log` gets the dead letters.
 pub fn handle<D: Aggregate>(
     store: &Mem,
-    registry: &Registry,
-    log: &MemoryDeadLetters,
+    registry: &Arc<Registry>,
+    log: &Arc<MemoryDeadLetters>,
     n: u8,
     book: CommandBook,
 ) -> Result<Answer, Failure<Infallible>> {
@@ -195,17 +196,19 @@ pub fn handle<D: Aggregate>(
 /// [`handle`], the bus's failures kept in `reports`.
 pub fn reported<D: Aggregate>(
     store: &Mem,
-    registry: &Registry,
-    log: &MemoryDeadLetters,
+    registry: &Arc<Registry>,
+    log: &Arc<MemoryDeadLetters>,
     n: u8,
     book: CommandBook,
     reports: &Reports,
 ) -> Result<Answer, Failure<Infallible>> {
-    let kernel = Driven::new(Kernel::new(registry).log_with(log).on_retryable(
-        angzarr_embedded::OnRetryable {
-            max_retries: 0,
-            ..angzarr_embedded::OnRetryable::default()
-        },
+    let kernel = Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(angzarr_embedded::OnRetryable {
+                max_retries: 0,
+                ..angzarr_embedded::OnRetryable::default()
+            }),
     ))
     .told(reports.told());
     block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n)))
@@ -215,14 +218,14 @@ pub fn reported<D: Aggregate>(
 /// [`handle`] handles it; panics if it is refused.
 pub fn accept<D: Aggregate>(
     store: &Mem,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     n: u8,
     payload: Any,
     root: Uuid,
 ) -> Result<(), Failure<Infallible>> {
     let mut book = send(D::NAME, n, payload, None);
     book.cover.as_mut().unwrap().root = Some(root);
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     match handle::<D>(store, registry, &log, n, book)? {
         Answer::Accepted(_) => Ok(()),
         Answer::Refused(rejected) => panic!("command {n} is accepted, not {rejected:?}"),

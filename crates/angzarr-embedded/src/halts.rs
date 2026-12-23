@@ -14,7 +14,7 @@ use super::log;
 use super::registry::Registry;
 use super::store::{Parking, Store, StoreError, StorePort};
 
-impl Kernel<'_> {
+impl Kernel {
     /// Whether event handler `handler`, its position at `position` on
     /// `stream`, is handed nothing there (decision 14.163): its stream
     /// parked, or the handler halted, under its failure setting. What a
@@ -26,7 +26,7 @@ impl Kernel<'_> {
         stream: &Cover,
         position: u64,
     ) -> Result<bool, StoreError> {
-        let letters = CallLetters::new(self.dead_letters, None);
+        let letters = CallLetters::new(self.settings.dead_letters(), None);
         let mut port = self.port(store, &letters);
         self.stopped_in(&mut port, (handler, stream, position))
             .await
@@ -62,7 +62,7 @@ impl Kernel<'_> {
         port: &mut StorePort<'_, S>,
         handler: &str,
     ) -> Result<bool, StoreError> {
-        let sources = halt_sources(self.registry, &self.memory, handler);
+        let sources = halt_sources(self.registry(), &self.memory, handler);
         let setting = self.failure_setting(handler);
         halted_by_marks(port, handler, (setting, &sources)).await
     }
@@ -70,9 +70,9 @@ impl Kernel<'_> {
     /// The halt alerted and gauged when the write that has just parked a
     /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
     pub(crate) async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        let sources = halt_sources(self.registry, &self.memory, handler);
+        let sources = halt_sources(self.registry(), &self.memory, handler);
         let setting = self.failure_setting(handler);
-        alert_if_halted(port, handler, (setting, &sources), self.metrics).await;
+        alert_if_halted(port, handler, (setting, &sources), self.measured_by()).await;
     }
 
     /// Projector `name`'s stream `stream` held at its letter (decisions

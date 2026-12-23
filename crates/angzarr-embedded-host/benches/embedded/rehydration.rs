@@ -3,6 +3,7 @@
 //! already warm), and a projector's catch-up from nothing over N events
 //! after a restart, and its restart once caught up.
 
+use angzarr_embedded::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -111,8 +112,8 @@ async fn load_once(
     cold: bool,
     statements: &mut u64,
 ) -> Duration {
-    let registry = aggregate::registry();
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(aggregate::registry());
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let start = Instant::now();
     let opened;
     let store = if cold {

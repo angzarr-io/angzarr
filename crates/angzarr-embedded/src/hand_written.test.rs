@@ -28,6 +28,7 @@ use ::angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 };
 use ::angzarr_embedded::angzarr_router::send::BoxFuture;
 use ::angzarr_embedded::angzarr_router::Deadline;
+use ::angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -696,9 +697,9 @@ fn counter(root: Uuid) -> Cover {
 /// `book` through the kernel, driven, and a fresh store, every policy step
 /// it sets off included: the root and event types of each counter stream
 /// (the command's, then the notes') holding events.
-fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
+fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
     let store = Mem::default();
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let sampled = Sampled {
         now: Timestamp {
             seconds: 1,
@@ -706,14 +707,14 @@ fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<Strin
         },
         command_id: Uuid::from_bytes([0x71; 16]),
     };
-    let kernel = Driven::new(
-        Kernel::new(registry)
-            .log_with(&log)
+    let kernel = Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(OnRetryable {
                 max_retries: 0,
                 ..OnRetryable::default()
             }),
-    );
+    ));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -747,7 +748,7 @@ fn registry() -> Registry {
 #[test]
 fn a_hand_written_aggregate_and_policy_run_as_marked_up_ones_do() {
     assert_eq!(
-        settle(&registry(), bump(2)),
+        settle(&Arc::new(registry()), bump(2)),
         Ok(vec![
             (root(), vec!["toy.counter.v1.Bumped".to_string()]),
             (notes(), vec!["toy.counter.v1.Noted".to_string()]),
@@ -761,7 +762,7 @@ fn a_hand_written_aggregate_and_policy_run_as_marked_up_ones_do() {
 #[test]
 fn a_hand_written_aggregates_refusal_is_the_callers() {
     assert_eq!(
-        settle(&registry(), bump(0)),
+        settle(&Arc::new(registry()), bump(0)),
         Err("toy.counter.v1.NotPositive".to_string())
     );
 }
@@ -771,7 +772,7 @@ fn a_hand_written_aggregates_refusal_is_the_callers() {
 /// value, never by its code.
 #[test]
 fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::default();
     let sampled = Sampled {
         now: Timestamp {
@@ -784,7 +785,13 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
         .build()
         .expect("a runtime");
     let answer = runtime
-        .block_on(Kernel::new(&registry).handle::<Counter, _>(&store, bump(0), &sampled))
+        .block_on(
+            Kernel::new(Settings::new(registry.clone())).handle::<Counter, _>(
+                &store,
+                bump(0),
+                &sampled,
+            ),
+        )
         .expect("answered");
     let rejected = match answer {
         Answer::Refused(rejected) => rejected,
@@ -833,6 +840,7 @@ fn a_policy_targets_a_remote_aggregate_by_its_command_set_alone() {
         .unwrap();
     registry.remote(Bank::AGGREGATE, bank.clone()).unwrap();
     registry.policy(BankBumps::descriptor(), BankBumps).unwrap();
+    let registry = Arc::new(registry);
     // Only the counter's step is committed here: the bank's events are its
     // coordinator's.
     assert_eq!(
@@ -1020,8 +1028,9 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
     registry
         .policy(PlayerBumps::descriptor(), PlayerBumps)
         .unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::default();
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let sampled = Sampled {
         now: Timestamp {
             seconds: 1,
@@ -1029,7 +1038,9 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
         },
         command_id: Uuid::from_bytes([0x72; 16]),
     };
-    let kernel = Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -1074,7 +1085,7 @@ fn an_aggregate_is_its_own_event_source() {
 /// (store-export-import.plan.md, section 5.3.2).
 #[test]
 fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::default();
     let sampled = Sampled {
         now: Timestamp {
@@ -1086,7 +1097,7 @@ fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let kernel = Driven::new(Kernel::new(&registry));
+    let kernel = Driven::new(Kernel::new(Settings::new(registry.clone())));
     runtime
         .block_on(kernel.handle::<Counter, _>(&store, bump(2), &sampled))
         .unwrap_or_else(|failure| panic!("{failure:?}"));
@@ -1113,7 +1124,7 @@ fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
     use ::angzarr_embedded::angzarr_ports::SnapshotStore;
     use ::angzarr_embedded::StreamRef;
 
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::default();
     let sampled = Sampled {
         now: Timestamp {
@@ -1125,7 +1136,7 @@ fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = bump(3);
     let cover = book.cover.clone().expect("a cover");
     runtime

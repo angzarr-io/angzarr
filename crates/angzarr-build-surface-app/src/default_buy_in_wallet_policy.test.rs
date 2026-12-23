@@ -5,6 +5,7 @@
 //! with a served bus's semantics and served, a plain one dead-lettered at
 //! once.
 
+use angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -113,6 +114,7 @@ fn the_refused_callback_answers_the_sources_own_fact() {
 
     let mut registry = Registry::new();
     crate::register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let buy_in = Uuid::from_bytes([0x0c; 16]);
@@ -122,7 +124,7 @@ fn the_refused_callback_answers_the_sources_own_fact() {
     };
     let mut book = send("buyin", 2, any(start), Some(buy_in.clone()));
     book.cover.as_mut().unwrap().root = Some(buy_in.clone());
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let started = handle::<adapters::BuyIn>(&store, &registry, &log, 2, book);
     assert!(matches!(started, Ok(Answer::Accepted(_))), "{started:?}");
     let cover = Cover {
@@ -208,6 +210,7 @@ fn a_second_implementation_sends_what_the_proto_declares() {
     crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
     crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
     crate::register_buy_in_wallet_policy(&mut registry, HalfHold).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let buy_in = Uuid::from_bytes([0x0c; 16]);
@@ -258,6 +261,7 @@ fn a_refusal_answered_with_nothing_sends_nothing() {
     crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
     crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
     crate::register_buy_in_wallet_policy(&mut registry, Shrugs).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let buy_in = Uuid::from_bytes([0x0c; 16]);
@@ -267,7 +271,7 @@ fn a_refusal_answered_with_nothing_sends_nothing() {
     };
     let mut book = send("buyin", 2, any(start), Some(buy_in.clone()));
     book.cover.as_mut().unwrap().root = Some(buy_in.clone());
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let started = handle::<adapters::BuyIn>(&store, &registry, &log, 2, book);
     assert!(matches!(started, Ok(Answer::Accepted(_))), "{started:?}");
     assert!(log.letters().is_empty(), "{:?}", log.letters());
@@ -403,19 +407,23 @@ struct Started {
 /// kernel retrying as [`two_retries`], `policy` registered, its bus driven
 /// with a served bus's semantics.
 fn started_retrying(policy: &Flaky) -> Started {
-    let registry = wallet_and_buy_in(Some(policy.clone()));
+    let registry = Arc::new(wallet_and_buy_in(Some(policy.clone())));
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
-    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
-    let kernel = Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let (log, waits, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Reports::new(),
+    );
+    let kernel = Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(two_retries())
             // SKIP, so a dead-lettered trigger is passed, never held for
             // its letter's operator (PARK, the default).
             .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-            .time_with(&waits),
-    )
+            .time_with(waits.clone()),
+    ))
     .told(reports.told());
     let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), &sampled(2)));
     Started {
@@ -502,7 +510,7 @@ fn served_retrying(
     policy: &Flaky,
     store: &Mem,
 ) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
-    let registry = wallet_and_buy_in(None);
+    let registry = Arc::new(wallet_and_buy_in(None));
     accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     accept::<adapters::BuyIn>(
         store,
@@ -512,15 +520,17 @@ fn served_retrying(
         buy_in(),
     )
     .unwrap();
-    let waits = Waits::default();
+    let waits = Arc::new(Waits::default());
     // SKIP, so a dead-lettered trigger is passed and the drain reaches the
     // head; under PARK (the default) the parked stream waits for its
     // letter's operator.
-    let served = wallet_and_buy_in(Some(policy.clone()));
-    let kernel = Kernel::new(&served)
-        .on_retryable(two_retries())
-        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-        .time_with(&waits);
+    let served = Arc::new(wallet_and_buy_in(Some(policy.clone())));
+    let kernel = Kernel::new(
+        Settings::new(served.clone())
+            .on_retryable(two_retries())
+            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
+            .time_with(waits.clone()),
+    );
     let every = Duration::from_secs(3600);
     let host = Host::new(
         store,

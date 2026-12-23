@@ -7,7 +7,9 @@ use crate::angzarr_router::Deadline;
 use crate::testing::{MemoryStore, Samples};
 use crate::toys::prelude::*;
 use crate::toys::{command, cover, Account, AccountCmd, Bookkeeping, Edit as _};
+use crate::Settings;
 use crate::{Payload as _, Registry};
+use std::sync::Arc;
 
 /// The toys' aggregates with bookkeeping, account to ledger.
 fn bookkeeping() -> Registry {
@@ -33,8 +35,8 @@ fn ledger(store: &MemoryStore) -> usize {
 /// nothing more owed.
 #[tokio::test]
 async fn a_call_through_it_returns_with_its_reactions_run() {
-    let (store, registry) = (MemoryStore::new(), bookkeeping());
-    let driven = Driven::new(Kernel::new(&registry));
+    let (store, registry) = (MemoryStore::new(), Arc::new(bookkeeping()));
+    let driven = Driven::new(Kernel::new(Settings::new(registry.clone())));
     let mut samples = Samples::starting_at(10);
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     let sampled = samples.next_sample();
@@ -127,12 +129,17 @@ async fn a_call_through_the_served_one_retries_under_the_policy() {
     registry
         .handler_projector(&["account"], flaky.clone())
         .unwrap();
-    let waits = Waits::default();
+    let registry = Arc::new(registry);
+    let waits = Arc::new(Waits::default());
     let retry = crate::OnRetryable {
         max_retries: 3,
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry).on_retryable(retry).time_with(&waits);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(retry)
+            .time_with(waits.clone()),
+    );
     let driven = Driven::serving(kernel);
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     let sampled = Samples::starting_at(10).next_sample();
@@ -166,11 +173,17 @@ async fn a_served_drive_with_retrying_off_goes_quiet_after_one_attempt_with_a_le
     registry
         .handler_projector(&["account"], flaky.clone())
         .unwrap();
-    let (waits, log) = (Waits::default(), crate::MemoryDeadLetters::new());
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(crate::toys::no_retries())
-        .time_with(&waits);
+    let registry = Arc::new(registry);
+    let (waits, log) = (
+        Arc::new(Waits::default()),
+        Arc::new(crate::MemoryDeadLetters::new()),
+    );
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(crate::toys::no_retries())
+            .time_with(waits.clone()),
+    );
     let driven = Driven::serving(kernel);
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     let sampled = Samples::starting_at(10).next_sample();
@@ -307,7 +320,8 @@ async fn a_call_never_waits_for_a_drive_parked_on_another_stream() {
     registry
         .handler_projector(&["account"], gate.clone())
         .unwrap();
-    let driven = Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(registry);
+    let driven = Driven::new(Kernel::new(Settings::new(registry.clone())));
     let mut samples = Samples::starting_at(10);
     let (first, second) = (samples.next_sample(), samples.next_sample());
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
@@ -352,7 +366,8 @@ async fn two_drives_over_one_stream_hand_each_event_once_in_order() {
     registry
         .handler_projector(&["account"], gate.clone())
         .unwrap();
-    let driven = Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(registry);
+    let driven = Driven::new(Kernel::new(Settings::new(registry.clone())));
     let mut samples = Samples::starting_at(10);
     let (first, second) = (samples.next_sample(), samples.next_sample());
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
@@ -400,7 +415,8 @@ async fn a_simple_calls_own_hand_and_a_concurrent_drive_hand_its_event_once() {
     registry
         .handler_projector(&["account"], gate.clone())
         .unwrap();
-    let driven = Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(registry);
+    let driven = Driven::new(Kernel::new(Settings::new(registry.clone())));
     let sampled = Samples::starting_at(10).next_sample();
     let before = cursor(&store).await;
     let named = ["gate".to_string()];
