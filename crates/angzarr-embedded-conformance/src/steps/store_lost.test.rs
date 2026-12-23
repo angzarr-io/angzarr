@@ -1,6 +1,6 @@
-//! A store lost for good while a bus-served projector is handed an event
+//! A store lost for good while a projector is handed an event
 //! (runtime_health.feature, C-1193; decision 14.164, angzarr-project's
-//! `health.md` section 5): angzarr-embedded-host's `App` hosting the bus
+//! `health.md` section 5): angzarr-embedded-host's `App` running it
 //! over the scenario's store, made to fail through angzarr-ports'
 //! `FaultyStore`, then an App over the store again, the restart.
 
@@ -103,8 +103,8 @@ fn runtime() -> tokio::runtime::Runtime {
     built.expect("a runtime")
 }
 
-/// An App over `store` serving `projector` of `source` on its bus, its
-/// tasks on `runtime`.
+/// An App over `store` running `projector` of `source`, its tasks on
+/// `runtime`.
 async fn started<S>(
     w: &Coordinator,
     store: S,
@@ -131,17 +131,8 @@ where
     let builder = App::builder(Arc::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
-        .on_retryable(w.retry)
-        .bus_from_store(EVERY);
+        .on_retryable(w.retry);
     builder.start().await.expect("the app starts")
-}
-
-/// Resolves once the App's bus, standing as `standing`, serves `name`,
-/// within the scenario's patience.
-async fn served(standing: Option<angzarr_embedded::angzarr_bus::Standing>, name: &str) {
-    let standing = standing.expect("the App serves a bus");
-    let waited = tokio::time::timeout(PATIENCE, standing.wait(name));
-    waited.await.expect("served in time");
 }
 
 /// Resolves once `done` holds, within the scenario's patience.
@@ -171,14 +162,13 @@ async fn lost_while_handed(w: &mut Coordinator, name: String) {
     let faulty = FaultyStore::new(w.store.clone());
     let projector = Handed::new(&name);
     let app = runtime.block_on(started(w, faulty.clone(), &runtime, (&projector, &source)));
-    // Lost at the App's next write: the position the bus writes once the
+    // Lost at the App's next write: its position's, once the
     // projector has answered. The event is committed by another writer.
     let lost = StoreError::Lost {
         cause: Cause::new("x-database-moved", []),
     };
     faulty.fail([Fault::Error(lost)]);
-    let ended = runtime.block_on(async {
-        served(app.standing(), &name).await;
+    let stopped = runtime.block_on(async {
         w.record(&stream, "OrderCreated", None).await;
         until("the event handed", || !projector.all().is_empty()).await;
         let conditions = app.runtime_conditions();
@@ -186,17 +176,11 @@ async fn lost_while_handed(w: &mut Coordinator, name: String) {
             conditions.holds(RuntimeCondition::StoreLost)
         })
         .await;
-        app.shutdown(std::time::Duration::ZERO)
-            .await
-            .bus
-            .expect("the App serves a bus")
+        app.shutdown(std::time::Duration::ZERO).await
     });
     assert_eq!(projector.all(), [(stream.clone(), 0)], "handed it, once");
-    let ended = ended.expect_err("the serve ended on the lost store");
-    assert!(
-        angzarr_embedded::angzarr_bus::Lost::is_lost(&ended),
-        "{ended}"
-    );
+    let left: Vec<_> = stopped.pending.iter().map(|one| &one.stream).collect();
+    assert_eq!(left, [&stream], "its position did not move");
     w.lost.stream = Some(stream);
 }
 
@@ -208,10 +192,9 @@ fn no_letter(w: &mut Coordinator) {
     assert_eq!(kept.expect("the letters"), [], "no letter kept");
 }
 
-/// The restart catches nothing up (decision 14.166), and the store's own
-/// transport redelivers nothing a serve left unsettled, as a broker would:
-/// the event is handed again by the catch-up the restarted App is asked
-/// for, as an operator triggers it.
+/// The restart compares no position with its stream (decision 14.166): the
+/// event is handed again by the mark the lost write left, if one could be
+/// saved, or by the catch-up an operator asks for; once, by both.
 fn handed_again(w: &mut Coordinator) {
     let stream = w.lost.stream.clone().expect("an event handed");
     let (name, projected) = w.projectors.first_key_value().expect("a projector");
@@ -221,7 +204,6 @@ fn handed_again(w: &mut Coordinator) {
     let sampled = w.next_sample();
     runtime.block_on(async {
         let app = started(w, w.store.clone(), &runtime, (&projector, &source)).await;
-        served(app.standing(), &name).await;
         let scope = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Stream(
             stream.clone(),
         );

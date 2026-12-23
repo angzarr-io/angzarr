@@ -1,9 +1,8 @@
 //! The [`App`](crate::App)'s own bus: the application's bus-run
 //! projectors, policies and process managers delivered their committed
 //! events over a transport the host hands it, the bus built, served and
-//! stopped by the App ([`AppBuilder::bus_over`](crate::AppBuilder::bus_over),
-//! [`AppBuilder::bus_from_store`](crate::AppBuilder::bus_from_store)). The
-//! host never builds angzarr's bus itself.
+//! stopped by the App ([`AppBuilder::bus_over`](crate::AppBuilder::bus_over)).
+//! The host never builds angzarr's bus itself.
 //!
 //! What runs on the bus is every event receiver of the App's registry:
 //! its projectors, policies and process managers, registered once and run
@@ -83,15 +82,15 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
     self, Backoff, Delivery, Feed, Following, Lost as _, MaybeSend, Opening, PullTransport, Pumped,
-    Settle, Standing, Stop, StopHandle, StoreTransport,
+    Settle, Standing, Stop, StopHandle,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
 use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded::{
-    Bus, CommitNotify, Host as BusHost, Kernel, KernelError, Misconfigured, Observed, Outbox,
-    Processed, Projector, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
+    Bus, Host as BusHost, Kernel, KernelError, Misconfigured, Observed, Outbox, Processed,
+    Projector, ReadStore, Spawn, Store, StoreError, Time, WriteWatch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
@@ -544,63 +543,6 @@ where
             .paused_by(hosting.conditions.clone());
             let paused = Paused {
                 transport: Reported(transport),
-                conditions: hosting.conditions.clone(),
-            };
-            let mut bus = Bus::over(Pumped::new(paused), host);
-            let names = match bus.registered() {
-                Ok(names) => names,
-                Err(misconfigured) => return refused(told, register_refused(&misconfigured)),
-            };
-            let standing = bus.standing();
-            let rejoin = hosting.rejoin();
-            serve(bus, names, (standing, rejoin), stop, told).await
-        })
-    })
-}
-
-/// The serve of a bus over the store's own transport, told by the
-/// store's change feed which streams each commit touched, polled every
-/// `every` and woken by its commits.
-pub(crate) fn from_store<S>(store: Arc<S>, every: Duration) -> Launch
-where
-    S: Store
-        + Outbox
-        + Processed
-        + ReadStore
-        + Watch
-        + CommitNotify
-        + Changes
-        + FeedCursors
-        + Send
-        + Sync
-        + 'static,
-{
-    Box::new(move |hosting: Hosting, watch, stop, told| {
-        Box::pin(async move {
-            let store = observed(store, &hosting.conditions, watch);
-            let identified = match identity(&store).await {
-                Ok(identified) => identified,
-                Err(cause) => return refused(told, store_refused(&cause)),
-            };
-            let host = BusHost::new(
-                &store,
-                &hosting.kernel,
-                hosting.kernel.time(),
-                every,
-                Following::Changes(&store),
-            )
-            .restarting(&store, &store)
-            .identified(identified)
-            .paused_by(hosting.conditions.clone());
-            let own = StoreTransport::new(
-                &store,
-                hosting.kernel.time(),
-                every,
-                Following::Changes(&store),
-            )
-            .pushed_by(&store);
-            let paused = Paused {
-                transport: own,
                 conditions: hosting.conditions.clone(),
             };
             let mut bus = Bus::over(Pumped::new(paused), host);

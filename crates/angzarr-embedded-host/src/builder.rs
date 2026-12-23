@@ -39,8 +39,7 @@ pub struct AppBuilder<R: Stores> {
     /// The host's report callback ([`AppBuilder::on_serve_report`]).
     pub(crate) serve_report: crate::bus::OnReport,
     pub(crate) exposure: Exposure,
-    /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
-    /// [`AppBuilder::bus_from_store`]), with the key of the store it
+    /// Its bus, if it hosts one ([`AppBuilder::bus_over`]), with the key of the store it
     /// serves: whose runtime memory its kernel shares (decision 14.165).
     pub(crate) bus: Option<(R::Key, crate::bus::Planned)>,
     /// The host's spawner ([`AppBuilder::spawn_on`]): none until given, and
@@ -268,8 +267,7 @@ impl<R: Stores> AppBuilder<R> {
     /// event arrives, or at a catch-up an operator triggers
     /// ([`App::catch_up`]).
     ///
-    /// Given a transport instead ([`AppBuilder::bus_over`],
-    /// [`AppBuilder::bus_from_store`]), a bus over it feeds them: it is
+    /// Given a transport instead ([`AppBuilder::bus_over`]), a bus over it feeds them: it is
     /// built, the registry's receivers subscribed and its serve handed to the
     /// host's spawner ([`crate::bus`]). A receiver that cannot be fed (one
     /// with no aggregate to handle, or of another application's) fails
@@ -441,29 +439,6 @@ where
         self.settings = self.settings.publish_to(Arc::new(transport.clone()));
         let planned = crate::bus::Planned {
             launch: crate::bus::over(Arc::clone(&self.stores), transport),
-        };
-        self.bus = Some(((), planned));
-        self
-    }
-
-    /// Delivered by the store itself (`angzarr_bus::StoreTransport`): told
-    /// by the store's change feed which streams each commit touched
-    /// (`angzarr_bus::Following::Changes`, so a commit costs the bus the
-    /// streams it touched, not every stream in scope), woken by its
-    /// commits, and polled every `every` for what another process commits.
-    /// Each subscription the store keeps the positions of is caught up at
-    /// its serve's start on what changed since its restart cursor, kept in
-    /// the store (`angzarr_ports::FeedCursors`): an event committed and
-    /// never handed before a crash is handed at the next start.
-    pub fn bus_from_store(mut self, every: Duration) -> AppBuilder<Arc<S>>
-    where
-        S: angzarr_embedded::Watch
-            + angzarr_embedded::angzarr_ports::CommitNotify
-            + angzarr_embedded::angzarr_ports::Changes
-            + angzarr_embedded::angzarr_ports::FeedCursors,
-    {
-        let planned = crate::bus::Planned {
-            launch: crate::bus::from_store(Arc::clone(&self.stores), every),
         };
         self.bus = Some(((), planned));
         self

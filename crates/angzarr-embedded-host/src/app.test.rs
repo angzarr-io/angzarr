@@ -1410,41 +1410,13 @@ mod parts {
         assert_eq!(held.unreplayed_letters, 0, "it waits for what is away");
     }
 
-    /// Once `name` is current on `app`'s served bus: its feed is read
-    /// from before what is committed next.
-    async fn current(app: &App<Arc<MemoryStore>>, name: &str) {
-        let standing = app.standing().expect("it serves a bus");
-        let waited = tokio::time::timeout(std::time::Duration::from_secs(20), standing.wait(name));
-        waited.await.expect("current in time");
-    }
-
-    /// `name`'s readiness once its served bus has held a stream of it:
-    /// woken by each change, never polled.
-    async fn served_change(
-        app: &App<Arc<MemoryStore>>,
-        name: &str,
-    ) -> angzarr_embedded::v1::ComponentReadiness {
-        let held = async {
-            let mut now = app.readiness(name).await.unwrap().expect("a component");
-            while now.held.is_empty() {
-                let changed = app.readiness_change(name, &now).await.unwrap();
-                now = changed.expect("a component");
-            }
-            now
-        };
-        let held = tokio::time::timeout(std::time::Duration::from_secs(20), held);
-        held.await.expect("in time")
-    }
-
     /// Why: a handler its failure setting halts reports HALTED (decision
     /// 14.163), beside the DEGRADED its held stream reports: under HALT
     /// its first failure halts it, and a host watching readiness must see
     /// that the handler handles no stream, not just the one held. Its halt
-    /// follows its letters: PARK within its bound is not HALTED. A setting
-    /// is followed where the bus is served (decision 14.171: sync inline
-    /// ignores it).
+    /// follows its letters: PARK within its bound is not HALTED.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_served_policy_its_setting_halts_reports_halted() {
+    async fn a_policy_its_setting_halts_reports_halted() {
         use angzarr_embedded::v1::ReadinessCondition;
         use angzarr_embedded::OnHandlerFailure;
         for (setting, expected) in [
@@ -1460,14 +1432,14 @@ mod parts {
             let app = App::builder(Arc::new(MemoryStore::new()), registry)
                 .spawn_on(crate::counted::current())
                 .on_handler_failure(setting)
-                .bus_from_store(std::time::Duration::from_millis(10))
                 .start()
                 .await
                 .expect("the app starts");
-            current(&app, "left-right").await;
             let answer = app.handle(meet("left", 1), &sampled(1)).await;
             assert!(answer.is_ok(), "the policy's bug is not the caller's");
-            let ready = served_change(&app, "left-right").await;
+            app.quiet().await;
+            let ready = app.readiness("left-right").await.unwrap();
+            let ready = ready.expect("a policy");
             let mut found = conditions(&ready);
             found.sort_by_key(|c| *c as i32);
             assert_eq!(found, expected, "{setting:?}");
@@ -1496,7 +1468,7 @@ mod parts {
         let app = App::builder(store.clone(), registry)
             .spawn_on(crate::counted::current())
             .on_handler_failure(OnHandlerFailure::Halt)
-            .bus_from_store(std::time::Duration::from_millis(10))
+            .bus_over(crate::bus::tests::Flaky::over(store.inner(), 0))
             .start()
             .await
             .expect("the app starts");

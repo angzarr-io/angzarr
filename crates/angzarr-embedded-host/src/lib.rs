@@ -83,7 +83,7 @@
 //!     .await?; // a subscription the bus refuses fails the start
 //! ```
 //!
-//! [`AppBuilder::bus_from_store`] serves it from the store itself.
+//! Given none, they run beside the store, fed by its commits.
 //!
 //! [`probe`] takes one child through that contract a step at a time,
 //! reporting each as passed or as the keyed failure the host would refuse
@@ -178,10 +178,6 @@ pub(crate) mod alone;
 #[cfg(test)]
 #[path = "counted.test.rs"]
 pub(crate) mod counted;
-
-#[cfg(test)]
-#[path = "followed.test.rs"]
-pub(crate) mod followed;
 
 #[cfg(test)]
 #[path = "clock.test.rs"]

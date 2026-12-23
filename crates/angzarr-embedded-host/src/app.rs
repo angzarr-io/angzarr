@@ -65,8 +65,7 @@
 //!
 //! The App has no runtime and no thread of its own, and is given the host's
 //! spawner, which it cannot start without ([`AppBuilder::spawn_on`]): its
-//! event handlers run on tasks handed to it; its bus, when it hosts one ([`AppBuilder::bus_over`],
-//! [`AppBuilder::bus_from_store`]), is served on a task handed to it, and
+//! event handlers run on tasks handed to it; its bus, when it hosts one ([`AppBuilder::bus_over`]), is served on a task handed to it, and
 //! its host's children are supervised on tasks handed to the spawner that
 //! host was started with ([`crate::Launcher::spawn_on`]); its calls are
 //! awaited on the caller's runtime, which is tokio's, with its timer.
@@ -234,9 +233,11 @@ impl<R: Stores> App<R> {
             let store = self.stores.store(key).await?;
             let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
             let open = self.opening.open(&name, kernel, store);
-            // What its handlers were left waiting on, they go on with.
+            // What its handlers were left waiting on, they go on with, and
+            // what a crash kept them from sending is sent.
             if let Some(handlers) = &open.handlers {
                 handlers.take_up().await?;
+                handlers.send_owed().await;
             }
             Ok(Arc::new(open))
         });

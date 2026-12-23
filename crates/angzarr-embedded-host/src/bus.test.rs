@@ -349,7 +349,7 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
                 tally.absorb(report);
             }
         })
-        .bus_from_store(Duration::from_millis(10))
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
@@ -388,9 +388,10 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
 async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
     let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(Arc::new(MemoryStore::new()), on_bus(&seen, &usher))
+    let store = MemoryStore::new();
+    let app = App::builder(Arc::new(store.clone()), on_bus(&seen, &usher))
         .spawn_on(counting.clone())
-        .bus_from_store(Duration::from_millis(10))
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
@@ -414,9 +415,10 @@ async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
 async fn a_catch_up_asked_after_the_app_shut_down_is_answered_at_once_stopped() {
     use coded_diagnostic::Diagnostic as _;
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(Arc::new(MemoryStore::new()), on_bus(&seen, &usher))
+    let store = MemoryStore::new();
+    let app = App::builder(Arc::new(store.clone()), on_bus(&seen, &usher))
         .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_millis(10))
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
@@ -449,9 +451,10 @@ impl angzarr_embedded::Spawn for Dropping {
 #[should_panic(expected = "the host's spawner dropped the bus's serve before its end")]
 async fn a_bus_serve_the_hosts_executor_drops_fails_the_start_naming_it() {
     let (seen, usher) = (Seen::default(), Usher::default());
-    let _ = App::builder(Arc::new(MemoryStore::new()), on_bus(&seen, &usher))
+    let store = MemoryStore::new();
+    let _ = App::builder(Arc::new(store.clone()), on_bus(&seen, &usher))
         .spawn_on(Arc::new(Dropping))
-        .bus_from_store(Duration::from_millis(10))
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await;
 }
@@ -462,9 +465,9 @@ async fn a_bus_serve_the_hosts_executor_drops_fails_the_start_naming_it() {
 async fn dropping_the_app_stops_its_bus() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(Arc::new(store), on_bus(&seen, &usher))
+    let app = App::builder(Arc::new(store.clone()), on_bus(&seen, &usher))
         .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_millis(10))
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
@@ -498,34 +501,6 @@ fn a_transport_failure_is_the_stores_unavailable_with_the_transports_code() {
     assert_eq!(cause.args[1].0, "ext_err_txt");
 }
 
-/// A projector of the table telling the test of each event it is handed,
-/// as it is handed it.
-struct Told(tokio::sync::mpsc::UnboundedSender<EventPage>);
-
-/// [`Told`]'s name.
-const TOLD: &str = "projector-table-told";
-
-impl ProjectorService for Told {
-    fn project<'a>(
-        &'a self,
-        request: &'a cpb::ProjectRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        Box::pin(async move {
-            for page in request.events.clone().unwrap_or_default().pages {
-                self.0.send(page).expect("the test listens");
-            }
-            Ok(cpb::ProjectResponse::default())
-        })
-    }
-}
-
-impl Named for Told {
-    fn name(&self) -> &str {
-        TOLD
-    }
-}
-
 /// `future`, within a test's patience: a guard against a hang, never a
 /// wait for something to happen.
 async fn within<F: std::future::Future>(future: F) -> F::Output {
@@ -533,47 +508,6 @@ async fn within<F: std::future::Future>(future: F) -> F::Output {
     tokio::time::timeout(patience, future)
         .await
         .expect("within the test's patience")
-}
-
-/// Why: a store with a change feed tells the bus which streams each
-/// commit touched, so a commit costs the bus the streams it touched, not
-/// every stream in its scope: `Following::Changes` is the mode for a
-/// store with a feed, the full scan the explicit choice for a store
-/// without one (docs/embedded/design/audit.md). The App's bus from a
-/// SQLite store learns of a commit from the store's feed: once its
-/// projector is served (its feed open, the feed's cursor taken), the
-/// commit is delivered only after the feed is asked what changed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
-    let store = crate::followed::Followed::in_memory().await;
-    let asked = store.since();
-    let (told, mut handed) = tokio::sync::mpsc::unbounded_channel();
-    let projector = Told(told);
-    let scope = Scope::aggregate("table");
-    let registered = projecting(projector, scope);
-    let app = App::builder(Arc::new(store), registered)
-        .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_secs(3600))
-        .start()
-        .await
-        .expect("the bus serves");
-    let standing = app.standing().expect("it serves a bus");
-    within(standing.wait(TOLD)).await;
-    let before = asked.load(std::sync::atomic::Ordering::SeqCst);
-
-    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
-        .await
-        .expect("handled");
-    let page = within(handed.recv()).await.expect("the projector is told");
-
-    assert_eq!(page.plain_sequence(), 0, "the Seated");
-    let after = asked.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(
-        after > before,
-        "the commit was learned from the store's change feed ({before} asks before it, {after} after)"
-    );
-    let stopped = app.shutdown(std::time::Duration::ZERO).await;
-    assert!(stopped.bus.expect("its bus").is_ok());
 }
 
 /// A projector over the table and the player whose every book is its bug.
@@ -625,7 +559,7 @@ async fn a_bus_handlers_halt_lifts_in_its_stores_readiness_once_within_the_bound
         .spawn_on(crate::counted::current())
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
         .park_bound(std::num::NonZeroU32::MIN)
-        .bus_from_store(Duration::from_millis(10))
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
@@ -688,7 +622,7 @@ async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
     let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(Arc::new(LoggedSpawn(logged.clone())))
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-        .bus_from_store(Duration::from_millis(10))
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
