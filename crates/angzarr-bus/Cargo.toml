@@ -53,7 +53,7 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
 # Its own suite, so `test-pkg angzarr-bus` builds it alone.
 angzarr-bus = { path = ".", features = ["contract"] }
-tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).
 [lints]

@@ -195,18 +195,13 @@ impl<C> Lanes<C> {
             return;
         };
         let owed = match how {
-            Outcome::At(next) => merged(before, since)
+            Outcome::At { next, .. } => merged(before, since)
                 .filter(|owed| owed.head > next)
                 .map(|owed| Owed::to(owed.head)),
-            Outcome::Held {
-                after,
-                error,
-                marked,
-            } => {
+            Outcome::Held { after, error } => {
                 let hold = Hold {
                     failures: failures(before.as_ref()).saturating_add(1),
                     error,
-                    marked,
                 };
                 Some(Owed {
                     head: merged(before, since).map_or(0, |owed| owed.head),

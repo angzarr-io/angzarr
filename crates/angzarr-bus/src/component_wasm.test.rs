@@ -13,7 +13,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Time};
+use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Time, Touched};
 use angzarr_proto::v1::Cover;
 
 use super::{start, Answered, Asked, Behind, Deadline, Limits, Outcome, Step};
@@ -27,11 +27,18 @@ impl Step for Page {
     type Request = Rc<u32>;
     type Response = Rc<u32>;
 
+    fn wants(&self, _: &Cover) -> bool {
+        true
+    }
+
     fn hand(&self, behind: Behind) -> BoxFuture<'_, Outcome> {
         let clicks = Rc::clone(&self.clicks);
         Box::pin(async move {
             clicks.set(clicks.get() + 1);
-            Outcome::At(behind.head)
+            Outcome::At {
+                next: behind.head,
+                more: false,
+            }
         })
     }
 
@@ -41,7 +48,7 @@ impl Step for Page {
             clicks.set(clicks.get() + *asked.request);
             Answered {
                 answer: Ok(asked.request),
-                outcome: Outcome::At(0),
+                outcome: None,
             }
         })
     }
@@ -54,15 +61,18 @@ const _: fn(&dyn Spawn, Arc<dyn Time>) = |spawn, time| {
     };
     let limits = Limits {
         instances: NonZeroUsize::MIN,
-        waiting: NonZeroUsize::MIN,
+        waiting: 1,
     };
     let events = CommitSignal::new().follow();
     let running = start("page", Arc::new(page), events, limits, spawn, time);
     let client = running.client();
+    let notices = running.notices();
     spawn.spawn(Box::pin(async move {
         let _ = client
             .call(Cover::default(), Rc::new(1), Deadline::NONE)
             .await;
+        let stream = Cover::default();
+        let _ = notices.tell(Touched { stream, head: 1 });
         let _ = running.stop().await;
     }));
 };

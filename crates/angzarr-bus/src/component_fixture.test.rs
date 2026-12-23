@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -22,7 +23,7 @@ use angzarr_proto::CodedError;
 
 use super::local_pool::{locked, LocalPool, Watched};
 use super::{
-    start, Answered, Asked, Behind, Deadline, Limits, LocalClient, Outcome, Running, Step,
+    start, Answered, Asked, Behind, Deadline, Hold, Limits, LocalClient, Outcome, Running, Step,
 };
 
 /// The component's registered name, as a refusal names it.
@@ -47,8 +48,17 @@ pub(crate) fn held(after: Duration) -> Outcome {
     Outcome::Held {
         after,
         error: unreachable_target(),
-        marked: true,
     }
+}
+
+/// Read to the end, at `next`.
+pub(crate) fn ended(next: u64) -> Outcome {
+    Outcome::At { next, more: false }
+}
+
+/// At `next`, with more past it.
+pub(crate) fn more(next: u64) -> Outcome {
+    Outcome::At { next, more: true }
 }
 
 /// `count` as a limit.
@@ -71,6 +81,7 @@ struct Seen {
     finished: Vec<u32>,
     dropped: Vec<u32>,
     handed: Vec<Behind>,
+    asked: Vec<(Option<Hold>, Option<UnixTime>)>,
 }
 
 /// A gate: open, or the waker of the step waiting on it.
@@ -81,14 +92,17 @@ struct Gate {
 }
 
 /// A component that answers each request with its id, once the test opens
-/// that request's gate, and leaves its stream at position 0; and that reads
-/// each book to its head, unless a test scripted otherwise.
+/// that request's gate, and leaves its stream as it was; and that reads each
+/// book to its head, which is its end, unless a test scripted otherwise.
 #[derive(Default)]
 pub(crate) struct Gated {
     seen: Mutex<Seen>,
     gates: Mutex<BTreeMap<u32, Gate>>,
     writing: Mutex<BTreeSet<u32>>,
     panicking: Mutex<BTreeSet<u32>>,
+    panicking_dropped: Mutex<BTreeSet<u32>>,
+    unwanted: Mutex<Vec<Cover>>,
+    panicking_asked: AtomicBool,
     leaving: Mutex<BTreeMap<u32, Outcome>>,
     books: Mutex<VecDeque<Book>>,
 }
@@ -130,6 +144,27 @@ impl Gated {
     /// Request `id` panics once its gate is open.
     pub(crate) fn panics(&self, id: u32) {
         locked(&self.panicking).insert(id);
+    }
+
+    /// Request `id` panics if it is dropped unfinished.
+    pub(crate) fn panics_dropped(&self, id: u32) {
+        locked(&self.panicking_dropped).insert(id);
+    }
+
+    /// The component does not read `stream`.
+    pub(crate) fn unwanted(&self, stream: Cover) {
+        locked(&self.unwanted).push(stream);
+    }
+
+    /// The component panics when asked whether it reads a stream.
+    pub(crate) fn panics_when_asked(&self) {
+        self.panicking_asked.store(true, Ordering::SeqCst);
+    }
+
+    /// The hold and the deadline the last call was given.
+    pub(crate) fn last_asked(&self) -> (Option<Hold>, Option<UnixTime>) {
+        let seen = locked(&self.seen);
+        seen.asked.last().cloned().expect("a call was started")
     }
 
     /// Request `id` leaves its stream so.
@@ -177,9 +212,15 @@ struct Unfinished<'a> {
 
 impl Drop for Unfinished<'_> {
     fn drop(&mut self) {
-        if !self.done {
-            locked(&self.gated.seen).dropped.push(self.id);
+        if self.done {
+            return;
         }
+        locked(&self.gated.seen).dropped.push(self.id);
+        let panics = locked(&self.gated.panicking_dropped).contains(&self.id);
+        assert!(
+            !panics,
+            "the test's own: a step that panics as it is dropped"
+        );
     }
 }
 
@@ -187,18 +228,27 @@ impl Step for Gated {
     type Request = u32;
     type Response = u32;
 
+    fn wants(&self, stream: &Cover) -> bool {
+        let panics = self.panicking_asked.load(Ordering::SeqCst);
+        assert!(
+            !panics,
+            "the test's own: a component that panics when asked"
+        );
+        !locked(&self.unwanted).contains(stream)
+    }
+
     fn hand(&self, behind: Behind) -> BoxFuture<'_, Outcome> {
         Box::pin(async move {
             let head = behind.head;
             locked(&self.seen).handed.push(behind);
             let book = locked(&self.books).pop_front();
             match book {
-                None => Outcome::At(head),
+                None => ended(head),
                 Some(Book::Comes(outcome)) => outcome,
                 Some(Book::Panics) => panic!("the test's own: a step that panics on a book"),
                 Some(Book::Waits(gate)) => {
                     self.passed(gate).await;
-                    Outcome::At(head)
+                    ended(head)
                 }
             }
         })
@@ -207,7 +257,11 @@ impl Step for Gated {
     fn call(&self, asked: Asked<u32>) -> BoxFuture<'_, Answered<u32>> {
         Box::pin(async move {
             let id = asked.request;
-            locked(&self.seen).started.push(id);
+            {
+                let mut seen = locked(&self.seen);
+                seen.started.push(id);
+                seen.asked.push((asked.hold, asked.deadline));
+            }
             let mut guard = Unfinished {
                 gated: self,
                 id,
@@ -224,7 +278,7 @@ impl Step for Gated {
             let outcome = locked(&self.leaving).remove(&id);
             Answered {
                 answer: Ok(id),
-                outcome: outcome.unwrap_or(Outcome::At(0)),
+                outcome,
             }
         })
     }
@@ -324,7 +378,7 @@ impl Rig {
         let commits = CommitSignal::new();
         let limits = Limits {
             instances: some(instances),
-            waiting: some(waiting),
+            waiting,
         };
         let spawn = pool.spawner();
         let (step, events) = (gated.clone(), commits.follow());

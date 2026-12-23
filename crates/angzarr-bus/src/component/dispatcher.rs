@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use angzarr_ports::{BoxFuture, Follower, Time, UnixTime};
+use angzarr_ports::{BoxFuture, CommitSignal, Follower, Time, UnixTime};
 use angzarr_proto::v1::Cover;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_channel::oneshot;
@@ -96,6 +96,7 @@ impl<Req, Resp> Drop for Ending<Req, Resp> {
         let stopped = Stopped {
             unhandled: dispatcher.lanes.unhandled(),
             lost: dispatcher.lost.load(Ordering::Acquire),
+            events: CommitSignal::new().follow(),
         };
         if let Some(end) = self.end.take() {
             // Refused only when nobody waits for the stop.

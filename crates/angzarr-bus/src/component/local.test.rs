@@ -10,13 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
+use angzarr_ports::Time;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
 use futures_channel::mpsc;
 
-use super::super::fixture::{at_once, held, ledger, poll_once, some, ManualTime, Rig, COMPONENT};
+use super::super::fixture::{
+    at_once, held, ledger, poll_once, unreachable_target, Book, ManualTime, Rig, COMPONENT,
+};
 use super::super::local_pool::locked;
+use super::super::Hold;
 use super::{Deadline, LocalClient, Message, Reach, Waiting};
 
 /// `refused` is `reason` as the spec declares it: its key and status, naming
@@ -49,8 +53,11 @@ fn a_full_inbox_answers_component_busy_at_once_and_never_blocks() {
     let waiting = [rig.ask(1, 2), rig.ask(1, 3)];
     rig.run();
 
-    let refused = at_once(rig.client.call(ledger(1), 4, Deadline::NONE))
-        .expect_err("two requests wait, and there is room for two");
+    let refused = rig.ask(1, 4);
+    rig.run();
+
+    let refused = refused.take().expect("answered while the others wait");
+    let refused = refused.expect_err("two requests wait, and there is room for two");
 
     assert_names_the_component(&refused, AngzarrReason::ComponentBusy);
     for id in 1..=3 {
@@ -248,6 +255,8 @@ fn a_call_is_a_static_send_future_that_borrows_nothing() {
 /// Why: a caller that gives up while its call still waits (its deadline is
 /// shorter than the queue) must not have it done behind its back, and must
 /// not keep a place: else calls nobody waits for shed the ones somebody does.
+/// The next call comes while the first still runs, so that only the leaving
+/// can have freed the place.
 #[test]
 fn a_caller_that_leaves_before_its_call_starts_takes_it_back_and_frees_its_place() {
     let (_running, mut rig) = Rig::new(1, 1);
@@ -260,6 +269,8 @@ fn a_caller_that_leaves_before_its_call_starts_takes_it_back_and_frees_its_place
     rig.run();
 
     let next = rig.ask(3, 3);
+    rig.run();
+    assert!(next.take().is_none(), "it waits, and was not refused");
     rig.gated.open(3);
     rig.gated.open(1);
     rig.run();
@@ -376,14 +387,133 @@ fn a_deadline_past_what_the_clock_counts_is_none() {
 /// more limit, or the limit is no limit.
 #[test]
 fn every_client_of_a_component_shares_its_places() {
-    let (running, rig) = Rig::new(1, 1);
-    let mut taken = rig.client.clone().call(ledger(1), 1, Deadline::NONE);
-    assert!(poll_once(&mut taken).is_pending());
+    let (running, mut rig) = Rig::new(1, 1);
+    let _runs = rig.ask(1, 1);
+    rig.run();
+    let _waits = rig.ask(1, 2);
+    rig.run();
 
-    let refused = at_once(running.client().call(ledger(2), 2, Deadline::NONE));
+    let call = running.client().call(ledger(2), 3, Deadline::NONE);
+    let refused = rig.pool.spawn_watched(call);
+    rig.run();
 
+    let refused = refused.take().expect("answered");
     let refused = refused.expect_err("the one place is taken");
     assert_names_the_component(&refused, AngzarrReason::ComponentBusy);
+}
+
+/// Why: stall isolation again, at the door: the callers of one stuck stream
+/// take every place, and a call to another stream, with an instance free to
+/// do it, must not be refused for them. One more to the stuck stream is.
+#[test]
+fn callers_of_one_stuck_stream_do_not_shut_out_the_others() {
+    let (_running, mut rig) = Rig::new(2, 2);
+    let _stuck = [1, 2, 3].map(|id| {
+        let call = rig.ask(1, id);
+        rig.run();
+        call
+    });
+
+    rig.gated.open(9);
+    let other = rig.ask(2, 9);
+    let more = rig.ask(1, 4);
+    rig.run();
+
+    assert_eq!(other.take(), Some(Ok(9)));
+    let refused = more.take().expect("answered").expect_err("no place");
+    assert_names_the_component(&refused, AngzarrReason::ComponentBusy);
+}
+
+/// Why: calls made together before the dispatcher runs do not wait for one
+/// another when there is an instance for each. Counted as waiting, a burst
+/// would be shed by a component with nothing to do.
+#[test]
+fn a_burst_with_an_instance_for_each_call_is_not_shed() {
+    let (_running, mut rig) = Rig::new(1, 4);
+    rig.run();
+    let calls = [1, 2, 3, 4].map(|id| rig.ask(id as u8, id));
+    let fifth = rig.ask(5, 5);
+    let sixth = rig.ask(6, 6);
+    rig.run();
+    assert_eq!(rig.gated.started(), [1, 2, 3, 4]);
+    for id in 1..=6 {
+        rig.gated.open(id);
+    }
+    rig.run();
+
+    let answers = calls.each_ref().map(|call| call.take());
+    assert_eq!(answers, [1, 2, 3, 4].map(|id| Some(Ok(id))));
+    assert_eq!(fifth.take(), Some(Ok(5)), "the one that waits has a place");
+    let refused = sixth.take().expect("answered").expect_err("no place");
+    assert_names_the_component(&refused, AngzarrReason::ComponentBusy);
+}
+
+/// Why: the time a call has is counted from when it is made, on what passes.
+/// A caller may poll it later, and the wall clock be set back between: read
+/// as an instant then, a deadline of a second would be one of an hour.
+#[test]
+fn a_clock_set_back_before_the_first_poll_does_not_move_the_deadline() {
+    let (_running, mut rig) = Rig::new(4, 1);
+    let second = Duration::from_secs(1);
+    let call = rig.client.call(ledger(1), 1, Deadline::within(second));
+    rig.time.set_back(3600 * second);
+    rig.time.pass(second / 2);
+    let call = rig.pool.spawn_watched(call);
+    rig.run();
+    assert!(call.take().is_none());
+    rig.time.pass(second / 2);
+    rig.run();
+
+    let passed = call.take().expect("answered").expect_err("too late");
+    assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
+}
+
+/// Why: business code in a child process, or in another language, is told its
+/// time limit with the call, to pass it on; and one asked on a stuck stream
+/// is told what holds it, or it could answer a first attempt's delay only.
+#[test]
+fn a_call_is_told_its_deadline_and_what_holds_its_stream() {
+    let (_running, mut rig) = Rig::new(4, 1);
+    let second = Duration::from_secs(1);
+    let ends = rig.time.now().checked_add(second);
+    let call = rig.client.call(ledger(1), 1, Deadline::within(second));
+    let _answer = rig.pool.spawn_watched(call);
+    rig.gated.open(1);
+    rig.run();
+    assert_eq!(rig.gated.last_asked(), (None, ends));
+
+    rig.gated.book(Book::Comes(held(60 * second)));
+    rig.wrote(2, 1);
+    rig.run();
+    let _answer = rig.ask(2, 2);
+    rig.run();
+
+    let hold = Hold {
+        failures: 1,
+        error: unreachable_target(),
+    };
+    assert_eq!(rig.gated.last_asked(), (Some(hold), None));
+}
+
+/// Why: a cancelled step is dropped where it stands, and what it holds may
+/// panic as it goes. That is this step's failure as any panic is: were the
+/// instance lost with it, callers that leave would use the component up.
+#[test]
+fn a_cancelled_step_that_panics_as_it_is_dropped_keeps_its_instance() {
+    let (running, mut rig) = Rig::new(4, 1);
+    rig.gated.panics_dropped(1);
+    let mut call = rig.client.call(ledger(1), 1, Deadline::NONE);
+    assert!(poll_once(&mut call).is_pending());
+    rig.run();
+    drop(call);
+    rig.run();
+
+    let next = rig.ask(1, 2);
+    rig.gated.open(2);
+    rig.run();
+
+    assert_eq!(rig.gated.dropped(), [1]);
+    assert_eq!((next.take(), running.lost()), (Some(Ok(2)), 0));
 }
 
 /// Why: a caller told "busy" comes back soon, and one told "stopped" does
@@ -423,7 +553,7 @@ impl Wake for Looking {
 fn the_dispatcher_told_that_a_caller_left_finds_it_gone() {
     let (inbox, mut asked) = mpsc::unbounded();
     let time = Arc::new(ManualTime::default());
-    let reach = Arc::new(Reach::<u32, u32>::new(COMPONENT, inbox, some(1), time));
+    let reach = Arc::new(Reach::<u32, u32>::new(COMPONENT, inbox, 1, time));
     let pending = reach.accept(ledger(1), 1).expect("there is room");
     let Ok(Message::Call { waiting, .. }) = asked.try_recv() else {
         panic!("the call was sent");

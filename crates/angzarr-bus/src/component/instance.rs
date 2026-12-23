@@ -106,7 +106,6 @@ impl<S: Step> Instance<S> {
             Outcome::Held {
                 after: RetryPolicy::default().after(failures, self.time.draw()),
                 error: CodedError::panicked(),
-                marked: hold.is_some_and(|hold| hold.marked),
             }
         });
         self.free(Some(how));
@@ -118,12 +117,20 @@ impl<S: Step> Instance<S> {
         let asked = Asked {
             stream,
             request,
+            hold: None,
+            deadline: None,
             cancellation: cancellation.clone(),
         };
         let answering = caught(async { self.step.call(asked).await });
         let answered = unless_left(answering, &mut reply, &cancellation).await;
         let (answer, how) = match answered {
-            Some(Ok(Answered { answer, outcome })) => (Some(answer), Some(outcome)),
+            Some(Ok(Answered { answer, outcome })) => (
+                Some(answer),
+                outcome.or(Some(Outcome::At {
+                    next: 0,
+                    more: false,
+                })),
+            ),
             Some(Err(Panicked)) => (Some(Err(CodedError::panicked())), None),
             None => (None, None),
         };

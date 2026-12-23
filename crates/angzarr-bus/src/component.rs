@@ -75,7 +75,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Follower, MaybeSend, MaybeSync, Spawn, Time};
+use angzarr_ports::{
+    BoxFuture, CommitSignal, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched, UnixTime,
+};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
@@ -95,6 +97,12 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
     /// What a call is answered.
     type Response: MaybeSend + 'static;
 
+    /// Whether the component reads `stream`: asked of every stream it is told
+    /// of, on the way in. One it does not want takes no turn, no room and no
+    /// place in what a stop leaves. A component that is only called answers
+    /// false.
+    fn wants(&self, stream: &Cover) -> bool;
+
     /// Read the stream `behind` names from the component's position and hand
     /// one book. A stream with nothing past the position is left where it
     /// is: a stream is told of again at a head it was told of before.
@@ -111,7 +119,8 @@ pub struct Behind {
     /// The stream.
     pub stream: Cover,
     /// The highest head told of: the sequence its next event gets. 0 where
-    /// none was, on a stream a call held.
+    /// none was, on a stream a call held. It says no more than that there is
+    /// something to look for: what is there is what the step reads.
     pub head: u64,
     /// The failure this attempt follows; none on a first attempt.
     pub hold: Option<Hold>,
@@ -124,25 +133,21 @@ pub struct Hold {
     pub failures: u32,
     /// The last one's error.
     pub error: CodedError,
-    /// Whether the store says the stream is stuck, as
-    /// [`Outcome::Held`] answered it.
-    pub marked: bool,
 }
 
 /// Where a step left its stream.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// The component's position is this sequence, and nothing holds the
-    /// stream. If it was told of a higher head, the stream takes another
-    /// turn.
-    At(u64),
-    /// A failure that may pass: tried again once `after` has passed.
-    Held {
-        after: Duration,
-        error: CodedError,
-        /// Whether the store says the stream is stuck.
-        marked: bool,
+    /// The component's position is `next`, and nothing holds the stream.
+    At {
+        next: u64,
+        /// Whether something was left past it: the stream takes another
+        /// turn. False says that the step read to the end, whatever head it
+        /// was told of.
+        more: bool,
     },
+    /// A failure that may pass: tried again once `after` has passed.
+    Held { after: Duration, error: CodedError },
     /// Stopped until something else releases it, and forgotten here: the
     /// release tells of the stream again.
     Parked,
@@ -155,6 +160,11 @@ pub struct Asked<Req> {
     pub stream: Cover,
     /// What it asks.
     pub request: Req,
+    /// The failure the stream is held by; none, it is not held.
+    pub hold: Option<Hold>,
+    /// The instant its caller stops waiting, for a handler that has to be
+    /// told: the caller's leaving cancels the call by itself.
+    pub deadline: Option<UnixTime>,
     /// Whether the caller may still cancel it.
     pub cancellation: Cancellation,
 }
@@ -182,8 +192,9 @@ impl Cancellation {
 pub struct Answered<Resp> {
     /// What its caller is told.
     pub answer: Result<Resp, CodedError>,
-    /// Where it left its stream.
-    pub outcome: Outcome,
+    /// Where it left its stream; none, as it was: what was owed there is
+    /// still owed, and a hold goes on to the same end.
+    pub outcome: Option<Outcome>,
 }
 
 /// How much a component does, and keeps waiting.
@@ -192,7 +203,7 @@ pub struct Limits {
     /// The streams it works on at once, each on an instance task.
     pub instances: NonZeroUsize,
     /// The calls accepted and not yet started.
-    pub waiting: NonZeroUsize,
+    pub waiting: usize,
 }
 
 /// Start the component `name` (its registered name, what a refusal names):
@@ -244,6 +255,14 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
         LocalClient::new(Arc::clone(&self.reach))
     }
 
+    /// A handle that tells this component, and no other, of a stream; cheap
+    /// to clone.
+    pub fn notices(&self) -> Notices<Req, Resp> {
+        Notices {
+            reach: Arc::clone(&self.reach),
+        }
+    }
+
     /// How many of its tasks the host's executor has dropped before their
     /// end: each is an instance fewer, and none is started in its place.
     pub fn lost(&self) -> usize {
@@ -262,6 +281,7 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
             ended.unwrap_or_else(|_| Stopped {
                 unhandled: Vec::new(),
                 lost: self.lost(),
+                events: CommitSignal::new().follow(),
             })
         })
     }
@@ -273,14 +293,42 @@ impl<Req, Resp> Drop for Running<Req, Resp> {
     }
 }
 
+/// Tells one component of streams ([`Running::notices`]).
+pub struct Notices<Req, Resp> {
+    reach: Arc<Reach<Req, Resp>>,
+}
+
+impl<Req, Resp> Clone for Notices<Req, Resp> {
+    fn clone(&self) -> Self {
+        Notices {
+            reach: Arc::clone(&self.reach),
+        }
+    }
+}
+
+impl<Req, Resp> Notices<Req, Resp> {
+    /// `touched` is to be looked at, as if a commit had written it: it is
+    /// merged into the stream's one entry and never refused for room. A head
+    /// that is not known may be any that is far enough.
+    ///
+    /// # Errors
+    ///
+    /// `touched` itself, once the component stops: it is still the teller's.
+    pub fn tell(&self, touched: Touched) -> Result<(), Touched> {
+        let _ = (&self.reach, touched);
+        unimplemented!("Notices::tell")
+    }
+}
+
 /// How a component stopped.
-#[derive(Clone, Debug, PartialEq)]
 pub struct Stopped {
     /// The streams it still owed something, in no order: told of and not
     /// read to their head, or held, with why.
     pub unhandled: Vec<Behind>,
     /// How many of its tasks the host's executor dropped before their end.
     pub lost: usize,
+    /// The follower it was started with: a stream committed since is in it.
+    pub events: Follower,
 }
 
 #[cfg(test)]
@@ -294,6 +342,10 @@ mod fixture;
 #[cfg(test)]
 #[path = "component.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "component_threads.test.rs"]
+mod threads;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "component_wasm.test.rs"]

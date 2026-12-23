@@ -7,16 +7,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, CommitSignal, Spawn};
+use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Touched};
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
 
 use super::fixture::{
-    at_once, dispatcher, held, ledger, poll_once, some, unreachable_target, Book, Gated,
+    at_once, dispatcher, ended, held, ledger, poll_once, some, unreachable_target, Book, Gated,
     ManualTime, Rig, COMPONENT,
 };
 use super::local_pool::LocalPool;
-use super::{start, Behind, Deadline, Hold, Limits, Outcome, Stopped};
+use super::{start, Behind, Deadline, Hold, Limits, Stopped};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -54,7 +54,7 @@ fn a_components_tasks_are_spawned_only_through_the_hosts_spawner() {
     let gated = Arc::new(Gated::default());
     let limits = Limits {
         instances: some(3),
-        waiting: some(4),
+        waiting: 4,
     };
     let events = CommitSignal::new().follow();
     let time = Arc::new(ManualTime::default());
@@ -98,7 +98,9 @@ fn a_notice_is_never_refused_for_room() {
     rig.run();
     let _waiting = rig.ask(1, 2);
     rig.run();
-    let refused = at_once(rig.client.call(ledger(1), 3, Deadline::NONE));
+    let refused = rig.ask(1, 3);
+    rig.run();
+    let refused = refused.take().expect("answered");
     let refused = refused.expect_err("no room for a call");
     assert_eq!(refused.key, AngzarrReason::ComponentBusy.as_str_name());
 
@@ -124,8 +126,7 @@ fn a_notice_is_never_refused_for_room() {
 
 /// Why: a held stream frees its instance and is tried again with no further
 /// event, call or person: its delay ends on the host's timer. The attempt is
-/// told what it follows, so the step can lengthen the delay and not write
-/// again the mark it already wrote.
+/// told what it follows, so the step can lengthen the delay.
 #[test]
 fn a_held_stream_is_tried_again_once_its_delay_has_passed() {
     let (_running, mut rig) = Rig::new(1, 1);
@@ -149,7 +150,6 @@ fn a_held_stream_is_tried_again_once_its_delay_has_passed() {
     let hold = Hold {
         failures: 1,
         error: unreachable_target(),
-        marked: true,
     };
     let again = Behind {
         stream: ledger(1),
@@ -236,16 +236,15 @@ fn a_book_whose_step_panics_holds_its_stream_with_the_panic() {
     let hold = Hold {
         failures: 1,
         error: CodedError::panicked(),
-        marked: false,
     };
     assert_eq!(rig.gated.last_handed().hold, Some(hold));
 }
 
-/// Why: a panic after a failure that marked the stream in the store leaves
-/// that mark there; told that there is none, the step would write it again
-/// at every attempt. And its delay goes on from the failures before it.
+/// Why: a panic after other failures is one more in the row: its delay goes
+/// on from theirs, or a step that fails and panics in turn is tried every
+/// second for ever.
 #[test]
-fn a_panic_on_a_marked_stream_keeps_its_mark_and_its_count() {
+fn a_panic_on_a_held_stream_goes_on_from_the_failures_before_it() {
     let (_running, mut rig) = Rig::new(1, 1);
     rig.gated.book(Book::Comes(held(SECOND)));
     rig.gated.book(Book::Panics);
@@ -260,7 +259,7 @@ fn a_panic_on_a_marked_stream_keeps_its_mark_and_its_count() {
     rig.run();
 
     let hold = rig.gated.last_handed().hold.expect("it was held");
-    assert_eq!((hold.failures, hold.marked), (2, true));
+    assert_eq!((hold.failures, hold.error), (2, CodedError::panicked()));
 }
 
 /// Why: the host's executor may drop a task (a runtime shut down, a task
@@ -319,11 +318,8 @@ fn an_instance_dropped_during_a_book_leaves_the_book_to_another() {
     assert_eq!(rig.gated.handed(), [(ledger(1), 3), (ledger(1), 3)]);
     let stopped = rig.pool.spawn_watched(running.stop());
     rig.run();
-    let ended = Stopped {
-        unhandled: vec![],
-        lost: 1,
-    };
-    assert_eq!(stopped.take(), Some(ended), "and the stop says so");
+    let stopped = stopped.take().expect("the stop ended");
+    assert_eq!((stopped.unhandled, stopped.lost), (vec![], 1));
 }
 
 /// Why: with no instance left nothing can ever run, so to go on accepting
@@ -353,11 +349,8 @@ fn a_component_whose_every_instance_was_dropped_is_stopped() {
         head: 6,
         hold: None,
     };
-    let ended = Stopped {
-        unhandled: vec![owed],
-        lost: 1,
-    };
-    assert_eq!(stopped.take(), Some(ended));
+    let stopped = stopped.take().expect("the stop ended");
+    assert_eq!((stopped.unhandled, stopped.lost), (vec![owed], 1));
 }
 
 /// Why: the dispatcher is the only way in, so its loss is the component's.
@@ -509,21 +502,265 @@ fn a_component_dropped_is_stopped() {
 
 /// Why: a synchronous call to a projector and the commit's own notice carry
 /// the same events. In one lane they never run side by side, and the one
-/// that comes second finds the position past them, so an event is handed
-/// once.
+/// that comes second reads from the position the first left, so an event is
+/// handed once: the notice's turn finds nothing.
 #[test]
 fn a_call_and_the_notice_of_the_same_events_do_not_run_side_by_side() {
     let (_running, mut rig) = Rig::new(1, 2);
-    rig.gated.leaves(1, Outcome::At(4));
+    rig.gated.leaves(1, ended(4));
     let call = rig.ask(1, 1);
     rig.run();
     rig.wrote(1, 4);
     rig.run();
-    assert!(rig.gated.handed().is_empty(), "an instance is free");
+    assert!(rig.gated.handed().is_empty(), "though an instance is free");
 
     rig.gated.open(1);
     rig.run();
 
     assert_eq!(call.take(), Some(Ok(1)));
-    assert!(rig.gated.handed().is_empty(), "the call moved past it");
+    assert_eq!(rig.gated.handed(), [(ledger(1), 4)], "one turn, after it");
+}
+
+/// Why: a commit is not the only thing a stream is looked at for: a root
+/// marked before a restart, one released, a broker's message. Its own handle
+/// reaches the one component concerned, as a commit does: with every instance
+/// busy and every place taken, merged, and looked at once.
+#[test]
+fn a_component_is_told_of_a_stream_through_a_handle_of_its_own() {
+    let (running, mut rig) = Rig::new(1, 1);
+    let _runs = rig.ask(1, 1);
+    rig.run();
+    let _waits = rig.ask(1, 2);
+    rig.run();
+    let notices = running.notices().clone();
+    let tell = |head| {
+        let stream = ledger(7);
+        notices.tell(Touched { stream, head })
+    };
+
+    assert_eq!((tell(4), tell(u64::MAX), tell(5)), (Ok(()), Ok(()), Ok(())));
+    rig.wrote(7, 6);
+    rig.run();
+    rig.gated.open(1);
+    rig.gated.open(2);
+    rig.run();
+
+    assert_eq!(rig.gated.handed(), [(ledger(7), u64::MAX)]);
+}
+
+/// Why: a component that stops takes no more, and says so to whoever tells
+/// it: a stream it kept silent about would be believed handled. What it took
+/// before the stop, heard of or not, the stop names.
+#[test]
+fn a_stream_told_of_after_the_stop_is_given_back_and_one_before_is_named() {
+    let (running, mut rig) = Rig::new(1, 1);
+    let notices = running.notices();
+    let before = Touched {
+        stream: ledger(1),
+        head: 3,
+    };
+    assert_eq!(notices.tell(before), Ok(()));
+    let stop = running.stop();
+
+    let after = Touched {
+        stream: ledger(2),
+        head: 5,
+    };
+    assert_eq!(notices.tell(after.clone()), Err(after));
+    let stopped = rig.pool.spawn_watched(stop);
+    rig.run();
+    let stopped = stopped.take().expect("the stop ended");
+    let owed = Behind {
+        stream: ledger(1),
+        head: 3,
+        hold: None,
+    };
+    assert_eq!(stopped.unhandled, [owed]);
+}
+
+/// Why: the same promise when the dispatcher is dropped with the notice
+/// unheard in its inbox: taken, so named.
+#[test]
+fn a_stream_told_of_as_the_dispatcher_is_dropped_is_named_by_the_stop() {
+    let (running, mut rig) = Rig::new(1, 1);
+    let (stream, head) = (ledger(1), 3);
+    let told = running.notices().tell(Touched { stream, head });
+    assert_eq!(told, Ok(()));
+    let mut waiting = rig.client.call(ledger(1), 1, Deadline::NONE);
+    assert!(poll_once(&mut waiting).is_pending());
+
+    rig.pool.abort(dispatcher(1));
+
+    let stopped = at_once(running.stop());
+    let owed: Vec<_> = stopped.unhandled.iter().map(|b| b.head).collect();
+    assert_eq!(owed, [3]);
+    assert_stopped(Some(at_once(waiting)));
+}
+
+/// Why: a synchronous call can find its events handled already and its stream
+/// stuck further on. It did nothing there, so it must be able to say so: were
+/// that a success, each such call would end the hold, and callers would try
+/// the failing event at their own pace.
+#[test]
+fn a_call_that_left_its_stream_as_it_was_does_not_end_the_hold() {
+    let (_running, mut rig) = Rig::new(1, 1);
+    rig.gated.book(Book::Comes(held(5 * SECOND)));
+    rig.wrote(1, 9);
+    rig.run();
+    rig.gated.open(1);
+    let call = rig.ask(1, 1);
+    rig.run();
+    assert_eq!(call.take(), Some(Ok(1)));
+    assert_eq!(rig.gated.handed().len(), 1, "still held");
+
+    rig.time.pass(5 * SECOND);
+    rig.run();
+
+    let hold = rig.gated.last_handed().hold.expect("after a failure");
+    assert_eq!((rig.gated.handed().len(), hold.failures), (2, 1));
+}
+
+/// Why: a call that panics did nothing for sure, so a book owed on its stream
+/// is owed still. Nobody would ask for it again.
+#[test]
+fn a_call_that_panics_leaves_the_book_owed_on_its_stream() {
+    let (_running, mut rig) = Rig::new(1, 2);
+    rig.gated.book(Book::Comes(held(5 * SECOND)));
+    rig.wrote(1, 9);
+    rig.run();
+    rig.gated.panics(1);
+    rig.gated.open(1);
+    let call = rig.ask(1, 1);
+    rig.run();
+    assert_eq!(call.take(), Some(Err(CodedError::panicked())));
+
+    rig.time.pass(5 * SECOND);
+    rig.run();
+
+    assert_eq!(rig.gated.handed().len(), 2);
+}
+
+/// The streams `stopped`'s follower has, with their heads.
+fn told_since(mut stopped: Stopped) -> Vec<Touched> {
+    at_once(Box::pin(async move { stopped.events.next().await }))
+}
+
+/// Why: the event handlers stop first and the aggregates after, so an
+/// aggregate that finishes its last call commits an event with no handler
+/// left to hear it. The host marks such a stream only if it is still told.
+#[test]
+fn a_commit_after_the_component_ended_is_in_the_follower_it_gives_back() {
+    let (running, mut rig) = Rig::new(1, 1);
+    let stopped = rig.pool.spawn_watched(running.stop());
+    rig.run();
+    rig.wrote(26, 10);
+
+    let stopped = stopped.take().expect("the stop ended");
+
+    assert!(stopped.unhandled.is_empty());
+    let (stream, head) = (ledger(26), 10);
+    assert_eq!(told_since(stopped), [Touched { stream, head }]);
+}
+
+/// Why: a component that ended by itself, its instances dropped, is stopped
+/// by the host some time later. What was committed between must not read as
+/// nothing owed.
+#[test]
+fn a_commit_after_every_instance_was_lost_is_in_the_follower_too() {
+    let (running, mut rig) = Rig::new(1, 1);
+    rig.pool.abort(0);
+    rig.run();
+    rig.wrote(1, 3);
+
+    let stopped = at_once(running.stop());
+
+    let (stream, head) = (ledger(1), 3);
+    assert_eq!(told_since(stopped), [Touched { stream, head }]);
+}
+
+/// Why: a store tells of every stream written, and a component reads a few of
+/// them. One it does not read must take no instance, for it would keep the
+/// others waiting at every commit, and must not be named by the stop, for the
+/// host would mark a root the handler never reads. Its own handle is no way
+/// round it.
+#[test]
+fn a_stream_the_component_does_not_want_takes_no_turn_and_is_not_owed() {
+    let (running, mut rig) = Rig::new(1, 1);
+    rig.gated.unwanted(ledger(1));
+    rig.wrote(1, 3);
+    rig.run();
+    let (stream, head) = (ledger(1), 3);
+    assert_eq!(running.notices().tell(Touched { stream, head }), Ok(()));
+    rig.wrote(2, 4);
+    rig.run();
+    assert_eq!(rig.gated.handed(), [(ledger(2), 4)]);
+
+    let stop = running.stop();
+    rig.wrote(1, 5);
+    let stopped = rig.pool.spawn_watched(stop);
+    rig.run();
+
+    assert!(stopped.take().expect("ended").unhandled.is_empty());
+}
+
+/// Why: whether a stream is wanted is asked on the dispatcher's own task, the
+/// one the whole component stands on. A panic there must not end it; and an
+/// unanswered question must not lose an event, so the stream is looked at.
+#[test]
+fn a_component_that_panics_when_asked_what_it_wants_is_told() {
+    let (running, mut rig) = Rig::new(1, 1);
+    rig.gated.panics_when_asked();
+    rig.wrote(1, 3);
+    rig.run();
+    assert_eq!(rig.gated.handed(), [(ledger(1), 3)]);
+    assert_eq!(running.lost(), 0);
+}
+
+/// Why: a hold is what passed, for each hold by itself. With the wall clock
+/// behind where it was, the failures of other streams must not start a hold
+/// again: a busy component would never try it.
+#[test]
+fn a_clock_set_back_does_not_let_other_holds_lengthen_one() {
+    let (_running, mut rig) = Rig::new(1, 1);
+    rig.gated.book(Book::Comes(held(60 * SECOND)));
+    rig.wrote(1, 1);
+    rig.run();
+    rig.time.set_back(3600 * SECOND);
+    for root in 2..=7 {
+        rig.time.pass(9 * SECOND);
+        rig.run();
+        rig.gated.book(Book::Comes(held(SECOND)));
+        rig.wrote(root, 1);
+        rig.run();
+        rig.time.pass(SECOND);
+        rig.run();
+    }
+
+    let tries = |of| rig.gated.handed().iter().filter(|h| h.0 == of).count();
+    assert_eq!(tries(ledger(1)), 2, "sixty seconds have passed");
+    assert_eq!(tries(ledger(7)), 2);
+}
+
+/// Why: the same for a call on the held stream itself. One that is cancelled
+/// changes nothing, so the hold ends when it would have: also when that is
+/// while the call still runs.
+#[test]
+fn a_cancelled_call_does_not_start_a_hold_again() {
+    let (_running, mut rig) = Rig::new(1, 1);
+    rig.gated.book(Book::Comes(held(5 * SECOND)));
+    rig.wrote(1, 1);
+    rig.run();
+    rig.time.set_back(3600 * SECOND);
+    for id in 1..=2 {
+        let mut call = rig.client.call(ledger(1), id, Deadline::NONE);
+        assert!(poll_once(&mut call).is_pending());
+        rig.run();
+        rig.time.pass(3 * SECOND);
+        rig.run();
+        drop(call);
+        rig.run();
+    }
+
+    assert_eq!(rig.gated.started(), [1, 2]);
+    assert_eq!(rig.gated.handed().len(), 2, "six seconds have passed");
 }

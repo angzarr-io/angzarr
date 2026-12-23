@@ -2,7 +2,6 @@
 //! dispatcher.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -77,7 +76,7 @@ impl Drop for Place {
 pub(super) struct Reach<Req, Resp> {
     component: String,
     inbox: UnboundedSender<Message<Req, Resp>>,
-    waiting: NonZeroUsize,
+    waiting: usize,
     taken: Arc<AtomicUsize>,
     time: Arc<dyn Time>,
 }
@@ -86,7 +85,7 @@ impl<Req, Resp> Reach<Req, Resp> {
     pub(super) fn new(
         component: &str,
         inbox: UnboundedSender<Message<Req, Resp>>,
-        waiting: NonZeroUsize,
+        waiting: usize,
         time: Arc<dyn Time>,
     ) -> Reach<Req, Resp> {
         Reach {
@@ -105,7 +104,7 @@ impl<Req, Resp> Reach<Req, Resp> {
 
     /// A place for one more waiting call, unless all are taken.
     fn place(&self) -> Option<Place> {
-        let one_more = |taken: usize| (taken < self.waiting.get()).then_some(taken + 1);
+        let one_more = |taken: usize| (taken < self.waiting).then_some(taken + 1);
         let taken = (self.taken).fetch_update(Ordering::AcqRel, Ordering::Acquire, one_more);
         taken.ok().map(|_| Place {
             taken: Arc::clone(&self.taken),
