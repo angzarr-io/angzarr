@@ -106,6 +106,7 @@ mod owed;
 pub mod probe;
 pub mod remote;
 pub mod rpc;
+pub mod run;
 pub mod spawn;
 pub mod stores;
 pub mod time;
@@ -116,7 +117,7 @@ mod without_unix;
 
 /// The host config's schema crate, whose types [`config`] re-exports.
 pub use angzarr_embedded_host_config;
-pub use app::{run, run_with, run_with_languages, App, AppBuilder, Configured, RunApp, Shutdown};
+pub use app::{App, AppBuilder, Shutdown};
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
@@ -131,6 +132,7 @@ pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
     RemoteProjectorHandler, RemoteUpcaster,
 };
+pub use run::{run, run_with, run_with_languages, Configured, RunApp};
 pub use spawn::TokioSpawn;
 pub use stores::Stores;
 pub use time::TokioTime;
