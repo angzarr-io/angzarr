@@ -3,7 +3,6 @@
 
 use std::future::Future;
 
-use angzarr_embedded::angzarr_bus::Standing;
 use angzarr_embedded::angzarr_ports::{
     held_at_failure, Changes, FeedCursors, Holds, LetterCount, Waiting,
 };
@@ -35,26 +34,8 @@ where
         // settle is the kernel's to log: the letters are read as they are.
         let (store, sampled) = (self.store.inner(), Sampled::at(self.kernel.time()));
         let _unsettled = self.kernel.settle_replays(store, component, &sampled).await;
-        // A receiver of a served bus stands as the bus says; any other
-        // component, as the store says.
-        let receiver = kind != ComponentKind::Aggregate;
-        let Some(standing) = self.standing.get().filter(|_| receiver) else {
-            let marks = self.marks(component).await?;
-            let held = marks.parked.clone();
-            return Ok(Some(marks.readiness(component, kind, held)));
-        };
-        loop {
-            // The bus holds a stream only once the park mark its failure
-            // wrote has landed: a hold read before the store has its mark
-            // in the store's answer. A hold or release landing between
-            // the two reads is read again, never answered beside marks
-            // read before it (a held stream not yet halted).
-            let held = standing.held(component);
-            let marks = self.marks(component).await?;
-            if standing.held(component) == held {
-                return Ok(Some(marks.readiness(component, kind, held)));
-            }
-        }
+        let marks = self.marks(component).await?;
+        Ok(Some(marks.readiness(component, kind)))
     }
 
     /// What the store holds of component `component`'s failures.
@@ -97,19 +78,14 @@ where
             // Armed before the read: a change after it ends the wait.
             let committed = self.store.next_commit();
             let remembered = self.kernel.memory().changed();
-            let standing = self.standing.get().map(Standing::changed);
             let now = self.readiness(component).await?;
             if now.as_ref() != Some(last) {
                 return Ok(now);
             }
             let mut committed = std::pin::pin!(committed);
             let mut remembered = std::pin::pin!(remembered);
-            let mut standing = standing.map(Box::pin);
             std::future::poll_fn(|cx| {
-                let moved = standing
-                    .as_mut()
-                    .is_some_and(|wait| wait.as_mut().poll(cx).is_ready())
-                    || remembered.as_mut().poll(cx).is_ready();
+                let moved = remembered.as_mut().poll(cx).is_ready();
                 match moved || committed.as_mut().poll(cx).is_ready() {
                     true => std::task::Poll::Ready(()),
                     false => std::task::Poll::Pending,
@@ -128,18 +104,15 @@ where
     R::Store: DeadLetterStore,
 {
     /// Component `component`'s readiness now, its letters counted in the
-    /// store of `key` (`DeadLetterStore::letter_counts`): a bus
-    /// subscription's held streams as its bus says
-    /// (`Standing::readiness`); no condition says a component is behind
-    /// (decision 14.166). For any other handler the store says it: a stream
-    /// whose waiting mark names a failure, or that a letter parks, is among
-    /// its held streams, with the failure's code and whether a person is
-    /// awaited, and it is DEGRADED (decision 14.161); it is HALTED while the streams its park marks hold call for its failure
-    /// setting's halt ([`Kernel::halted`](angzarr_embedded::Kernel::halted); decisions 14.163 and 14.176);
-    /// an aggregate's is empty. A served handler's held
-    /// streams and its letters are read as one state: a hold is never
-    /// answered beside park marks read before it. A projector keeping its
-    /// own position first has the letters a crash left unsettled settled
+    /// store of `key` (`DeadLetterStore::letter_counts`); no condition says a component is
+    /// behind (decision 14.166). The store says it: a stream whose waiting mark
+    /// names a failure, or that a letter parks, is among its held streams,
+    /// with the failure's code and whether a person is awaited, and it is
+    /// DEGRADED (decision 14.161); it is HALTED while the streams its park
+    /// marks hold call for its failure setting's halt
+    /// ([`Kernel::halted`](angzarr_embedded::Kernel::halted); decisions 14.163
+    /// and 14.176); an aggregate's is empty. A projector keeping its own
+    /// position first has the letters a crash left unsettled settled
     /// from its position (`Kernel::settle_replays`; decision 14.172), so a
     /// replay it applied keeps it DEGRADED no longer. `None` for a name no
     /// component of the App has.
@@ -156,8 +129,7 @@ where
 
     /// Component `component`'s readiness once it differs from `last`: at
     /// once if it does now, else woken by the next change that may move it
-    /// (a bus subscription's standing, a commit of the store of `key`: a
-    /// letter kept or removed, or a change of what the runtime's memory of
+    /// (a commit of the store of `key`: a letter kept or removed, or a change of what the runtime's memory of
     /// that store holds: a stream held or released, a halt; decision
     /// 14.165), never by polling. `None` for a name no
     /// component of the App has. What a host streams readiness from.
@@ -216,15 +188,10 @@ struct Marks {
 }
 
 impl Marks {
-    /// The readiness of `component`, of `kind`: `held`, the streams its
-    /// runtime holds, and those the marks name besides; each with the code
-    /// its mark has, and whether letters park it.
-    fn readiness(
-        &self,
-        component: &str,
-        kind: ComponentKind,
-        mut held: Vec<Cover>,
-    ) -> ComponentReadiness {
+    /// The readiness of `component`, of `kind`: the streams the marks name,
+    /// each with the code its mark has, and whether letters park it.
+    fn readiness(&self, component: &str, kind: ComponentKind) -> ComponentReadiness {
+        let mut held = self.parked.clone();
         join(
             &mut held,
             self.failed.iter().map(|(stream, _)| stream.clone()),

@@ -87,8 +87,7 @@ impl ProjectorService for Handed {
     }
 }
 
-/// How often the App's bus polls the store, beside the commits that wake
-/// it.
+/// How often the scenario looks for what it waits for.
 const EVERY: Duration = Duration::from_millis(5);
 
 /// How long the scenario waits for the App before it is a hang.
@@ -215,8 +214,7 @@ fn handed_again(w: &mut Coordinator) {
     assert_eq!(projector.all(), [(stream, 0)], "handed again");
 }
 
-/// `projector`, named `name`, of `source`, registered into `registry`: on the bus of
-/// the App that hosts one.
+/// `projector`, named `name`, of `source`, registered into `registry`.
 pub(crate) fn projected(
     registry: &mut angzarr_embedded::Registry,
     name: &str,

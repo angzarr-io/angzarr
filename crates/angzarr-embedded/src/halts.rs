@@ -142,3 +142,7 @@ pub(crate) async fn alert_if_halted<S: Store>(
         metrics.handler_halted(handler, true);
     }
 }
+
+#[cfg(test)]
+#[path = "halts.test.rs"]
+mod tests;

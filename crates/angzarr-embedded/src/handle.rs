@@ -862,14 +862,13 @@ impl Kernel {
     /// Send each output a process manager's write left in the outbox
     /// unsent (a crash between the write and the send, or a send that
     /// failed), its entry cleared (decision 14.118): what a start does
-    /// besides catching up the handlers its park marks hold and do not
-    /// halt ([`Kernel::lift_at_restart`]; decision 14.166). It reads those entries and each one's
+    /// (decision 14.166). It reads those entries and each one's
     /// trigger, never a stream's history, lists no stream and compares no
     /// head: what a crash left owed elsewhere (a step, a projection, a
-    /// lost publish) is run by the bus when an event of its stream next
+    /// lost publish) is run when an event of its stream next
     /// arrives, or at a catch-up an operator triggers
-    /// ([`Kernel::catch_up`]). What the sends write is the bus's to hand
-    /// on, as any write's (decision 14.171). Of the failures, a store failure is answered whatever
+    /// ([`Kernel::catch_up`]). What the sends write is handed on as any
+    /// write is (decision 14.171). Of the failures, a store failure is answered whatever
     /// failed before it, else the first (owner's rulings, 2026-12-12).
     /// Over a store that keeps no outbox, a registry holding a process
     /// manager is refused ([`KernelError::ProcessManagerWithoutOutbox`]).
@@ -2579,11 +2578,6 @@ pub(crate) mod served;
 // The behind diagnostic and the triggered catch-up (decision 14.166).
 #[path = "catch_up.rs"]
 pub(crate) mod catch_up;
-
-// A restart's catch-up of each handler whose letters no longer halt it
-// (decision 14.165, the owner's ruling of 2026-12-16).
-#[path = "restart_lift.rs"]
-pub(crate) mod restart_lift;
 
 // The dead-letter admin: letters listed, read, deleted and replayed.
 #[path = "dlq_admin.rs"]

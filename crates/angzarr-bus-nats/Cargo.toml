@@ -40,14 +40,10 @@ angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 # carry it.
 angzarr-bus-nats = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
-# tests/it/app.rs: an angzarr-embedded application (angzarr-embedded-host's App,
-# its kernel angzarr-embedded's, over angzarr-ports' in-memory store)
-# delivering to its bus-run projector over this adapter, as a host wires
-# NATS in. Dev-dependencies only: the adapter itself knows no application,
-# and angzarr-embedded's core never depends on it. Its `test-support`:
-# tests/it/feed.rs reads what the adapter logs through its `Logged`.
+# tests/it/durable.rs reads what the adapter logs through its `Logged`
+# (`test-support`). A dev-dependency only: the adapter itself knows no
+# application, and angzarr-embedded's core never depends on it.
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
-angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 test-dir = { workspace = true }
 # `net`: tests/it/world.rs keeps one address for a server that is started again.
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "time"] }

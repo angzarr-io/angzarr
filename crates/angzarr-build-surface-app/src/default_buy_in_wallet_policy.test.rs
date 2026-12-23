@@ -11,20 +11,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{self, Bus as _};
+use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::angzarr_router::cpb::Output;
 use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::Attended;
-use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
 };
-use angzarr_embedded::{
-    Answer, Any, Bus, DeadLetterStore as _, Failure, Host, Kernel, MemoryDeadLetters, Registry,
-    StreamRef,
-};
+use angzarr_embedded::{Answer, Any, Failure, Kernel, MemoryDeadLetters, Registry};
 
 use super::*;
 use crate::adapters;
@@ -457,7 +453,7 @@ fn a_retryable_bug_is_retried_until_the_policy_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// step fails, reported by the bus (never the caller's, decision 14.171),
+/// step fails, reported to the host (never the caller's, decision 14.171),
 /// and nothing is sent.
 #[test]
 fn a_retryable_bug_fails_the_step_at_the_cap() {
@@ -499,83 +495,4 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(letters[0].retry_count, 0);
     assert!(!held(&store));
-}
-
-/// A wallet opened with 10 and a buy-in of 8 started on it with no
-/// policy, then `policy` served on a bus over `store`, retrying as
-/// [`two_retries`], until it is at the buy-in's head: what the bus reported
-/// and its backoffs.
-fn served_retrying(
-    policy: &Flaky,
-    store: &Mem,
-) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
-    let registry = Arc::new(wallet_and_buy_in(None));
-    accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
-    accept::<adapters::BuyIn>(
-        store,
-        &registry,
-        2,
-        start().page.unwrap().payload.unwrap(),
-        buy_in(),
-    )
-    .unwrap();
-    let waits = Arc::new(Waits::default());
-    let served = Arc::new(wallet_and_buy_in(Some(policy.clone())));
-    let kernel = Kernel::new(
-        Settings::new(served.clone())
-            .on_retryable(two_retries())
-            .time_with(waits.clone()),
-    );
-    let every = Duration::from_secs(3600);
-    let host = Host::new(
-        store,
-        &kernel,
-        &waits,
-        every,
-        angzarr_bus::Following::FullScan,
-    );
-    let mut bus = Bus::new(host);
-    bus.registered().unwrap();
-    let scope = angzarr_bus::Scope::aggregate("buyin");
-    let served = block_on(async {
-        let subscriptions = [("policy-buyin-wallet", &scope)];
-        let standing = bus.standing();
-        let (stop, watching) =
-            angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
-                .await
-                .unwrap();
-        let served = angzarr_embedded::testing::Tally::new();
-        bus.serve(stop, served.and(watching)).await.unwrap();
-        served
-    });
-    // The backoffs alone: the transport's polls wait `every`.
-    let waited = waits.waited().into_iter().filter(|w| *w < every);
-    (served, waited.collect())
-}
-
-/// The buy-in's dead letters, as the store keeps them.
-fn kept_letters(store: &Mem) -> Vec<AngzarrDeadLetter> {
-    let cover = Cover {
-        aggregate: "buyin".to_string(),
-        root: Some(buy_in()),
-        edition: None,
-    };
-    let stream = StreamRef::try_from(&cover).unwrap();
-    block_on_ready(store.dead_letters(stream))
-        .unwrap()
-        .into_iter()
-        .map(|kept| kept.letter)
-        .collect()
-}
-
-/// Why: a served policy that recovers before the cap sends what it
-/// answers the held trigger with, nothing dead-lettered.
-#[test]
-fn a_retryable_bug_is_held_on_the_bus_until_the_policy_recovers() {
-    let policy = Flaky::down_for(1);
-    let store = Mem::new();
-    served_retrying(&policy, &store);
-    assert_eq!(policy.tries(), 2, "a reaction and a retry");
-    assert!(held(&store), "the hold landed");
-    assert!(kept_letters(&store).is_empty());
 }

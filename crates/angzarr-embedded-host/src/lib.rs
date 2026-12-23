@@ -48,8 +48,8 @@
 //! contract is angzarr-project's `docs/design/child-protocol.md`.
 //!
 //! The host has no runtime and no thread of its own: every task it runs (a
-//! child's supervisor, the copy of a child's output, the App's bus, the
-//! read of a config's file) is handed to the spawner the application gives
+//! child's supervisor, the copy of a child's output, the App's event handlers,
+//! the read of a config's file) is handed to the spawner the application gives
 //! it ([`Launcher::spawn_on`], [`AppBuilder::spawn_on`]), the application's
 //! own or a [`TokioSpawn`] on its tokio runtime. A child's gRPC channel is
 //! tonic's, and the tasks it keeps (its connection's, its request buffer's,
@@ -66,24 +66,9 @@
 //! none. SQLite's database and a child's socket are opened by SQLite, and
 //! by the child and tokio, at the path that filesystem places them at.
 //!
-//! **Delivery on a bus.** An [`App`] hosts the bus its bus-run
-//! projectors, policies and process managers are served on: the host hands
-//! a transport in one builder call, every receiver of the registry is
-//! subscribed on it, and the App builds the bus, serves it on a task
-//! handed to the host's spawner and stops it at shutdown ([`bus`]). Over
-//! NATS JetStream, the client the host's:
-//!
-//! ```ignore
-//! let nats = angzarr_bus_nats::NatsTransport::new(client, Settings::default());
-//! nats.ensure_stream().await?;
-//! let app = App::builder(Arc::new(store), registry)
-//!     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
-//!     .bus_over(nats) // publishes each commit, pulls each receiver's feed
-//!     .start()
-//!     .await?; // a subscription the bus refuses fails the start
-//! ```
-//!
-//! Given none, they run beside the store, fed by its commits.
+//! **Event handlers.** An [`App`]'s projectors, policies and process managers
+//! run beside its store, on tasks handed to the host's spawner, fed by its
+//! commits; [`report`] is what the host is told of them.
 //!
 //! [`probe`] takes one child through that contract a step at a time,
 //! reporting each as passed or as the keyed failure the host would refuse
@@ -96,7 +81,6 @@
 
 pub mod app;
 mod builder;
-pub mod bus;
 pub mod config;
 pub mod coordinator;
 pub mod error;
@@ -107,6 +91,7 @@ mod owed;
 pub mod probe;
 mod readiness;
 pub mod remote;
+pub mod report;
 pub mod rpc;
 pub mod run;
 pub mod spawn;
@@ -193,6 +178,10 @@ pub(crate) mod served;
 #[cfg(test)]
 #[path = "forwarding.test.rs"]
 mod forwarding;
+
+#[cfg(test)]
+#[path = "seating.test.rs"]
+pub(crate) mod seating;
 
 #[cfg(test)]
 #[path = "described.test.rs"]

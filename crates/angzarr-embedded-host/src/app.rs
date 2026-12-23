@@ -39,7 +39,7 @@
 //!     .metrics(meter)
 //!     .time_with(timer)
 //!     .start()
-//!     .await?;                                  // the store resumed; a bus refused fails it
+//!     .await?;                                  // the store resumed; a handler refused fails it
 //! app.handle(book, &sampled).await;
 //! let stopped = app.shutdown(within).await;     // handlers, children: never the host's store
 //! store.close().await?;                         // the host closes what it opened
@@ -65,15 +65,14 @@
 //!
 //! The App has no runtime and no thread of its own, and is given the host's
 //! spawner, which it cannot start without ([`AppBuilder::spawn_on`]): its
-//! event handlers run on tasks handed to it; its bus, when it hosts one ([`AppBuilder::bus_over`]), is served on a task handed to it, and
-//! its host's children are supervised on tasks handed to the spawner that
+//! event handlers run on tasks handed to it, and its host's children are supervised on tasks handed to the spawner that
 //! host was started with ([`crate::Launcher::spawn_on`]); its calls are
 //! awaited on the caller's runtime, which is tokio's, with its timer.
-//! [`App::shutdown`] drains the bus, stops the handlers, marking what they
+//! [`App::shutdown`] stops the handlers, marking what they
 //! still owe, stops the children, then closes the
 //! stores its [`Stores`] opened itself, each awaited, and never a store the
 //! host handed it: the host closes that after the shutdown. Dropping the
-//! App tells the bus and the children to stop and drops its handles of
+//! App tells the handlers and the children to stop and drops its handles of
 //! the stores.
 
 use std::convert::Infallible;
@@ -83,13 +82,12 @@ use std::time::Duration;
 
 use angzarr_coordinator::angzarr_coordinator_base::UpcastPages;
 use angzarr_coordinator::Exposure;
-use angzarr_embedded::angzarr_bus::Standing;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
+use angzarr_embedded::CatchUpError;
 use angzarr_embedded::{Answer, HandledSync, Pending};
-use angzarr_embedded::{CatchUpError, Lifted};
 use angzarr_embedded::{
     EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, Sampled, Settings,
     StateCache, StoreError, StreamRef,
@@ -115,16 +113,13 @@ type Opened<R> = Mutex<Vec<(<R as Stores>::Key, Arc<Slot<<R as Stores>::Store>>)
 /// task that sends it commands, and by the host's listener. `App` alone
 /// is [`run`](crate::run())'s: one SQLite store, the host's.
 pub struct App<R: Stores = Arc<SqliteStore>> {
-    // Dropped in this order: the children stopped first, the bus told to
-    // stop.
+    // Dropped first: the children stopped.
     pub(crate) host: Host,
-    /// Its bus, while it serves one.
-    pub(crate) bus: Option<crate::bus::Hosted>,
     /// Whether business code may block its thread
     /// ([`AppBuilder::business_may_block`]).
     pub(crate) may_block: bool,
     /// The host's report callback ([`AppBuilder::on_serve_report`]).
-    pub(crate) serve_report: crate::bus::OnReport,
+    pub(crate) serve_report: crate::report::OnReport,
     /// What each of its stores is opened with.
     pub(crate) opening: Opening,
     pub(crate) stores: R,
@@ -132,8 +127,6 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     pub(crate) exposure: Exposure,
     /// The resumes at start that failed, by store.
     pub(crate) resumed: Vec<(R::Key, Failure<Infallible>)>,
-    /// The handlers its start caught up, their halts lifted, by store.
-    pub(crate) lifted: Vec<(R::Key, Lifted)>,
     /// Its stores by key, each opened once ([`App::open_in`]).
     pub(crate) opened: Opened<R>,
 }
@@ -150,10 +143,9 @@ impl<R: Stores> App<R> {
             settings: Settings::new(registry).time_with(Arc::new(TokioTime::new())),
             stores,
             may_block: true,
-            rejoin: crate::bus::REJOIN,
-            serve_report: crate::bus::logged(crate::bus::unheard()),
+            retry: crate::report::RETRY,
+            serve_report: crate::report::logged(crate::report::unheard()),
             exposure: Exposure::default(),
-            bus: None,
             spawn: None,
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
@@ -174,14 +166,6 @@ impl<R: Stores> App<R> {
     /// holds, against its budget.
     pub fn state_cache(&self) -> Option<&StateCache> {
         self.opening.settings.cache()
-    }
-
-    /// Where its bus's subscriptions stand, by name (served by a running
-    /// serve, their held streams; see `angzarr_bus::Standing`): `None` when
-    /// it serves no bus. A component's whole readiness, its letters
-    /// counted, is [`App::readiness`]; neither changes health.
-    pub fn standing(&self) -> Option<Standing> {
-        self.bus.as_ref().map(|bus| bus.standing.clone())
     }
 }
 
@@ -235,10 +219,8 @@ impl<R: Stores> App<R> {
             let open = self.opening.open(&name, kernel, store);
             // What its handlers were left waiting on, they go on with, and
             // what a crash kept them from sending is sent.
-            if let Some(handlers) = &open.handlers {
-                handlers.take_up().await?;
-                handlers.send_owed().await;
-            }
+            open.handlers.take_up().await?;
+            open.handlers.send_owed().await;
             Ok(Arc::new(open))
         });
         opened.await.map(Arc::clone)
@@ -274,41 +256,6 @@ impl<R: Stores> App<R> {
         off_worker(self.may_block, open.kernel.resume(&*open.store, sampled)).await
     }
 
-    /// Each handler of each store of `keys` (those the start resumed:
-    /// [`AppBuilder::resume_at_start`], by default [`Stores::at_start`]) that its
-    /// letters hold within its park bound, caught up on every stream it
-    /// is behind on ([`Kernel::lift_at_restart`]), kept for
-    /// [`App::lifted`]: a release that lifted a halt and crashed before its
-    /// catch-up left what was dropped under the halt unread. A handler no
-    /// letter holds is read nothing; one its marks halt stays halted. Each
-    /// lift is bounded: one through a bus whose
-    /// serve ended on a store lost for good is answered at once.
-    pub(crate) async fn lift_at_start(&mut self, keys: &[R::Key], sampled: &Sampled) {
-        let mut lifted = Vec::new();
-        for key in keys {
-            for handler in self.lift_in(key, sampled).await {
-                lifted.push((key.clone(), handler));
-            }
-        }
-        self.lifted = lifted;
-    }
-
-    /// [`Kernel::lift_at_restart`] over the store of `key`, at `sampled`;
-    /// a store that cannot be opened lifts nothing.
-    async fn lift_in(&self, key: &R::Key, sampled: &Sampled) -> Vec<Lifted> {
-        let Ok(open) = self.open_in(key).await else {
-            return Vec::new();
-        };
-        let lifting = open.kernel.lift_at_restart(&*open.store, sampled);
-        off_worker(self.may_block, lifting).await
-    }
-
-    /// The handlers the start caught up, their halts lifted at the
-    /// restart, by the key of their store ([`AppBuilder::start`]).
-    pub fn lifted(&self) -> &[(R::Key, Lifted)] {
-        &self.lifted
-    }
-
     /// Wait until no event handler of any open store owes anything: every
     /// event is handled, and every event that led to. One that waits on
     /// something away is waited for, so how long is the caller's to bound.
@@ -318,17 +265,16 @@ impl<R: Stores> App<R> {
             opened.iter().map(|(_, slot)| Arc::clone(slot)).collect()
         };
         for slot in opened {
-            if let Some(handlers) = slot.open.get().and_then(|open| open.handlers.as_ref()) {
-                handlers.quiet().await;
+            if let Some(open) = slot.open.get() {
+                open.handlers.quiet().await;
             }
         }
     }
 
     /// ListBehindStreams, in process (decision 14.167): each stream of
-    /// event handler `component`'s sources (the registry's handler, or a
-    /// subscription its bus serves) in the store of `key` (only
+    /// event handler `component`'s sources in the store of `key` (only
     /// `aggregate`'s, when named) whose head is past its position
-    /// ([`Kernel::behind_streams`]). Only when asked: no start, serve or
+    /// ([`Kernel::behind_streams`]). Only when asked: no start or
     /// readiness runs it.
     pub async fn behind_streams(
         &self,
@@ -347,10 +293,7 @@ impl<R: Stores> App<R> {
 
     /// CatchUp, in process (decision 14.167): event handler `component`
     /// handed `scope`'s streams in the store of `key` from its positions,
-    /// at `sampled` ([`Kernel::catch_up`]); a subscription its bus serves
-    /// is handed them through the bus, by the serve that runs it (one
-    /// asked while the bus rejoins waits for the rejoined serve). Only
-    /// when asked.
+    /// at `sampled` ([`Kernel::catch_up`]). Only when asked.
     pub async fn catch_up(
         &self,
         key: &R::Key,
@@ -605,10 +548,8 @@ impl<R: Stores> App<R> {
             })
     }
 
-    /// Stops the application in order: its bus first, if it serves one
-    /// (told to stop, and its drain awaited: what is in flight settled,
-    /// positions recorded, its transport closed); else its event handlers.
-    /// Those are handed what is pending, and what it leads to, for no longer
+    /// Stops the application in order: its event handlers first. Those are
+    /// handed what is pending, and what it leads to, for no longer
     /// than `within` (zero: nothing more is begun), and finish the steps they
     /// are in; what they still owe is marked in the stores, so that the next
     /// start goes on with it, and named ([`Shutdown::pending`]). Then the remote
@@ -617,7 +558,7 @@ impl<R: Stores> App<R> {
     /// ([`Stores::close_opened`]), so a caller that goes on (to close its own
     /// store, stop its broker) finds all done. A store the host handed it
     /// (an `Arc` of one store) is never closed here: the host closes it
-    /// after this returns. How the bus's serve ended, how each child
+    /// after this returns. What the handlers still owed, how each child
     /// ended, and whether the stores closed.
     pub async fn shutdown(self, within: Duration) -> Shutdown {
         self.opening
@@ -626,15 +567,10 @@ impl<R: Stores> App<R> {
         let App {
             host,
             stores,
-            bus,
             opened,
             serve_report,
             ..
         } = self;
-        let bus = match bus {
-            Some(bus) => Some(bus.stopped().await),
-            None => None,
-        };
         let opened = opened.into_inner().unwrap_or_else(PoisonError::into_inner);
         // No call is left to hold either: each borrowed the App.
         let opened = (opened.into_iter())
@@ -648,7 +584,6 @@ impl<R: Stores> App<R> {
         reported(&pending, &serve_report);
         Shutdown {
             pending,
-            bus,
             children,
             stores,
         }
@@ -658,7 +593,7 @@ impl<R: Stores> App<R> {
 /// What a stop left undone, told: one warning for each component of the
 /// streams the stop itself marked or could not mark, and all of it to the
 /// host's report callback. Readiness has been naming the rest.
-fn reported(pending: &[Pending], host: &crate::bus::OnReport) {
+fn reported(pending: &[Pending], host: &crate::report::OnReport) {
     let mut components: Vec<&str> = Vec::new();
     for one in pending.iter().filter(|one| !one.known) {
         if !components.contains(&one.component.as_str()) {
@@ -671,7 +606,7 @@ fn reported(pending: &[Pending], host: &crate::bus::OnReport) {
         angzarr_embedded::log::unfinished_at_shutdown(component, &streams);
     }
     if !pending.is_empty() {
-        host(&crate::bus::Report::Unfinished(pending));
+        host(&crate::report::Report::Unfinished(pending));
     }
 }
 
@@ -702,15 +637,14 @@ fn unopened(failure: StoreError) -> Failure<Infallible> {
     Failure::Kernel(KernelError::Store(failure))
 }
 
-/// How an application stopped ([`App::shutdown`]): how its bus's serve
-/// ended (`None` when it served none), how each child ended, by `component`
+/// How an application stopped ([`App::shutdown`]): what its event handlers
+/// still owed, how each child ended, by `component`
 /// name in the config's order, and whether its stores closed.
 #[derive(Debug)]
 pub struct Shutdown {
     /// Every stream an event handler still owed something, with why, and
     /// whether the next start goes on with it by itself.
     pub pending: Vec<Pending>,
-    pub bus: Option<Result<(), KernelError>>,
     pub children: Vec<(String, ChildExit)>,
     pub stores: Result<(), StoreError>,
 }

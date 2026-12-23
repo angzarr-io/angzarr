@@ -408,21 +408,6 @@ impl RuntimeMemory {
             .map(|(_, standing)| standing.clone())
     }
 
-    /// The names of the handlers the buses served now subscribe, each
-    /// once, in the order their buses were built.
-    pub(crate) fn served_names(&self) -> Vec<String> {
-        let served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut names: Vec<String> = Vec::new();
-        for (_, standing) in &served.buses {
-            for name in standing.names() {
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-        }
-        names
-    }
-
     /// The streams `handler` holds in memory at a retryable failure it
     /// did not retry, in the order it came to hold them.
     pub fn held_streams(&self, handler: &str) -> Vec<Cover> {

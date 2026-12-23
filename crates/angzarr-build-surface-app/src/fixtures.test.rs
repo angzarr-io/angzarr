@@ -2,7 +2,7 @@
 //! client sends them, and two ways to run them: the pipeline on one stream
 //! in memory, with no store (`Stream::execute`, test support), and the
 //! kernel over angzarr-ports' in-memory store, as an application does;
-//! and the timer and runner a retry test drives the kernel or a bus with.
+//! and the timer and runner a retry test drives the kernel with.
 
 use angzarr_embedded::Settings;
 use std::convert::Infallible;
@@ -193,7 +193,7 @@ pub fn handle<D: Aggregate>(
     reported::<D>(store, registry, log, n, book, &Reports::new())
 }
 
-/// [`handle`], the bus's failures kept in `reports`.
+/// [`handle`], the handlers' failures kept in `reports`.
 pub fn reported<D: Aggregate>(
     store: &Mem,
     registry: &Arc<Registry>,
@@ -242,9 +242,8 @@ pub fn pages(store: &Mem, cover: &Cover) -> Option<Vec<EventPage>> {
 // ------------------------------------------------------------ retries
 
 /// Waits that end as soon as everything else ready has run (one yield),
-/// each backoff kept: the kernel's and the bus's timer, so every retry
-/// runs now and in order, and a bus's poll loop never starves its
-/// deliveries.
+/// each backoff kept: the kernel's timer, so every retry runs now and in
+/// order.
 #[derive(Default)]
 pub struct Waits(Mutex<Vec<Duration>>);
 

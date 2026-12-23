@@ -1,17 +1,16 @@
 //! One open store as the application runs over it ([`Open`]): the store,
-//! observed, the kernel its calls and its bus's steps run through, its
+//! observed, the kernel its calls and its handlers' steps run through, its
 //! wedge watch and the tasks that run beside it. It stands on no
 //! [`App`](crate::App), so what it does for one store is built and tested
 //! over that store alone; an App holds one per key ([`Slot`]).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::Standing;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
     Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Outbox, Pending, Settings,
-    Spawn, Store, WriteWatch, WriteWatches,
+    Spawn, Store, WriteWatches,
 };
 use tokio::sync::OnceCell;
 
@@ -29,15 +28,13 @@ pub(crate) struct Opening {
     pub(crate) watches: Arc<WriteWatches>,
     /// The wedge bound's multiple of each store's lock wait.
     pub(crate) wedged_write_factor: u32,
-    /// The backoff a store whose medium refused a write is tested on.
+    /// The backoff a store whose medium refused a write is tested on, and a
+    /// handler's held stream tried again on.
     pub(crate) backoff: Backoff,
     /// The host's spawner: what runs beside a store runs on it.
     pub(crate) spawn: Arc<dyn Spawn>,
     /// The host's report callback.
-    pub(crate) report: crate::bus::OnReport,
-    /// Whether the event handlers run beside each store, fed by its commits;
-    /// not where a transport the host gave feeds them ([`crate::bus`]).
-    pub(crate) in_process: bool,
+    pub(crate) report: crate::report::OnReport,
     /// Whether a handler's step may block the thread it is polled on
     /// ([`crate::app`]).
     pub(crate) may_block: bool,
@@ -58,13 +55,8 @@ pub(crate) struct Open<S> {
     /// Every write and read made on it sets and clears the runtime's
     /// conditions ([`Observed`]).
     pub(crate) store: Arc<Observed<S>>,
-    /// The hook every write to it is made with.
-    pub(crate) watch: Arc<WriteWatch>,
-    /// Its event handlers, fed by its commits; none where a bus over a
-    /// transport feeds them.
-    pub(crate) handlers: Option<EventHandlers>,
-    /// Where its bus's subscriptions stand, once one is served over it.
-    pub(crate) standing: OnceLock<Standing>,
+    /// Its event handlers, fed by its commits.
+    pub(crate) handlers: EventHandlers,
     /// The watch's ticking, while the store has a write lock of this
     /// process's.
     ticking: Option<Watching>,
@@ -96,29 +88,25 @@ impl Opening {
             let bound = angzarr_embedded::wedge_bound(lock_wait, self.wedged_write_factor);
             wedged::start(Arc::clone(&watch), time(), bound, &*self.spawn)
         });
-        let observed = Observed::new(store, self.conditions.clone()).watched(Arc::clone(&watch));
+        let observed = Observed::new(store, self.conditions.clone()).watched(watch);
         let store = Arc::new(observed);
         let recovering = wedged::recovering(Arc::clone(&store), time(), self.backoff, &*self.spawn);
         crate::owed::resend_on(self, name, &kernel, &store);
-        let handlers = self.in_process.then(|| {
-            let spawn = OffWorker {
-                spawn: Arc::clone(&self.spawn),
-                may_block: self.may_block,
-            };
-            let on = OnTasks {
-                spawn: &spawn,
-                retry: self.backoff,
-                conditions: &self.conditions,
-                told: crate::bus::telling(&self.report, self.settings.measured_by()),
-            };
-            EventHandlers::start(&kernel, &store, &on)
-        });
+        let spawn = OffWorker {
+            spawn: Arc::clone(&self.spawn),
+            may_block: self.may_block,
+        };
+        let on = OnTasks {
+            spawn: &spawn,
+            retry: self.backoff,
+            conditions: &self.conditions,
+            told: crate::report::telling(&self.report, self.settings.measured_by()),
+        };
+        let handlers = EventHandlers::start(&kernel, &store, &on);
         Open {
             kernel,
             store,
-            watch,
             handlers,
-            standing: OnceLock::new(),
             ticking,
             recovering,
         }
@@ -130,10 +118,7 @@ impl<S> Open<S> {
     /// what is pending for no longer than `within`, and what they still owe
     /// marked and answered.
     pub(crate) async fn stopped(self, within: Duration) -> Vec<Pending> {
-        let pending = match self.handlers {
-            Some(handlers) => handlers.shutdown(within).await,
-            None => Vec::new(),
-        };
+        let pending = self.handlers.shutdown(within).await;
         for watching in self.ticking.into_iter().chain([self.recovering]) {
             watching.stopped().await;
         }

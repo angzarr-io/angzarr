@@ -9,14 +9,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{self, Bus as _};
+use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
-use angzarr_embedded::{
-    Answer, Bus, DeadLetterStore as _, Failure, Host, Kernel, MemoryDeadLetters, Registry,
-    StreamRef,
-};
+use angzarr_embedded::{Answer, Failure, Kernel, MemoryDeadLetters, Registry};
 
 use super::*;
 use crate::adapters;
@@ -286,81 +283,6 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(letters[0].retry_count, 0);
     assert!(!held(&store));
-}
-
-/// The wallet funded and a seat asked at the table with no buy-in, then
-/// the buy-in on `switch` served on a bus over `store`, retrying as
-/// [`two_retries`], until it is at the table's and the wallet's heads:
-/// what the bus reported and its backoffs.
-fn served_retrying(
-    switch: &Switch,
-    store: &Mem,
-) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
-    let served = Arc::new(registry(Some(switch)));
-    let registry = Arc::new(registry(None));
-    funded(store, &registry);
-    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(
-        angzarr_embedded::OnRetryable {
-            max_retries: 0,
-            ..angzarr_embedded::OnRetryable::default()
-        },
-    ));
-    let asked = block_on_ready(kernel.handle::<adapters::Table, _>(store, join(), &sampled(2)));
-    assert!(matches!(asked, Ok(Answer::Accepted(_))), "{asked:?}");
-    let waits = Arc::new(Waits::default());
-    let kernel = Kernel::new(
-        Settings::new(served.clone())
-            .on_retryable(two_retries())
-            .time_with(waits.clone()),
-    );
-    let every = Duration::from_secs(3600);
-    let host = Host::new(
-        store,
-        &kernel,
-        &waits,
-        every,
-        angzarr_bus::Following::FullScan,
-    );
-    let mut bus = Bus::new(host);
-    bus.registered().unwrap();
-    let scope = angzarr_bus::Scope::of("table", &["wallet"]);
-    let served = block_on(async {
-        let subscriptions = [("pmg-buyin", &scope)];
-        let standing = bus.standing();
-        let (stop, watching) =
-            angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
-                .await
-                .unwrap();
-        let served = angzarr_embedded::testing::Tally::new();
-        bus.serve(stop, served.and(watching)).await.unwrap();
-        served
-    });
-    // The backoffs alone: the transport's polls wait `every`.
-    let waited = waits.waited().into_iter().filter(|w| *w < every);
-    (served, waited.collect())
-}
-
-/// The table's dead letters, as the store keeps them.
-fn kept_letters(store: &Mem) -> Vec<AngzarrDeadLetter> {
-    let cover = cover_of("table", table());
-    let stream = StreamRef::try_from(&cover).unwrap();
-    block_on_ready(store.dead_letters(stream))
-        .unwrap()
-        .into_iter()
-        .map(|kept| kept.letter)
-        .collect()
-}
-
-/// Why: a served process manager that recovers before the cap sends what
-/// it answers the held trigger with, nothing dead-lettered.
-#[test]
-fn a_retryable_bug_is_held_on_the_bus_until_the_process_manager_recovers() {
-    let switch = Switch::down_for(1);
-    let store = Mem::new();
-    served_retrying(&switch, &store);
-    assert_eq!(switch.tries(), 2, "a reaction and a retry");
-    assert!(held(&store), "the hold landed");
-    assert!(kept_letters(&store).is_empty());
 }
 
 /// The failures the handlers of an [`Attended`] reported, kept in the order

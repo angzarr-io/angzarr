@@ -23,8 +23,7 @@ use angzarr_proto_transport_distributed::v1::{
 use crate::v1::{CommandBook, Cover, ReferenceBook};
 use crate::{
     Aggregate, Answer, CatchUpError, DeadLetterStore, DlqAdminError, EventHandlers, Failure,
-    Handled, HandledSync, Kernel, Lifted, OnTasks, Outbox, Sampled, Store, StoreError, StreamRef,
-    Telling,
+    Handled, HandledSync, Kernel, OnTasks, Outbox, Sampled, Store, StoreError, StreamRef, Telling,
 };
 
 /// A kernel and its event handlers, as an application's App runs them, but on
@@ -324,12 +323,6 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<ReplayDeadLetterResponse, DlqAdminError> {
         let call = self.kernel.replay_dead_letter(store, id, sampled);
-        self.during(store, call).await
-    }
-
-    /// [`Kernel::lift_at_restart`], and what it leads to.
-    pub async fn lift_at_restart<S: Managed>(&self, store: &S, sampled: &Sampled) -> Vec<Lifted> {
-        let call = self.kernel.lift_at_restart(store, sampled);
         self.during(store, call).await
     }
 }

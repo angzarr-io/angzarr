@@ -6,25 +6,20 @@
 
 use angzarr_embedded::Settings;
 use std::convert::Infallible;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use angzarr_embedded::Projector;
-use angzarr_embedded::angzarr_bus::{self, Bus as _};
+use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     CatchUpBehind, catch_up_request::Scope,
 };
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::markup::Projected;
 use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::Uuid;
-use angzarr_embedded::{
-    Answer, Bus, Failure, Host, Kernel, MemoryDeadLetters, Registry, StreamRef,
-};
+use angzarr_embedded::{Answer, Failure, Kernel, MemoryDeadLetters, Registry, StreamRef};
 
 use super::*;
 use crate::adapters;
@@ -241,57 +236,6 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     assert_eq!(letters[0].retry_count, 0);
 }
 
-/// The wallet at [`root`] opened with a bonus of 5 with no projector,
-/// then the balances projector on `port` served on a bus over the store,
-/// retrying as [`two_retries`], until it is at the wallet's head, over
-/// `store`: what the bus reported and its backoffs.
-fn served_retrying(
-    port: &BalancePort,
-    store: &Mem,
-) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
-    let registry = Arc::new(registry());
-    accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
-    let waits = Arc::new(Waits::default());
-    let kernel = Kernel::new(
-        Settings::new(registry.clone())
-            .on_retryable(two_retries())
-            .time_with(waits.clone()),
-    );
-    let every = Duration::from_secs(3600);
-    let host = Host::new(
-        store,
-        &kernel,
-        &waits,
-        every,
-        angzarr_bus::Following::FullScan,
-    );
-    let mut bus = Bus::new(host);
-    let projector = adapters::Balances(DefaultBalances::writing_to(port));
-    let projector = Projector::new("projector-balances", Projected::new(projector));
-    let scope = angzarr_bus::Scope::aggregate("wallet");
-    let credit = angzarr_bus::Credit::new(NonZeroUsize::MIN);
-    bus.subscribe(angzarr_bus::Subscription::projector(
-        scope.clone(),
-        credit,
-        projector,
-    ))
-    .unwrap();
-    let served = block_on(async {
-        let subscriptions = [("projector-balances", &scope)];
-        let standing = bus.standing();
-        let (stop, watching) =
-            angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
-                .await
-                .unwrap();
-        let served = angzarr_embedded::testing::Tally::new();
-        bus.serve(stop, served.and(watching)).await.unwrap();
-        served
-    });
-    // The backoffs alone: the transport's polls wait `every`.
-    let waited = waits.waited().into_iter().filter(|w| *w < every);
-    (served, waited.collect())
-}
-
 /// The wallet's dead letters, as the store keeps them.
 fn kept_letters(store: &Mem) -> Vec<AngzarrDeadLetter> {
     use angzarr_embedded::DeadLetterStore as _;
@@ -302,18 +246,4 @@ fn kept_letters(store: &Mem) -> Vec<AngzarrDeadLetter> {
         .into_iter()
         .map(|kept| kept.letter)
         .collect()
-}
-
-/// Why: a served projector that recovers before the cap projects the
-/// held event, with nothing dead-lettered.
-#[test]
-fn a_retryable_bug_is_held_on_the_bus_until_the_projector_recovers() {
-    let port = BalancePort::default();
-    port.down.store(1, Ordering::SeqCst);
-    let store = Mem::new();
-    let (served, _) = served_retrying(&port, &store);
-    assert_eq!(port.tries.load(Ordering::SeqCst), 2, "a try and a retry");
-    assert_eq!(served.handled(), 2, "the wallet's two events");
-    assert_eq!(*port.lines.lock().unwrap(), [(1, 5)]);
-    assert!(kept_letters(&store).is_empty());
 }

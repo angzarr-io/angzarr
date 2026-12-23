@@ -132,7 +132,7 @@ fn same_request(w: &mut Coordinator, name: &str) {
     assert_eq!(book.pages, stored, "{name}: the event as stored");
 }
 
-/// `name`'s readiness as an App with no bus served reads it: its letters
+/// `name`'s readiness as an App reads it: its letters
 /// and the streams their park marks hold, in the store; the streams the
 /// runtime's memory holds; its halt, as its failure setting says of the
 /// streams parked.

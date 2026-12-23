@@ -3,7 +3,7 @@
 //! the end of a task it handed the host (`spawned`).
 //!
 //! Every task this crate runs (a child's supervisor, the copy of a child's
-//! output, the App's bus, the read of a config's file) is handed to the
+//! output, the App's event handlers, the read of a config's file) is handed to the
 //! [`Spawn`] the host gives it, never to `tokio::spawn`: the host decides
 //! where its tasks run, and can count them. Those tasks use tokio's
 //! process, timer and socket drivers, so the spawner runs them within a

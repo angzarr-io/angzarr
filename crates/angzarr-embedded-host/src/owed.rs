@@ -1,12 +1,11 @@
 //! The host's resend of what its policies and process managers owe (the
 //! owner's ruling): an output a relay left owed holds only its target, and
-//! is sent again at its owner's next step and when its subscription is
-//! next opened; an owner with no further traffic would never see either,
+//! is sent again at its owner's next step and at a start; an owner with no further traffic would never see either,
 //! so the App resends it on the host's clock.
 //!
 //! Wired when the App first opens the store (`open::Opening::open`): when an
 //! owner of a store's runtime memory is left owing (whatever left it so: a
-//! call's step, a drive, a served step, a subscription opened;
+//! call's step, a running handler's, a start;
 //! [`RuntimeMemory::on_owing`]) and no resend runs, one task is handed to
 //! the host's spawner. It waits the host's time ([`Time::backoff`]) on the
 //! kernel's retry backoff (the config's `retry`, [`OnRetryable`]'s
@@ -15,7 +14,7 @@
 //! anything is owed. An owed output is a step the kernel gave up retrying
 //! (its retries spent, a fact not recorded); its resend is a retry of that
 //! same step, so it waits as the operator set a step's retries to wait,
-//! not on the bus's rejoin backoff, which is a connection's. It ends once
+//! not on the backoff a held stream waits on, which is the handler's. It ends once
 //! nothing is owed, when the App is STOPPING, or when the store is lost
 //! for good (a restart mends it, and resends at its owners' steps). Every
 //! failure is logged by the kernel (`angzarr_embedded::log::RELAY`). No

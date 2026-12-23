@@ -284,7 +284,6 @@ pub use failures::{
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::CatchUpError;
 pub use handle::dlq_admin::DlqAdminError;
-pub use handle::restart_lift::Lifted;
 pub use handle::{
     hasher_draw, Kernel, OnRetryable, DEFAULT_METRICS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };

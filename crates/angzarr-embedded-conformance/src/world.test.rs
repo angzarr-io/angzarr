@@ -195,7 +195,7 @@ pub(crate) struct Coordinator {
     /// What a runtime-health scenario's store refuses, and what its start
     /// came to.
     pub(crate) started: crate::tests::runtime_health::Started,
-    /// The bus-served projector a lost store meets, and its event.
+    /// The projector a lost store meets, and its event.
     pub(crate) lost: crate::tests::store_lost::Lost,
     /// What catch_up.feature's arrivals, start and operator calls came to
     /// (decision 14.166).
@@ -837,7 +837,7 @@ impl Coordinator {
         }
         self.watching.register(&mut registry);
         for def in &self.policies {
-            if self.readied.on_bus(&def.name) {
+            if self.readied.on_app_alone(&def.name) {
                 continue;
             }
             let (descriptor, policy) = self.policy_parts(&def.name);
@@ -1142,7 +1142,7 @@ impl Coordinator {
         let registry = Arc::new(self.registry());
         let names: Vec<String> = (self.policies.iter())
             .map(|def| def.name.clone())
-            .filter(|name| !self.readied.on_bus(name))
+            .filter(|name| !self.readied.on_app_alone(name))
             .chain(self.managers.iter().map(|def| def.name.clone()))
             .chain(self.readied.inline.iter().map(|p| p.name.clone()))
             .collect();
@@ -1163,9 +1163,8 @@ impl Coordinator {
     }
 
     /// The start: the outbox entries a crash left unsent, sent
-    /// ([`Kernel::resume`]); then each handler its letters hold within its
-    /// park bound caught up ([`Kernel::lift_at_restart`]), and no other; then
-    /// every handler goes on with the streams marked as waiting.
+    /// ([`Kernel::resume`]); then every handler goes on with the streams
+    /// marked as waiting.
     /// What the two read is counted for the start.
     pub(crate) async fn resume(&mut self) -> Result<Recorded, Failure<Infallible>> {
         let registry = Arc::new(self.registry());
@@ -1173,8 +1172,6 @@ impl Coordinator {
         let store = crate::tests::catch_up::Counted::over(self.store.clone());
         let kernel = self.kernel(&registry);
         let resumed = self.logged.during(kernel.resume(&store, &sampled)).await;
-        let lifted = kernel.lift_at_restart(&store, &sampled);
-        let _lifted = self.logged.during(lifted).await;
         let taken_up = self.logged.during(kernel.take_up(&store)).await;
         taken_up.expect("the start goes on with the streams that wait");
         self.caught.start = Some(store.counts());

@@ -47,8 +47,7 @@ fn opened(store: MemoryStore) -> Open<MemoryStore> {
         wedged_write_factor: 1,
         backoff,
         spawn: crate::counted::current(),
-        report: crate::bus::unheard(),
-        in_process: true,
+        report: crate::report::unheard(),
         may_block: true,
     };
     opening.open("memory", kernel, store)
@@ -89,7 +88,7 @@ fn held(stream: Cover, code: &str, parked: bool) -> HeldStream {
 }
 
 /// Why: what one store's readiness says is that store's alone, so a fault
-/// in it must show with nothing else built: no start, bus or stores by key.
+/// in it must show with nothing else built: no start or stores by key.
 /// A handler that failed on two streams, one parked by its letter and one
 /// to be tried again, its target being away, must report both, each with the code that stopped it
 /// and whether a person is awaited, or an operator reads "ready" from a

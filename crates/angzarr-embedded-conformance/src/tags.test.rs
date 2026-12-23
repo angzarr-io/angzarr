@@ -40,14 +40,12 @@ pub(crate) use angzarr_scenario_tags::{id, key, stale, values, Ended, Ending, Ta
 /// (`Kernel::catch_up`), and deduplicated by its derived command id. angzarr
 /// runs the same steps asynchronously, from a queue of commands.
 ///
-/// The bus (`Bus`, in `bus.rs`) is the other path and is not this
-/// divergence: it delivers stored EVENTS asynchronously to the projectors
-/// and policies the registry does not hold, from the store's positions,
-/// retried and dead-lettered by the hub's policy. It carries no command, so
-/// the scenarios of an asynchronous command stay tagged.
+/// The running event handlers are no part of this divergence: they are
+/// handed stored EVENTS beside the calls, never a command, so the scenarios
+/// of an asynchronous command stay tagged.
 const IN_PROCESS_CHAIN: Tag = Tag {
     name: "divergence_in_process_chain",
-    why: "commands run in process and the caller waits for all of the chain, whatever the mode: no command is queued, so no asynchronous command exists (the bus delivers events, not commands)",
+    why: "commands run in process and the caller waits for all of the chain, whatever the mode: no command is queued, so no asynchronous command exists (event handlers are handed events, not commands)",
 };
 
 /// No edition administration RPC. Editions are core (the kernel reads
@@ -93,14 +91,6 @@ const NO_CORRELATION_READS: Tag = Tag {
 const DLQ_ADMIN_IN_PROCESS: Tag = Tag {
     name: "divergence_dlq_admin_in_process",
     why: "the DLQ admin is the kernel's, in process, answering DlqAdminService's messages but not as the service: no caller to deny, no publisher's DeadLetterEnvelope (the kept letter enveloped, no stack), no filter or page token (it pages by id)",
-};
-
-/// A replay reaches an event handler the registry runs; a handler a bus
-/// serves is no receiver the in-process replay knows, so its letter's
-/// replay is recorded FAILED, receiver unknown.
-const NO_BUS_REPLAY: Tag = Tag {
-    name: "unsupported_bus_replay",
-    why: "a replay reaches a handler the registry runs; a bus-served handler is no receiver of the in-process replay",
 };
 
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
@@ -267,8 +257,8 @@ const UNBOUND_DLQ_ADMIN: Tag = Tag {
 /// the App's (`App::runtime_conditions`, set by its start, its shutdown and
 /// its calls' store outcomes) and the statuses angzarr-coordinator-grpc's
 /// `Server::runtime` serves from them, each proved by those crates' own
-/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`,
-/// `bus.test.rs`); this runner drives the kernel over a store and binds no
+/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`);
+/// this runner drives the kernel over a store and binds no
 /// App, listener or health service.
 const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health",
@@ -280,15 +270,15 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 /// writes again (C-1188: `Observed::recover`, a task of the App's), which
 /// leaves nothing in the store (C-1502: angzarr-store-sqlite's
 /// `probe_write.test.rs`) and backs off until work lands (C-1503), no new
-/// delivery while unwritable (C-1190: the App's bus), the gauge of
+/// delivery while unwritable (C-1190: `EventHandlers`), the gauge of
 /// halted handlers (C-1195), and a store damaged alerted and conditioned
 /// by the App's store (`Observed`) and never dead-lettered for, its step
 /// held or its output owed to be run again (C-1192:
-/// `handle_retries.test.rs`, `bus.test.rs`), each proved by
+/// `handle_retries.test.rs`, `served.test.rs`), each proved by
 /// angzarr-embedded's and angzarr-embedded-host's own tests
-/// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`, `bus.test.rs`,
-/// `failures.test.rs`); this runner drives the kernel over a store and
-/// binds no App, bus, meter or alert.
+/// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`,
+/// `handlers.test.rs`, `failures.test.rs`); this runner drives the kernel over a store and
+/// binds no App, meter or alert.
 const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_app_runtime_health",
     why: "decision 14.164's test write after a refused one, delivery pause while unwritable, halted-handler gauge and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
@@ -303,6 +293,14 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
+/// A broker as a feed of an App's event handlers: angzarr-bus-nats has the
+/// feed (`DurableFeed`), and no App is handed one, so none loses its broker
+/// and attaches again (C-1196).
+const UNBUILT_BROKER_FEED: Tag = Tag {
+    name: "unbound_broker_feed",
+    why: "no App is handed a broker's feed: its event handlers are fed by its own store's commits, so no transport of theirs fails",
+};
+
 /// An operator's suspension of a handler at one stream or a whole aggregate
 /// (decision 14.163), and SUSPENDED: built in its own unit of work.
 const UNBOUND_SUSPENSION: Tag = Tag {
@@ -310,20 +308,9 @@ const UNBOUND_SUSPENSION: Tag = Tag {
     why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
 };
 
-/// A start catches up only the subscriptions whose positions the store
-/// keeps, from the restart cursor (decision 14.166 as amended; the bus's
-/// `restart.rs`): a projector keeping its own position (decision 14.172)
-/// keeps no cursor beside its positions, so it is asked and caught up when
-/// an event of a stream arrives for it or a catch-up is triggered, never
-/// at a start.
-const DIVERGENCE_OWN_POSITION_START: Tag = Tag {
-    name: "divergence_own_position_start",
-    why: "a start catches up only subscriptions whose positions the store keeps (restart cursor, decision 14.166 as amended); a projector keeping its own position is asked and caught up when an event of a stream arrives or a catch-up is triggered, never at a start",
-};
-
 /// The runtime asks a projector keeping its own position where it is
-/// before it hands a stream (a serve reads its positions at its start, a
-/// drive each stream's), so after the coordinator's crash a run the
+/// before it hands a stream (each stream's, as
+/// the stream's turn comes), so after the coordinator's crash a run the
 /// projector committed is never handed again: the redelivery the
 /// projector would deduplicate does not happen.
 const DIVERGENCE_OWN_POSITION_REDELIVERY: Tag = Tag {
@@ -364,7 +351,7 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
 /// catch-up, a park kept across a restart, a DUPLICATE second replay, a
 /// resequenced replay validated, warned, a projector's by its opt-in and
 /// held by a park) and held to it by angzarr-embedded's own tests
-/// (`dlq_admin.test.rs`, `restart_lift.test.rs`, `bus.test.rs`), but their
+/// (`dlq_admin.test.rs`, `halts.test.rs`, `event_handler.test.rs`), but their
 /// Background (an inventory aggregate refusing StockShort, an order policy,
 /// a fulfillment process manager and an order projector) and their steps
 /// are not bound by this runner yet.
@@ -508,9 +495,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1119", UNBOUND_COMPONENT_TASKS),
     ("C-1120", UNBOUND_COMPONENT_TASKS),
     ("C-1121", UNBOUND_COMPONENT_TASKS),
-    // The bus pulls a subscription only within its credit and sheds
-    // nothing (angzarr-bus's contract, credit_bounds_what_is_in_flight); no
-    // step holds a bus subscription full yet.
+    // A handler's hub sheds nothing: what it has no room for waits in the
+    // store; no step keeps every instance of a handler busy yet.
     ("C-1122", UNBOUND),
     ("C-1123", UNBOUND_COMPONENT_TASKS),
     ("C-1124#1", UNBOUND_COMPONENT_TASKS),
@@ -748,8 +734,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1471", PENDING_PURGE),
     // projector_own_position.feature
     ("C-1276", DIVERGENCE_OWN_POSITION_REDELIVERY),
-    ("C-1277", DIVERGENCE_OWN_POSITION_START),
-    ("C-1278", DIVERGENCE_OWN_POSITION_START),
+    ("C-1277", UNBOUND),
+    ("C-1278", UNBOUND),
     ("C-1279", NO_IN_MEMORY_STORE_IDENTITY),
     ("C-1281#1", PENDING_OWN_POSITION),
     ("C-1281#2", PENDING_OWN_POSITION),
@@ -797,8 +783,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // readiness.feature
     // A replay recorded applied or failed is the DLQ admin's; deleting a
     // letter from the store is bound (C-1131).
-    ("C-1130", NO_BUS_REPLAY),
-    ("C-1132", NO_BUS_REPLAY),
+    ("C-1130", UNBOUND),
+    ("C-1132", UNBOUND),
     ("C-1184", UNBOUND_SUSPENSION),
     ("C-1135", PENDING_ONE_STEP),
     ("C-1138#1", UNBOUND_HANDLERS_ON_TASKS),
@@ -831,7 +817,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1191#3", UNBOUND_RUNTIME_HEALTH),
     ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1196", UNBOUND_RUNTIME_HEALTH),
+    ("C-1196", UNBUILT_BROKER_FEED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1199", UNBOUND_RUNTIME_HEALTH),

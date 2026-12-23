@@ -49,7 +49,7 @@ const EVENT: &str = "OrderCreated";
 /// How often a scenario looks again for what it waits for.
 const EVERY: Duration = Duration::from_millis(5);
 
-/// How long a scenario waits for the bus before it is a hang.
+/// How long a scenario waits for the App before it is a hang.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Streams a projector does not finish until they are let go.
@@ -83,7 +83,7 @@ impl Gate {
     }
 }
 
-/// A projector the App's bus serves, or the kernel runs: it fails
+/// A projector the App runs, or the kernel beside a call: it fails
 /// each stream a Given made it fail on, and each book holding an event a
 /// Given made it fail on there, waits at its gate on each stream a Given
 /// kept from finishing, and handles the rest, keeping the events it
@@ -202,7 +202,7 @@ pub(crate) struct Readied {
     /// The projectors the kernel runs, in the registry.
     pub(crate) inline: Vec<Projecting>,
     /// The policies served by the App, not the registry.
-    pub(crate) bus_policies: Vec<String>,
+    pub(crate) app_policies: Vec<String>,
     /// The policies registered whose failed trigger stays owed: held in
     /// the memory of the runtime that ran it (decision 14.165).
     inline_owed: Vec<String>,
@@ -212,7 +212,7 @@ pub(crate) struct Readied {
     letters: u64,
     /// The streams the App is to hold before the read.
     held: Vec<Cover>,
-    /// The readiness read, and whether the bus served on after it.
+    /// The readiness read, and whether the runtime served on after it.
     read: Option<(ComponentReadiness, bool)>,
     /// The outbox entry a served policy owes, put in the store when the
     /// outbox is relayed.
@@ -244,8 +244,8 @@ impl Readied {
 
     /// Whether the policy `name` is served by the App, not the
     /// registry.
-    pub(crate) fn on_bus(&self, name: &str) -> bool {
-        self.bus_policies.iter().any(|policy| policy == name)
+    pub(crate) fn on_app_alone(&self, name: &str) -> bool {
+        self.app_policies.iter().any(|policy| policy == name)
     }
 
     /// Whether `readiness` shows what the Givens set up.
@@ -514,8 +514,8 @@ async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String) {
     }
     locked(&named_policy(w, &name)).fails = Some(bug);
     let cover = w.cover("order", &order);
-    if w.readied.on_bus(&name) {
-        // Kept at the trigger: the policy is the bus's, its held stream
+    if w.readied.on_app_alone(&name) {
+        // Kept at the trigger: the App runs the policy, its held stream
         // named.
         w.write(&cover, &[EVENT]);
         w.readied.letters += 1;
@@ -538,13 +538,12 @@ fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
 }
 
-/// Served by the App, so the stream its trigger holds is the bus's
-/// to name. PARK, `OnHandlerFailure::Park`: the stream held at the dead-lettered
+/// Run by the App, so the stream its trigger holds is named. PARK, `OnHandlerFailure::Park`: the stream held at the dead-lettered
 /// trigger (decision 14.163).
 fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
     w.readied.stay = true;
-    w.readied.bus_policies.push(name);
+    w.readied.app_policies.push(name);
 }
 
 // ------------------------------------------- a halt (decisions 14.163, 14.165)
@@ -563,7 +562,7 @@ fn projector_with_setting(w: &mut Coordinator, name: String, source: String, sai
     w.failures = std::mem::take(&mut w.failures).component(&name, setting);
 }
 
-/// Served, it fails on the bus at its retry cap; registered, the command that
+/// Run by the App, it fails there at its retry cap; else the command that
 /// recorded the event ran it. Either way its letter halts it, the stream
 /// held at it.
 async fn failed_and_halted(w: &mut Coordinator, name: String, order: String) {
@@ -666,12 +665,11 @@ fn first_kept(w: &mut Coordinator) {
 
 // ------------------------------------------- an outbox entry that does not decode
 
-/// The policy `name`, served by the App (only a policy a bus serves
-/// writes an outbox entry), owing the command it produced for the event
+/// The policy `name`, run by the App, owing the command it produced for the event
 /// at `sequence` of `trigger`'s stream to `to`: its entry, as the kernel
 /// writes one, put in the store when the outbox is relayed.
 fn owes(w: &mut Coordinator, name: &str, to: &str, trigger: Cover, sequence: u64) {
-    w.readied.bus_policies.push(name.to_string());
+    w.readied.app_policies.push(name.to_string());
     let trigger = EventRef {
         stream: Some(trigger),
         sequence: Some(Sequence::at(sequence)),
@@ -835,7 +833,7 @@ fn on_app(w: &Coordinator) -> angzarr_embedded::Registry {
     for p in &w.readied.projectors {
         crate::tests::store_lost::projected(&mut registry, &p.name, p.clone(), &p.source);
     }
-    for name in &w.readied.bus_policies {
+    for name in &w.readied.app_policies {
         let (descriptor, policy) = w.policy_parts(name);
         (registry.described_policy(descriptor, policy))
             .unwrap_or_else(|e| panic!("{name} registers: {e}"));
@@ -847,7 +845,7 @@ fn asked(w: &mut Coordinator, name: String) {
     read(w, &name);
 }
 
-/// `name`'s readiness, read from the scenario's App once its bus has come
+/// `name`'s readiness, read from the scenario's App once it has come
 /// to what the Givens set up; then every gate opened and the App shut
 /// down.
 pub(crate) fn read(w: &mut Coordinator, name: &str) {
@@ -869,7 +867,7 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
     let owed = w.readied.letters > 0 || !w.readied.held.is_empty();
     let served: Vec<String> = (w.readied.projectors.iter())
         .map(|p| p.name.clone())
-        .chain(w.readied.bus_policies.iter().cloned())
+        .chain(w.readied.app_policies.iter().cloned())
         .filter(|_| owed)
         .collect();
     let sampled = w.next_sample();
@@ -932,7 +930,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 /// The scenario's App, its tasks on `runtime`: the Givens' failure
-/// settings, its bus serving the Givens' projectors and policies.
+/// settings, the Givens' projectors and policies its event handlers.
 fn app_of(
     w: &Coordinator,
     runtime: &tokio::runtime::Runtime,
@@ -976,8 +974,7 @@ fn no_condition_serving(w: &mut Coordinator, name: String) {
 }
 
 /// The event at `sequence` of order `order` committed while the App serves
-/// `name`, on its bus: the App started, the event recorded once `name` is
-/// served, then waited for until `name` has projected it; its readiness
+/// `name`: the App started, the event recorded, then waited for until `name` has projected it; its readiness
 /// read then, and the App shut down.
 pub(crate) async fn arrives_served(w: &mut Coordinator, name: &str, sequence: u64, order: &str) {
     let cover = w.cover("order", order);

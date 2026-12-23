@@ -118,8 +118,7 @@ fn a_triggered_catch_up_keeps_off_the_store_position() {
 }
 
 /// The projector parked on account 1 under PARK (its business code
-/// broken), then mended: what a restart's lift and the
-/// dead-letter admin find.
+/// broken), then mended: what the dead-letter admin finds.
 struct ParkedView {
     viewed: Viewed,
     registry: Arc<Registry>,
@@ -167,28 +166,6 @@ impl ParkedView {
         };
         letter.clone()
     }
-}
-
-/// Why: a start catches a parked handler its marks do not halt up on what
-/// it is behind on; for this projector, behind by its own answer.
-#[test]
-fn a_restart_lift_keeps_off_the_store_position() {
-    let store = faulty();
-    let parked = ParkedView::new(&store);
-    let fresh = crate::testing::Attended::new(Kernel::new(
-        Settings::new(parked.registry.clone())
-            .log_with(parked.log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Park),
-    ));
-    let _parked_by = parked.letter(&store);
-    let lifted = fresh.lift_at_restart(&store, &at(40)).ready();
-    untouched(&store, "restart lift");
-    let ours: Vec<_> = (lifted.iter())
-        .filter(|lifted| lifted.handler == VIEW)
-        .map(|lifted| lifted.caught.is_ok())
-        .collect();
-    assert_eq!(ours, [true], "lifted and caught up: {lifted:?}");
 }
 
 /// Why: a replay of a letter holding the projector finds whether it holds
