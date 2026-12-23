@@ -389,9 +389,20 @@ async fn a_blip_shorter_than_the_burst_of_retries_holds_nothing() {
 /// stream goes on with the event it stopped at, and what came since.
 #[tokio::test(start_paused = true)]
 async fn a_bug_parks_the_stream_with_its_letter_until_it_is_released() {
+    // ABORTED is the framework's alone to say: from business code it is a
+    // bug, never a race to run again.
+    let aborted = || CodedError {
+        code: Code::Aborted,
+        ..bug()
+    };
     for (name, world) in [
         (PROJECTOR, World::projecting(&Scripted::failing([bug()]))),
+        (
+            PROJECTOR,
+            World::projecting(&Scripted::failing([aborted()])),
+        ),
         (POLICY, World::reacting(&Scripted::failing([bug()]))),
+        (POLICY, World::reacting(&Scripted::failing([aborted()]))),
     ] {
         let hub = world.hub(name);
         world.commit(1).await;

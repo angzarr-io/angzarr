@@ -551,3 +551,7 @@ async fn within<T>(
     })
     .await
 }
+
+#[cfg(test)]
+#[path = "served.test.rs"]
+mod tests;
