@@ -263,6 +263,9 @@ fn an_aggregate_reports_no_condition_and_no_count() {
 /// where its position stands. A letter written with no park holds
 /// nothing, even at its position, another component's mark is its own,
 /// and a stream of an aggregate not asked about is left out.
+///
+/// Not on wasm32, which has no tokio to drive the store.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_stream_is_held_where_its_park_mark_names_a_letter() {
     use crate::contract::{dead_letter, main_stream, mark, put_dead_letters};
