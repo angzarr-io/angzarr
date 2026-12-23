@@ -9,13 +9,14 @@
 //! the positions. What the handler is given is told to the test as its step
 //! ends, so no test waits for a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{
-    positions_of, start, Book, Events, Handled, Handler, Hub, Parts, StreamKey,
+    positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
+    StreamKey,
 };
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
@@ -87,16 +88,16 @@ async fn write(store: &MemoryStore, stream: &Cover, page: EventPage) {
 struct Runner {
     own: Arc<MemoryStore>,
     given: mpsc::UnboundedSender<Given>,
-    /// What its next book of a root comes to, if not to its end.
-    next: Mutex<BTreeMap<u8, Does>>,
+    /// What its next books of a root come to, if not to their end.
+    next: Mutex<BTreeMap<u8, VecDeque<Does>>>,
 }
 
 /// One book the handler was given: its stream and its events.
 type Given = (Cover, Vec<EventPage>);
 
 enum Does {
-    /// It waits for the test, then handles the book.
-    Waits(oneshot::Receiver<()>),
+    /// It says that it has begun, waits for the test, then handles the book.
+    Waits(oneshot::Sender<()>, oneshot::Receiver<()>),
     Fails,
 }
 
@@ -117,7 +118,7 @@ impl Handler for Runner {
         Box::pin(async move {
             let stream = book.stream.cover().clone();
             let root = stream.root.as_ref().map_or(0, |root| root.value[0]);
-            let does = self.next.lock().unwrap().remove(&root);
+            let does = (self.next.lock().unwrap().get_mut(&root)).and_then(VecDeque::pop_front);
             let pages = book.pages.iter().map(|page| page.encoded(&Opaque));
             let pages: Vec<EventPage> = pages.map(|page| page.expect("encoded")).collect();
             let given = || self.given.send((stream.clone(), pages.clone()));
@@ -126,16 +127,19 @@ impl Handler for Runner {
                     let _ = given();
                     return Handled::Failed(CodedError::new(Code::Unavailable, "away", []));
                 }
-                Some(Does::Waits(gate)) => {
+                Some(Does::Waits(begun, gate)) => {
+                    let _ = begun.send(());
                     let _ = gate.await;
                 }
                 None => {}
             }
             let marks = [book.mark(book.next())];
             let landed = self.own.write(Write::marks(RUNNER, &marks)).await;
-            let _ = given();
             match landed {
-                Ok(_) => Handled::To { next: book.next() },
+                Ok(_) => {
+                    let _ = given();
+                    Handled::To { next: book.next() }
+                }
                 Err(StoreError::PositionMoved { .. }) => Handled::Moved,
                 Err(error) => Handled::Failed(self.coded(&error)),
             }
@@ -232,17 +236,18 @@ impl Process {
         assert!(more.is_none(), "handed besides: {more:?}");
     }
 
-    /// The handler's next book of `root` waits until what this answers is
-    /// sent to.
-    fn waits_on(&self, root: u8) -> oneshot::Sender<()> {
-        let (open, gate) = oneshot::channel();
-        let mut next = self.runner.next.lock().unwrap();
-        next.insert(root, Does::Waits(gate));
-        open
+    /// A book of `root` to come waits: the first answered says that it does,
+    /// the second lets it go on.
+    fn waits_on(&self, root: u8) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let ((begun, waits), (open, gate)) = (oneshot::channel(), oneshot::channel());
+        self.does(root, Does::Waits(begun, gate));
+        (waits, open)
     }
 
-    fn fails_on(&self, root: u8) {
-        self.runner.next.lock().unwrap().insert(root, Does::Fails);
+    /// `does`, after what the handler already does with `root`'s books.
+    fn does(&self, root: u8, does: Does) {
+        let mut next = self.runner.next.lock().unwrap();
+        next.entry(root).or_default().push_back(does);
     }
 }
 
@@ -291,6 +296,14 @@ async fn a_component_away_is_served_from_its_positions_on_attaching() {
     runner.stop().await;
 }
 
+/// `own` knows edition `name`: a store takes a position on an edition's stream
+/// only once some stream of its own is forked in it (decision 14.107).
+async fn knows(own: &MemoryStore, name: &str) {
+    let other = in_edition(200, name);
+    let other = StreamRef::try_from(&other).expect("a stream");
+    contract::fork(own, other).await;
+}
+
 /// Why: subscribed "from now" a runner would pass over a stream that began
 /// while it was away, and never know. It has no position on it, so it is sent
 /// it from the first event; an edition's, from its fork, for what is below
@@ -304,6 +317,7 @@ async fn a_stream_begun_while_away_is_handed_from_its_first_event() {
     runner.given(2).await;
     runner.stop().await;
 
+    knows(&own, "what-if").await;
     commit(&events, &stream(2), 2).await;
     write(
         &events,
@@ -364,19 +378,12 @@ async fn a_held_root_carries_on_after_a_restart_with_no_new_event() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
     commit(&events, &stream(1), 2).await;
-    let runner = Process::started(daemon.remote().await, &own);
-    runner.fails_on(1);
-    let open = {
-        let attachment = runner.attach().await;
-        let mut runner = runner;
-        runner.given(2).await;
-        // Its next attempt never ends: the process dies in it.
-        let open = runner.waits_on(1);
-        attachment.abort();
-        drop(runner);
-        open
-    };
-    drop(open);
+    let died = Process::started(daemon.remote().await, &own);
+    died.does(1, Does::Fails);
+    let (tries_again, _never) = died.waits_on(1);
+    let _attachment = died.attach().await;
+    soon(tries_again).await.expect("it tries again");
+    // Its process dies in that attempt.
     let held = stream(1);
     let at = PositionKey {
         handler: RUNNER,
@@ -404,6 +411,7 @@ async fn what_is_committed_is_handed_in_order_as_it_comes() {
     commit(&events, &stream(1), 1).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
     assert_eq!(runner.given(1).await, just([("1", vec![0])]));
+    knows(&own, "what-if").await;
     commit(&events, &stream(1), 20).await;
     commit(&events, &stream(2), 2).await;
     write(
@@ -442,24 +450,47 @@ async fn what_is_sent_twice_is_handed_once() {
     runner.stop().await;
 }
 
+/// A feed that says when the hub has taken each thing it was told.
+struct Heard {
+    feed: SubscribeFeed,
+    heard: mpsc::UnboundedSender<()>,
+}
+
+impl Feed for Heard {
+    type Ticket = <SubscribeFeed as Feed>::Ticket;
+    type Error = StoreError;
+
+    async fn next(&self) -> Result<Notice<Self::Ticket>, StoreError> {
+        let notice = self.feed.next().await?;
+        let _ = self.heard.send(());
+        Ok(notice)
+    }
+
+    async fn answer(&self, ticket: Self::Ticket, answer: Answer) -> Result<(), StoreError> {
+        self.feed.answer(ticket, answer).await
+    }
+}
+
 /// Why (the bus design's B1): one book can take the handler ten minutes. If
 /// the hub stopped reading meanwhile, the daemon would drop it as too slow, it
 /// would attach again, be sent everything past its positions, and be dropped
-/// again. The daemon here waits for no time at all once it holds one book: far
-/// more is committed than the connection holds.
+/// again. So it is heard to the last while both of the handler's instances are
+/// busy, and there is far more than the connection holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_busy_handler_is_never_dropped_as_too_slow() {
     const ROOTS: u8 = 200;
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let follow = Follow {
         buffer: NonZeroUsize::MIN,
-        patience: Duration::from_secs(5),
         ..Follow::DEFAULT
     };
     let daemon = Daemon::serve(&events, follow).await;
     let mut runner = Process::started(daemon.remote().await, &own);
     let gates = [runner.waits_on(1), runner.waits_on(2)];
-    let attachment = runner.attach().await;
+    let (heard, mut told) = mpsc::unbounded_channel();
+    let feed = SubscribeFeed::open(&runner.remote, AGGREGATE, &[]).await;
+    let feed = feed.expect("subscribed");
+    let attachment = tokio::spawn(runner.hub.attach(Heard { feed, heard }));
     let large = Any {
         type_url: "type.invalid/contract.v1.Large".to_string(),
         value: vec![7; 16 * 1024].into(),
@@ -469,23 +500,15 @@ async fn a_busy_handler_is_never_dropped_as_too_slow() {
         page.body = Some(event_page::Body::Event(large.clone()));
         write(&events, &stream(root), page).await;
     }
-    // The daemon has let go of the last of them only when a second connection,
-    // which it serves alike, has been sent them all.
-    drained(&daemon, usize::from(ROOTS)).await;
-    assert!(!attachment.is_finished(), "still attached");
-    for gate in gates {
+    for _ in 0..ROOTS {
+        soon(told.recv()).await.expect("heard while it is busy");
+    }
+    for (_, gate) in gates {
         gate.send(()).expect("it waits");
     }
     assert_eq!(runner.given(usize::from(ROOTS)).await.len(), 200);
-    assert!(!attachment.is_finished(), "and never cut");
+    assert!(!attachment.is_finished(), "never cut");
     runner.stop().await;
-}
-
-/// A second handler, never busy, handed `count` events.
-async fn drained(daemon: &Daemon, count: usize) {
-    let (mut other, _) = Process::attached(daemon, &Arc::new(MemoryStore::new())).await;
-    other.given(count).await;
-    other.stop().await;
 }
 
 // ------------------------------------------------------- the connection
