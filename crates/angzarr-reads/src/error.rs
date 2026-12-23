@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_coordinator_base::{Code, CodedError, DiagnosticToWire, Refusal};
 use angzarr_ports::StoreError;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
@@ -95,7 +95,7 @@ pub enum ReadError {
     Store(StoreError),
     /// The upcaster failed, as [`angzarr_coordinator_base::upcast_pages`]
     /// answers it.
-    Upcast(Coded),
+    Upcast(CodedError),
 }
 
 impl From<Invalid> for ReadError {
@@ -110,17 +110,19 @@ impl From<StoreError> for ReadError {
     }
 }
 
-impl From<Coded> for ReadError {
-    fn from(coded: Coded) -> ReadError {
+impl From<CodedError> for ReadError {
+    fn from(coded: CodedError) -> ReadError {
         ReadError::Upcast(coded)
     }
 }
 
 impl Refusal for ReadError {
-    fn coded(&self) -> Coded {
+    fn coded(&self) -> CodedError {
         match self {
-            ReadError::Invalid(invalid) => Coded::from_diagnostic(invalid.status(), invalid),
-            ReadError::Store(error) => Coded::from(error),
+            ReadError::Invalid(invalid) => {
+                CodedError::from_diagnostic(invalid.status(), &invalid.to_wire())
+            }
+            ReadError::Store(error) => error.coded(),
             ReadError::Upcast(coded) => coded.clone(),
         }
     }

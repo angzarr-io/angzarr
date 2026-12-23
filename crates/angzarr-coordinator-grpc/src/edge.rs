@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use angzarr_coordinator::{Coordinator, Credential, Gate, Session, Unimplemented};
 use angzarr_ports::{Spawn, Time};
+use angzarr_proto_status::to_status;
 use tonic::{Request, Status};
 
-use crate::{arrival_of, bearer, status, Arrival};
+use crate::{arrival_of, bearer, Arrival};
 
 /// A [`Coordinator`] (commands, reads and gate) as the tonic services of
 /// this crate. The arrival of a request is its listener's declaration and
@@ -67,7 +68,7 @@ impl<C, R, G: Gate> Edge<C, R, G> {
         self.coordinator
             .open(presented.arrival, presented.credential.as_ref())
             .await
-            .map_err(|unauthenticated| status(&unauthenticated.coded()))
+            .map_err(|unauthenticated| to_status(&unauthenticated.coded()))
     }
 }
 
@@ -102,14 +103,14 @@ pub(crate) fn read_denied(
     op: angzarr_coordinator::ReadOp,
 ) -> Result<(), Status> {
     match denied.answered(op.as_str()) {
-        Some(permission) => Err(status(&permission.coded())),
+        Some(permission) => Err(to_status(&permission.coded())),
         None => Ok(()),
     }
 }
 
 /// The RPC this crate does not serve, as a typed status.
 pub(crate) fn unimplemented(operation: &'static str) -> Status {
-    status(&Unimplemented { operation }.coded())
+    to_status(&Unimplemented { operation }.coded())
 }
 
 impl<C, R, G: Gate> Clone for Edge<C, R, G> {

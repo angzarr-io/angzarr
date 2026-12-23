@@ -2,7 +2,7 @@ use tonic::codegen::http;
 use tonic::metadata::MetadataMap;
 
 use super::*;
-use crate::error_info;
+use angzarr_proto_status::from_status;
 
 const SECRET: &str = "s3cr3t-token-value";
 
@@ -40,7 +40,7 @@ fn the_bearer_is_read_from_metadata_and_never_logged() {
             assert!(!text.contains(SECRET), "{text}");
         }
         assert!(!format!("{status:?}").contains(SECRET));
-        assert!(!format!("{:?}", error_info(&status)).contains(SECRET));
+        assert!(!format!("{:?}", from_status(&status)).contains(SECRET));
     }
 }
 
@@ -99,6 +99,6 @@ fn a_malformed_credential_is_grpc_unauthenticated_under_its_code() {
         let status = Status::from(error);
         assert_eq!(status.code(), tonic::Code::Unauthenticated);
         assert_eq!(status.message(), error.code());
-        assert_eq!(error_info(&status).unwrap().reason, error.code());
+        assert_eq!(from_status(&status).key, error.code());
     }
 }

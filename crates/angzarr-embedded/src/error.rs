@@ -20,6 +20,7 @@
 
 use std::fmt;
 
+use angzarr_coordinator_base::{by_recovery, flat_args, Refusal as _};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{Cover, EventBook, EventRef, Uuid};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
@@ -424,20 +425,17 @@ impl StepError {
 }
 
 impl KernelError {
-    /// This error as the coordinator answers it on the wire, in the
-    /// router's shape: its reason key, its args as metadata, and its
-    /// status; `None` for an error that is not one of the coordinator's
-    /// answers. A variant whose code is a spec key (decision 14.60) goes
-    /// out as itself, under the status its key's option declares (decision
-    /// 14.65): a command given up at the race re-run cap, a fact
+    /// This error as the coordinator answers it on the wire: its key, its
+    /// args and its status; `None` for an error that is not one of the
+    /// coordinator's answers. A variant whose code is a spec key (decision
+    /// 14.60) goes out as itself, under the status its key's option declares
+    /// (decision 14.65): a command given up at the race re-run cap, a fact
     /// dead-lettered, a response of another rules version or state type
     /// and a chain too deep INTERNAL; a handler that could not be reached
-    /// UNAVAILABLE (decision 14.49). The store failing to answer is
-    /// `ANGZARR_REASON_STORE_UNAVAILABLE` (the store's failure its
-    /// `cause`), its connection lost for good `ANGZARR_REASON_STORE_LOST`
-    /// (UNAVAILABLE) and its content damaged `ANGZARR_REASON_STORE_DAMAGED`
-    /// (DATA_LOSS) (decision 14.164), and an upcaster sidecar that could not be reached
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate` and `cause`), each
+    /// UNAVAILABLE (decision 14.49). A store's error is answered as every
+    /// coordinator answers it ([`angzarr_coordinator_base::store`], the one
+    /// table), and an upcaster sidecar that could not be reached is
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate` and `cause`),
     /// UNAVAILABLE, so that when the retries are spent the key is what is
     /// reported (decision 14.51).
     pub fn as_coded(&self) -> Option<angzarr_router::error::CodedError> {
@@ -447,38 +445,27 @@ impl KernelError {
         let CodedAs::Spec(key) = self.coded_as() else {
             return None;
         };
-        Some(super::route::spec_coded(key, super::route::flat_args(self)))
+        Some(super::route::spec_coded(key, flat_args(self)))
     }
 
-    /// The store's and the upcaster sidecar's failures the coordinator
-    /// answers under its own keys: their own codes are angzarr-ports' and
-    /// the kernel's, a level below the condition the coordinator reports.
-    /// The store and the sidecar unavailable are UNAVAILABLE; a write to a
-    /// stream its edition does not hold (a fork whose parent holds no fork
-    /// of the stream, decision 14.142) is the not-forked rule's key,
-    /// FAILED_PRECONDITION, naming the stream and its edition.
+    /// The store's and the upcaster sidecar's failures, which the
+    /// coordinator answers under its own keys: their own codes are
+    /// angzarr-ports' and the kernel's, a level below the condition the
+    /// coordinator reports.
     fn forwarded(&self) -> Option<angzarr_router::error::CodedError> {
-        use angzarr_proto::v1::reason_args as args;
-        use angzarr_proto::v1::AngzarrReason;
-        let (reason, extras): (_, Vec<(String, String)>) = match self {
-            KernelError::Store(error) => {
-                let (reason, extras) = store_forwarded(error.first())?;
-                let coded = super::route::spec_coded(reason, extras);
-                let grpc = coded.code;
-                return Some(coded.with_errors(cascaded(error, grpc)));
-            }
+        use angzarr_proto::v1::{reason_args, AngzarrReason};
+        match self {
+            KernelError::Store(error) => Some(error.coded()),
             KernelError::Upcast {
                 stream,
                 error: error @ UpcastError::Unavailable { .. },
-            } => (
+            } => Some(super::route::spec_coded(
                 AngzarrReason::UpcasterUnavailable,
-                std::iter::once((args::AGGREGATE.to_string(), stream.aggregate.clone()))
-                    .chain(super::route::flat_args(error))
-                    .collect(),
-            ),
-            _ => return None,
-        };
-        Some(super::route::spec_coded(reason, extras))
+                std::iter::once((reason_args::AGGREGATE.to_string(), stream.aggregate.clone()))
+                    .chain(flat_args(error)),
+            )),
+            _ => None,
+        }
     }
 
     /// What this error is coded under: the spec key a condition the spec
@@ -544,74 +531,6 @@ impl KernelError {
             | KernelError::Replay(_) => Recovery::Bug,
         }
     }
-}
-
-/// A store's error as a report: angzarr-ports' code and args, as
-/// [`KernelError::Store`] forwards them.
-/// A store's failure to answer as its key's args: its `cause` alone,
-/// flattened, never the `class` the runtime reads (decision 14.164).
-/// The spec key and args a store's `error` (a cascade's first, the cause)
-/// is forwarded under, if it is one the coordinator answers: a write to a
-/// stream its edition does not hold, naming the stream and its edition;
-/// the store unable to answer (decision 14.164), for contention or its
-/// medium, lost for good, or damaged, its cause.
-fn store_forwarded(
-    error: &StoreError,
-) -> Option<(angzarr_proto::v1::AngzarrReason, Vec<(String, String)>)> {
-    use angzarr_proto::v1::reason_args as args;
-    use angzarr_proto::v1::AngzarrReason;
-    let reason = match error {
-        StoreError::EditionNotForked { stream } => {
-            let edition = stream.edition.clone().unwrap_or_default();
-            return Some((
-                AngzarrReason::EditionNotForked,
-                vec![
-                    (args::STREAM.to_string(), cover_text(stream)),
-                    (args::EDITION.to_string(), edition),
-                ],
-            ));
-        }
-        StoreError::Unavailable { .. } => AngzarrReason::StoreUnavailable,
-        StoreError::Lost { .. } => AngzarrReason::StoreLost,
-        StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
-        _ => return None,
-    };
-    Some((reason, store_cause_args(error)))
-}
-
-/// A cascade's every error, in order, each coded as it is alone under
-/// `grpc`, so a failure in the first's wake (its rollback's) is answered
-/// too; none for an error alone.
-fn cascaded(
-    error: &StoreError,
-    grpc: angzarr_router::error::Code,
-) -> Vec<angzarr_router::error::CodedError> {
-    use super::diagnostic::DiagnosticToWire;
-    match error {
-        StoreError::Cascade { errors } => (errors.iter())
-            .map(|error| {
-                angzarr_router::error::CodedError::from_diagnostic(
-                    grpc,
-                    &store_report(error).to_wire(),
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn store_cause_args(error: &StoreError) -> Vec<(String, String)> {
-    (super::route::flat_args(&store_report(error)).into_iter())
-        .filter(|(name, _)| name != "class")
-        .collect()
-}
-
-fn store_report(error: &StoreError) -> Report {
-    store_args(error)
-        .into_iter()
-        .fold(Report::new(error.code()), |report, (name, arg)| {
-            report.arg(name, arg)
-        })
 }
 
 /// A stream as an error names it: `aggregate/root`, then `@edition` outside
@@ -1097,9 +1016,9 @@ mod tests;
 /// carries of a step that failed with no caller left (decision 14.171).
 pub(crate) fn status_of_kernel(error: &KernelError) -> angzarr_proto::google::rpc::Code {
     match error {
-        KernelError::Router(coded) => wire(coded.code),
+        KernelError::Router(coded) => coded.code,
         error => match error.as_coded() {
-            Some(coded) => wire(coded.code),
+            Some(coded) => coded.code,
             None => by_recovery(error.recovery()),
         },
     }
@@ -1116,23 +1035,6 @@ pub(crate) fn status_of_step(error: &StepError) -> angzarr_proto::google::rpc::C
         StepError::Rejected(_) => angzarr_proto::google::rpc::Code::FailedPrecondition,
         StepError::PolicyFailed(_) => angzarr_proto::google::rpc::Code::Internal,
     }
-}
-
-/// The status recovery `recovery` stands for.
-fn by_recovery(recovery: Recovery) -> angzarr_proto::google::rpc::Code {
-    use angzarr_proto::google::rpc::Code;
-    match recovery {
-        Recovery::Invalid => Code::InvalidArgument,
-        Recovery::Business => Code::FailedPrecondition,
-        Recovery::Retry => Code::Unavailable,
-        Recovery::Bug => Code::Internal,
-    }
-}
-
-/// The router's status as the wire's code.
-fn wire(code: angzarr_router::error::Code) -> angzarr_proto::google::rpc::Code {
-    use angzarr_proto::google::rpc::Code;
-    Code::try_from(code as i32).unwrap_or(Code::Unknown)
 }
 
 /// `failure`, a served step's that no caller is left to be answered, as a

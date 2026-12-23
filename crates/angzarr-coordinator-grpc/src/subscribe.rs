@@ -30,7 +30,7 @@ use angzarr_reads::{Invalid, Query, ReadError, ReadPorts, Select};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-use angzarr_coordinator_base::{Coded, Refusal};
+use angzarr_coordinator_base::{CodedError, Refusal};
 
 use crate::cursor::BadCursor;
 use crate::edge::{read_denied, unimplemented, Presented};
@@ -212,7 +212,7 @@ impl From<Invalid> for Refused {
 }
 
 impl Refusal for Refused {
-    fn coded(&self) -> Coded {
+    fn coded(&self) -> CodedError {
         match self {
             Refused::Read(failure) => failure.coded(),
             Refused::Cursor(bad) => bad.coded(),
@@ -493,9 +493,9 @@ type Followed = Option<Follower>;
 pub(crate) struct TooSlow;
 
 impl Refusal for TooSlow {
-    fn coded(&self) -> Coded {
+    fn coded(&self) -> CodedError {
         let reason = DistributedReason::SubscriberTooSlow;
-        Coded::surfaced(reason.as_str_name(), reason.surface(), [])
+        CodedError::surfaced(reason.as_str_name(), reason.surface(), [])
     }
 }
 

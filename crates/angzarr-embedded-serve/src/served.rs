@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, Coded};
+use angzarr_coordinator::angzarr_coordinator_base::{
+    by_recovery, Answer, Answered, CodedError, DiagnosticToWire,
+};
 use angzarr_coordinator::{Commands, Reach, Served, Synced};
 use angzarr_embedded::angzarr_ports::{BoxFuture, Editions};
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
@@ -71,11 +73,11 @@ impl<R: Stores> Served for ServedApp<R> {
 }
 
 /// A failed call as the edge answers it.
-fn failed(failure: &Failure<Infallible>) -> Coded {
+fn failed(failure: &Failure<Infallible>) -> CodedError {
     match failure {
         Failure::Rejected(never) => match *never {},
         Failure::Kernel(error) => crate::coded(error),
-        other => Coded::from_diagnostic(crate::answer::status_of(other.recovery()), other),
+        other => CodedError::from_diagnostic(by_recovery(other.recovery()), &other.to_wire()),
     }
 }
 
@@ -109,15 +111,15 @@ where
     R: Stores<Key = ()>,
     R::Store: std::ops::Deref<Target: Editions + Sized>,
 {
-    type Failure = Coded;
+    type Failure = CodedError;
 
-    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
+    fn unknown_aggregate(&self, aggregate: &str) -> CodedError {
         crate::coded(&KernelError::Malformed(Malformed::UnknownAggregate {
             aggregate: aggregate.to_string(),
         }))
     }
 
-    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
             let answer = self.app.handle(book, &(self.sample)()).await;
@@ -130,7 +132,7 @@ where
         })
     }
 
-    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
             let handled = self.app.record(book, &(self.sample)()).await;
@@ -143,7 +145,7 @@ where
         &'a self,
         book: CommandBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Answer<Synced>, Coded>> {
+    ) -> BoxFuture<'a, Result<Answer<Synced>, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
             let answer = (self.app)
@@ -162,7 +164,7 @@ where
         &'a self,
         book: ReferenceBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Synced, Coded>> {
+    ) -> BoxFuture<'a, Result<Synced, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
             let synced = (self.app)
@@ -175,7 +177,7 @@ where
         })
     }
 
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
+    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), CodedError>> {
         Box::pin(async move {
             let ended = self.app.end_edition(&name, &(self.sample)()).await;
             ended.map(|_| ()).map_err(|error| crate::coded(&error))

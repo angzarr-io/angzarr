@@ -8,10 +8,10 @@ use crate::counter;
 use crate::support;
 
 use angzarr_coordinator::{Arrival, Reach};
-use angzarr_coordinator_grpc::error_info;
 use angzarr_ports::{EventRead, EventStore, StreamRef, Write};
 use angzarr_proto::v1::{event_page, Cover, EventBook, EventMeta, EventPage, Sequence};
 use angzarr_proto::Any;
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{
     query, temporal_query, Query, SequenceSet, TemporalQuery,
 };
@@ -151,9 +151,8 @@ async fn an_aggregate_beyond_the_arrival_reach_is_hidden_exactly_as_an_absent_on
         "the ErrorInfo too"
     );
     assert_eq!(
-        error_info(&from_hidden)
-            .unwrap()
-            .metadata
+        from_status(&from_hidden)
+            .args
             .get("aggregate")
             .map(String::as_str),
         Some(AGGREGATE)
@@ -181,10 +180,7 @@ async fn a_malformed_root_is_invalid_argument_with_its_key() {
     let status = events(&channel, WRITER, bad).await.unwrap_err();
 
     assert_eq!(status.code(), Code::InvalidArgument);
-    assert_eq!(
-        error_info(&status).unwrap().reason,
-        "angzarr-reads-bad-root"
-    );
+    assert_eq!(from_status(&status).key, "angzarr-reads-bad-root");
 }
 
 /// One page of `correlation` appended to stream `n`, as any writer's

@@ -14,10 +14,10 @@ use crate::support;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use angzarr_coordinator_grpc::error_info;
 use angzarr_proto::v1::{
     CommandPage, DeliveryOutcome, EventPage, FactPage, ReferenceBook, Sequence,
 };
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, fact_of, from_sequence,
@@ -93,7 +93,7 @@ async fn a_request_with_no_bearer_is_unauthenticated_and_writes_nothing() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
@@ -120,7 +120,7 @@ async fn an_invalid_bearer_is_unauthenticated_and_writes_nothing() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
@@ -143,7 +143,7 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-grpc-authorization-not-bearer"
     );
     assert!(
@@ -188,10 +188,10 @@ async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
         );
     for (status, operation) in statuses {
         assert_eq!(status.code(), Code::PermissionDenied);
-        let info = error_info(&status).expect("keyed");
-        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some(operation)
         );
     }
@@ -228,7 +228,7 @@ async fn a_request_after_still_valid_goes_false_is_refused() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     // A read by the revoked identity is refused too, as a write is.
@@ -291,10 +291,10 @@ async fn get_events_of_a_stream_the_gate_does_not_own_is_denied_and_needs_a_cred
         .await
         .expect_err("not seven's stream");
     assert_eq!(other.code(), Code::PermissionDenied);
-    let info = error_info(&other).expect("keyed");
-    assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+    let info = from_status(&other);
+    assert_eq!(info.key, "angzarr-coordinator-permission-denied");
     assert_eq!(
-        info.metadata.get("operation").map(String::as_str),
+        info.args.get("operation").map(String::as_str),
         Some("events")
     );
 
@@ -415,7 +415,7 @@ async fn an_input_with_no_provenance_is_invalid_argument() {
     for status in statuses {
         assert_eq!(status.code(), Code::InvalidArgument);
         assert_eq!(
-            error_info(&status).expect("keyed").reason,
+            from_status(&status).key,
             "angzarr-coordinator-no-provenance"
         );
     }
@@ -456,7 +456,7 @@ async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
         .expect_err("not the writer's");
     assert_eq!(denied.code(), Code::PermissionDenied);
     assert_eq!(
-        error_info(&denied).map(|info| info.reason).as_deref(),
+        Some(from_status(&denied).key.as_str()),
         Some("angzarr-coordinator-permission-denied")
     );
     let untouched = EventRead::read(&*harness.store, stream, 0, None)
@@ -552,7 +552,7 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
         .expect_err("a reader may not list");
     assert_eq!(denied.code(), Code::PermissionDenied);
     assert_eq!(
-        error_info(&denied).map(|info| info.reason).as_deref(),
+        Some(from_status(&denied).key.as_str()),
         Some("angzarr-coordinator-permission-denied")
     );
 }
@@ -644,13 +644,10 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
 
     for (operation, status) in statuses {
         assert_eq!(status.code(), Code::Unimplemented, "{operation}");
-        let info = error_info(&status).expect("keyed");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-unimplemented", "{operation}");
         assert_eq!(
-            info.reason, "angzarr-coordinator-unimplemented",
-            "{operation}"
-        );
-        assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some(operation)
         );
     }

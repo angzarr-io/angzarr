@@ -354,7 +354,7 @@ fn a_lone_answer_that_is_not_one_no_sequence_entry_is_a_rule_bug() {
 /// asked, naming the aggregate and carrying the failure as `cause`.
 #[test]
 fn a_down_upcaster_is_unavailable_with_its_key() {
-    let want = |error: Coded| {
+    let want = |error: CodedError| {
         assert_eq!(error.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
         assert_eq!(error.code, Code::Unavailable);
         assert_eq!(
@@ -376,7 +376,7 @@ fn a_down_upcaster_is_unavailable_with_its_key() {
 /// An upcaster's own refusal is passed on as it is: its key, its status.
 #[test]
 fn an_upcasters_refusal_is_passed_on_unchanged() {
-    let refusal = Coded::new(
+    let refusal = CodedError::new(
         Code::InvalidArgument,
         "player-upcast-bad-version",
         [("version".to_string(), "9".to_string())],
@@ -410,7 +410,7 @@ fn an_upcast_error_has_its_code_and_args() {
         unavailable.to_string(),
         "angzarr-coordinator-base-upcast-unavailable cause=annals-upcaster-io cause.errno=111"
     );
-    let refused = UpcastError::Refused(Coded::new(Code::Internal, "player-bad", []));
+    let refused = UpcastError::Refused(CodedError::new(Code::Internal, "player-bad", []));
     assert_eq!(refused.code(), "angzarr-coordinator-base-upcast-refused");
     assert_eq!(
         refused.to_string(),

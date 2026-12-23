@@ -2,7 +2,7 @@
 //! (and to end an edition, the one administration that writes), and why a
 //! request was not served.
 
-use angzarr_coordinator_base::{Answer, Answered, Code, Coded, Refusal};
+use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{CommandBook, Cover, Projection, ReferenceBook};
 
@@ -27,10 +27,10 @@ pub struct Synced {
 /// ([`Unimplemented`]) until the frontend takes them. Object-safe: the
 /// futures are boxed, `Send` on every target but wasm32.
 pub trait Commands: MaybeSend + MaybeSync {
-    /// What a failed input is: it answers as a [`Coded`] status (never a
+    /// What a failed input is: it answers as a [`CodedError`] status (never a
     /// refusal, which is an OK [`Answer`]), and a refusal of the edge's own
     /// (an unimplemented operation, a malformed input) is one.
-    type Failure: Refusal + From<Coded> + MaybeSend;
+    type Failure: Refusal + From<CodedError> + MaybeSend;
 
     /// The frontend's own answer for an aggregate it does not serve: what a
     /// hidden aggregate is answered as, so a caller cannot tell hidden from
@@ -83,7 +83,7 @@ pub trait Commands: MaybeSend + MaybeSync {
 }
 
 /// `operation` answered UNIMPLEMENTED, keyed.
-fn unimplemented<'a, T: 'a, F: From<Coded> + 'a>(
+fn unimplemented<'a, T: 'a, F: From<CodedError> + 'a>(
     operation: &'static str,
 ) -> BoxFuture<'a, Result<T, F>> {
     Box::pin(async move { Err(Unimplemented { operation }.coded().into()) })
@@ -106,17 +106,17 @@ impl Served for NoCommands {
 }
 
 impl Commands for NoCommands {
-    type Failure = Coded;
+    type Failure = CodedError;
 
-    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
+    fn unknown_aggregate(&self, aggregate: &str) -> CodedError {
         not_served(aggregate)
     }
 
-    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, CodedError>> {
         refuse(book.cover.as_ref())
     }
 
-    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Coded>> {
+    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), CodedError>> {
         refuse(book.cover.as_ref())
     }
 
@@ -124,12 +124,12 @@ impl Commands for NoCommands {
         &'a self,
         book: CommandBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Answer<Synced>, Coded>> {
+    ) -> BoxFuture<'a, Result<Answer<Synced>, CodedError>> {
         let _ = projectors;
         refuse(book.cover.as_ref())
     }
 
-    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, CodedError>> {
         refuse(book.cover.as_ref())
     }
 
@@ -137,19 +137,19 @@ impl Commands for NoCommands {
         &'a self,
         book: ReferenceBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Synced, Coded>> {
+    ) -> BoxFuture<'a, Result<Synced, CodedError>> {
         let _ = projectors;
         refuse(book.cover.as_ref())
     }
 
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
+    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), CodedError>> {
         let _ = name;
         refuse(None)
     }
 }
 
 /// The input to `cover` refused as not served.
-fn refuse<'a, T: 'a>(cover: Option<&Cover>) -> BoxFuture<'a, Result<T, Coded>> {
+fn refuse<'a, T: 'a>(cover: Option<&Cover>) -> BoxFuture<'a, Result<T, CodedError>> {
     let refused = not_served(aggregate_of(cover));
     Box::pin(async move { Err(refused) })
 }
@@ -165,8 +165,8 @@ fn aggregate_of(cover: Option<&Cover>) -> &str {
 /// transport, so the key is spelled here.
 pub const COMMANDS_NOT_SERVED: &str = "DISTRIBUTED_REASON_COMMANDS_NOT_SERVED";
 
-fn not_served(aggregate: &str) -> Coded {
-    Coded::new(
+fn not_served(aggregate: &str) -> CodedError {
+    CodedError::new(
         Code::Unimplemented,
         COMMANDS_NOT_SERVED,
         [("aggregate".to_string(), aggregate.to_string())],

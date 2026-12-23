@@ -8,12 +8,13 @@
 
 use std::collections::BTreeMap;
 
+use angzarr_coordinator::angzarr_coordinator_base::by_recovery;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::v1::DeliveryOutcome;
 use std::convert::Infallible;
 
-use angzarr_embedded::{Answer, Any, Failure, KernelError, Recovery, StepError};
+use angzarr_embedded::{Answer, Any, Failure, KernelError, StepError};
 
 /// One call's answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,16 +65,6 @@ fn coded(error: CodedError) -> Answered {
         status: error.code,
         reason: error.key,
         args: error.args,
-    }
-}
-
-/// The status a failure with no wire form of its own stands for.
-fn by_recovery(recovery: Recovery) -> Code {
-    match recovery {
-        Recovery::Invalid => Code::InvalidArgument,
-        Recovery::Business => Code::FailedPrecondition,
-        Recovery::Retry => Code::Unavailable,
-        Recovery::Bug => Code::Internal,
     }
 }
 

@@ -1422,7 +1422,7 @@ fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
         Failed::RetryableBug { status, report } => HandlerError::Coded(CodedError::retryable_bug(
             status,
             coded_diagnostic::Diagnostic::code(&report),
-            super::route::flat_args(&report),
+            angzarr_coordinator_base::flat_args(&report),
         )),
     }
 }
@@ -1670,7 +1670,7 @@ impl IntoBug for Report {
     fn into_bug(self) -> Bug {
         Bug::coded(
             coded_diagnostic::Diagnostic::code(&self),
-            super::route::flat_args(&self),
+            angzarr_coordinator_base::flat_args(&self),
         )
     }
 }

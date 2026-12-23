@@ -54,8 +54,8 @@ use angzarr_ports::{
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
-use crate::diagnostic::DiagnosticToWire;
 use crate::WriteWatch;
+use angzarr_coordinator_base::DiagnosticToWire;
 
 /// `store`, its calls' outcomes setting and clearing `conditions`.
 pub struct Observed<S> {

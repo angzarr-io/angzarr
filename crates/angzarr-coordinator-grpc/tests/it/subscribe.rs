@@ -19,13 +19,14 @@ use std::time::Duration;
 
 use angzarr_coordinator::{Coordinator, Reach, Served};
 use angzarr_coordinator_grpc::{
-    error_info, Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
+    Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     BoxFuture, ChangeToken, CommitSignal, CommitWait, StoreError, WeakCommitSignal,
 };
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, CorrelationFrom, OneEdition, StreamCursor, StreamFrom,
@@ -377,7 +378,7 @@ async fn ended_with(books: &mut Streaming<EventBook>) -> Status {
 
 /// The reason a refusal is keyed by.
 fn reason(status: &Status) -> String {
-    error_info(status).expect("keyed").reason
+    from_status(status).key
 }
 
 // ------------------------------------------------- the host's tasks
@@ -947,10 +948,10 @@ async fn a_subscription_the_caller_may_not_have_is_permission_denied() {
     served.write(1, 2, "hidden").await;
     let denied_with = |status: Status| {
         assert_eq!(status.code(), Code::PermissionDenied, "{status:?}");
-        let info = error_info(&status).expect("keyed");
-        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some("subscribe")
         );
     };

@@ -10,8 +10,9 @@ rust-version = "1.96"
 # Each dependency, with why:
 [dependencies]
 # The edge's halves and gate: Commands, Served, Reach, Gate, Coordinator,
-# NoCommands, Coded (the failure every half answers), and the read engine's
-# Upcast port (angzarr-coordinator-base's), which AppUpcast implements.
+# NoCommands, CodedError (the failure every half answers), and the read
+# engine's Upcast port (angzarr-coordinator-base's), which AppUpcast
+# implements.
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 # The edge itself and its server (EditionAdminService, EventQueryService,
 # EventStreamService): `commands` for EndEdition, `reads` for GetEvents and

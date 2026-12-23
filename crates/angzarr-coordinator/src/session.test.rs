@@ -5,7 +5,7 @@
 //! not served as far as the request arrived from is answered as a missing
 //! aggregate is.
 
-use angzarr_coordinator_base::{Answer, Code, Coded};
+use angzarr_coordinator_base::{Answer, Code, CodedError};
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
 
 use crate::support::{
@@ -605,7 +605,7 @@ fn a_book_with_no_cover_is_answered_as_the_empty_aggregate() {
 fn a_commands_less_coordinator_answers_commands_not_served_with_the_aggregate() {
     let coordinator = Coordinator::new(NoCommands, (), Trusted);
     let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
-    let coded: Coded = block_on(session.record(fact("table", 1, 1))).unwrap_err();
+    let coded: CodedError = block_on(session.record(fact("table", 1, 1))).unwrap_err();
     assert_eq!(coded.code, Code::Unimplemented);
     assert_eq!(coded.key, "DISTRIBUTED_REASON_COMMANDS_NOT_SERVED");
     assert_eq!(

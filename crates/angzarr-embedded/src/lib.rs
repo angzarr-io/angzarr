@@ -114,7 +114,6 @@ mod codec;
 mod compensation;
 mod coordinator;
 mod dead_letter;
-mod diagnostic;
 mod digest;
 mod driven_kernel;
 mod driver;
@@ -203,6 +202,7 @@ pub use aggregate::{Aggregate, NotSnapshotted, State};
 /// angzarr core's bus interface, which [`Bus`] implements,
 /// re-exported so a dependent names the one this crate is built on.
 pub use angzarr_bus;
+pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// angzarr-ports, angzarr's shared storage contract, which the kernel runs
 /// on, re-exported. Its en-US catalog, the messages for the store errors
 /// this crate forwards under their own codes ([`KernelError::Store`]), is
@@ -251,7 +251,6 @@ pub use codec::MessageCodec;
 /// check), re-exported so a dependent names the one this crate is built on.
 pub use coded_diagnostic;
 pub use dead_letter::{dead_letter_line, DeadLetterLog, MemoryDeadLetters, DEAD_LETTER_PREFIX};
-pub use diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 pub use digest::Folded;
 pub use driven_kernel::{Driven, Told, Undriven};
 pub use error::{

@@ -400,16 +400,17 @@ fn only_unavailability_is_retryable() {
 /// alone, which held only the cascade's key.
 #[test]
 fn a_coordinators_cascade_arrives_with_each_of_its_errors() {
-    use angzarr_coordinator_grpc::angzarr_coordinator_base::{Code as Status, Coded};
-    let cascade = Coded::new(Status::Aborted, "angzarr-ports-store-cascade", []).with_errors([
-        Coded::new(
-            Status::Aborted,
-            "angzarr-ports-store-conflict",
-            [("expected".to_string(), "1".to_string())],
-        ),
-        Coded::new(Status::Unavailable, "ANGZARR_REASON_STORE_UNAVAILABLE", []),
-    ]);
-    let coded = answered("player", &angzarr_coordinator_grpc::status(&cascade));
+    use angzarr_proto::google::rpc::Code as Status;
+    let cascade =
+        CodedError::new(Status::Aborted, "angzarr-ports-store-cascade", []).with_errors([
+            CodedError::new(
+                Status::Aborted,
+                "angzarr-ports-store-conflict",
+                [("expected".to_string(), "1".to_string())],
+            ),
+            CodedError::new(Status::Unavailable, "ANGZARR_REASON_STORE_UNAVAILABLE", []),
+        ]);
+    let coded = answered("player", &angzarr_coordinator_grpc::status_of(&cascade));
     assert_eq!(coded.key, "angzarr-ports-store-cascade");
     assert_eq!(coded.code, rpc::Code::Aborted);
     assert!(coded.args.is_empty(), "{:?}", coded.args);

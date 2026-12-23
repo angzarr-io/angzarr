@@ -9,8 +9,8 @@
 use crate::counter;
 use crate::support;
 
-use angzarr_coordinator_grpc::error_info;
 use angzarr_proto::v1::{CommandBook, DeliveryOutcome, Sequence};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{
     command_sync_result, AcceptedSync, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
@@ -136,7 +136,7 @@ async fn handle_sync_without_a_valid_credential_is_unauthenticated_and_writes_no
         .expect_err("refused");
     assert_eq!(malformed.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&malformed).expect("keyed").reason,
+        from_status(&malformed).key,
         "angzarr-coordinator-grpc-authorization-not-bearer"
     );
     assert!(
@@ -157,7 +157,7 @@ async fn handle_sync_without_a_valid_credential_is_unauthenticated_and_writes_no
     for status in refused {
         assert_eq!(status.code(), Code::Unauthenticated);
         assert_eq!(
-            error_info(&status).expect("keyed").reason,
+            from_status(&status).key,
             "angzarr-coordinator-unauthenticated"
         );
     }
@@ -185,10 +185,10 @@ async fn handle_sync_of_a_body_the_allowlist_forbids_is_refused_and_writes_nothi
             .await
             .expect_err("refused");
         assert_eq!(status.code(), Code::PermissionDenied);
-        let info = error_info(&status).expect("keyed");
-        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some("handle_sync")
         );
     }
@@ -219,7 +219,7 @@ async fn handle_sync_after_still_valid_goes_false_is_refused() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     let seen = events(&channel, READER, from_sequence(7, 0)).await.unwrap();

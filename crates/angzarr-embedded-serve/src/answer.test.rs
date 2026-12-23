@@ -1,7 +1,7 @@
 //! The edge's answer for a kernel failure: what a caller of EndEdition is
 //! told, keyed as the coordinators key it.
 
-use angzarr_coordinator::angzarr_coordinator_base::{flat_args, Code, Coded};
+use angzarr_coordinator::angzarr_coordinator_base::{flat_args, Code, Refusal};
 use angzarr_embedded::angzarr_ports::{store_error_samples, Cause, StoreError};
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::{KernelError, Recovery};
@@ -15,7 +15,7 @@ fn an_unknown_edition_is_not_found_under_the_stores_key() {
         name: "never".to_string(),
     };
     let answered = super::coded(&KernelError::Store(store.clone()));
-    assert_eq!(answered, Coded::from(&store));
+    assert_eq!(answered, store.coded());
     assert_eq!(answered.code, Code::NotFound);
 }
 
@@ -39,14 +39,12 @@ fn a_store_failure_is_answered_alike_by_the_kernel_and_by_the_edge() {
     ]);
     let mut apart = Vec::new();
     for error in errors {
-        let edge = Coded::from(&error);
-        let edge = format!("{} {edge}", edge.code as i32);
-        let kernel = (KernelError::Store(error.clone()).as_coded()).map_or_else(
-            || "no answer".to_string(),
-            |kernel| format!("{} {kernel}", kernel.code as i32),
-        );
-        if kernel != edge {
-            apart.push(format!("{error}\n    kernel {kernel}\n    edge   {edge}"));
+        let edge = error.coded();
+        let kernel = KernelError::Store(error.clone());
+        for by_kernel in [kernel.as_coded(), Some(super::coded(&kernel))] {
+            if by_kernel.as_ref() != Some(&edge) {
+                apart.push(format!("kernel {by_kernel:?}\n    edge   {edge:?}"));
+            }
         }
     }
     assert!(
@@ -77,12 +75,7 @@ fn a_spec_keyed_kernel_failure_keeps_its_key_args_and_status() {
     };
     let router = error.as_coded().expect("spec-keyed");
     let answered = super::coded(&error);
-    assert_eq!(
-        answered.code,
-        Code::from_number(router.code as i32).unwrap()
-    );
-    assert_eq!(answered.key, router.key);
-    assert_eq!(answered.args, router.args);
+    assert_eq!(answered, router);
 }
 
 /// Why: any other kernel failure keeps its own code and args, under the
@@ -108,16 +101,4 @@ fn any_other_kernel_failure_is_its_own_code_under_its_recovery() {
 
 fn coded_diagnostic_code(error: &KernelError) -> String {
     angzarr_embedded::coded_diagnostic::Diagnostic::code(error).to_string()
-}
-
-/// Why: each recovery is the status a caller acts on.
-#[test]
-fn each_recovery_names_its_status() {
-    assert_eq!(super::status_of(Recovery::Invalid), Code::InvalidArgument);
-    assert_eq!(
-        super::status_of(Recovery::Business),
-        Code::FailedPrecondition
-    );
-    assert_eq!(super::status_of(Recovery::Retry), Code::Unavailable);
-    assert_eq!(super::status_of(Recovery::Bug), Code::Internal);
 }

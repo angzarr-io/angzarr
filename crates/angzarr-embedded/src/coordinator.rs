@@ -51,6 +51,7 @@ use angzarr_proto::v1::{
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 
+use angzarr_coordinator_base::store;
 use angzarr_ports::Message;
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
@@ -60,7 +61,7 @@ use super::aggregate::Aggregate;
 use super::catalog::Declares;
 use super::check::{Identified, Input, Malformed, Sampled};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
-use super::error::{cover_text, Failure, KernelError, UpcastError};
+use super::error::{Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
 use super::registry::Registry;
@@ -300,21 +301,14 @@ fn not_forked(command: &Identified) -> Failure<Rejected> {
 }
 
 /// An input to `command`'s stream refused for its edition under `reason`
-/// (FAILED_PRECONDITION), naming the stream and the edition: not forked
+/// (FAILED_PRECONDITION), naming the stream and, apart, the edition: not forked
 /// ([`not_forked`]), or ended (`ANGZARR_REASON_EDITION_ENDED`, decision
 /// 14.129; the owner's ruling Q4, checked per stream), before business code
 /// either way, and nothing written.
 fn edition_refused(command: &Identified, reason: AngzarrReason) -> Failure<Rejected> {
-    let cover = command.cover();
-    Failure::Kernel(KernelError::Router(route::spec_coded(
+    Failure::Kernel(KernelError::Router(store::edition_refused(
         reason,
-        [
-            (args::STREAM.to_string(), cover_text(cover)),
-            (
-                args::EDITION.to_string(),
-                cover.edition.clone().unwrap_or_default(),
-            ),
-        ],
+        command.cover(),
     )))
 }
 

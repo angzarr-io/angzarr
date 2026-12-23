@@ -20,6 +20,7 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
+use angzarr_coordinator_base::{flat_args, DiagnosticToWire};
 use angzarr_ports::{tombstone, Message, Typed};
 use angzarr_proto::v1::Sequence;
 use angzarr_proto::Any;
@@ -32,7 +33,6 @@ use coded_diagnostic::{Arg, Diagnostic, Report};
 use prost::Message as _;
 
 use super::aggregate::{Aggregate, State};
-use super::diagnostic::DiagnosticToWire;
 use super::error::PayloadError;
 use super::payload::{type_name, Payload};
 
@@ -395,8 +395,8 @@ pub trait SpecKey: Copy {
     /// How its option says it surfaces.
     fn surface(self) -> Option<angzarr_proto::ReasonSurface>;
     /// The gRPC code it travels with: its declared status's
-    /// ([`angzarr_proto::ReasonSurface::status`]). A readiness key never travels as a
-    /// status, so it has none.
+    /// ([`angzarr_proto::ReasonSurface::status`]). A readiness key never
+    /// travels as a status, so it has none.
     fn grpc(self) -> Option<Code> {
         self.surface()?.status()
     }
@@ -411,33 +411,19 @@ impl SpecKey for angzarr_proto::v1::AngzarrReason {
     }
 }
 
-/// The spec key `key` with its args `extras`, in the router's shape, under
-/// the status its option declares (decision 14.65). A readiness key is
-/// never answered so; it is INTERNAL here, the status of the bug answering
-/// it would be.
+/// The spec key `key` with its args, as a coded error under the status its
+/// option declares (decision 14.65; [`CodedError::surfaced`]).
 pub fn spec_coded(
     key: impl SpecKey,
-    extras: impl IntoIterator<Item = (String, String)>,
+    args: impl IntoIterator<Item = (String, String)>,
 ) -> CodedError {
-    CodedError {
-        key: key.key().to_string(),
-        args: extras.into_iter().collect(),
-        errors: Vec::new(),
-        code: key.grpc().unwrap_or(Code::Internal),
-    }
+    CodedError::surfaced(key.key(), key.surface(), args)
 }
 
 /// A pipeline rule's `verdict` ([`angzarr_coordinator_base::rules::Verdict`]), its
 /// spec key and args, in the router's shape ([`spec_coded`]).
 pub(crate) fn verdict(verdict: angzarr_coordinator_base::rules::Verdict) -> CodedError {
     spec_coded(verdict.reason, verdict.args)
-}
-
-/// A diagnostic's args as text pairs ([`angzarr_proto::v1::Diagnostic::flat_args`]):
-/// the flat form a coded error's extras and a transport's metadata carry
-/// (decision 14.37).
-pub(crate) fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
-    diagnostic.to_wire().flat_args()
 }
 
 /// The router's `error` as a report: its key, its args, then the errors

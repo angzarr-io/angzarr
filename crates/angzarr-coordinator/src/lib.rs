@@ -82,7 +82,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples
 }
 
-/// The base vocabulary, as this crate uses it (`Coded`, `Refusal`, `Answer`,
+/// The base vocabulary, as this crate uses it (`CodedError`, `Refusal`, `Answer`,
 /// `Answered`).
 pub use angzarr_coordinator_base;
 /// The ports, as this crate uses them (`BoxFuture`).

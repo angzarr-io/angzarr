@@ -54,6 +54,15 @@ fn wire_arg(name: &str, arg: Arg) -> DiagnosticArg {
     }
 }
 
+/// A diagnostic's args, flattened as a coded error carries them (decision
+/// 14.37; [`Wire::flat_args`]): each by its name, a wrapped cause as its
+/// code under the arg's name and each of its args under `<name>.<arg>`, a
+/// list of errors as one value under its name, its errors in order in
+/// brackets (`[first at=3, then]`).
+pub fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
+    diagnostic.to_wire().flat_args()
+}
+
 /// angzarr's wire `Diagnostic` as a `coded_diagnostic::Report`.
 pub trait WireDiagnosticExt {
     /// Its code and its args, typed as they were written.

@@ -22,7 +22,7 @@
 //!   to a [`Server`].
 //!
 //! Its dependencies, each with why, are in its Cargo.toml:
-//! angzarr-coordinator (the edge's halves, gate and `Coded`),
+//! angzarr-coordinator (the edge's halves, gate and `CodedError`),
 //! angzarr-coordinator-grpc (the edge and its server), angzarr-embedded (the
 //! kernel's vocabulary), angzarr-embedded-host (the application served and
 //! its upcasters) and angzarr-reads (the read engine).

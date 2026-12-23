@@ -16,8 +16,9 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime};
 
-use angzarr_coordinator_grpc::{error_info, BoundEndpoint, ListenError, Listener, Running, Server};
+use angzarr_coordinator_grpc::{BoundEndpoint, ListenError, Listener, Running, Server};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_proto_status::from_status;
 use support::frames::{self, Frame};
 use test_dir::TestDir;
 
@@ -60,9 +61,9 @@ fn deadline_passed(status: &tonic::Status) -> SystemTime {
     let key = AngzarrReason::DeadlinePassed.as_str_name();
     assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{status:?}");
     assert_eq!(status.message(), key);
-    let info = error_info(status).expect("keyed");
-    assert_eq!(info.reason, key);
-    let deadline = &info.metadata[reason_args::DEADLINE];
+    let info = from_status(status);
+    assert_eq!(info.key, key);
+    let deadline = &info.args[reason_args::DEADLINE];
     assert!(deadline.ends_with('Z'), "{deadline} is in UTC");
     let at: prost_types::Timestamp = deadline.parse().expect("RFC 3339");
     SystemTime::try_from(at).expect("an instant")

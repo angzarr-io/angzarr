@@ -16,7 +16,7 @@ use tonic::body::Body;
 use tonic::codegen::{http, Service};
 
 use super::{grpc_timeout, shorter, Deadline, GRPC_TIMEOUT};
-use crate::status::error_info;
+use angzarr_proto_status::from_status;
 
 /// A deadline short enough to be forced at once.
 const SHORT: Duration = Duration::from_millis(100);
@@ -101,9 +101,9 @@ fn passed_at(response: &http::Response<Body>) -> SystemTime {
     let status = tonic::Status::from_header_map(response.headers()).expect("a status");
     assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{status:?}");
     assert_eq!(status.message(), key);
-    let info = error_info(&status).expect("keyed");
-    assert_eq!(info.reason, key);
-    let deadline = &info.metadata[reason_args::DEADLINE];
+    let info = from_status(&status);
+    assert_eq!(info.key, key);
+    let deadline = &info.args[reason_args::DEADLINE];
     assert!(deadline.ends_with('Z'), "{deadline} is in UTC");
     let at: prost_types::Timestamp = deadline.parse().expect("RFC 3339");
     SystemTime::try_from(at).expect("an instant")

@@ -1087,8 +1087,10 @@ fn hold_funds_not_forked(w: &mut Coordinator, reason: String, wallet: String, ed
     );
     assert_eq!(answer.reason(), Some(reason.as_str()));
     let cover = w.cover("wallet", &wallet);
-    let stream = format!("wallet/{}@{edition}", cover.root.expect("a root"));
+    // The stream, its edition apart.
+    let stream = format!("wallet/{}", cover.root.expect("a root"));
     assert_eq!(answer.arg("stream"), Some(stream.as_str()));
+    assert_eq!(answer.arg("edition"), Some(edition.as_str()));
 }
 
 fn refusal_fact_fails(w: &mut Coordinator, aggregate: String, status_name: String, reason: String) {

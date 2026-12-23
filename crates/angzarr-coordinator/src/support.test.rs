@@ -334,7 +334,7 @@ mod endpoint {
     use std::collections::BTreeSet;
     use std::sync::Mutex;
 
-    use angzarr_coordinator_base::{Answer, Answered, Code, Coded, Refusal};
+    use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
     use angzarr_ports::BoxFuture;
     use angzarr_proto::v1::{CommandBook, EventBook, ReferenceBook, Uuid};
 
@@ -346,13 +346,13 @@ mod endpoint {
     #[derive(Clone, Debug, PartialEq)]
     pub enum Failure {
         UnknownAggregate(String),
-        Coded(Coded),
+        Coded(CodedError),
     }
 
     impl Refusal for Failure {
-        fn coded(&self) -> Coded {
+        fn coded(&self) -> CodedError {
             match self {
-                Failure::UnknownAggregate(aggregate) => Coded::new(
+                Failure::UnknownAggregate(aggregate) => CodedError::new(
                     Code::NotFound,
                     "unknown-aggregate",
                     [("aggregate".to_string(), aggregate.clone())],
@@ -362,8 +362,8 @@ mod endpoint {
         }
     }
 
-    impl From<Coded> for Failure {
-        fn from(coded: Coded) -> Failure {
+    impl From<CodedError> for Failure {
+        fn from(coded: CodedError) -> Failure {
             Failure::Coded(coded)
         }
     }

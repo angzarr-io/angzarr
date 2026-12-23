@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use angzarr_coordinator::angzarr_coordinator_base::Coded;
+use angzarr_coordinator::angzarr_coordinator_base::CodedError;
 use angzarr_embedded::angzarr_ports::{Cause, Editions, StoreError};
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
@@ -802,7 +802,7 @@ fn fork_stream(w: &mut Coordinator, aggregate: String, name: String, edition: St
 /// store error): a second fork ALREADY_EXISTS, a fork above its parent's
 /// head ABORTED, a parent edition with no fork of the stream
 /// FAILED_PRECONDITION `ANGZARR_REASON_EDITION_NOT_FORKED`.
-fn fork_answer(w: &Coordinator) -> (Cover, Coded) {
+fn fork_answer(w: &Coordinator) -> (Cover, CodedError) {
     let (cover, forked) = w.forked.clone().expect("a ForkStream");
     let refused = match forked {
         Err(refused) => refused,
@@ -836,7 +836,7 @@ fn not_forked_into(w: &mut Coordinator, aggregate: String, name: String, edition
 /// ([`fork_answer`]): its status, reason and edition.
 fn fork_refused(w: &mut Coordinator, grpc: String, reason: String, edition: String) {
     let (cover, answer) = fork_answer(w);
-    assert_eq!(answer.code.name(), grpc, "{answer:?}");
+    assert_eq!(answer.code.as_str_name(), grpc, "{answer:?}");
     assert_eq!(answer.key, reason, "{answer:?}");
     assert_eq!(answer.args.get("edition"), Some(&edition), "{answer:?}");
     let editions = w.store.list_editions().ready().expect("the editions list");
@@ -852,7 +852,7 @@ fn fork_refused(w: &mut Coordinator, grpc: String, reason: String, edition: Stri
 /// ForkStream answers it ([`fork_answer`]).
 fn fork_refused_with(w: &mut Coordinator, grpc: String) {
     let (_, answer) = fork_answer(w);
-    assert_eq!(answer.code.name(), grpc, "{answer:?}");
+    assert_eq!(answer.code.as_str_name(), grpc, "{answer:?}");
 }
 
 /// The stream's one fork, at `at`, in its page's meta-event arm.
@@ -975,15 +975,10 @@ async fn records_in_edition(
     w.record(&cover, &event, None).await;
 }
 
-/// The stream text a scenario's `stream "D" "R"` in `edition` names.
-fn stream_text(w: &Coordinator, aggregate: &str, name: &str, edition: &str) -> String {
-    let cover = in_edition(&w.cover(aggregate, name), Some(edition));
-    format!(
-        "{}/{}@{}",
-        cover.aggregate,
-        cover.root.expect("a root"),
-        edition
-    )
+/// The stream a scenario's `stream "D" "R"` names, as an edition's refusal
+/// writes it: `aggregate/root`, its edition the `edition` arg.
+fn stream_text(w: &Coordinator, aggregate: &str, name: &str) -> String {
+    crate::tests::streams::text(&w.cover(aggregate, name))
 }
 
 fn reaction_refused(
@@ -1003,7 +998,7 @@ fn reaction_refused(
     assert_eq!(answer.reason(), Some(reason.as_str()));
     assert_eq!(
         answer.arg("stream"),
-        Some(stream_text(w, &aggregate, &name, &edition).as_str())
+        Some(stream_text(w, &aggregate, &name).as_str())
     );
     assert_eq!(answer.arg("edition"), Some(edition.as_str()));
     assert!(
@@ -1145,7 +1140,7 @@ fn refused_not_forked(
         false => {
             assert_eq!(
                 answer.arg("stream"),
-                Some(stream_text(w, &aggregate, &name, &edition).as_str())
+                Some(stream_text(w, &aggregate, &name).as_str())
             );
             assert_eq!(answer.arg("edition"), Some(edition.as_str()));
         }

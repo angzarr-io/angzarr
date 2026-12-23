@@ -619,7 +619,7 @@ async fn a_subscriber_whose_buffer_stays_full_is_dropped_too_slow_after_what_it_
         .expect_err("a status");
     assert_eq!(last.code(), tonic::Code::ResourceExhausted);
     assert_eq!(
-        crate::error_info(&last).map(|info| info.reason),
+        Some(angzarr_proto_status::from_status(&last).key),
         Some("DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW".to_string())
     );
     assert!(rx.recv().await.is_none(), "nothing after the drop");

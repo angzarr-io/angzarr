@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_coordinator_base::{Code, CodedError, Refusal};
 use angzarr_proto::v1::{Cover, EventBook};
 
 use super::*;
@@ -12,13 +12,13 @@ use crate::{Reach, Unimplemented};
 #[derive(Clone, Debug, PartialEq)]
 enum Failure {
     UnknownAggregate(String),
-    Coded(Coded),
+    Coded(CodedError),
 }
 
 impl Refusal for Failure {
-    fn coded(&self) -> Coded {
+    fn coded(&self) -> CodedError {
         match self {
-            Failure::UnknownAggregate(aggregate) => Coded::new(
+            Failure::UnknownAggregate(aggregate) => CodedError::new(
                 Code::NotFound,
                 "unknown-aggregate",
                 [("aggregate".to_string(), aggregate.clone())],
@@ -28,8 +28,8 @@ impl Refusal for Failure {
     }
 }
 
-impl From<Coded> for Failure {
-    fn from(coded: Coded) -> Failure {
+impl From<CodedError> for Failure {
+    fn from(coded: CodedError) -> Failure {
         Failure::Coded(coded)
     }
 }

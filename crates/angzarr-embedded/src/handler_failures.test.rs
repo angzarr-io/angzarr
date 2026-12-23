@@ -1467,7 +1467,7 @@ fn probe_failure(seat: i64) -> HandlerError {
     HandlerError::Coded(CodedError::retryable_bug(
         RetryableStatus::Unavailable,
         broke.code(),
-        crate::route::flat_args(&broke),
+        angzarr_coordinator_base::flat_args(&broke),
     ))
 }
 

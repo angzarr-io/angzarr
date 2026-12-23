@@ -622,8 +622,8 @@ fn an_undecodable_entrys_line_names_its_origin() {
 }
 
 /// Why: a dead letter is the record a replay is decided from; a store
-/// cascade's letter keeps every error, each typed, as its reason's list
-/// arm, never a count and indexed text.
+/// cascade's letter is the cascade's own code and keeps every error, each
+/// typed, as its reason's list arm, never a count and indexed text.
 #[test]
 fn a_store_cascades_letter_lists_each_error_in_its_reason() {
     use crate::v1::diagnostic_arg::Value;
@@ -637,10 +637,10 @@ fn a_store_cascades_letter_lists_each_error_in_its_reason() {
     let Some(Why::Reason(reason)) = letter_for(Cause::Kernel(&error)).why else {
         panic!("a reason");
     };
-    assert_eq!(reason.code, "ANGZARR_REASON_STORE_UNAVAILABLE");
+    assert_eq!(reason.code, "angzarr-ports-store-cascade");
     let names: Vec<&str> = reason.typed_args.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["cause", "errors"], "{reason:?}");
-    let Some(Value::List(list)) = &reason.typed_args[1].value else {
+    assert_eq!(names, ["errors"], "{reason:?}");
+    let Some(Value::List(list)) = &reason.typed_args[0].value else {
         panic!("the errors are the list arm: {reason:?}");
     };
     assert_eq!(list.items.len(), 2);

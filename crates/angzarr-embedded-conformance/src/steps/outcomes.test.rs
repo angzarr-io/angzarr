@@ -55,8 +55,9 @@ pub(crate) fn named(text: &str) -> BTreeMap<String, String> {
 /// The args a step lists, as [`named`] reads them, but its `stream`
 /// named as a scenario names one (`stream the stream of order "order-1"`,
 /// `stream "table" "t-1"`, `stream wallet "p-1"`, `stream "order-1"` for an
-/// order), in the edition the step names, else the scenario's: as the
-/// reason's arg spells it (decision 14.65).
+/// order), as the reason's arg spells it (decision 14.65): in the
+/// scenario's edition, or apart from it where the step lists the
+/// `edition` arg.
 pub(crate) fn args_of(w: &Coordinator, text: &str) -> BTreeMap<String, String> {
     let Some((before, after)) = text.split_once("stream ") else {
         return named(text);
@@ -82,7 +83,10 @@ pub(crate) fn args_of(w: &Coordinator, text: &str) -> BTreeMap<String, String> {
     } else {
         return named(text);
     };
-    let edition = edition_named(rest).or_else(|| w.edition.clone());
+    let edition = match edition_named(rest) {
+        true => None,
+        false => w.edition.clone(),
+    };
     let cover = angzarr_embedded::v1::Cover {
         edition,
         ..w.cover(&aggregate, &root)
@@ -92,12 +96,9 @@ pub(crate) fn args_of(w: &Coordinator, text: &str) -> BTreeMap<String, String> {
     args
 }
 
-/// The edition `edition "E"` a step's text names.
-fn edition_named(text: &str) -> Option<String> {
-    text.split("edition \"")
-        .nth(1)
-        .and_then(|e| e.split('"').next())
-        .map(str::to_string)
+/// Whether a step's text lists the arg `edition "E"`.
+fn edition_named(text: &str) -> bool {
+    text.contains("edition \"")
 }
 
 /// Whether a step says the input persisted nothing.

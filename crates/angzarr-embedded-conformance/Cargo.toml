@@ -45,6 +45,8 @@ angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
+# What a served call answered, read back from its status.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 angzarr-reads = { path = "../angzarr-reads" }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }

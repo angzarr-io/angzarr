@@ -1444,11 +1444,11 @@ fn a_resequenced_replay_on_an_ended_edition_is_refused() {
     assert_eq!(
         why.flat_args(),
         [
+            ("edition".to_string(), "what-if".to_string()),
             (
                 "stream".to_string(),
                 "account/0a000000-0000-0000-0000-000000000001".to_string()
             ),
-            ("edition".to_string(), "what-if".to_string()),
         ]
     );
     assert_eq!(

@@ -52,7 +52,7 @@ fn a_stores_failure_and_an_upcasters_answer_as_the_base_answers_them() {
     assert_eq!(down.code, Code::Unavailable);
     assert_eq!(down.key, AngzarrReason::StoreUnavailable.as_str_name());
 
-    let upcaster = Coded::spec(AngzarrReason::UpcasterUnavailable, []);
+    let upcaster = CodedError::spec(AngzarrReason::UpcasterUnavailable, []);
     assert_eq!(ReadError::from(upcaster.clone()).coded(), upcaster);
 }
 
@@ -64,7 +64,7 @@ fn a_read_error_is_the_diagnostic_of_what_it_holds() {
     assert_eq!(invalid.code(), "angzarr-reads-many-streams");
     assert_eq!(invalid.to_string(), "angzarr-reads-many-streams streams=4");
 
-    let upcast = ReadError::from(Coded::new(
+    let upcast = ReadError::from(CodedError::new(
         Code::Unavailable,
         "ANGZARR_REASON_UPCASTER_UNAVAILABLE",
         [("aggregate".to_string(), "player".to_string())],
