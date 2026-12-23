@@ -8,7 +8,7 @@ Recording what happened, rather than only the latest state, gives a system its h
 
 ## Approach
 
-angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. The gRPC contract between angzarr and business logic is the product; the Rust runtime is one implementation of it.
+angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them.
 
 It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The interfaces are the same gRPC services in both.
 
@@ -43,6 +43,7 @@ What angzarr promises those who build on it:
 - Finding by itself, after a crash, what was never handled.
 - Resolving bugs or long outages. angzarr retries and alerts; monitoring and people do the rest.
 - Guaranteeing that only one copy of a component runs. The host does.
+- A second implementation of angzarr in another language.
 - Storing encryption keys.
 - A web interface for operators, for now.
 
