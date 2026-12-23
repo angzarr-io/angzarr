@@ -62,10 +62,10 @@ fn decode_message_decodes_or_names_the_message_type() {
     )
     .expect_err("undecodable");
     assert_eq!(
-        err.code,
+        err.key,
         error::AngzarrReason::PayloadUndecodable.as_str_name()
     );
-    let arg = |name: &str| err.extras.get(name).map(String::as_str);
+    let arg = |name: &str| err.args.get(name).map(String::as_str);
     assert_eq!(arg("kind"), Some("command"));
     assert_eq!(
         arg("type_url"),
@@ -151,10 +151,10 @@ fn undecodable_bytes_carry_the_decoders_own_text() {
     let err = decode_message::<cpb::HandleRequest>(error::PayloadKind::Event, &any)
         .expect_err("undecodable");
     assert_eq!(
-        err.extras.get(angzarr_proto::v1::reason_args::EXT_ERR_TXT),
+        err.args.get(angzarr_proto::v1::reason_args::EXT_ERR_TXT),
         Some(&prost_text),
         "ext_err_txt (all: {:?})",
-        err.extras
+        err.args
     );
 }
 

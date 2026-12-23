@@ -321,7 +321,7 @@ fn a_failed_book_is_handed_again_at_the_next_step() {
     let (stream, error) = &caught.failures()[0];
     assert_eq!(stream, &cover("account", 1));
     assert!(
-        matches!(error, KernelError::Router(e) if e.extras.get("cause").map(String::as_str) == Some("toy-recorder-failed")),
+        matches!(error, KernelError::Router(e) if e.args.get("cause").map(String::as_str) == Some("toy-recorder-failed")),
         "{error:?}"
     );
     assert_eq!(recorder.take(), [(cover("account", 2), vec![0, 1], 2)]);

@@ -157,9 +157,9 @@ async fn refused_carrying(w: &mut CounterWorld, n: u32) {
 #[then(regex = r"^the command fails (INTERNAL )?with ([A-Z_]+)$")]
 async fn fails_with(w: &mut CounterWorld, internal: String, code: String) {
     let err = w.error();
-    assert_eq!(err.code, code, "coded-error reason");
+    assert_eq!(err.key, code, "coded-error reason");
     if !internal.is_empty() {
-        assert_eq!(err.grpc, angzarr_router::error::GrpcCode::Internal);
+        assert_eq!(err.code, angzarr_router::error::Code::Internal);
     }
 }
 
@@ -198,14 +198,9 @@ async fn no_events(w: &mut CounterWorld) {
 async fn refused_naming(w: &mut CounterWorld, url: String) {
     let err = w.error();
     // The router's own malformed-input error is a bug (14.37 ruling).
-    assert_eq!(err.grpc, angzarr_router::error::GrpcCode::Internal);
-    // Decision 14.37: the type URL is an arg; the status message is the key.
-    assert_eq!(err.extras.get("type_url"), Some(&url), "the type_url arg");
-    assert_eq!(
-        err.status_message(),
-        err.code,
-        "the status message is the key"
-    );
+    assert_eq!(err.code, angzarr_router::error::Code::Internal);
+    // Decision 14.37: the type URL is an arg.
+    assert_eq!(err.args.get("type_url"), Some(&url), "the type_url arg");
 }
 
 #[tokio::main]

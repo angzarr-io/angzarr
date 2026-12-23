@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_coordinator_base::{Code, CodedError, DiagnosticToWire, Refusal};
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 /// An `AggregateFrom` that is malformed: INVALID_ARGUMENT under this crate's
@@ -44,8 +44,8 @@ impl Diagnostic for BadCursor {
 impl std::error::Error for BadCursor {}
 
 impl Refusal for BadCursor {
-    fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::InvalidArgument, self)
+    fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::InvalidArgument, &self.to_wire())
     }
 }
 

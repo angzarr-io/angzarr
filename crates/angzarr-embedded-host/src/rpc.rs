@@ -50,23 +50,6 @@ pub(crate) async fn connect_unix(
         .await
 }
 
-/// google.rpc's `Status` (google/rpc/status.proto) and `ErrorInfo`
-/// (google/rpc/error_details.proto): how a gRPC status's details travel.
-/// A non-OK status from a child carries a `Status` in its details, whose
-/// own details hold an `ErrorInfo` (the coded error's reason and
-/// metadata) and angzarr's `DiagnosticList` (its errors, typed); a refusal
-/// is an OK answer, never a status (decision 14.124).
-/// The messages are tonic-types' maintained prost types, re-exported here.
-pub mod google_rpc {
-    pub use tonic_types::pb::{ErrorInfo, Status};
-
-    /// `ErrorInfo`'s fully-qualified name, as a type URL ends.
-    pub const ERROR_INFO_NAME: &str = "google.rpc.ErrorInfo";
-
-    /// The type URL a status detail packs an `ErrorInfo` under.
-    pub const ERROR_INFO_TYPE_URL: &str = "type.googleapis.com/google.rpc.ErrorInfo";
-}
-
 #[cfg(all(test, unix))]
 #[path = "rpc.test.rs"]
 mod tests;

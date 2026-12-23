@@ -23,15 +23,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{
-    Allowlist, Arrival, Credential, Gate, NoCommands, Principal, Reach, ReadOp, Served,
+    Allowlist, Arrival, Credential, Exposure, Gate, NoCommands, Principal, ReadOp, Served,
     Unauthenticated,
 };
-use angzarr_coordinator_grpc::{error_info, Edge, Follow, Follows, Queries, ServedReads};
+use angzarr_coordinator_grpc::{Edge, Follow, Follows, Queries, ServedReads};
 use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait, ListStreams as _};
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, OneEdition, StreamCursor, StreamFrom, StreamHead,
@@ -115,8 +116,8 @@ struct Counted {
 }
 
 impl Served for Counted {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -747,7 +748,7 @@ fn ends_exhausted(w: &mut World, reason: String) {
     let subscribed = w.subscribed.as_ref().expect("subscribed");
     let status = subscribed.ended.as_ref().expect("ended with a status");
     assert_eq!(status.code(), tonic::Code::ResourceExhausted, "{status:?}");
-    assert_eq!(error_info(status).map(|info| info.reason), Some(reason));
+    assert_eq!(Some(from_status(status).key), Some(reason));
 }
 
 fn resumes_losing_nothing(w: &mut World, after: u64) {
@@ -1055,7 +1056,7 @@ fn call_refused(w: &mut World, grpc: String) {
     };
     let code = crate::tests::answer::status(&grpc);
     assert_eq!(
-        GrpcCode::from_wire(status.code() as i32),
+        Code::try_from(status.code() as i32).ok(),
         Some(code),
         "{status:?}"
     );
@@ -1545,7 +1546,7 @@ fn subscription_refused(w: &mut World, grpc: String) {
     let status = subscribed.refused.as_ref().expect("refused");
     let code = crate::tests::answer::status(&grpc);
     assert_eq!(
-        GrpcCode::from_wire(status.code() as i32),
+        Code::try_from(status.code() as i32).ok(),
         Some(code),
         "{status:?}"
     );

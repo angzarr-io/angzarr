@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_coordinator_base::{Code, CodedError, Refusal};
 use angzarr_proto::v1::{Cover, EventBook};
 
 use super::*;
@@ -12,13 +10,13 @@ use crate::{Reach, Unimplemented};
 #[derive(Clone, Debug, PartialEq)]
 enum Failure {
     UnknownAggregate(String),
-    Coded(Coded),
+    Coded(CodedError),
 }
 
 impl Refusal for Failure {
-    fn coded(&self) -> Coded {
+    fn coded(&self) -> CodedError {
         match self {
-            Failure::UnknownAggregate(aggregate) => Coded::new(
+            Failure::UnknownAggregate(aggregate) => CodedError::new(
                 Code::NotFound,
                 "unknown-aggregate",
                 [("aggregate".to_string(), aggregate.clone())],
@@ -28,18 +26,18 @@ impl Refusal for Failure {
     }
 }
 
-impl From<Coded> for Failure {
-    fn from(coded: Coded) -> Failure {
+impl From<CodedError> for Failure {
+    fn from(coded: CodedError) -> Failure {
         Failure::Coded(coded)
     }
 }
 
 /// An endpoint serving what its map says; it implements `handle` alone.
-struct Endpoint(BTreeMap<String, Reach>);
+struct Endpoint(Exposure);
 
 impl Served for Endpoint {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.0.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.0
     }
 }
 
@@ -61,7 +59,7 @@ impl Commands for Endpoint {
 }
 
 fn endpoint() -> Endpoint {
-    Endpoint([("table".to_string(), Reach::Loopback)].into())
+    Endpoint(Exposure::new([("table", Reach::Loopback)]))
 }
 
 fn cover(aggregate: &str) -> Option<Cover> {
@@ -152,5 +150,5 @@ fn no_commands_answers_every_input_commands_not_served() {
     assert_eq!(ended.key, COMMANDS_NOT_SERVED);
     assert_eq!(ended.args.get("aggregate").map(String::as_str), Some(""));
     assert_eq!(none.unknown_aggregate("table"), coded);
-    assert_eq!(none.reach("table"), Reach::None);
+    assert_eq!(none.exposure(), &Exposure::default());
 }

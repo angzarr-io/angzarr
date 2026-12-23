@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_embedded::angzarr_router::cpb::{self, ReactRequest, ReactResponse};
-use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy;
 use angzarr_embedded::angzarr_router::router::PolicyComponent;
@@ -339,8 +339,8 @@ pub(crate) fn depth(page: &angzarr_embedded::v1::EventPage) -> u32 {
 pub(crate) fn internal(code: &str) -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: code.to_string(),
-        extras: BTreeMap::new(),
-        grpc: GrpcCode::Internal,
+        key: code.to_string(),
+        args: BTreeMap::new(),
+        code: Code::Internal,
     }
 }

@@ -65,7 +65,7 @@ use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, StoreError, Time};
 use angzarr_proto::v1::{Cover, EventBook, Projection};
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
@@ -150,15 +150,15 @@ impl ProjectorPanicked {
     /// This panic as the coded error a projector's failure travels as.
     fn coded(&self) -> CodedError {
         CodedError {
-            code: self.code().to_string(),
-            extras: [
+            key: self.code().to_string(),
+            args: [
                 ("name".to_string(), self.name.clone()),
                 ("message".to_string(), self.message.clone()),
             ]
             .into_iter()
             .collect(),
             errors: Vec::new(),
-            grpc: GrpcCode::Internal,
+            code: Code::Internal,
         }
     }
 }

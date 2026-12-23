@@ -19,7 +19,7 @@ use angzarr_proto::v1::{reason_args, AngzarrReason, EventPage, Sequence};
 use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
-use crate::{flat_args, Code, Coded};
+use crate::{flat_args, Code, CodedError};
 
 /// What an [`Upcast`] is asked to upcast.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +79,7 @@ pub enum UpcastError {
     Unavailable { cause: Report },
     /// The upcaster refused, under its own key and status: passed on as it
     /// is.
-    Refused(Coded),
+    Refused(CodedError),
     /// The upcaster answered, but not as the contract says: a rule bug, the
     /// upcaster's (decision 14.37's bug, INTERNAL, with no spec key of its
     /// own), `at` the answer or request it is about.
@@ -91,16 +91,16 @@ impl UpcastError {
     /// unreachable upcaster `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate`,
     /// and its failure as `cause` and `cause.<arg>`), a refusal as it is, a
     /// rule bug INTERNAL under this crate's code with `aggregate`.
-    pub fn coded(&self, aggregate: &str) -> Coded {
+    pub fn coded(&self, aggregate: &str) -> CodedError {
         let with_aggregate =
             || std::iter::once((reason_args::AGGREGATE.to_string(), aggregate.to_string()));
         match self {
-            UpcastError::Unavailable { .. } => Coded::spec(
+            UpcastError::Unavailable { .. } => CodedError::spec(
                 AngzarrReason::UpcasterUnavailable,
                 with_aggregate().chain(flat_args(self)),
             ),
             UpcastError::Refused(coded) => coded.clone(),
-            UpcastError::Rule { .. } => Coded::new(
+            UpcastError::Rule { .. } => CodedError::new(
                 Code::Internal,
                 self.code(),
                 with_aggregate().chain(flat_args(self)),
@@ -144,7 +144,7 @@ pub(crate) fn samples() -> Vec<UpcastError> {
         UpcastError::Unavailable {
             cause: Report::new("annals-upcaster-io").arg("errno", 111u64),
         },
-        UpcastError::Refused(Coded::new(
+        UpcastError::Refused(CodedError::new(
             Code::InvalidArgument,
             "player-upcast-bad-version",
             [],
@@ -167,7 +167,7 @@ pub async fn upcast_pages(
     port: &dyn Upcast,
     aggregate: &str,
     pages: &[EventPage],
-) -> Result<Vec<EventPage>, Coded> {
+) -> Result<Vec<EventPage>, CodedError> {
     if pages.is_empty() {
         return Ok(Vec::new());
     }
@@ -182,7 +182,11 @@ pub async fn upcast_pages(
 /// `aggregate`: sent as a lone payload, and answered by exactly one entry keyed
 /// no sequence. A port that fails, or any other answer, is
 /// [`UpcastError::coded`] for `aggregate`.
-pub async fn upcast_input(port: &dyn Upcast, aggregate: &str, payload: &Any) -> Result<Any, Coded> {
+pub async fn upcast_input(
+    port: &dyn Upcast,
+    aggregate: &str,
+    payload: &Any,
+) -> Result<Any, CodedError> {
     let answers = port
         .upcast(aggregate, Input::Lone(payload))
         .await

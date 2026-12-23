@@ -148,8 +148,9 @@ angzarr code starts its own runtime.
     fails the start, the App stopped again first.
   - Given no bus, the App drives one on each call (§2.1); given one, the
     same receivers are served on its task.
-  - `App::serve_in` narrows `Handled` to the
-    `CommandHandlerCoordinatorService.Handle` answer.
+  - `App::exposure` says who may reach each aggregate from outside
+    (angzarr-coordinator's `Exposure`, built from the config): every edge
+    in front of the App asks it, and the App's own calls ask nothing.
 - **The host's children** (`host.rs`, `remote.rs`):
   - **The host gives the socket directory**: `Host::launcher(config,
     socket_dir, fs)` and `run(config, socket_dir, fs, spawn, register)`.
@@ -176,7 +177,7 @@ angzarr code starts its own runtime.
     `RemoteProcessManagerHandler`, `RemoteProjectorHandler` and
     `RemoteUpcaster`, which implement angzarr-router's traits by calling the
     generated tonic clients over the supervised `Link`'s channel,
-    `status_to_coded` mapping errors back (one way only).
+    angzarr-proto-status mapping errors back.
   - The seam is tokio-specific; angzarr-embedded-host is native only, so that
     is allowed.
 - **The gRPC edge** (angzarr-coordinator-grpc, which angzarr-embedded-serve
@@ -249,21 +250,15 @@ remove.
     one bound that differs by target: `Send` (or `Sync`) on every target but
     `wasm32`, and nothing there.
 - **D3. Errors.**
-  - Inside the local machinery (S2) the error is angzarr-router's
-    `CodedError` (`code`, `extras`, `grpc`): tonic-free, wasm-safe, and
-    already every component's failure shape. The twin (S3) speaks
-    `tonic::Status`; the local client maps `CodedError` to and from `Status`
-    with the `ErrorInfo` detail.
-  - There is one coded error type, `CodedError`: angzarr-coordinator-base's
-    `Coded` and `Code`, a second shape of the same thing, fold into it.
-  - The `CodedError` to and from `Status` round trip is written once, in a
-    new small crate above angzarr-router and tonic (its codegen only), and is
-    used by the generated local clients, angzarr-coordinator-grpc (which maps
-    `Coded` in its `status.rs`) and angzarr-embedded-host (whose
-    `status_to_coded` maps one way). Not in angzarr-router, because it may
-    not link tonic (R10, `just router-no-grpc`); not in
-    angzarr-proto-component, because it cannot see `CodedError` (the router
-    depends on it). The crate's row in `licences.tsv` comes before its code.
+  - There is one coded error type, angzarr-proto's `CodedError` (`code`,
+    `key`, `args` and the `errors` it lists): tonic-free, wasm-safe, and
+    every component's failure shape. It is the error inside the local
+    machinery (S2); the twin (S3) speaks `tonic::Status`.
+  - `CodedError` to and from `Status` is written once, in
+    angzarr-proto-status, above angzarr-proto and tonic (its codegen only):
+    for the generated local clients, angzarr-coordinator-grpc and
+    angzarr-embedded-host. Not in angzarr-proto or angzarr-router, because
+    neither may link tonic (R10, `just router-no-grpc`).
   - The S3 test compares the two clients' statuses byte for byte (code,
     message, details).
 - **D4. Describe.** Each task answers `ComponentService.Describe` from its
@@ -367,8 +362,7 @@ Each is shown to the owner before it lands.
      `ANGZARR_BUILD_REV` move in a later commit;
    - new public module `angzarr_embedded::local` (`Serve`, `Deadline`,
      `Dispatcher`, `Running`, `LocalClient`) and
-     `testing::{LocalPool, Watched}`;
-   - the crate for the `Status` to and from `CodedError` mapping (D3).
+     `testing::{LocalPool, Watched}`.
 7. angzarr-ports: a persisted first-failure time on the outbox or position
    row (S6), with a conformance case every store runs.
 8. Spec (angzarr-project):
@@ -641,8 +635,7 @@ Remains:
   - Keyed by stream, so commands for one stream are serialised. Optimistic
     races remain the spec's model; the keying removes most re-runs.
   - `App::handle_in` and the other verbs call its local client;
-    `App::serve_in` becomes the tonic server of the same trait
-    (angzarr-embedded-serve).
+    angzarr-embedded-serve is the tonic server of the same trait.
 - **Removed:**
   - the driven bus's run of policies and process managers on the
     caller's future (`Bus::drive`, angzarr-embedded-host `driven.rs`), and

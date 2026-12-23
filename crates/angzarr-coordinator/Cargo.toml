@@ -16,7 +16,7 @@ coded-diagnostic = { workspace = true }
 angzarr-proto = { path = "../angzarr-proto" }
 # The ports' BoxFuture, MaybeSend and MaybeSync.
 angzarr-ports = { path = "../angzarr-ports" }
-# Coded, Refusal, Code, Answer and Answered.
+# CodedError, Refusal, Code, Answer and Answered.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # The read engine, behind the `reads` feature: the gate's read operations
 # and filter are built on it. It links no command code, so a reads-only

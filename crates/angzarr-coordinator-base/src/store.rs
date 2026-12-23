@@ -1,4 +1,5 @@
-//! A [`StoreError`] as a keyed [`Coded`].
+//! A [`StoreError`] as a [`CodedError`]: the one table of what a store's
+//! failure answers, the kernel's callers and the edge's clients alike.
 //!
 //! Five of the store's failures are a spec key, the status its option
 //! declares: the store failing to answer, for contention or its medium, is
@@ -22,15 +23,16 @@
 //!
 //! A cascade (a failure, then each in its wake) is coded under its own
 //! `angzarr-ports-store-cascade`, with the status its first error is coded
-//! under, and each of its errors listed ([`Coded::errors`]), coded as it is
+//! under, and each of its errors listed ([`CodedError::errors`]), coded as it is
 //! alone: on gRPC, the status's `DiagnosticList`, in order.
 
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 
-use crate::{flat_args, Code, Coded, Refusal};
+use crate::{flat_args, Code, CodedError, DiagnosticToWire, Refusal};
 
-/// A stream as the spec's keys name it: `aggregate/root`, the edition apart.
+/// A stream as the spec's edition keys name it: `aggregate/root`, the edition
+/// apart.
 fn stream_text(stream: &Cover) -> String {
     let root = stream
         .root
@@ -76,28 +78,31 @@ fn status(error: &StoreError) -> Code {
     }
 }
 
-impl From<&StoreError> for Coded {
-    fn from(error: &StoreError) -> Coded {
-        match error {
+impl Refusal for StoreError {
+    fn coded(&self) -> CodedError {
+        match self {
             StoreError::Cascade { errors } => {
-                let code = Coded::from(error.first()).code;
-                Coded::new(code, error.code(), []).with_errors(errors.iter().map(Coded::from))
+                let code = self.first().coded().code;
+                CodedError::new(code, self.code(), [])
+                    .with_errors(errors.iter().map(StoreError::coded))
             }
             StoreError::Unavailable { .. } => {
-                Coded::spec(AngzarrReason::StoreUnavailable, cause_args(error))
+                CodedError::spec(AngzarrReason::StoreUnavailable, cause_args(self))
             }
-            StoreError::Lost { .. } => Coded::spec(AngzarrReason::StoreLost, cause_args(error)),
+            StoreError::Lost { .. } => CodedError::spec(AngzarrReason::StoreLost, cause_args(self)),
             StoreError::Damaged { .. } => {
-                Coded::spec(AngzarrReason::StoreDamaged, cause_args(error))
+                CodedError::spec(AngzarrReason::StoreDamaged, cause_args(self))
             }
             StoreError::EditionNotForked { stream } => {
-                in_edition(AngzarrReason::EditionNotForked, stream)
+                edition_refused(AngzarrReason::EditionNotForked, stream)
             }
-            StoreError::EditionEnded { stream } => in_edition(AngzarrReason::EditionEnded, stream),
+            StoreError::EditionEnded { stream } => {
+                edition_refused(AngzarrReason::EditionEnded, stream)
+            }
             StoreError::SuspensionNotFound { .. } => {
-                Coded::spec(AngzarrReason::SuspensionNotFound, flat_args(error))
+                CodedError::spec(AngzarrReason::SuspensionNotFound, flat_args(self))
             }
-            other => Coded::from_diagnostic(status(other), other),
+            other => CodedError::from_diagnostic(status(other), &other.to_wire()),
         }
     }
 }
@@ -111,10 +116,10 @@ fn cause_args(error: &StoreError) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The spec key `reason` about `stream`, an edition's: args `stream` and
-/// `edition`.
-fn in_edition(reason: AngzarrReason, stream: &Cover) -> Coded {
-    Coded::spec(
+/// The spec key `reason`, of `stream`'s edition: `stream` names the stream
+/// (`aggregate/root`) and `edition` its edition, apart.
+pub fn edition_refused(reason: AngzarrReason, stream: &Cover) -> CodedError {
+    CodedError::spec(
         reason,
         [
             (reason_args::STREAM.to_string(), stream_text(stream)),
@@ -124,18 +129,6 @@ fn in_edition(reason: AngzarrReason, stream: &Cover) -> Coded {
             ),
         ],
     )
-}
-
-impl From<StoreError> for Coded {
-    fn from(error: StoreError) -> Coded {
-        Coded::from(&error)
-    }
-}
-
-impl Refusal for StoreError {
-    fn coded(&self) -> Coded {
-        Coded::from(self)
-    }
 }
 
 #[cfg(test)]

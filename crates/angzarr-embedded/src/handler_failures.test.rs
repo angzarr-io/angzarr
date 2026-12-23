@@ -19,7 +19,7 @@ use super::retries_tests::Waits;
 use super::tests::FailsFacts;
 use crate::angzarr_router::aggregate::Emit;
 use crate::angzarr_router::cpb;
-use crate::angzarr_router::error::{CodedError, GrpcCode, HandlerError, RetryableStatus};
+use crate::angzarr_router::error::{Code, CodedError, HandlerError, RetryableStatus};
 use crate::angzarr_router::policy::PolicyDispatch;
 use crate::angzarr_router::router::CommandHandler;
 use crate::toys::prelude::*;
@@ -262,13 +262,13 @@ fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
 fn unreachable_answer() -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string(),
-        extras: [
+        key: "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string(),
+        args: [
             ("aggregate".to_string(), "ledger".to_string()),
             ("cause".to_string(), "not-running".to_string()),
         ]
         .into(),
-        grpc: GrpcCode::Unavailable,
+        code: Code::Unavailable,
     }
 }
 
@@ -696,12 +696,12 @@ fn failing_with(error: CodedError) -> (Registry, Arc<AtomicUsize>) {
 
 /// [`failing_with`] a code of the ledger's own, one the router does not
 /// know, under status `grpc`, with no args.
-fn counted(code: &str, grpc: GrpcCode) -> (Registry, Arc<AtomicUsize>) {
+fn counted(code: &str, grpc: Code) -> (Registry, Arc<AtomicUsize>) {
     failing_with(CodedError {
         errors: Vec::new(),
-        code: code.to_string(),
-        extras: Default::default(),
-        grpc,
+        key: code.to_string(),
+        args: Default::default(),
+        code: grpc,
     })
 }
 
@@ -711,7 +711,7 @@ fn counted(code: &str, grpc: GrpcCode) -> (Registry, Arc<AtomicUsize>) {
 /// its own code the cause.
 #[test]
 fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
-    let (registry, calls) = counted("TOY_LEDGER_MOVED", GrpcCode::Aborted);
+    let (registry, calls) = counted("TOY_LEDGER_MOVED", Code::Aborted);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
@@ -727,7 +727,7 @@ fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
     let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
         panic!("the handler's bug: {failed:?}");
     };
-    assert_eq!(coded.grpc, GrpcCode::Internal, "never ABORTED");
+    assert_eq!(coded.code, Code::Internal, "never ABORTED");
     assert_eq!(calls.load(SeqCst), 1, "not retried");
     assert!(waits.micros().is_empty());
     crate::toys::assert_letter(
@@ -752,9 +752,9 @@ fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
 fn a_handlers_own_invalid_argument_is_its_bug() {
     let registry = failing_with(CodedError {
         errors: Vec::new(),
-        code: "TOY_LEDGER_PICKY".to_string(),
-        extras: [("seat".to_string(), "3".to_string())].into(),
-        grpc: GrpcCode::InvalidArgument,
+        key: "TOY_LEDGER_PICKY".to_string(),
+        args: [("seat".to_string(), "3".to_string())].into(),
+        code: Code::InvalidArgument,
     })
     .0;
     let store = MemoryStore::new();
@@ -766,8 +766,8 @@ fn a_handlers_own_invalid_argument_is_its_bug() {
     let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
         panic!("the handler's bug: {failed:?}");
     };
-    assert_eq!(coded.grpc, GrpcCode::Internal, "never INVALID_ARGUMENT");
-    assert_eq!(coded.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(coded.code, Code::Internal, "never INVALID_ARGUMENT");
+    assert_eq!(coded.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     crate::toys::assert_letter(
         &crate::toys::one_letter(log.letters()),
         ComponentKind::Aggregate,
@@ -789,19 +789,19 @@ fn a_handlers_own_invalid_argument_is_its_bug() {
 #[test]
 fn a_handlers_keyless_status_is_its_cause() {
     for (grpc, name) in [
-        (GrpcCode::InvalidArgument, "INVALID_ARGUMENT"),
-        (GrpcCode::Aborted, "ABORTED"),
+        (Code::InvalidArgument, "INVALID_ARGUMENT"),
+        (Code::Aborted, "ABORTED"),
     ] {
         let remapped = crate::route::from_handler(CodedError {
             errors: Vec::new(),
-            code: String::new(),
-            extras: Default::default(),
-            grpc,
+            key: String::new(),
+            args: Default::default(),
+            code: grpc,
         });
-        assert_eq!(remapped.grpc, GrpcCode::Internal, "{name}");
-        assert_eq!(remapped.extras.get("cause").map(String::as_str), Some(name));
+        assert_eq!(remapped.code, Code::Internal, "{name}");
+        assert_eq!(remapped.args.get("cause").map(String::as_str), Some(name));
         assert_eq!(
-            remapped.extras.get("cause.status").map(String::as_str),
+            remapped.args.get("cause.status").map(String::as_str),
             Some(name)
         );
     }
@@ -814,11 +814,11 @@ fn a_handlers_keyless_status_is_its_cause() {
 fn the_routers_own_invalid_argument_is_not_remapped() {
     let routers = CodedError {
         errors: Vec::new(),
-        code: angzarr_proto::v1::AngzarrReason::NotItsStream
+        key: angzarr_proto::v1::AngzarrReason::NotItsStream
             .as_str_name()
             .to_string(),
-        extras: Default::default(),
-        grpc: GrpcCode::InvalidArgument,
+        args: Default::default(),
+        code: Code::InvalidArgument,
     };
     assert_eq!(crate::route::from_handler(routers.clone()), routers);
 }
@@ -830,11 +830,11 @@ fn the_routers_own_invalid_argument_is_not_remapped() {
 #[test]
 fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
     for (grpc, attempts, letters) in [
-        (GrpcCode::Internal, 1, 1),
-        (GrpcCode::Unknown, 1, 1),
-        (GrpcCode::DataLoss, 1, 1),
-        (GrpcCode::Unavailable, 4, 0),
-        (GrpcCode::Unimplemented, 4, 0),
+        (Code::Internal, 1, 1),
+        (Code::Unknown, 1, 1),
+        (Code::DataLoss, 1, 1),
+        (Code::Unavailable, 4, 0),
+        (Code::Unimplemented, 4, 0),
     ] {
         let (registry, calls) = counted("TOY_LEDGER_BROKE", grpc);
         let store = MemoryStore::new();
@@ -857,12 +857,12 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
 
 /// [`failing_with`] a code the router does not know, `TOY_LEDGER_BROKE`,
 /// under status `grpc`, with a `seat` arg.
-fn faulty(grpc: GrpcCode) -> Registry {
+fn faulty(grpc: Code) -> Registry {
     failing_with(CodedError {
         errors: Vec::new(),
-        code: "TOY_LEDGER_BROKE".to_string(),
-        extras: [("seat".to_string(), "3".to_string())].into(),
-        grpc,
+        key: "TOY_LEDGER_BROKE".to_string(),
+        args: [("seat".to_string(), "3".to_string())].into(),
+        code: grpc,
     })
     .0
 }
@@ -916,7 +916,7 @@ fn nothing_left_owed(registry: &Registry, store: &MemoryStore) {
 #[test]
 fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
     let cause = "ledger: TOY_LEDGER_BROKE seat=3";
-    for grpc in [GrpcCode::Internal, GrpcCode::Unknown, GrpcCode::DataLoss] {
+    for grpc in [Code::Internal, Code::Unknown, Code::DataLoss] {
         let registry = faulty(grpc);
         let store = MemoryStore::new();
         let log = MemoryDeadLetters::new();
@@ -928,7 +928,7 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
             .handle_any(&store, record_to_ledger(3), &at(9))
             .ready()
             .expect_err("failed");
-        assert_eq!(coded(&origin).code, "TOY_LEDGER_BROKE", "{grpc:?}");
+        assert_eq!(coded(&origin).key, "TOY_LEDGER_BROKE", "{grpc:?}");
         assert!(matches!(origin, Failure::Kernel(_)), "{grpc:?}: {origin:?}");
         assert_eq!(origin.recovery(), Recovery::Bug, "{grpc:?}");
         dead_lettered(&log.lines(), cause);
@@ -962,7 +962,7 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
 #[test]
 fn a_policys_one_failed_output_moves_its_position_in_one_write() {
     use angzarr_ports::faulty::FaultyStore;
-    let registry = faulty(GrpcCode::Internal);
+    let registry = faulty(Code::Internal);
     let store = FaultyStore::new(MemoryStore::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
@@ -995,7 +995,7 @@ fn a_policys_one_failed_output_moves_its_position_in_one_write() {
 /// its trigger whatever its setting, so a resume runs nothing again.
 #[test]
 fn under_park_a_destinations_bug_in_a_policys_step_moves_it_past() {
-    let registry = faulty(GrpcCode::Internal);
+    let registry = faulty(Code::Internal);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let reports = crate::toys::Reports::new();
@@ -1058,9 +1058,9 @@ fn decode_error() -> prost::DecodeError {
 fn under_park_a_policys_unparseable_input_moves_past_and_its_own_bug_parks() {
     let own = CodedError {
         errors: Vec::new(),
-        code: "TOY_POLICY_BROKE".to_string(),
-        extras: Default::default(),
-        grpc: GrpcCode::Internal,
+        key: "TOY_POLICY_BROKE".to_string(),
+        args: Default::default(),
+        code: Code::Internal,
     };
     for (error, unparseable) in [
         (
@@ -1093,19 +1093,19 @@ fn under_park_a_policys_unparseable_input_moves_past_and_its_own_bug_parks() {
             "the policy's own failure: {failed:?}"
         );
         let lines = log.lines();
-        assert_eq!(lines.len(), 1, "{}: {lines:?}", error.code);
-        assert!(lines[0].contains(&error.code), "as answered: {lines:?}");
+        assert_eq!(lines.len(), 1, "{}: {lines:?}", error.key);
+        assert!(lines[0].contains(&error.key), "as answered: {lines:?}");
         let trigger = 1;
         let held = crate::toys::position(&store, "account-ledger", &cover("account", 1));
         assert_eq!(
             held > trigger,
             unparseable,
             "{}: moved past only when unparseable, at {held}",
-            error.code
+            error.key
         );
         let resumed = kernel.resume(&store, &at(9)).ready();
-        assert!(resumed.is_ok(), "{}: {:?}", error.code, resumed.err());
-        assert_eq!(log.lines().len(), 1, "{}: never run again", error.code);
+        assert!(resumed.is_ok(), "{}: {:?}", error.key, resumed.err());
+        assert_eq!(log.lines().len(), 1, "{}: never run again", error.key);
     }
 }
 
@@ -1133,10 +1133,7 @@ fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
         .ready()
         .expect_err("failed");
     assert!(matches!(origin, Failure::Kernel(_)), "{origin:?}");
-    assert_eq!(
-        coded(&origin).code,
-        "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"
-    );
+    assert_eq!(coded(&origin).key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(origin.recovery(), Recovery::Bug);
     dead_lettered(&log.lines(), cause);
 
@@ -1261,9 +1258,9 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
 fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let (registry, store) = refused_into(CodedError {
         errors: Vec::new(),
-        code: "TOY_ACCOUNT_BUSY".to_string(),
-        extras: Default::default(),
-        grpc: GrpcCode::Unavailable,
+        key: "TOY_ACCOUNT_BUSY".to_string(),
+        args: Default::default(),
+        code: Code::Unavailable,
     });
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
@@ -1371,7 +1368,7 @@ fn a_handlers_bug_is_dead_lettered_and_writes_nothing() {
         "{failure:?}"
     );
     assert_eq!(
-        coded(&failure).code,
+        coded(&failure).key,
         "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
         "a bug, not a refusal: {failure:?}"
     );
@@ -1470,7 +1467,7 @@ fn probe_failure(seat: i64) -> HandlerError {
     HandlerError::Coded(CodedError::retryable_bug(
         RetryableStatus::Unavailable,
         broke.code(),
-        crate::route::flat_args(&broke),
+        angzarr_coordinator_base::flat_args(&broke),
     ))
 }
 
@@ -1497,14 +1494,14 @@ fn a_handlers_retryable_bug_is_retried_to_the_cap_then_handed_back() {
 
     let error = coded(&failed);
     assert_eq!(
-        error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+        error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
         "{failed:?}"
     );
     assert_eq!(
-        error.extras.get("cause").map(String::as_str),
+        error.args.get("cause").map(String::as_str),
         Some("toy-account-broke")
     );
-    assert_eq!(error.grpc, GrpcCode::Unavailable, "{failed:?}");
+    assert_eq!(error.code, Code::Unavailable, "{failed:?}");
     assert_eq!(failed.recovery(), Recovery::Retry);
     assert_eq!(attempts.load(SeqCst), 4, "the first attempt and 3 retries");
     assert_eq!(waits.micros(), [7_500, 22_500, 37_500]);
@@ -1573,7 +1570,7 @@ fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
         .ready()
         .expect_err("a command the account does not handle is refused");
     assert_eq!(
-        coded(&failed).code,
+        coded(&failed).key,
         "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE",
         "{failed}"
     );

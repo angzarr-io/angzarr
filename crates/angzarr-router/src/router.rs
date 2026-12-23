@@ -630,7 +630,7 @@ impl Component {
     /// misconfiguration, INTERNAL, naming this component as `registered`
     /// and the refused one's name as `refused` (decisions 14.87 and 14.88).
     fn refuse_another(&self, refused: &str) -> CodedError {
-        CodedError::keyed(
+        CodedError::spec(
             AngzarrReason::DuplicateComponent,
             [
                 (reason_args::REGISTERED.to_string(), self.name().to_string()),
@@ -695,7 +695,7 @@ impl RouterBuilder {
     /// Validates the configuration and builds the router.
     pub fn build(mut self) -> Result<Router, CodedError> {
         if self.components.is_empty() {
-            return Err(CodedError::keyed(AngzarrReason::NoHandlersRegistered, []));
+            return Err(CodedError::spec(AngzarrReason::NoHandlersRegistered, []));
         }
         let component = self.components.remove(0);
         if let Some(second) = self.components.first() {
@@ -716,7 +716,7 @@ pub struct Router {
 }
 
 fn wrong_kind() -> CodedError {
-    CodedError::keyed(AngzarrReason::NoComponentOfKind, [])
+    CodedError::spec(AngzarrReason::NoComponentOfKind, [])
 }
 
 impl Router {

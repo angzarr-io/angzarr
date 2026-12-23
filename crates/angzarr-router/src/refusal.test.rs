@@ -222,14 +222,11 @@ fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
     let err = buyin_wallet(Seen::default())
         .react_to_refusal(&req)
         .expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     let failing = PolicyDispatch::new("p", "wallet")
         .on_refused(|_command, _refusal, _ctx| Err(HandlerError::Other("boom".to_string())));
     assert_eq!(
-        failing
-            .react_to_refusal(&request())
-            .expect_err("a bug")
-            .code,
+        failing.react_to_refusal(&request()).expect_err("a bug").key,
         AngzarrReason::UnhandledHandlerError.as_str_name()
     );
 }
@@ -241,13 +238,13 @@ fn with_no_callback_translate_is_no_refusal_handler() {
     let err = PolicyDispatch::new("p", "wallet")
         .react_to_refusal(&request())
         .expect_err("no callback");
-    assert_eq!(err.code, AngzarrReason::NoRefusalHandler.as_str_name());
-    assert_eq!(err.extras.get("command_type"), Some(&hold_funds().type_url));
-    assert_eq!(err.grpc, crate::error::GrpcCode::Internal);
+    assert_eq!(err.key, AngzarrReason::NoRefusalHandler.as_str_name());
+    assert_eq!(err.args.get("command_type"), Some(&hold_funds().type_url));
+    assert_eq!(err.code, crate::error::Code::Internal);
     let err = PolicyDispatch::new("p", "wallet")
         .react_to_refusal(&crate::pb::RefusedCommand::default())
         .expect_err("no callback");
-    assert_eq!(err.extras.get("command_type"), Some(&String::new()));
+    assert_eq!(err.args.get("command_type"), Some(&String::new()));
 }
 
 // The router guards no envelope: an empty request is handed to the
@@ -326,5 +323,5 @@ fn a_policy_router_translates_and_no_other_router_does() {
         .build()
         .expect("one aggregate");
     let err = now(router.dispatch_react_to_refusal(&request())).expect_err("no policy");
-    assert_eq!(err.code, AngzarrReason::NoComponentOfKind.as_str_name());
+    assert_eq!(err.key, AngzarrReason::NoComponentOfKind.as_str_name());
 }

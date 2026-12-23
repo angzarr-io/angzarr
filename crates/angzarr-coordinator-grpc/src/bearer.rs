@@ -7,11 +7,11 @@
 
 use std::fmt;
 
+use angzarr_coordinator_base::{Code, CodedError};
+use angzarr_proto_status::to_status;
 use coded_diagnostic::{code, Arg, Diagnostic};
 use tonic::metadata::MetadataMap;
 use tonic::Status;
-
-use crate::status::unauthenticated;
 
 /// The secret of an `authorization: Bearer <secret>` header.
 #[derive(Clone, PartialEq, Eq)]
@@ -71,7 +71,7 @@ impl std::error::Error for AuthorizationError {}
 /// A malformed credential is UNAUTHENTICATED, under the error's code.
 impl From<AuthorizationError> for Status {
     fn from(error: AuthorizationError) -> Status {
-        unauthenticated(error.code(), [])
+        to_status(&CodedError::new(Code::Unauthenticated, error.code(), []))
     }
 }
 

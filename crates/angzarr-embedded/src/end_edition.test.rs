@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::v1::EditionSummary;
 use angzarr_ports::{is_ended, Cause, Editions, StoreError};
 
-use crate::angzarr_router::error::GrpcCode;
+use crate::angzarr_router::error::Code;
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, cover_in, fork};
 use crate::v1::{EventMeta, Sequence};
@@ -258,13 +258,13 @@ fn a_race_lost_at_the_retry_cap_is_answered_unavailable() {
         let error = failed.expect_err("a stream left unended");
         let answered =
             (error.as_coded()).unwrap_or_else(|| panic!("answered under a spec key: {error:?}"));
-        assert_eq!(answered.grpc, GrpcCode::Unavailable, "{error:?}");
+        assert_eq!(answered.code, Code::Unavailable, "{error:?}");
         assert_eq!(
-            answered.code, "ANGZARR_REASON_STORE_UNAVAILABLE",
+            answered.key, "ANGZARR_REASON_STORE_UNAVAILABLE",
             "{error:?}"
         );
         assert_eq!(
-            answered.extras.get("cause").map(String::as_str),
+            answered.args.get("cause").map(String::as_str),
             Some(race.code()),
             "the race its cause: {answered:?}"
         );

@@ -65,7 +65,7 @@ crates/
 ├── angzarr-router/              # the router: Rebuilder, AggregateDispatch and Emit,
 │                                # ProcessManagerDispatch, PolicyDispatch,
 │                                # ProjectorDispatch, UpcasterDispatch, Router,
-│                                # Refusal, CodedError
+│                                # Refusal, HandlerError
 └── angzarr-router-conformance/  # cucumber-rs harness: the handler-contract tier against the router
 tools/archlint/    # the architecture linter (archlint.toml)
 ```
@@ -93,7 +93,6 @@ just build                        # the workspace, every target, release
 just test-pkg angzarr-router angzarr-router-conformance  # the unit bank and the handler-contract tier
 just wasm-router                  # the router for wasm32
 just wasm-router-test             # tests/it/wasm.rs under node (wasm-bindgen-test-runner)
-just mutants-push origin          # by hand: Cherenkov over what a push changes
 just check                        # pre-push: every gate
 just lint                         # clippy -D warnings
 just archlint                     # module-level layer rules (archlint.toml)

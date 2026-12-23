@@ -84,11 +84,11 @@ use prost_types::Timestamp;
 
 use super::catalog::Catalog;
 use super::check::{Identified, Malformed};
-use super::diagnostic::DiagnosticToWire;
 use super::error::{cover_text, KernelError};
 use super::payload::type_name;
 use super::route;
 use super::store::{DeadLetter, DeadLetterAt, StreamRef};
+use angzarr_coordinator_base::DiagnosticToWire;
 use angzarr_ports::NO_ORIGIN;
 use angzarr_proto::v1::{reason_args as args, AngzarrReason};
 
@@ -337,9 +337,9 @@ pub(crate) fn why(cause: &Cause, payload: &Payload) -> Why {
         }
         Cause::MalformedReaction { malformed, named } => malformed_reason(malformed, *named),
         Cause::Kernel(KernelError::Router(error)) => error.diagnostic(),
-        Cause::Kernel(error) => error
-            .as_coded()
-            .map_or_else(|| error.to_wire(), |error| error.diagnostic()),
+        Cause::Kernel(error) => (error.as_coded())
+            .filter(|coded| AngzarrReason::from_str_name(&coded.key).is_some())
+            .map_or_else(|| error.to_wire(), |coded| coded.diagnostic()),
     })
 }
 

@@ -168,4 +168,8 @@ impl CommitNotify for Followed {
     fn next_commit(&self) -> CommitWait {
         self.inner.next_commit()
     }
+
+    fn follow(&self) -> angzarr_ports::Follower {
+        self.inner.follow()
+    }
 }

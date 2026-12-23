@@ -1,7 +1,8 @@
 //! Every statement the store runs, built with sea-query from the schema's
 //! identifiers (`schema`), a pragma SQLite reads as a table among them
 //! (`data_version`, `integrity_check`), but for these, run as written
-//! where they are used: the pragmas `journal_mode` (a setting) and
+//! where they are used: the pragmas `journal_mode`, `secure_delete` and
+//! `busy_timeout` (settings), `wal_checkpoint` (an action) and
 //! `schema_version` (read for the file's header alone, see
 //! `connect::opened`), the transaction's `BEGIN` verb, the backup's
 //! `VACUUM INTO` and the migrations' DDL, whose text sqlx's ledger
@@ -1041,13 +1042,14 @@ fn park_rows() -> SelectStatement {
         .to_owned()
 }
 
-/// Delete `owner`'s letter of id `id`; another's is left.
-pub(crate) fn remove_letter_by_id(id: LetterId, owner: &str) -> DeleteStatement {
-    Query::delete()
-        .from_table(DeadLetters::Table)
-        .cond_where(Expr::col(DeadLetters::Id).eq(stored_id(id)))
-        .cond_where(Expr::col(DeadLetters::Component).eq(owner))
-        .to_owned()
+/// Whether a `dead_letters` row is the letter of id `id`.
+pub(crate) fn letter(id: LetterId) -> Condition {
+    Cond::all().add(Expr::col(DeadLetters::Id).eq(stored_id(id)))
+}
+
+/// Whether a `dead_letters` row is the letter of id `id`, and `owner`'s.
+pub(crate) fn owned_letter(id: LetterId, owner: &str) -> Condition {
+    letter(id).add(Expr::col(DeadLetters::Component).eq(owner))
 }
 
 /// One row if the store holds anything an import refuses to land over: an
@@ -1121,11 +1123,16 @@ pub(crate) fn clear(id: Uuid, owner: &str) -> DeleteStatement {
         .to_owned()
 }
 
+/// Whether a `dead_letters` row is about `stream`.
+pub(crate) fn letters_about(stream: StreamRef<'_>) -> Condition {
+    keyed::<DeadLetters>(stream_key(stream))
+}
+
 /// Whether a `dead_letters` row is `key`'s: its stream's, at its place, of
 /// its component.
-fn letter_of(key: DeadLetterKey<'_>) -> Condition {
+pub(crate) fn letter_of(key: DeadLetterKey<'_>) -> Condition {
     let (kind, at) = rows::place(key.at);
-    keyed::<DeadLetters>(stream_key(key.stream))
+    letters_about(key.stream)
         .add(Expr::col(DeadLetters::AtKind).eq(kind))
         .add(Expr::col(DeadLetters::At).eq(at))
         .add(Expr::col(DeadLetters::Component).eq(key.component))
@@ -1225,19 +1232,39 @@ pub(crate) fn dead_lettered(aggregate: &str) -> SelectStatement {
         .to_owned()
 }
 
-/// Delete the dead letter of `key`.
-pub(crate) fn remove_dead_letter(key: DeadLetterKey<'_>) -> DeleteStatement {
+/// Delete every dead letter `letters` is true of.
+pub(crate) fn delete_letters(letters: Condition) -> DeleteStatement {
     Query::delete()
         .from_table(DeadLetters::Table)
-        .cond_where(letter_of(key))
+        .cond_where(letters)
         .to_owned()
 }
 
-/// Delete every dead letter about `stream`.
-pub(crate) fn delete_dead_letters(stream: StreamRef<'_>) -> DeleteStatement {
-    Query::delete()
-        .from_table(DeadLetters::Table)
-        .cond_where(keyed::<DeadLetters>(stream_key(stream)))
+/// Rows `(domain, edition, root)`: each stream the dead letters `letters`
+/// is true of park, once.
+pub(crate) fn parked_by(letters: Condition) -> SelectStatement {
+    let ids = Query::select()
+        .column(DeadLetters::Id)
+        .from(DeadLetters::Table)
+        .cond_where(letters)
+        .to_owned();
+    Query::select()
+        .distinct()
+        .columns(ParkMarks::KEY)
+        .from(ParkMarks::Table)
+        .cond_where(Expr::col(ParkMarks::Letter).in_subquery(ids))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root)`: main's stream of `aggregate`'s `root` and
+/// each edition's, of those holding an event.
+pub(crate) fn streams_of(aggregate: &str, root: Uuid) -> SelectStatement {
+    Query::select()
+        .distinct()
+        .columns([Events::Domain, Events::Edition, Events::Root])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::Domain).eq(aggregate))
+        .cond_where(Expr::col(Events::Root).eq(root.as_bytes().to_vec()))
         .to_owned()
 }
 

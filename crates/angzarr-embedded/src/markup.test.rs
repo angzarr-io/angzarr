@@ -307,10 +307,10 @@ fn failed_with(projector: Failing) -> angzarr_router::error::CodedError {
 #[test]
 fn a_projectors_retryable_bug_answers_its_status() {
     let error = failed_with(Failing { retryable: true });
-    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Unavailable);
-    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(error.code, angzarr_router::error::Code::Unavailable);
+    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(
-        error.extras.get("cause").map(String::as_str),
+        error.args.get("cause").map(String::as_str),
         Some("toy-view-down")
     );
 }
@@ -320,9 +320,9 @@ fn a_projectors_retryable_bug_answers_its_status() {
 #[test]
 fn a_projectors_report_answers_a_bug_with_its_cause() {
     let error = failed_with(Failing { retryable: false });
-    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Internal);
-    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
-    let cause = |name: &str| error.extras.get(name).map(String::as_str);
+    assert_eq!(error.code, angzarr_router::error::Code::Internal);
+    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    let cause = |name: &str| error.args.get(name).map(String::as_str);
     assert_eq!(cause("cause"), Some("toy-ledger-negative-total"));
     assert_eq!(cause("cause.total"), Some("-4"));
 }
@@ -455,10 +455,10 @@ fn a_refusal_callbacks_and_a_managed_reactions_bug_keep_their_status() {
     use angzarr_router::error::HandlerError;
     let down = || Bug::retryable(RetryableStatus::Unavailable, "toy-view-down", []);
     let grpc = |bug: Option<Bug>| match bug.map(HandlerError::from) {
-        Some(HandlerError::Coded(coded)) => Some(coded.grpc),
+        Some(HandlerError::Coded(coded)) => Some(coded.code),
         _ => None,
     };
-    let unavailable = Some(angzarr_router::error::GrpcCode::Unavailable);
+    let unavailable = Some(angzarr_router::error::Code::Unavailable);
     let refusal = refusal_answer::<Unsendable, _>(Err(down()));
     assert_eq!(
         grpc(refusal.err()),

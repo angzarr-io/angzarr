@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use angzarr_proto::ids::compute_root;
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
@@ -166,9 +166,9 @@ fn assert_not_its_stream<R: std::fmt::Debug>(
     key: &str,
 ) {
     let coded = coded(failure);
-    assert_eq!(coded.code, AngzarrReason::NotItsStream.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::InvalidArgument);
-    let arg = |name: &str| coded.extras.get(name).cloned().unwrap_or_default();
+    assert_eq!(coded.key, AngzarrReason::NotItsStream.as_str_name());
+    assert_eq!(coded.code, Code::InvalidArgument);
+    let arg = |name: &str| coded.args.get(name).cloned().unwrap_or_default();
     assert_eq!(arg(reason_args::STREAM), crate::error::cover_text(stream));
     assert_eq!(arg(reason_args::INPUT_TYPE), input);
     assert_eq!(arg(reason_args::KEY), key);

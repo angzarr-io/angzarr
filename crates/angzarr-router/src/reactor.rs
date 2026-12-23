@@ -42,7 +42,7 @@ pub trait ReactorComponent: MaybeSend + MaybeSync {
         req: &cpb::ReactorRefusal,
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         let _ = req;
-        std::future::ready(Err(CodedError::keyed(AngzarrReason::NoRefusalHandler, [])))
+        std::future::ready(Err(CodedError::spec(AngzarrReason::NoRefusalHandler, [])))
     }
 }
 

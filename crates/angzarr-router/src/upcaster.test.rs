@@ -196,7 +196,7 @@ fn a_failing_rule_fails_the_request_as_a_bug() {
             typed("orders.v1.ItemAdded", 1),
         )]))
         .expect_err("failed");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_bug(&err);
     let err = failing
         .dispatch(&cpb::UpcastRequest {
@@ -207,7 +207,7 @@ fn a_failing_rule_fails_the_request_as_a_bug() {
             ))),
         })
         .expect_err("failed");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
             typed("orders.v1.Batch", 0),
         )]))
         .expect_err("no parts");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     let err = splitting_upcaster()
         .dispatch(&cpb::UpcastRequest {
             aggregate: "order".to_string(),
@@ -304,7 +304,7 @@ fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
             })),
         })
         .expect_err("a lone payload cannot split");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
 }
 
 // Decision 14.155: the sidecar answers Describe with its rules, so the

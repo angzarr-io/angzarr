@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_bus::Positions as _;
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _, Processed as _, StoreError};
 use angzarr_embedded::angzarr_router::cpb;
-use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, PositionKeeper};
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::v1::{
@@ -394,15 +394,15 @@ fn sequencing(
     let root = stream.root.clone().unwrap_or_default();
     CodedError {
         errors: Vec::new(),
-        code: reason.as_str_name().to_string(),
-        extras: [
+        key: reason.as_str_name().to_string(),
+        args: [
             ("stream".to_string(), format!("{}/{root}", stream.aggregate)),
             ("expected".to_string(), text(expected)),
             (other.0.to_string(), text(other.1)),
         ]
         .into_iter()
         .collect(),
-        grpc: GrpcCode::FailedPrecondition,
+        code: Code::FailedPrecondition,
     }
 }
 

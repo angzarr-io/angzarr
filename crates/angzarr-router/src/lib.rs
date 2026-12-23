@@ -109,7 +109,7 @@ pub fn decode_message<M: prost::Message + prost::Name + Default>(
 /// The ANGZARR_REASON_NO_REFUSAL_HANDLER of a hand-written event handler
 /// with no refusal callback, naming the refused command's type URL (C-0670).
 pub(crate) fn no_refusal_handler(command: &Any) -> error::CodedError {
-    error::CodedError::keyed(
+    error::CodedError::spec(
         error::AngzarrReason::NoRefusalHandler,
         [(
             angzarr_proto::v1::reason_args::COMMAND_TYPE.to_string(),

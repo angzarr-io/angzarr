@@ -13,7 +13,7 @@
 //! as angzarr-build would generate it.
 
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
@@ -169,15 +169,15 @@ fn stream() -> Cover {
 }
 
 fn arg(coded: &CodedError, name: &str) -> String {
-    coded.extras.get(name).cloned().unwrap_or_default()
+    coded.args.get(name).cloned().unwrap_or_default()
 }
 
 /// `coded` is INTERNAL UNDECLARED_EVENT naming `component`, `input` and
 /// `event`.
 #[track_caller]
 fn assert_undeclared_event(coded: &CodedError, component: &str, input: &str, event: &str) {
-    assert_eq!(coded.code, AngzarrReason::UndeclaredEvent.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::Internal);
+    assert_eq!(coded.key, AngzarrReason::UndeclaredEvent.as_str_name());
+    assert_eq!(coded.code, Code::Internal);
     assert_eq!(arg(coded, reason_args::COMPONENT), component);
     assert_eq!(arg(coded, reason_args::INPUT_TYPE), input);
     assert_eq!(arg(coded, reason_args::EVENT_TYPE), event);
@@ -201,8 +201,8 @@ fn an_aggregate_answered_with_an_output_is_a_bug() {
         .ready()
         .expect_err("a failure");
     let coded = coded(&failure);
-    assert_eq!(coded.code, AngzarrReason::UndeclaredOutput.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::Internal);
+    assert_eq!(coded.key, AngzarrReason::UndeclaredOutput.as_str_name());
+    assert_eq!(coded.code, Code::Internal);
     assert_eq!(arg(coded, reason_args::COMPONENT), "order");
     assert_eq!(arg(coded, reason_args::OUTPUT_TYPE), CANCEL_ORDER);
     assert!(pages(&store, &stream()).is_empty(), "nothing is persisted");

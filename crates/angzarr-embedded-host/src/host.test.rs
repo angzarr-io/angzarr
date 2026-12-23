@@ -239,7 +239,7 @@ fn a_dead_child_is_retryable_then_restarted() {
     // The call reached the child and the child went away under it: not a
     // call that found no child, which would leave this one alive.
     assert_eq!(
-        died.extras
+        died.args
             .get(angzarr_proto::v1::reason_args::CAUSE)
             .map(String::as_str),
         Some(crate::remote::causes::TRANSPORT),
@@ -338,7 +338,7 @@ fn a_hung_child_times_out_retryably() {
     assert!(started.elapsed() >= Duration::from_millis(300));
     assert!(is_retryable(&hung), "{hung:?}");
     assert_eq!(
-        hung.extras
+        hung.args
             .get(angzarr_proto::v1::reason_args::CAUSE)
             .map(String::as_str),
         Some(crate::remote::causes::TIMEOUT)
@@ -1515,7 +1515,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
     let down = sit().expect_err("not delivered");
     assert!(is_retryable(&down), "{down:?}");
     assert_eq!(
-        down.extras
+        down.args
             .get(angzarr_proto::v1::reason_args::CAUSE)
             .map(String::as_str),
         Some(crate::remote::causes::NOT_SERVING)
@@ -1741,7 +1741,7 @@ fn scratch(tag: &str) -> TestFile {
 
 /// `error`'s `cause`.
 fn cause(error: &angzarr_router::error::CodedError) -> Option<&str> {
-    (error.extras)
+    (error.args)
         .get(angzarr_proto::v1::reason_args::CAUSE)
         .map(String::as_str)
 }

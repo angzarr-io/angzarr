@@ -8,13 +8,13 @@ use std::sync::Arc;
 use angzarr_coordinator::{
     Allowlist, Arrival, Credential, Gate, NoReads, Principal, Unauthenticated,
 };
-use angzarr_coordinator_grpc::error_info;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::{Registry, Sampled};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{edge, ServedApp};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::edition_admin_service_server::EditionAdminService;
 use angzarr_proto_transport_distributed::v1::EndEditionRequest;
 use tonic::{Request, Status};
@@ -133,7 +133,7 @@ fn refused_permission_denied(w: &mut World) {
     };
     assert_eq!(status.code(), tonic::Code::PermissionDenied, "{status:?}");
     assert_eq!(
-        error_info(status).map(|info| info.reason).as_deref(),
+        Some(from_status(status).key.as_str()),
         Some("angzarr-coordinator-permission-denied")
     );
 }

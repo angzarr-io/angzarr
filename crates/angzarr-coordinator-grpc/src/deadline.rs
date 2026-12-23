@@ -26,13 +26,12 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use angzarr_coordinator_base::Coded;
+use angzarr_coordinator_base::CodedError;
 use angzarr_ports::{BoxFuture, Time, UnixTime};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_proto_status::to_status;
 use tonic::body::Body;
 use tonic::codegen::{http, Service};
-
-use crate::status::status;
 
 /// The header a caller's own deadline travels in (gRPC over HTTP/2).
 const GRPC_TIMEOUT: &str = "grpc-timeout";
@@ -111,11 +110,11 @@ where
 /// `ANGZARR_REASON_DEADLINE_PASSED` with the instant.
 fn deadline_passed(fell: UnixTime) -> http::Response<Body> {
     let deadline = prost_types::Timestamp::from(fell).to_string();
-    let coded = Coded::spec(
+    let coded = CodedError::spec(
         AngzarrReason::DeadlinePassed,
         [(reason_args::DEADLINE.to_string(), deadline)],
     );
-    status(&coded).into_http()
+    to_status(&coded).into_http()
 }
 
 /// The shorter of two deadlines, or the one there is.

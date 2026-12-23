@@ -244,8 +244,8 @@ fn sequencing(
 ) -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: reason.as_str_name().to_string(),
-        extras: [
+        key: reason.as_str_name().to_string(),
+        args: [
             ("component".to_string(), VIEW.to_string()),
             ("stream".to_string(), crate::error::cover_text(stream)),
             ("expected".to_string(), expected.to_string()),
@@ -253,7 +253,7 @@ fn sequencing(
         ]
         .into_iter()
         .collect(),
-        grpc: crate::angzarr_router::error::GrpcCode::FailedPrecondition,
+        code: crate::angzarr_router::error::Code::FailedPrecondition,
     }
 }
 
@@ -722,12 +722,9 @@ fn an_unanswered_position_is_coded_under_its_key() {
         "{error:?}"
     );
     let coded = error.as_coded().expect("a spec key");
-    assert_eq!(coded.code, "ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED");
-    assert_eq!(
-        coded.extras.get("component").map(String::as_str),
-        Some(VIEW)
-    );
-    assert!(coded.extras.contains_key("cause"), "{:?}", coded.extras);
+    assert_eq!(coded.key, "ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED");
+    assert_eq!(coded.args.get("component").map(String::as_str), Some(VIEW));
+    assert!(coded.args.contains_key("cause"), "{:?}", coded.args);
 }
 
 /// Why (decision 14.172, and the Captain's ruling that a projector past an

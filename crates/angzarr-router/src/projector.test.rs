@@ -291,7 +291,7 @@ fn a_failing_fold_is_a_handler_bug_naming_its_page() {
             "/test.Board",
         );
         let caused: Vec<(&str, &str)> = err
-            .extras
+            .args
             .iter()
             .filter(|(k, _)| k.as_str() == "cause" || k.starts_with("cause."))
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -311,9 +311,9 @@ fn a_panicking_fold_handler_is_a_fold_failure_caused_by_handler_panicked() {
         })
         .dispatch(&book("order", cover_pages("order", 1)))
         .expect_err("the handler panicked");
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
+    assert_eq!(err.key, "ANGZARR_REASON_FOLD_FAILED");
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("ANGZARR_REASON_HANDLER_PANICKED")
     );
 }
@@ -324,7 +324,7 @@ fn a_finish_failure_is_not_a_fold_failure() {
         .finish(|_p, _events| Err(HandlerError::Other("boom".to_string())))
         .dispatch(&book("order", cover_pages("order", 1)))
         .expect_err("finish failed");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
 }
 
 // Each fold sees its page's place: the run's cover (root) and the page's

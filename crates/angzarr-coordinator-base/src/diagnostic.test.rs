@@ -2,9 +2,8 @@ use std::fmt;
 
 use angzarr_proto::v1::diagnostic_arg::Value;
 use coded_diagnostic::{Arg, Diagnostic, Report};
-use prost::Message;
 
-use super::{DiagnosticToWire, WireDiagnosticExt};
+use super::{flat_args, DiagnosticToWire, WireDiagnosticExt};
 
 /// A hand-written error holding every kind of arg, so the conversion is
 /// proved on the trait and not only on `Report`.
@@ -19,7 +18,7 @@ impl fmt::Display for Many {
 
 impl Diagnostic for Many {
     fn code(&self) -> &str {
-        "angzarr-embedded-test-many"
+        "angzarr-coordinator-base-test-many"
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
@@ -30,16 +29,16 @@ impl Diagnostic for Many {
             (
                 "cause",
                 Arg::Nested(Box::new(
-                    Report::new("angzarr-embedded-test-cause").arg("errno", 10_u32),
+                    Report::new("angzarr-coordinator-base-test-cause").arg("errno", 10_u32),
                 )),
             ),
             (
                 "bare",
-                Arg::Nested(Box::new(Report::new("angzarr-embedded-test-bare"))),
+                Arg::Nested(Box::new(Report::new("angzarr-coordinator-base-test-bare"))),
             ),
             (
                 "errors",
-                Arg::list(&[Report::new("angzarr-embedded-test-first").arg("at", 3_u64)]),
+                Arg::list(&[Report::new("angzarr-coordinator-base-test-first").arg("at", 3_u64)]),
             ),
         ]
     }
@@ -51,7 +50,7 @@ impl Diagnostic for Many {
 #[test]
 fn a_diagnostics_args_are_typed_one_to_one_in_order() {
     let wire = Many.to_wire();
-    assert_eq!(wire.code, "angzarr-embedded-test-many");
+    assert_eq!(wire.code, "angzarr-coordinator-base-test-many");
     let shape: Vec<(&str, &str)> = wire
         .typed_args
         .iter()
@@ -88,13 +87,12 @@ fn a_dyn_diagnostic_converts_to_the_wire() {
 }
 
 /// Wire and back loses nothing: the report holds the same code, the same
-/// typed args, the argless cause as a cause, across the bytes too.
+/// typed args, the argless cause as a cause.
 #[test]
 fn wire_and_back_is_the_same_report() {
     let report = Report::of(&Many);
     let wire = Many.to_wire();
-    let over_the_wire = angzarr_proto::v1::Diagnostic::decode(&*wire.encode_to_vec()).unwrap();
-    assert_eq!(over_the_wire.to_report(), report);
+    assert_eq!(wire.to_report(), report);
     assert_eq!(report.to_wire(), wire);
 }
 
@@ -119,10 +117,11 @@ fn an_arg_with_no_value_is_dropped() {
 /// back, it is the same list: the same errors, the same `Display`.
 #[test]
 fn a_list_of_errors_is_the_list_arm_even_of_one_error() {
-    let first = || Report::new("angzarr-embedded-test-first").arg("at", 3_u64);
-    let then = || Report::new("angzarr-embedded-test-then");
+    let first = || Report::new("angzarr-coordinator-base-test-first").arg("at", 3_u64);
+    let then = || Report::new("angzarr-coordinator-base-test-then");
     for errors in [vec![first(), then()], vec![first()]] {
-        let listed = Report::new("angzarr-embedded-test-many").arg("errors", Arg::list(&errors));
+        let listed =
+            Report::new("angzarr-coordinator-base-test-many").arg("errors", Arg::list(&errors));
         let wire = listed.to_wire();
         let [arg] = wire.typed_args.as_slice() else {
             panic!("one arg: {:?}", wire.typed_args);
@@ -133,8 +132,55 @@ fn a_list_of_errors_is_the_list_arm_even_of_one_error() {
         };
         let each: Vec<_> = errors.iter().map(DiagnosticToWire::to_wire).collect();
         assert_eq!(list.items, each, "every error, typed, in order");
-        let back = angzarr_proto::v1::Diagnostic::decode(&*wire.encode_to_vec()).unwrap();
-        assert_eq!(back.to_report().to_wire(), wire);
-        assert_eq!(back.to_report().to_string(), listed.to_string());
+        assert_eq!(wire.to_report().to_wire(), wire);
+        assert_eq!(wire.to_report().to_string(), listed.to_string());
     }
+}
+
+fn args<const N: usize>(pairs: [(&str, &str); N]) -> Vec<(String, String)> {
+    pairs
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+/// A diagnostic's args flatten as angzarr carries them: by name, a wrapped
+/// cause as its code under the name and each of its args under
+/// `<name>.<arg>`, at any depth.
+#[test]
+fn a_diagnostics_args_flatten_with_a_nested_cause() {
+    let root = Report::new("annals-io").arg("errno", 5u64);
+    let middle = Report::new("annals-wrapped")
+        .arg("path", "a b")
+        .arg("cause", Arg::nested(&root));
+    let top = Report::new("angzarr-x-top")
+        .arg("count", 3u64)
+        .arg("delta", -4i64)
+        .arg("name", "player")
+        .arg("cause", Arg::nested(&middle));
+    assert_eq!(
+        flat_args(&top),
+        args([
+            ("count", "3"),
+            ("delta", "-4"),
+            ("name", "player"),
+            ("cause", "annals-wrapped"),
+            ("cause.path", "a b"),
+            ("cause.cause", "annals-io"),
+            ("cause.cause.errno", "5"),
+        ])
+    );
+    assert_eq!(flat_args(&Report::new("angzarr-x-bare")), []);
+}
+
+/// Why: where text is all there is (a wrapped cause's args), a list is
+/// one value, its errors in order as they would be read: never a count
+/// and indexed args a reader must put back together.
+#[test]
+fn flat_args_write_a_list_as_its_errors_in_brackets() {
+    let report = Report::new("outer").arg(
+        "errors",
+        Arg::list(&[Report::new("first").arg("at", 3u64), Report::new("then")]),
+    );
+    assert_eq!(flat_args(&report), args([("errors", "[first at=3, then]")]));
 }

@@ -250,7 +250,7 @@ fn a_failing_reaction_is_a_bug() {
             sequenced_event_page(0, typed("test.order.OrderPlaced")),
         ))
         .expect_err("failed");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
 }
 
 // A policy cannot refuse: a refusal from its reaction is a bug whose cause
@@ -268,9 +268,9 @@ fn a_refusal_from_a_reaction_is_a_bug_caused_by_its_key() {
             sequenced_event_page(0, typed("test.order.OrderPlaced")),
         ))
         .expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("test.order.Nope")
     );
 }

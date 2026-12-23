@@ -1,7 +1,7 @@
 //! [`RemoteCoordinator`] against a real coordinator: core's gRPC server in
 //! front of an `App` ([`crate::served`]), over loopback TCP.
 
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::v1::{
     command_page, fact_page, AngzarrReason, ClientProvenance, CommandBook, CommandPage,
     DeliveryOutcome, EventBook, EventRef, FactOrigin, FactPage, Produced, ReferenceBook, Sequence,
@@ -171,10 +171,10 @@ async fn an_unreachable_coordinator_is_a_retryable_error() {
         .expect_err("unreachable");
 
     assert!(crate::is_retryable(&failed), "{failed:?}");
-    assert_eq!(failed.code, AngzarrReason::HandlerUnavailable.as_str_name());
-    assert_eq!(failed.grpc, GrpcCode::Unavailable);
+    assert_eq!(failed.key, AngzarrReason::HandlerUnavailable.as_str_name());
+    assert_eq!(failed.code, Code::Unavailable);
     assert_eq!(
-        failed.extras.get(args::AGGREGATE).map(String::as_str),
+        failed.args.get(args::AGGREGATE).map(String::as_str),
         Some(AGGREGATE)
     );
 }
@@ -193,7 +193,7 @@ async fn without_the_bearer_the_gate_refuses_and_nothing_is_written() {
         .expect_err("unauthenticated");
 
     assert_eq!(
-        refused.code,
+        refused.key,
         angzarr_coordinator::Unauthenticated.coded().key
     );
     assert!(served.events(&cover(6)).await.is_empty());

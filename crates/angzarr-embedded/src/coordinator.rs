@@ -51,6 +51,7 @@ use angzarr_proto::v1::{
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 
+use angzarr_coordinator_base::store;
 use angzarr_ports::Message;
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
@@ -60,7 +61,7 @@ use super::aggregate::Aggregate;
 use super::catalog::Declares;
 use super::check::{Identified, Input, Malformed, Sampled};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
-use super::error::{cover_text, Failure, KernelError, UpcastError};
+use super::error::{Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
 use super::registry::Registry;
@@ -242,10 +243,10 @@ pub(crate) fn unknown_aggregate(aggregate: &str) -> KernelError {
 /// [`KernelError::Router`]. A typed refusal is never a failure: it is the
 /// refused arm of an answer (decision 14.124).
 pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure<Rejected> {
-    if error.code == AngzarrReason::HandlerUnavailable.as_str_name() {
+    if error.key == AngzarrReason::HandlerUnavailable.as_str_name() {
         return Failure::Kernel(KernelError::HandlerUnavailable {
             stream: Box::new(command.cover().clone()),
-            cause: error.extras.get(args::CAUSE).cloned().unwrap_or_default(),
+            cause: error.args.get(args::CAUSE).cloned().unwrap_or_default(),
         });
     }
     Failure::Kernel(KernelError::Router(error))
@@ -300,21 +301,14 @@ fn not_forked(command: &Identified) -> Failure<Rejected> {
 }
 
 /// An input to `command`'s stream refused for its edition under `reason`
-/// (FAILED_PRECONDITION), naming the stream and the edition: not forked
+/// (FAILED_PRECONDITION), naming the stream and, apart, the edition: not forked
 /// ([`not_forked`]), or ended (`ANGZARR_REASON_EDITION_ENDED`, decision
 /// 14.129; the owner's ruling Q4, checked per stream), before business code
 /// either way, and nothing written.
 fn edition_refused(command: &Identified, reason: AngzarrReason) -> Failure<Rejected> {
-    let cover = command.cover();
-    Failure::Kernel(KernelError::Router(route::spec_coded(
+    Failure::Kernel(KernelError::Router(store::edition_refused(
         reason,
-        [
-            (args::STREAM.to_string(), cover_text(cover)),
-            (
-                args::EDITION.to_string(),
-                cover.edition.clone().unwrap_or_default(),
-            ),
-        ],
+        command.cover(),
     )))
 }
 
@@ -802,7 +796,7 @@ fn failed(
     dead_letters: &dyn DeadLetterLog,
 ) -> Failure<Rejected> {
     let identified = &command.command;
-    let error = match AngzarrReason::from_str_name(&error.code) {
+    let error = match AngzarrReason::from_str_name(&error.key) {
         Some(AngzarrReason::UnknownCommandType | AngzarrReason::NoFactHandler) => {
             as_sent(error, identified.payload(), &command.current)
         }
@@ -882,10 +876,10 @@ pub(crate) struct Decided {
 /// the router was handed, `current`. The same with no rule applied.
 fn as_sent(mut error: CodedError, sent: &Any, current: &Any) -> CodedError {
     error
-        .extras
+        .args
         .insert(args::TYPE_URL.to_string(), sent.type_url.clone());
     error
-        .extras
+        .args
         .insert(args::UPCAST_TYPE_URL.to_string(), current.type_url.clone());
     error
 }

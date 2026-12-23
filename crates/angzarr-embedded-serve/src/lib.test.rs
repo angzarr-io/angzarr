@@ -25,7 +25,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use tonic::transport::{Channel, Endpoint};
 
-use super::{edge, exposed, reads, serve};
+use super::{edge, reads, serve};
 use crate::served::tests::{app_on, served as served_app, table_app, table_registry, TableApp};
 
 /// A gate giving every caller one allowlist, owning every stream.
@@ -97,7 +97,7 @@ async fn served_app_of(
     store: MemoryStore,
     allowlist: Allowlist,
 ) -> (Running, Channel) {
-    let read_half = reads(store, exposed(&app), &app);
+    let read_half = reads(store, app.exposure().clone(), &app);
     let (commands, _) = served_app(app);
     let spawn: Arc<dyn Spawn> = Arc::new(TokioSpawn::current());
     let served = edge(

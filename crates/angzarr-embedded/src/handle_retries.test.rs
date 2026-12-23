@@ -15,7 +15,7 @@ use std::time::Duration;
 use angzarr_ports::memory::MemoryStore;
 
 use crate::angzarr_router::cpb;
-use crate::angzarr_router::error::{CodedError, GrpcCode, RetryableStatus};
+use crate::angzarr_router::error::{Code, CodedError, RetryableStatus};
 use crate::toys::prelude::*;
 use crate::toys::Reports;
 use crate::toys::{at, command, cover, ledger_root, opened, registry, Account, AccountCmd, Edit};
@@ -463,9 +463,9 @@ fn a_retryable_bug_is_run_again_for_any_caller_aborted_for_the_kernel() {
     use super::Caller::{Kernel, Waiting};
     let aborted = CodedError {
         errors: Vec::new(),
-        code: "toy-aborted".to_string(),
-        extras: Default::default(),
-        grpc: crate::angzarr_router::error::GrpcCode::Aborted,
+        key: "toy-aborted".to_string(),
+        args: Default::default(),
+        code: crate::angzarr_router::error::Code::Aborted,
     };
     let failure = |error| Failure::<crate::Rejected>::Kernel(KernelError::Router(error));
     let cases = [
@@ -476,7 +476,7 @@ fn a_retryable_bug_is_run_again_for_any_caller_aborted_for_the_kernel() {
     ];
     for (error, caller, again) in cases {
         let retryable = super::Run::retryable(&failure(error.clone()), caller);
-        assert_eq!(retryable, again, "{} for {caller:?}", error.code);
+        assert_eq!(retryable, again, "{} for {caller:?}", error.key);
     }
 }
 
@@ -806,9 +806,9 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
     for retry in [two_retries(), crate::toys::no_retries()] {
         let answer = CodedError {
             errors: Vec::new(),
-            code: "toy-moved".to_string(),
-            extras: Default::default(),
-            grpc: GrpcCode::Aborted,
+            key: "toy-moved".to_string(),
+            args: Default::default(),
+            code: Code::Aborted,
         };
         let (reported, translates, letters, position, _) = against_ledger_answering(answer, retry);
         assert_eq!(reported.len(), 1, "{reported:?}");

@@ -17,15 +17,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_coordinator::{Coordinator, Reach, Served};
+use angzarr_coordinator::{Coordinator, Exposure, Reach, Served};
 use angzarr_coordinator_grpc::{
-    error_info, Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
+    Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     BoxFuture, ChangeToken, CommitSignal, CommitWait, StoreError, WeakCommitSignal,
 };
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, CorrelationFrom, OneEdition, StreamCursor, StreamFrom,
@@ -67,8 +68,8 @@ fn pushed() -> Follow {
 struct Unpushed<R>(R);
 
 impl<R: Served> Served for Unpushed<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.0.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.0.exposure()
     }
 }
 
@@ -106,8 +107,8 @@ struct Failing<R> {
 }
 
 impl<R: Served> Served for Failing<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -149,8 +150,8 @@ struct Counting<R> {
 }
 
 impl<R: Served> Served for Counting<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -192,8 +193,8 @@ struct Signalled<R> {
 }
 
 impl<R: Served> Served for Signalled<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -250,7 +251,7 @@ where
     W: FnOnce(ServedReads<Arc<MemoryStore>>) -> R,
 {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
+    let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
     let commands = Counter::new(Arc::clone(&store), served.clone());
     let reads = wrap(ServedReads::new(Reads::new(Arc::clone(&store)), served));
     let tokens = Tokens::default();
@@ -377,7 +378,7 @@ async fn ended_with(books: &mut Streaming<EventBook>) -> Status {
 
 /// The reason a refusal is keyed by.
 fn reason(status: &Status) -> String {
-    error_info(status).expect("keyed").reason
+    from_status(status).key
 }
 
 // ------------------------------------------------- the host's tasks
@@ -682,8 +683,8 @@ struct ForkingOnList<R> {
 }
 
 impl<R: Served> Served for ForkingOnList<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -947,10 +948,10 @@ async fn a_subscription_the_caller_may_not_have_is_permission_denied() {
     served.write(1, 2, "hidden").await;
     let denied_with = |status: Status| {
         assert_eq!(status.code(), Code::PermissionDenied, "{status:?}");
-        let info = error_info(&status).expect("keyed");
-        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some("subscribe")
         );
     };

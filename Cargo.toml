@@ -31,6 +31,7 @@ members = [
     "crates/angzarr-ports",
     "crates/angzarr-proto",
     "crates/angzarr-proto-component",
+    "crates/angzarr-proto-status",
     "crates/angzarr-proto-transport-distributed",
     "crates/angzarr-proto-transport-embedded",
     "crates/angzarr-reads",

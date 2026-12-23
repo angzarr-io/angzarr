@@ -32,7 +32,7 @@ use std::time::Duration;
 use angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use angzarr_router::policy::PolicyDispatch;
 use angzarr_router::router::CommandHandler;
 
@@ -316,11 +316,11 @@ fn assert_cap_exhausted(failure: &Failure<Infallible>, attempts: u32, cap: u32) 
         unreachable!()
     };
     let coded = error.as_coded().expect("one of the coordinator's answers");
-    assert_eq!(coded.code, AngzarrReason::RetryCapExhausted.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::Aborted);
-    assert_eq!(class(coded.grpc as i32), Class::BusinessImmediate);
+    assert_eq!(coded.key, AngzarrReason::RetryCapExhausted.as_str_name());
+    assert_eq!(coded.code, Code::Aborted);
+    assert_eq!(class(coded.code as i32), Class::BusinessImmediate);
     assert_eq!(
-        coded.extras,
+        coded.args,
         BTreeMap::from([
             ("attempts".to_string(), attempts.to_string()),
             ("cap".to_string(), cap.to_string()),
@@ -379,7 +379,7 @@ fn assert_mismatch(failure: &Failure<Infallible>, expected: u64, head: u64) {
     let Failure::Kernel(KernelError::Router(coded)) = failure else {
         unreachable!()
     };
-    assert_eq!(coded.grpc, GrpcCode::Aborted);
+    assert_eq!(coded.code, Code::Aborted);
     assert_eq!(failure.recovery(), Recovery::Retry);
 }
 

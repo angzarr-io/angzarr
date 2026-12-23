@@ -40,12 +40,13 @@ fn tree(depth: Option<u32>) -> BTreeSet<String> {
         .collect()
 }
 
-const ALLOWED: [&str; 7] = [
+const ALLOWED: [&str; 8] = [
     "angzarr-coordinator",
     "angzarr-coordinator-base",
     "angzarr-ports",
     "angzarr-proto",
     "angzarr-proto-component",
+    "angzarr-proto-status",
     "angzarr-proto-transport-distributed",
     "angzarr-reads",
 ];
@@ -103,6 +104,7 @@ fn the_listener_links_no_third_party_crate_outside_the_tonic_stack() {
         "coded-diagnostic",
         "angzarr-ports",
         "angzarr-proto",
+        "angzarr-proto-status",
         "angzarr-proto-transport-distributed",
         "angzarr-reads",
         "test-dir",

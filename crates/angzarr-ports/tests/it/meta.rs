@@ -33,11 +33,12 @@ use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
-    DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
-    Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError,
-    StreamChange, StreamRef, Unlanded, Uuid, Waiting, Watch, Write, Written,
+    DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Follower,
+    Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark,
+    Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore,
+    StateWrite, StoreError, StreamChange, StreamRef, Touched, Unlanded, Uuid, Waiting, Watch,
+    Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -315,6 +316,17 @@ enum Bug {
     PushesRefusals,
     /// It pushes this handle's commits only.
     PushPerHandle,
+    // ---- follow
+    /// It hands no commit over.
+    HandsOverNothing,
+    /// It hands a stream over at the head it had before the commit.
+    HandsOverStaleHead,
+    /// It hands a refused write over too.
+    HandsOverRefusals,
+    /// It hands over the streams a write moved positions on too.
+    HandsOverPositions,
+    /// Of a commit to several streams it hands one over.
+    HandsOverOneStream,
     // ---- core's reads
     /// `read_until_time` excludes events recorded at `until`.
     UntilTimeExclusive,
@@ -1248,9 +1260,48 @@ impl Broken {
         }
     }
 
+    /// Whether the bug is in what it hands to its followers.
+    fn hands_over_wrongly(&self) -> bool {
+        matches!(
+            self.bug,
+            Bug::HandsOverNothing
+                | Bug::HandsOverStaleHead
+                | Bug::HandsOverRefusals
+                | Bug::HandsOverPositions
+                | Bug::HandsOverOneStream
+        )
+    }
+
+    /// `stream` handed to this handle's own followers at `head`.
+    fn hands_over(&self, stream: StreamRef<'_>, head: u64) {
+        self.local.signal.wrote(&[Touched {
+            stream: stream.to_cover(),
+            head,
+        }]);
+    }
+
+    /// `bent`, landed or refused, handed over as the bug has it.
+    fn hands_over_write(&self, bent: &Bent<'_>) {
+        match (self.bug, bent.stream) {
+            (Bug::HandsOverStaleHead, Some((stream, expected))) => {
+                self.hands_over(stream, expected);
+            }
+            (Bug::HandsOverRefusals, Some((stream, expected))) => {
+                self.hands_over(stream, expected + bent.pages.len() as u64);
+            }
+            (Bug::HandsOverPositions, _) => {
+                for mark in &bent.positions {
+                    self.hands_over(mark.stream, mark.next);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The bookkeeping after `bent` landed: its positions put, its commit
     /// counted.
     async fn landed(&self, bent: &Bent<'_>) {
+        self.hands_over_write(bent);
         for mark in &bent.positions {
             self.shared
                 .positions
@@ -1357,6 +1408,10 @@ impl EventStore for Broken {
             Ok(written) => written,
             Err(refused) if self.is(Bug::PushesRefusals) => {
                 self.local.signal.notify();
+                return Err(refused);
+            }
+            Err(refused) if self.is(Bug::HandsOverRefusals) => {
+                self.hands_over_write(&bent);
                 return Err(refused);
             }
             Err(refused) => match self.on_refusal(refused, &mut bent).await? {
@@ -1990,6 +2045,10 @@ impl Editions for Broken {
             return Ok(streams.len() as u64);
         }
         let ended = self.inner.end_edition(name, meta).await?;
+        if let (Bug::HandsOverOneStream, Some((stream, _))) = (self.bug, streams.first()) {
+            let head = self.inner.head(stream.get()).await?.next_sequence;
+            self.hands_over(stream.get(), head);
+        }
         self.shared
             .ended
             .lock()
@@ -2079,6 +2138,13 @@ impl CommitNotify for Broken {
                 wait
             }
             _ => self.inner.next_commit(),
+        }
+    }
+
+    fn follow(&self) -> Follower {
+        match self.hands_over_wrongly() {
+            true => self.local.signal.follow(),
+            false => self.inner.follow(),
         }
     }
 }
@@ -3814,6 +3880,62 @@ fn the_notify_checks_catch_a_push_missing_early_on_refusals_or_per_handle() {
         broken_pair,
         Unpushed,
         PushPerHandle,
+    );
+}
+
+#[test]
+fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
+    catches!(
+        a_follower_misses_no_commit_after_it_attached,
+        broken,
+        HandsOverNothing,
+        HandsOverStaleHead,
+    );
+    catches!(
+        a_slow_follower_costs_one_entry_for_each_stream_behind,
+        broken,
+        HandsOverNothing,
+        HandsOverStaleHead,
+    );
+    catches!(
+        a_refused_write_is_handed_to_nobody,
+        broken,
+        HandsOverRefusals
+    );
+    catches!(
+        a_position_saved_is_handed_to_nobody,
+        broken,
+        HandsOverPositions
+    );
+    catches!(
+        every_stream_an_ended_edition_wrote_is_handed_over,
+        broken,
+        HandsOverNothing,
+        HandsOverOneStream,
+    );
+    #[cfg(feature = "purge")]
+    catches!(
+        a_purge_and_an_edition_ended_are_handed_over,
+        broken,
+        HandsOverNothing,
+        HandsOverOneStream,
+    );
+    catches!(
+        a_stream_no_longer_parked_is_handed_over,
+        broken,
+        HandsOverNothing
+    );
+    catches!(
+        a_released_stream_is_left_unfinished_and_handed_over,
+        broken,
+        HandsOverNothing,
+        ReleaseKeepsTheCode,
+        ReleaseClearsTheWait,
+    );
+    catches!(
+        every_stream_imported_is_handed_over,
+        broken,
+        HandsOverNothing
     );
 }
 

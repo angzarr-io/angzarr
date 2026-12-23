@@ -4,7 +4,6 @@
 //! commits push its followers, so every transport faces the same checks,
 //! the credit rule among them.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -14,7 +13,7 @@ use std::time::Duration;
 
 use angzarr_bus::contract::transport::TransportHarness;
 use angzarr_bus::contract::{Brokerish, Carry};
-use angzarr_coordinator::{Coordinator, NoCommands, Reach, Trusted};
+use angzarr_coordinator::{Coordinator, Exposure, NoCommands, Reach, Trusted};
 use angzarr_coordinator_grpc::{BoundEndpoint, Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, Purge, Spawn, StreamRef, Write};
@@ -59,7 +58,7 @@ impl Served {
     /// The edge over a fresh store, on a free loopback port.
     async fn start() -> Served {
         let store = Arc::new(MemoryStore::new());
-        let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
+        let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
         let reads = ServedReads::new(Reads::new(Arc::clone(&store)), served);
         let spawn: Arc<dyn Spawn> = Arc::new(OnTestRuntime(Handle::current()));
         let edge = Edge::new(

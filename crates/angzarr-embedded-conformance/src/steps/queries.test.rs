@@ -11,17 +11,17 @@
 //! temporal queries answered with none (temporal_query.feature) and a
 //! query in an edition (C-0634, C-0817).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_coordinator::{Allowlist, BodyKind, NoCommands, Reach, ReadOp};
-use angzarr_coordinator_grpc::{error_info, ServedReads};
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_coordinator::{Allowlist, BodyKind, Exposure, NoCommands, Reach, ReadOp};
+use angzarr_coordinator_grpc::ServedReads;
+use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{Registry, Timestamp};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{edge, reads};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
@@ -78,10 +78,8 @@ pub(crate) fn app_of(runtime: &Runtime, store: &MemoryStore, registry: Registry)
 }
 
 /// `aggregates`, each served to every arrival.
-pub(crate) fn served_to_all(aggregates: &[&str]) -> BTreeMap<String, Reach> {
-    (aggregates.iter())
-        .map(|aggregate| (aggregate.to_string(), Reach::Ip))
-        .collect()
+pub(crate) fn served_to_all(aggregates: &[&str]) -> Exposure {
+    Exposure::new(aggregates.iter().map(|aggregate| (*aggregate, Reach::Ip)))
 }
 
 /// The read half a query of `aggregate` reaches: the world's application's,
@@ -475,16 +473,16 @@ fn main_events(w: &mut World, count: usize, aggregate: String, root: String) {
 /// The status the last query was refused with, if a query was made: the
 /// scenario's "the request is refused", which an EndEdition scenario reads
 /// as its own (`steps/editions.test.rs`).
-pub(crate) fn refused_with(w: &World) -> Option<GrpcCode> {
+pub(crate) fn refused_with(w: &World) -> Option<Code> {
     let answered = w.queried.answered.as_ref()?;
     let status = answered.as_ref().expect_err("refused");
-    Some(GrpcCode::from_wire(status.code() as i32).expect("a gRPC code"))
+    Some(Code::try_from(status.code() as i32).expect("a gRPC code"))
 }
 
 fn command_refused(w: &mut World, reason: String, aggregate: String) {
     let status = w.queried.refused.as_ref().expect("refused");
     assert_eq!(status.code(), tonic::Code::Unimplemented, "{status:?}");
-    let info = error_info(status).expect("its error info");
-    assert_eq!(info.reason, reason);
-    assert_eq!(info.metadata.get("aggregate"), Some(&aggregate));
+    let info = from_status(status);
+    assert_eq!(info.key, reason);
+    assert_eq!(info.args.get("aggregate"), Some(&aggregate));
 }

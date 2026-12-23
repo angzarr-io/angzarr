@@ -32,7 +32,7 @@ use tonic::service::Interceptor;
 use tonic::transport::Channel;
 use tonic::{Request, Response, Status};
 
-use crate::remote::status_to_coded;
+use crate::remote;
 
 /// A coordinator elsewhere over `channel`, every call through the
 /// interceptor `I`: the port
@@ -97,7 +97,7 @@ fn answered(
     result: Result<Response<CommandResult>, Status>,
 ) -> Result<Answered, CodedError> {
     let result = result
-        .map_err(|status| status_to_coded(aggregate, &status))?
+        .map_err(|status| remote::answered(aggregate, &status))?
         .into_inner();
     Ok(match result.answer {
         Some(command_result::Answer::Refused(refusal)) => Answered::Refused(refusal),
@@ -112,7 +112,7 @@ fn recorded(
     result: Result<Response<Accepted>, Status>,
 ) -> Result<Answered, CodedError> {
     let accepted = result
-        .map_err(|status| status_to_coded(aggregate, &status))?
+        .map_err(|status| remote::answered(aggregate, &status))?
         .into_inner();
     Ok(accepted_of(accepted))
 }

@@ -190,7 +190,7 @@ fn an_emitted_event_that_does_not_fold_fails_the_command() {
         .handle(&command_for(typed("test.Bump", "a")))
         .expect_err("the emitted event does not fold");
     // Decision 14.37: its own key, not ANGZARR_REASON_UNHANDLED_HANDLER_ERROR.
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED_EMITTED");
+    assert_eq!(err.key, "ANGZARR_REASON_FOLD_FAILED_EMITTED");
 }
 
 // The state must equal what a rebuild would fold once the events are

@@ -29,7 +29,7 @@
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
 //! | [`Watch`] | a cheap "anything committed?" | opt-in |
-//! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]); [`Watch`] is its fallback for other processes | opt-in |
+//! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]), and the streams each commit wrote ([`Follower`], [`Touched`]); [`Watch`] is its fallback for other processes | opt-in |
 //! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
@@ -143,12 +143,12 @@ pub mod memory;
 
 pub use changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange, CHANGES_PAGE};
 pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
-pub use error::{Arg, Cause, Recovery, StoreError, Unavailability};
+pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
 pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
-pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
+pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
 pub use page::{Opaque, Page, PageBody};
 pub use readiness::{
     held_at_failure, held_by_marks, parked, Against, CountsAgainst, Holds, LetterCount,
@@ -197,7 +197,7 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
 /// in every locale, using exactly its args
 /// ([`coded_diagnostic::catalog::check`]).
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    let stores = (error::samples().into_iter())
+    let stores = (store_error_samples().into_iter())
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
     let codecs = (message::samples().into_iter())
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);

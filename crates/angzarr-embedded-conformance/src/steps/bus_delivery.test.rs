@@ -69,8 +69,8 @@ fn projector_failing(
 ) {
     w.aggregate(&source);
     let mut failure = internal(&reason);
-    failure.grpc = status(&grpc);
-    failure.extras = std::iter::once(("cause".to_string(), cause)).collect();
+    failure.code = status(&grpc);
+    failure.args = std::iter::once(("cause".to_string(), cause)).collect();
     w.on_bus.push(OnBus {
         name,
         source,

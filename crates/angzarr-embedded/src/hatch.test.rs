@@ -142,7 +142,7 @@ fn record_command(cents: i64) -> crate::v1::CommandBook {
 }
 
 fn arg(coded: &CodedError, name: &str) -> String {
-    coded.extras.get(name).cloned().unwrap_or_default()
+    coded.args.get(name).cloned().unwrap_or_default()
 }
 
 /// A hand-written component is found by the name its proto gives it, in
@@ -216,7 +216,7 @@ fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
         .ready()
         .expect_err("an undeclared event fails the command");
     let coded = coded(&failure);
-    assert_eq!(coded.code, AngzarrReason::UndeclaredEvent.as_str_name());
+    assert_eq!(coded.key, AngzarrReason::UndeclaredEvent.as_str_name());
     assert_eq!(arg(coded, reason_args::EVENT_TYPE), recorded());
     assert!(pages(&store, &cover("ledger", 1)).is_empty());
 }
@@ -241,7 +241,7 @@ fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
         .ready()
         .expect_err("an undeclared refusal fails the command");
     assert_eq!(
-        coded(&failure).code,
+        coded(&failure).key,
         AngzarrReason::UndeclaredRefusal.as_str_name()
     );
     assert!(pages(&store, &cover("ledger", 1)).is_empty());

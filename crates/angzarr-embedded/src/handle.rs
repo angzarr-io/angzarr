@@ -1860,7 +1860,7 @@ fn is_mismatch(failure: &Failure<Rejected>) -> bool {
     matches!(
         failure,
         Failure::Kernel(KernelError::Router(coded))
-            if coded.code == angzarr_proto::v1::AngzarrReason::ExpectedSequenceMismatch.as_str_name()
+            if coded.key == angzarr_proto::v1::AngzarrReason::ExpectedSequenceMismatch.as_str_name()
     )
 }
 
@@ -2037,7 +2037,7 @@ fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
         {
             Some(Class::BugRetryable)
         }
-        Failure::Kernel(KernelError::Router(error)) => Some(class(error.grpc as i32)),
+        Failure::Kernel(KernelError::Router(error)) => Some(class(error.code as i32)),
         _ => None,
     }
 }
@@ -2085,7 +2085,7 @@ pub(crate) async fn project_once(
         Ok(answer) => return Ok(answer.preview),
         Err(error) => error,
     };
-    let retryable = class(error.grpc as i32) == Class::BugRetryable;
+    let retryable = class(error.code as i32) == Class::BugRetryable;
     Err((error, retryable))
 }
 
@@ -2798,7 +2798,7 @@ impl<'k> Run<'k> {
             return false;
         };
         let refused = !route::is_handler_fault(coded)
-            && class(coded.grpc as i32) == Class::BusinessFatal
+            && class(coded.code as i32) == Class::BusinessFatal
             && !senders_own(error);
         if refused && self.letters.count() == raised {
             dead_letter::write_command(self.letters, self.registry.catalog(), delivered, error);
@@ -3387,8 +3387,8 @@ fn senders_own(error: &KernelError) -> bool {
     ];
     match error {
         KernelError::Router(coded) => {
-            keys.contains(&coded.code.as_str())
-                || coded.grpc == angzarr_router::error::GrpcCode::InvalidArgument
+            keys.contains(&coded.key.as_str())
+                || coded.code == angzarr_router::error::Code::InvalidArgument
         }
         error => error.recovery() == Recovery::Invalid,
     }
@@ -3400,7 +3400,7 @@ fn senders_own(error: &KernelError) -> bool {
 /// (decisions 14.160 and 14.163).
 fn unparsed_output(error: &KernelError) -> bool {
     let undecodable = angzarr_proto::v1::AngzarrReason::PayloadUndecodable.as_str_name();
-    matches!(error, KernelError::Router(coded) if coded.code == undecodable)
+    matches!(error, KernelError::Router(coded) if coded.key == undecodable)
 }
 
 /// Whether `failure` is a refusal that skips a fact
@@ -3414,7 +3414,7 @@ fn edition_ended(failure: &Failure<Rejected>) -> bool {
         {
             angzarr_proto::v1::AngzarrReason::EditionEnded.as_str_name()
         }
-        Failure::Kernel(KernelError::Router(coded)) => coded.code.as_str(),
+        Failure::Kernel(KernelError::Router(coded)) => coded.key.as_str(),
         _ => return false,
     };
     angzarr_coordinator_base::rules::skips_fact(reason)

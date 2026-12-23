@@ -85,14 +85,14 @@ fn an_applier_failing_on_a_persisted_event_is_a_handler_bug_naming_it() {
     // Decision 14.37: the applier's own text stays in its log; none crosses,
     // and an unclassified failure has no cause.
     assert!(
-        !err.extras.contains_key("fold_message"),
+        !err.args.contains_key("fold_message"),
         "no fold text crosses: {:?}",
-        err.extras
+        err.args
     );
     assert!(
-        !err.extras.contains_key(reason_args::CAUSE),
+        !err.args.contains_key(reason_args::CAUSE),
         "an unclassified failure has no cause: {:?}",
-        err.extras
+        err.args
     );
 }
 
@@ -112,13 +112,13 @@ fn an_applier_failing_with_a_coded_error_gives_the_fold_its_cause() {
             ..Default::default()
         }))
         .expect_err("the applier failed");
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
+    assert_eq!(err.key, "ANGZARR_REASON_FOLD_FAILED");
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE")
     );
     assert_eq!(
-        err.extras.get("cause.type_url").map(String::as_str),
+        err.args.get("cause.type_url").map(String::as_str),
         Some("/bad.Cover")
     );
 }
@@ -141,9 +141,9 @@ fn an_applier_returning_a_refusal_gives_the_fold_the_refusals_key_as_cause() {
             ..Default::default()
         }))
         .expect_err("the applier failed");
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
+    assert_eq!(err.key, "ANGZARR_REASON_FOLD_FAILED");
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("test.wallet.InsufficientFunds")
     );
 }
@@ -158,7 +158,7 @@ fn a_rebuilder_declares_no_state_type_unless_told() {
             ..Default::default()
         }))
         .expect_err("failed");
-    assert_eq!(err.extras[reason_args::STATE_TYPE_URL], "");
+    assert_eq!(err.args[reason_args::STATE_TYPE_URL], "");
 }
 
 #[test]
@@ -180,8 +180,8 @@ fn a_starting_state_the_codec_cannot_decode_is_an_undecodable_snapshot() {
         ..Default::default()
     };
     let err = r.rebuild(Some(&book)).expect_err("unloadable");
-    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
-    let arg = |name: &str| err.extras.get(name).map(String::as_str);
+    assert_eq!(err.key, AngzarrReason::PayloadUndecodable.as_str_name());
+    let arg = |name: &str| err.args.get(name).map(String::as_str);
     assert_eq!(arg("kind"), Some("snapshot"));
     assert_eq!(arg("type_url"), Some(cover_any("snap").type_url.as_str()));
     assert_eq!(
@@ -575,12 +575,12 @@ fn a_batched_fold_failure_names_the_page_it_indexes() {
         "/test.State",
     );
     assert!(
-        !err.extras.contains_key("fold_message"),
+        !err.args.contains_key("fold_message"),
         "no fold text crosses (decision 14.37): {:?}",
-        err.extras
+        err.args
     );
     assert_eq!(
-        err.extras.get(reason_args::CAUSE).map(String::as_str),
+        err.args.get(reason_args::CAUSE).map(String::as_str),
         Some("NO"),
         "the fold's own failure is its cause"
     );
@@ -610,7 +610,7 @@ fn an_unlocated_or_out_of_range_fold_failure_names_the_batchs_range() {
             ],
             "/test.State",
         );
-        assert!(!err.extras.contains_key(reason_args::SEQUENCE));
+        assert!(!err.args.contains_key(reason_args::SEQUENCE));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "the fold is never re-run");
     }
 }
@@ -638,7 +638,7 @@ fn folding_emitted_pages_says_the_command_emitted_them() {
     let err = r
         .apply_pages(&mut state, &book.pages, None, PageOrigin::Persisted)
         .expect_err("failed");
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
+    assert_eq!(err.key, "ANGZARR_REASON_FOLD_FAILED");
 
     // Per-page appliers say the same.
     let r = cover_applier(fresh_rebuilder());
@@ -650,7 +650,7 @@ fn folding_emitted_pages_says_the_command_emitted_them() {
             PageOrigin::Emitted,
         )
         .expect_err("failed");
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED_EMITTED");
+    assert_eq!(err.key, "ANGZARR_REASON_FOLD_FAILED_EMITTED");
 }
 
 #[test]
@@ -710,15 +710,15 @@ fn panicking_fold() -> Rebuilder<TestState> {
 /// The fold failed with cause ANGZARR_REASON_HANDLER_PANICKED and no other cause args.
 fn assert_panicked_cause(err: &crate::error::CodedError) {
     assert_eq!(
-        err.extras.get(reason_args::CAUSE).map(String::as_str),
+        err.args.get(reason_args::CAUSE).map(String::as_str),
         Some(AngzarrReason::HandlerPanicked.as_str_name()),
         "a panicking fold's cause: {:?}",
-        err.extras
+        err.args
     );
     assert!(
-        !err.extras.keys().any(|k| k.starts_with("cause.")),
+        !err.args.keys().any(|k| k.starts_with("cause.")),
         "a panic's message stays in the handler's log: {:?}",
-        err.extras
+        err.args
     );
 }
 
@@ -758,7 +758,7 @@ fn a_panicking_batched_fold_fails_the_rebuild_naming_the_batchs_range() {
         ],
         "/test.State",
     );
-    assert!(!err.extras.contains_key(reason_args::SEQUENCE));
+    assert!(!err.args.contains_key(reason_args::SEQUENCE));
     assert_panicked_cause(&err);
 }
 

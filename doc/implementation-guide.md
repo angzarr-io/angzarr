@@ -850,14 +850,8 @@ async fn test_register_then_deposit() {
 
 ### Mutation Testing
 
-```bash
-cargo mutants --in-place --timeout 120 -f src/handlers/deposit.rs -- --features "sqlite test-utils"
-```
-
-Target kill rates:
-- Pure utilities: 70%+
-- Validation/guard: 60-70%
-- gRPC handlers: 30-40%
+Mutation runs weekly in CI (`just mutants-all`), which holds every crate to its
+kill rate (`mutation_thresholds` in the justfile). It is not part of routine work.
 
 ---
 

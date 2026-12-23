@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use angzarr_embedded::angzarr_ports::{held_at_failure, DeadLetterStore, Holds};
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::v1::{ComponentReadiness, Cover, EventBook, ReadinessCondition};
 use angzarr_embedded::{FailureSetting, OnHandlerFailure};
 use angzarr_proto_transport_distributed::v1::ReplayOutcome;
@@ -437,7 +437,7 @@ fn fails(w: &mut Coordinator, failure: &str) {
     let error = match failure {
         "with a retryable status" => {
             let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
-            unavailable.grpc = GrpcCode::Unavailable;
+            unavailable.code = Code::Unavailable;
             unavailable
         }
         _ => internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),

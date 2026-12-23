@@ -223,11 +223,11 @@ pub(crate) fn faulted(name: &str, stream: Option<&Cover>, error: &CodedError) ->
 /// next sequences. `None` for any other error, or one whose args do not
 /// say where.
 fn sequencing(name: &str, stream: Option<&Cover>, error: &CodedError) -> Option<StoreError> {
-    let reason = AngzarrReason::from_str_name(&error.code)?;
-    let arg = |arg: &str| error.extras.get(arg)?.parse::<u64>().ok();
+    let reason = AngzarrReason::from_str_name(&error.key)?;
+    let arg = |arg: &str| error.args.get(arg)?.parse::<u64>().ok();
     let stream = match stream {
         Some(stream) => stream.clone(),
-        None => named(error.extras.get(reason_args::STREAM)?)?,
+        None => named(error.args.get(reason_args::STREAM)?)?,
     };
     let expected = arg(reason_args::EXPECTED)?;
     Some(match reason {
@@ -249,7 +249,7 @@ fn sequencing(name: &str, stream: Option<&Cover>, error: &CodedError) -> Option<
 /// decision 14.173): its position is not where the runtime read it.
 pub(crate) fn is_sequencing(error: &CodedError) -> bool {
     matches!(
-        AngzarrReason::from_str_name(&error.code),
+        AngzarrReason::from_str_name(&error.key),
         Some(
             AngzarrReason::PositionMoved
                 | AngzarrReason::PositionDiscontinuous
@@ -278,7 +278,7 @@ fn named(text: &str) -> Option<Cover> {
 /// transient store failure (its tracker could not answer, so the serve
 /// reads its marks again), its cause [`PositionsUnlisted`].
 fn unlisted(error: &CodedError) -> StoreError {
-    let code = ("code", Arg::Str(error.code.clone()));
+    let code = ("code", Arg::Str(error.key.clone()));
     StoreError::transient(Cause::new(UNLISTED, [code]))
 }
 

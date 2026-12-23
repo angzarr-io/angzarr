@@ -399,13 +399,13 @@ fn migration_rows() -> Vec<Row> {
     ]
 }
 
-/// Every store error is a keyed Coded: the store failing to answer and an
+/// Every store error is a coded error: the store failing to answer and an
 /// unforked edition under the spec's keys, the rest under the ports' own
 /// codes, each under its status, its args flattened.
 #[test]
 fn store_errors_convert_to_keyed_coded() {
     for (error, key, code, args) in table() {
-        let coded = Coded::from(&error);
+        let coded = error.coded();
         assert_eq!(coded.key, key, "{error}");
         assert_eq!(coded.code, code, "{key}");
         let expected = args
@@ -413,9 +413,6 @@ fn store_errors_convert_to_keyed_coded() {
             .map(|(name, value)| (name.to_string(), value))
             .collect();
         assert_eq!(coded.args, expected, "{key}");
-        // By value and as a Refusal, the same.
-        assert_eq!(Coded::from(error.clone()), coded, "{key}");
-        assert_eq!(error.coded(), coded, "{key}");
     }
 }
 
@@ -454,8 +451,8 @@ fn a_spec_key_is_a_live_reason_and_the_rest_are_the_ports_codes() {
 /// only, never the class a runtime reads.
 #[test]
 fn an_unwritable_store_is_answered_store_unavailable_with_its_cause_alone() {
-    let coded = Coded::from(&StoreError::unwritable(io()));
-    let transient = Coded::from(&StoreError::transient(io()));
+    let coded = StoreError::unwritable(io()).coded();
+    let transient = StoreError::transient(io()).coded();
     assert_eq!(coded, transient);
 }
 
@@ -467,14 +464,11 @@ fn an_unwritable_store_is_answered_store_unavailable_with_its_cause_alone() {
 fn a_cascade_has_its_firsts_status_and_lists_each_error_coded_alone() {
     let conflict = StoreError::conflict(cover(None), 1, 2);
     let rollback = StoreError::transient(io());
-    let coded = Coded::from(&conflict.clone().then(rollback.clone()));
+    let coded = conflict.clone().then(rollback.clone()).coded();
     assert_eq!(coded.code, Code::Aborted);
-    assert_eq!(
-        coded.errors,
-        [Coded::from(&conflict), Coded::from(&rollback)]
-    );
+    assert_eq!(coded.errors, [conflict.coded(), rollback.coded()]);
     assert!(coded.args.is_empty(), "no count or indexed text: {coded:?}");
-    let lost = Coded::from(&StoreError::Lost { cause: io() }.then(rollback));
+    let lost = StoreError::Lost { cause: io() }.then(rollback).coded();
     assert_eq!(
         lost.code,
         Code::Unavailable,

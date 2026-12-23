@@ -291,7 +291,7 @@ fn a_remote_internal_failure_under_its_own_code_is_a_dead_lettered_bug() {
     ))
     .expect_err("failed");
     assert!(
-        matches!(&failed, Failure::Kernel(KernelError::Router(e)) if e.code == "PLAYER_BROKE"),
+        matches!(&failed, Failure::Kernel(KernelError::Router(e)) if e.key == "PLAYER_BROKE"),
         "{failed:?}"
     );
     assert_eq!(failed.recovery(), Recovery::Bug);

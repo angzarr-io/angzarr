@@ -56,6 +56,12 @@
 //! [`ids::compute_root`], [`ids::reaction_id`],
 //! [`ids::external_fact_id`] and [`ids::external_fact_correlation`].
 //!
+//! [`CodedError`] is the one coded form of an error: a status, a key, its
+//! args and the errors it lists (decision 14.37). It is here, in the leaf
+//! and without tonic, so a component's trait, its in-process client and its
+//! gRPC client answer the one type; angzarr-proto-status turns it into a
+//! gRPC status and back.
+//!
 //! [`split`] splices an upcaster's answer into a stream's pages, a split
 //! event's parts in its place (decision 14.123), for every runtime that
 //! upcasts.
@@ -138,6 +144,18 @@ pub enum ReasonSurface {
     Readiness,
 }
 
+impl ReasonSurface {
+    /// The status a key of this surface travels with; none for a readiness
+    /// refusal.
+    pub fn status(self) -> Option<google::rpc::Code> {
+        match self {
+            ReasonSurface::GrpcStatus(code) => Some(code),
+            ReasonSurface::Readiness => None,
+        }
+    }
+}
+
+pub use coded_error::{CodedError, FoldAt, PayloadKind, RetryableStatus};
 pub use google::protobuf::Any;
 pub use io::angzarr::v1;
 pub use send::{BoxFuture, MaybeSend, MaybeSync, Spawn};
@@ -173,6 +191,7 @@ pub fn reason_key_args(key: &str) -> Option<&'static [&'static str]> {
 }
 
 mod any;
+mod coded_error;
 mod diagnostic;
 pub mod ids;
 pub mod protos;

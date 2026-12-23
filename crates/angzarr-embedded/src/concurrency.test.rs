@@ -23,7 +23,7 @@ use std::sync::{Barrier, Mutex};
 use angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
@@ -46,10 +46,10 @@ fn assert_stale(failure: &Failure<Infallible>, expected: u64, head: u64) {
         panic!("the coordinator's answer: {failure:?}");
     };
     assert_eq!(
-        coded.code,
+        coded.key,
         AngzarrReason::ExpectedSequenceMismatch.as_str_name()
     );
-    assert_eq!(coded.grpc, GrpcCode::Aborted);
+    assert_eq!(coded.code, Code::Aborted);
     assert_eq!(failure.recovery(), Recovery::Retry);
 }
 

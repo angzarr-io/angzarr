@@ -10,6 +10,11 @@
 //! sees it, and the wait resolves at once: one extra read) or after (the
 //! wait resolves then). So nothing committed after the arming is missed.
 //!
+//! A [`Follower`] is told, besides, which streams each commit wrote and
+//! their heads ([`CommitSignal::wrote`]), merged stream by stream while it is
+//! busy, so what it costs a store is one entry for each stream it is behind
+//! on, and no commit waits for it.
+//!
 //! The signal reaches this process only. A commit from another process (or
 //! through a handle that does not share the signal) never notifies it: a
 //! follower that must see those keeps [`Watch`](crate::Watch)'s change token
@@ -18,13 +23,25 @@
 //! Runtime-agnostic: std's `Mutex` and `Waker` alone, no async runtime, and
 //! it builds for `wasm32`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
+use angzarr_proto::v1::Cover;
+
 use crate::send::{MaybeSend, MaybeSync};
+
+/// One stream a commit wrote, and its head after it: the sequence its next
+/// event gets, as [`Head::next_sequence`](crate::Head) says it. It says
+/// where to read, not what was written: a follower reads from its own place
+/// to the head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touched {
+    pub stream: Cover,
+    pub head: u64,
+}
 
 /// A store's commit signal: clones share one. See the module.
 #[derive(Clone, Default)]
@@ -32,13 +49,39 @@ pub struct CommitSignal {
     shared: Arc<Mutex<Signal>>,
 }
 
-/// What the clones share: how many commits were signalled, and the tasks
-/// waiting for the next, by waiter.
+/// What the clones share: how many commits were signalled, the tasks
+/// waiting for the next, by waiter, and what each follower has yet to take.
 #[derive(Default)]
 struct Signal {
     commits: u64,
     next_waiter: u64,
     waiting: BTreeMap<u64, Waker>,
+    next_follower: u64,
+    followers: BTreeMap<u64, Following>,
+}
+
+/// What one follower has yet to take, and the task that waits for it.
+#[derive(Default)]
+struct Following {
+    /// Each stream written since its last take, at its highest head.
+    behind: HashMap<Cover, u64>,
+    waiting: Option<Waker>,
+}
+
+impl Following {
+    /// `touched` added to what is behind: a commit told late, after a later
+    /// one to its stream, lowers no head. The task to wake, if one waits.
+    fn told(&mut self, touched: &[Touched]) -> Option<Waker> {
+        for Touched { stream, head } in touched {
+            match self.behind.get_mut(stream) {
+                Some(at) => *at = (*at).max(*head),
+                None => {
+                    self.behind.insert(stream.clone(), *head);
+                }
+            }
+        }
+        self.waiting.take()
+    }
 }
 
 fn lock(shared: &Mutex<Signal>) -> MutexGuard<'_, Signal> {
@@ -52,16 +95,40 @@ impl CommitSignal {
         CommitSignal::default()
     }
 
-    /// A commit landed: every [`CommitWait`] armed before now resolves, and
-    /// each task waiting on one is woken.
+    /// A commit that wrote no stream landed: every [`CommitWait`] armed
+    /// before now resolves, and each task waiting on one is woken.
     pub fn notify(&self) {
+        self.wrote(&[]);
+    }
+
+    /// A commit that wrote the streams of `touched` landed: each follower is
+    /// told of them, and every wait resolves as for [`notify`](Self::notify).
+    /// It never waits on a follower.
+    pub fn wrote(&self, touched: &[Touched]) {
         let woken = {
             let mut signal = lock(&self.shared);
             signal.commits = signal.commits.wrapping_add(1);
-            std::mem::take(&mut signal.waiting)
+            let mut woken: Vec<Waker> = std::mem::take(&mut signal.waiting).into_values().collect();
+            if !touched.is_empty() {
+                let followers = signal.followers.values_mut();
+                woken.extend(followers.filter_map(|follower| follower.told(touched)));
+            }
+            woken
         };
-        for waker in woken.into_values() {
+        for waker in woken {
             waker.wake();
+        }
+    }
+
+    /// A follower told of every commit from this call on.
+    pub fn follow(&self) -> Follower {
+        let mut signal = lock(&self.shared);
+        let place = signal.next_follower;
+        signal.next_follower = place.wrapping_add(1);
+        signal.followers.insert(place, Following::default());
+        Follower {
+            shared: Arc::clone(&self.shared),
+            place,
         }
     }
 
@@ -143,6 +210,46 @@ impl Drop for CommitWait {
     }
 }
 
+/// The streams a store's commits wrote, as they land
+/// ([`CommitNotify::follow`]). Dropped, it leaves nothing behind.
+pub struct Follower {
+    shared: Arc<Mutex<Signal>>,
+    /// Its place among the followers.
+    place: u64,
+}
+
+impl Follower {
+    /// The streams written since the last call, each once at its highest
+    /// head, in no order; it waits until there is one. Dropped while it
+    /// waits, it loses nothing: the next call has it.
+    pub async fn next(&mut self) -> Vec<Touched> {
+        std::future::poll_fn(|cx| self.poll_next(cx)).await
+    }
+
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Vec<Touched>> {
+        // The waker replaced is dropped once the lock is let go: it may hold
+        // the last of a task, and that task a follower of this signal.
+        let _replaced: Option<Waker>;
+        let mut signal = lock(&self.shared);
+        let following = signal.followers.entry(self.place).or_default();
+        if following.behind.is_empty() {
+            _replaced = following.waiting.replace(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let behind = std::mem::take(&mut following.behind);
+        let touched = |(stream, head)| Touched { stream, head };
+        Poll::Ready(behind.into_iter().map(touched).collect())
+    }
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        // Its waker is dropped once the lock is let go, as above.
+        let left = lock(&self.shared).followers.remove(&self.place);
+        drop(left);
+    }
+}
+
 /// Opt-in: a push when this store commits, through this handle or any
 /// other in this process that shares its commits. Never for another
 /// process's commit: [`Watch`](crate::Watch) is the fallback that sees
@@ -152,11 +259,25 @@ pub trait CommitNotify: MaybeSend + MaybeSync {
     /// call. Arm it before reading, so a commit between the read and the
     /// wait is not missed.
     fn next_commit(&self) -> CommitWait;
+
+    /// A follower attached now: told of every stream a commit writes from
+    /// this call on, by the time the call that committed answers, and even
+    /// when that call's caller has gone. A stream whose events may be handled
+    /// again is told too, at the head it has: a letter that parked it
+    /// removed or replayed, a suspension of it lifted (every edition's stream
+    /// of its root). So a stream may be told of at a head already given. A
+    /// suspension of a whole aggregate names no stream, so lifting one tells
+    /// nothing; nor does a position moved, or a refused write.
+    fn follow(&self) -> Follower;
 }
 
 impl<T: CommitNotify + ?Sized> CommitNotify for Arc<T> {
     fn next_commit(&self) -> CommitWait {
         (**self).next_commit()
+    }
+
+    fn follow(&self) -> Follower {
+        (**self).follow()
     }
 }
 

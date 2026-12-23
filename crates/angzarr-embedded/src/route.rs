@@ -20,19 +20,19 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
+use angzarr_coordinator_base::{flat_args, DiagnosticToWire};
 use angzarr_ports::{tombstone, Message, Typed};
 use angzarr_proto::v1::Sequence;
 use angzarr_proto::Any;
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
-use angzarr_router::error::{CodedError, GrpcCode, HandlerError, Refusal};
+use angzarr_router::error::{Code, CodedError, HandlerError, Refusal};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::PageContext;
 use coded_diagnostic::{Arg, Diagnostic, Report};
 use prost::Message as _;
 
 use super::aggregate::{Aggregate, State};
-use super::diagnostic::DiagnosticToWire;
 use super::error::PayloadError;
 use super::payload::{type_name, Payload};
 
@@ -144,8 +144,8 @@ impl Diagnostic for Rejected {
 /// [`OnHandlerFailure`](super::OnHandlerFailure) says (owner's ruling, 2026-12-14:
 /// bad parsing never retries).
 pub(crate) fn is_unparseable(error: &CodedError) -> bool {
-    let cause = error.extras.get(angzarr_proto::v1::reason_args::CAUSE);
-    unparsed(&error.code, cause.map(String::as_str))
+    let cause = error.args.get(angzarr_proto::v1::reason_args::CAUSE);
+    unparsed(&error.key, cause.map(String::as_str))
 }
 
 /// [`is_unparseable`], of a failure as the kernel reports it: its code,
@@ -181,7 +181,7 @@ fn unparsed(code: &str, cause: Option<&str>) -> bool {
 /// ([`OnHandlerFailure`](super::OnHandlerFailure)). A retryable bug is
 /// retried first, then dead-lettered.
 pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
-    super::error::class(error.grpc as i32) == super::error::Class::BugFatal
+    super::error::class(error.code as i32) == super::error::Class::BugFatal
 }
 
 /// A handler's failure as the kernel takes it (decision 14.163): only the
@@ -395,10 +395,10 @@ pub trait SpecKey: Copy {
     /// How its option says it surfaces.
     fn surface(self) -> Option<angzarr_proto::ReasonSurface>;
     /// The gRPC code it travels with: its declared status's
-    /// ([`GrpcCode::of_surface`]). A readiness key never travels as a
-    /// status, so it has none.
-    fn grpc(self) -> Option<GrpcCode> {
-        GrpcCode::of_surface(self.surface())
+    /// ([`angzarr_proto::ReasonSurface::status`]). A readiness key never
+    /// travels as a status, so it has none.
+    fn grpc(self) -> Option<Code> {
+        self.surface()?.status()
     }
 }
 
@@ -411,20 +411,13 @@ impl SpecKey for angzarr_proto::v1::AngzarrReason {
     }
 }
 
-/// The spec key `key` with its args `extras`, in the router's shape, under
-/// the status its option declares (decision 14.65). A readiness key is
-/// never answered so; it is INTERNAL here, the status of the bug answering
-/// it would be.
+/// The spec key `key` with its args, as a coded error under the status its
+/// option declares (decision 14.65; [`CodedError::surfaced`]).
 pub fn spec_coded(
     key: impl SpecKey,
-    extras: impl IntoIterator<Item = (String, String)>,
+    args: impl IntoIterator<Item = (String, String)>,
 ) -> CodedError {
-    CodedError {
-        code: key.key().to_string(),
-        extras: extras.into_iter().collect(),
-        errors: Vec::new(),
-        grpc: key.grpc().unwrap_or(GrpcCode::Internal),
-    }
+    CodedError::surfaced(key.key(), key.surface(), args)
 }
 
 /// A pipeline rule's `verdict` ([`angzarr_coordinator_base::rules::Verdict`]), its
@@ -433,20 +426,12 @@ pub(crate) fn verdict(verdict: angzarr_coordinator_base::rules::Verdict) -> Code
     spec_coded(verdict.reason, verdict.args)
 }
 
-/// A diagnostic's args as text pairs ([`angzarr_proto::v1::Diagnostic::flat_args`]):
-/// the flat form a coded error's extras and a transport's metadata carry
-/// (decision 14.37).
-pub(crate) fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
-    diagnostic.to_wire().flat_args()
-}
-
 /// The router's `error` as a report: its key, its args, then the errors
 /// it lists, if any, as its `errors` list, each a report the same way.
 pub(crate) fn report(error: &CodedError) -> Report {
-    let keyed = (error.extras.iter())
-        .fold(Report::new(error.code.clone()), |keyed, (name, value)| {
-            keyed.arg(name.clone(), value.as_str())
-        });
+    let keyed = (error.args.iter()).fold(Report::new(error.key.clone()), |keyed, (name, value)| {
+        keyed.arg(name.clone(), value.as_str())
+    });
     match error.errors.as_slice() {
         [] => keyed,
         errors => {

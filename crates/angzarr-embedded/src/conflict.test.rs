@@ -24,7 +24,7 @@
 use std::sync::Mutex;
 
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
@@ -180,9 +180,9 @@ impl CommandHandler for &'static Orders {
     async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
         Err(CodedError {
             errors: Vec::new(),
-            code: "toy-order-takes-no-fact".to_string(),
-            extras: Default::default(),
-            grpc: GrpcCode::Internal,
+            key: "toy-order-takes-no-fact".to_string(),
+            args: Default::default(),
+            code: Code::Internal,
         })
     }
 }
@@ -343,11 +343,11 @@ fn coded<R>(failure: &Failure<R>) -> &CodedError {
 fn assert_not_commutative<R>(failure: &Failure<R>, window: &[&str], command: &[&str]) {
     let coded = coded(failure);
     assert_eq!(
-        coded.code,
+        coded.key,
         AngzarrReason::ConflictNotCommutative.as_str_name()
     );
-    assert_eq!(coded.grpc, GrpcCode::Aborted);
-    let arg = |name: &str| coded.extras.get(name).cloned().unwrap_or_default();
+    assert_eq!(coded.code, Code::Aborted);
+    let arg = |name: &str| coded.args.get(name).cloned().unwrap_or_default();
     use crate::v1::reason_args;
     assert_eq!(arg(reason_args::WINDOW_EVENT_TYPES), window.join(", "));
     assert_eq!(arg(reason_args::COMMAND_EVENT_TYPES), command.join(", "));
@@ -368,7 +368,7 @@ fn a_strict_command_not_at_the_head_is_aborted_before_business_code() {
         let failure = handled(&registry, &store, expecting(ADD_ITEM, expected), None)
             .expect_err("a status, not an answer");
         assert_eq!(mismatch_of(&failure), Some((expected, 3)), "{expected}");
-        assert_eq!(coded(&failure).grpc, GrpcCode::Aborted);
+        assert_eq!(coded(&failure).code, Code::Aborted);
         assert!(orders.seen().is_empty(), "business code is not invoked");
         assert_eq!(stored(&store), background_and(&[]));
     }
@@ -663,10 +663,10 @@ fn an_undeclared_refusal_is_internal_undeclared_refusal() {
         let book = command(order(), any(payload)).id(1);
         let failure = handled(&registry, &store, book, None).expect_err("a bug");
         let coded = coded(&failure);
-        assert_eq!(coded.code, AngzarrReason::UndeclaredRefusal.as_str_name());
-        assert_eq!(coded.grpc, GrpcCode::Internal);
+        assert_eq!(coded.key, AngzarrReason::UndeclaredRefusal.as_str_name());
+        assert_eq!(coded.code, Code::Internal);
         use crate::v1::reason_args;
-        let arg = |name: &str| coded.extras.get(name).cloned().unwrap_or_default();
+        let arg = |name: &str| coded.args.get(name).cloned().unwrap_or_default();
         assert_eq!(arg(reason_args::COMMAND_TYPE), payload);
         assert_eq!(arg(reason_args::REFUSAL_TYPE), refusal);
         assert_eq!(stored(&store), background_and(&[]));

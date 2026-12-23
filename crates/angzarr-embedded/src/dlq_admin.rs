@@ -51,8 +51,8 @@ use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 use super::*;
-use crate::diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 use crate::error::cover_text;
+use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
 use angzarr_proto_transport_distributed::v1::{
@@ -1063,9 +1063,10 @@ impl Kernel<'_> {
 /// `stream`'s edition has ended: `ANGZARR_REASON_EDITION_ENDED`, naming
 /// the stream and its edition.
 fn edition_ended(stream: &Cover) -> Report {
-    Report::new(AngzarrReason::EditionEnded.as_str_name().to_string())
-        .arg(args::STREAM, cover_text(stream).as_str())
-        .arg(args::EDITION, stream.edition.as_deref().unwrap_or_default())
+    route::report(&angzarr_coordinator_base::store::edition_refused(
+        AngzarrReason::EditionEnded,
+        stream,
+    ))
 }
 
 /// The first sequence of `book` and the one past its last: an empty span

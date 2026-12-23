@@ -8,7 +8,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use angzarr_ports::{ListStreams, StoreError};
+use angzarr_ports::angzarr_proto::v1::{Sequence, Snapshot};
+use angzarr_ports::{Append, EventStore, ListStreams, StoreError, StreamRef, Uuid, Write};
 use angzarr_store_sqlite::{connect, SqlError, SqliteStore};
 use coded_diagnostic::{code, Arg, Diagnostic};
 use file_system::{Fs, Os, Perms, Rooted};
@@ -232,6 +233,64 @@ fn test_the_openers_futures_are_send_so_a_server_can_spawn_them() {
     is_send(&opener.open_for_write(&path));
     is_send(&opener.open_existing(&path));
     is_send(&opener.check(&path));
+}
+
+/// Why: an application opens its store through the opener, whose settings
+/// carry the host's pragmas, not through the store crate. Were its stores
+/// not made to overwrite what they delete, each application's file would
+/// keep every snapshot it ever replaced, readable by whoever copies it.
+#[test]
+fn test_what_an_opened_store_replaces_is_not_in_its_closed_file() {
+    const OLD: &str = "replaced-snapshot-bytes";
+    let home = Home::new();
+    let path = store_in(home.path(), "p");
+    let pragmas = connect::Settings::default().options;
+    let opener = home.opener().with_settings(connect::Settings {
+        options: pragmas.pragma("secure_delete", "OFF"),
+        ..connect::Settings::default()
+    });
+    let held = |marker: &str| {
+        let file = home.read(&path);
+        file.windows(marker.len())
+            .any(|bytes| bytes == marker.as_bytes())
+    };
+    // Closed after each, so the file holds what the log held.
+    let keep = |rules: &str| {
+        block_on(async {
+            let store = to_write(&opener, &path).await.unwrap();
+            store.write(snapshot_alone(&snapshot(rules))).await.unwrap();
+            store.close().await.unwrap();
+        });
+    };
+    // Longer than a page, its end in an overflow page the next one frees.
+    keep(&format!("{}{OLD}", "x".repeat(10_000)));
+    assert!(held(OLD), "written");
+    keep("new");
+    assert!(!held(OLD), "replaced, and still in the file");
+}
+
+/// A snapshot at event 0 under `rules`.
+fn snapshot(rules: &str) -> Snapshot {
+    Snapshot {
+        sequence: Some(Sequence::at(0)),
+        rules_version: rules.to_string(),
+        ..Snapshot::default()
+    }
+}
+
+/// `snapshot` written for one stream with no event of its own.
+fn snapshot_alone(snapshot: &Snapshot) -> Write<'_> {
+    let stream = StreamRef::main("tasks", Uuid::from_bytes([1; 16]));
+    let events = Append {
+        stream,
+        expected: 0,
+        pages: &[],
+        snapshot: Some(snapshot),
+    };
+    Write {
+        events: Some(events),
+        ..Write::by("tasks")
+    }
 }
 
 // ------------------------------------- a store from before the embedded store

@@ -1,12 +1,12 @@
 //! The edge's own refusals: a call to an operation the endpoint does not
-//! implement (answered as a `Coded`), an operation the caller is not
+//! implement (answered as a `CodedError`), an operation the caller is not
 //! allowed (PERMISSION_DENIED), a credential that is not (or no longer)
 //! good (UNAUTHENTICATED), and an input whose page has no provenance arm
 //! (INVALID_ARGUMENT).
 
 use std::fmt;
 
-use angzarr_coordinator_base::{Code, Coded};
+use angzarr_coordinator_base::{Code, CodedError, DiagnosticToWire};
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
 use coded_diagnostic::{code, Arg, Diagnostic};
 
@@ -22,8 +22,8 @@ pub struct Unimplemented {
 
 impl Unimplemented {
     /// This refusal as the coordinator answers it.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::Unimplemented, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::Unimplemented, &self.to_wire())
     }
 }
 
@@ -57,8 +57,8 @@ pub struct PermissionDenied {
 
 impl PermissionDenied {
     /// This refusal as the coordinator answers it: PERMISSION_DENIED.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::PermissionDenied, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::PermissionDenied, &self.to_wire())
     }
 }
 
@@ -88,8 +88,8 @@ pub struct Unauthenticated;
 
 impl Unauthenticated {
     /// This refusal as the coordinator answers it: UNAUTHENTICATED.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::Unauthenticated, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::Unauthenticated, &self.to_wire())
     }
 }
 
@@ -124,8 +124,8 @@ pub struct NoProvenance {
 
 impl NoProvenance {
     /// This refusal as the coordinator answers it: INVALID_ARGUMENT.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::InvalidArgument, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::InvalidArgument, &self.to_wire())
     }
 
     /// `book` refused when its page has no provenance arm.

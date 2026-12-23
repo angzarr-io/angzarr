@@ -797,6 +797,10 @@ fn an_instance_not_forked_in_the_edition_holds_the_position() {
         failure.contains("ANGZARR_REASON_EDITION_NOT_FORKED"),
         "{failure}"
     );
+    assert!(
+        !failure.contains("@what-if"),
+        "the stream is named apart from its edition, the key's other arg: {failure}"
+    );
     assert!(handed.lock().unwrap().is_empty());
     assert!(pages(&store, &instance(Some("what-if"))).is_empty());
     assert_eq!(
@@ -1591,15 +1595,15 @@ mod races {
 /// handler down for now.
 mod failing_destinations {
     use super::*;
-    use crate::angzarr_router::error::{GrpcCode, HandlerError, RetryableStatus};
+    use crate::angzarr_router::error::{Code, HandlerError, RetryableStatus};
 
     /// The ledger's handler faulting (INTERNAL): its bug.
     fn faults() -> HandlerError {
         CodedError {
             errors: Vec::new(),
-            code: "toy-ledger-fault".to_string(),
-            extras: Default::default(),
-            grpc: GrpcCode::Internal,
+            key: "toy-ledger-fault".to_string(),
+            args: Default::default(),
+            code: Code::Internal,
         }
         .into()
     }

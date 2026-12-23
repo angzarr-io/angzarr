@@ -397,7 +397,7 @@ fn an_aggregates_refusal_comes_back_typed_as_its_rejection() {
 /// nothing is dead-lettered.
 #[test]
 fn a_business_status_with_no_typed_refusal_is_no_refusal() {
-    use crate::angzarr_router::error::{CodedError, GrpcCode, HandlerError};
+    use crate::angzarr_router::error::{Code, CodedError, HandlerError};
     let mut registry = crate::Registry::new();
     registry
         .register::<Account>(
@@ -407,9 +407,9 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
                 table.on_command("toy.account.cmd.v1.Open", |_, _, _| {
                     Err(HandlerError::Coded(CodedError {
                         errors: Vec::new(),
-                        code: "REMOTE_REFUSED".to_string(),
-                        extras: [("why".to_string(), "closed".to_string())].into(),
-                        grpc: GrpcCode::FailedPrecondition,
+                        key: "REMOTE_REFUSED".to_string(),
+                        args: [("why".to_string(), "closed".to_string())].into(),
+                        code: Code::FailedPrecondition,
                     }))
                 })
             },
@@ -430,8 +430,8 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("the router's error: {failure:?}");
     };
-    assert_eq!(coded.code, "REMOTE_REFUSED");
-    assert_eq!(coded.grpc, GrpcCode::FailedPrecondition);
+    assert_eq!(coded.key, "REMOTE_REFUSED");
+    assert_eq!(coded.code, Code::FailedPrecondition);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 

@@ -869,15 +869,9 @@ fn instance_book(instance: &Cover, history: History, head: u64) -> EventBook {
 /// the edition (decision 14.152): nothing is appended or sent, and the
 /// position holds.
 fn not_forked(instance: &Cover) -> KernelError {
-    KernelError::Router(route::spec_coded(
+    KernelError::Router(angzarr_coordinator_base::store::edition_refused(
         AngzarrReason::EditionNotForked,
-        [
-            (args::STREAM.to_string(), cover_text(instance)),
-            (
-                args::EDITION.to_string(),
-                instance.edition.clone().unwrap_or_default(),
-            ),
-        ],
+        instance,
     ))
 }
 

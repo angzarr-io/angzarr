@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::{DeadLetter, EventStore, OutboxEntry, Write};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor,
@@ -674,7 +674,7 @@ fn named_policy(w: &Coordinator, name: &str) -> Arc<Mutex<crate::tests::policy::
 
 fn keeps_failing(w: &mut Coordinator, name: String, order: String) {
     let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
-    unavailable.grpc = GrpcCode::Unavailable;
+    unavailable.code = Code::Unavailable;
     let cover = w.cover("order", &order);
     w.write(&cover, &[EVENT]);
     let failing = Arc::clone(&projector_named(w, &name).expect("the projector").failing);
@@ -763,7 +763,7 @@ fn inline_unretried(w: &mut Coordinator, name: String, source: String) {
 /// memory, the App's own once it starts and runs what is owed.
 async fn failed_retryable(w: &mut Coordinator, name: String, order: String) {
     let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
-    unavailable.grpc = GrpcCode::Unavailable;
+    unavailable.code = Code::Unavailable;
     let cover = w.cover("order", &order);
     let inline = inline_named(w, &name).expect("the projector");
     inline

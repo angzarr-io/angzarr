@@ -1,8 +1,8 @@
 //! The edge's answer for a kernel failure: what a caller of EndEdition is
 //! told, keyed as the coordinators key it.
 
-use angzarr_coordinator::angzarr_coordinator_base::{flat_args, Code, Coded};
-use angzarr_embedded::angzarr_ports::{Cause, StoreError};
+use angzarr_coordinator::angzarr_coordinator_base::{flat_args, Code, Refusal};
+use angzarr_embedded::angzarr_ports::{store_error_samples, Cause, StoreError};
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::{KernelError, Recovery};
 
@@ -15,8 +15,43 @@ fn an_unknown_edition_is_not_found_under_the_stores_key() {
         name: "never".to_string(),
     };
     let answered = super::coded(&KernelError::Store(store.clone()));
-    assert_eq!(answered, Coded::from(&store));
+    assert_eq!(answered, store.coded());
     assert_eq!(answered.code, Code::NotFound);
+}
+
+/// Why: one store failure reaches a client by two ways, through the edge
+/// that reads the store itself and through the kernel, whose write the store
+/// refused. A client that keys on the answer must meet one key, one status
+/// and one set of args for one failure, whichever way it came, so every
+/// store error is answered alike by both; an error in an edition above all,
+/// whose stream is named apart from its edition.
+#[test]
+fn a_store_failure_is_answered_alike_by_the_kernel_and_by_the_edge() {
+    let in_edition = || Cover {
+        aggregate: "account".to_string(),
+        edition: Some("what-if".to_string()),
+        ..Default::default()
+    };
+    let mut errors = store_error_samples();
+    errors.extend([
+        StoreError::edition_not_forked(in_edition()),
+        StoreError::edition_ended(in_edition()),
+    ]);
+    let mut apart = Vec::new();
+    for error in errors {
+        let edge = error.coded();
+        let kernel = KernelError::Store(error.clone());
+        for by_kernel in [kernel.as_coded(), Some(super::coded(&kernel))] {
+            if by_kernel.as_ref() != Some(&edge) {
+                apart.push(format!("kernel {by_kernel:?}\n    edge   {edge:?}"));
+            }
+        }
+    }
+    assert!(
+        apart.is_empty(),
+        "answered apart:\n  {}",
+        apart.join("\n  ")
+    );
 }
 
 /// Why: a store that could not answer is the spec's
@@ -40,12 +75,7 @@ fn a_spec_keyed_kernel_failure_keeps_its_key_args_and_status() {
     };
     let router = error.as_coded().expect("spec-keyed");
     let answered = super::coded(&error);
-    assert_eq!(
-        answered.code,
-        Code::from_number(router.grpc as i32).unwrap()
-    );
-    assert_eq!(answered.key, router.code);
-    assert_eq!(answered.args, router.extras);
+    assert_eq!(answered, router);
 }
 
 /// Why: any other kernel failure keeps its own code and args, under the
@@ -71,16 +101,4 @@ fn any_other_kernel_failure_is_its_own_code_under_its_recovery() {
 
 fn coded_diagnostic_code(error: &KernelError) -> String {
     angzarr_embedded::coded_diagnostic::Diagnostic::code(error).to_string()
-}
-
-/// Why: each recovery is the status a caller acts on.
-#[test]
-fn each_recovery_names_its_status() {
-    assert_eq!(super::status_of(Recovery::Invalid), Code::InvalidArgument);
-    assert_eq!(
-        super::status_of(Recovery::Business),
-        Code::FailedPrecondition
-    );
-    assert_eq!(super::status_of(Recovery::Retry), Code::Unavailable);
-    assert_eq!(super::status_of(Recovery::Bug), Code::Internal);
 }

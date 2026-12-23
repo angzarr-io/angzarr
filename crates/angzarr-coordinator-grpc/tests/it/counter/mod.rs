@@ -4,15 +4,15 @@
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::{
     AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied,
-    Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
+    Exposure, Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
 };
-use angzarr_coordinator_base::{Answer, Answered, Code, Coded};
+use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Write};
@@ -67,12 +67,12 @@ pub const ADMIN: &str = "admin-secret";
 /// all-or-retry driver over the store.
 pub struct Counter {
     store: Arc<MemoryStore>,
-    served: BTreeMap<String, Reach>,
+    served: Exposure,
 }
 
 impl Counter {
     /// The counter on `store`, serving `served`.
-    pub fn new(store: Arc<MemoryStore>, served: BTreeMap<String, Reach>) -> Counter {
+    pub fn new(store: Arc<MemoryStore>, served: Exposure) -> Counter {
         Counter { store, served }
     }
 
@@ -84,9 +84,9 @@ impl Counter {
         payload: Any,
         causation: Causation,
         recorded: impl Fn(&Causation) -> bool,
-    ) -> Result<Answered, Coded> {
+    ) -> Result<Answered, CodedError> {
         let root = Uuid::try_from(&cover.root.clone().unwrap_or_default())
-            .map_err(|_| Coded::new(Code::InvalidArgument, "counter-bad-root", []))?;
+            .map_err(|_| CodedError::new(Code::InvalidArgument, "counter-bad-root", []))?;
         let stream = StreamRef::main(&cover.aggregate, root);
         let read = EventRead::read(&*self.store, stream, 0, None)
             .await
@@ -133,13 +133,13 @@ impl Counter {
 }
 
 impl Served for Counter {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.served.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.served
     }
 }
 
-fn internal(e: StoreError) -> Coded {
-    Coded::new(
+fn internal(e: StoreError) -> CodedError {
+    CodedError::new(
         Code::Internal,
         "counter-store",
         [("cause".to_string(), format!("{e:?}"))],
@@ -170,10 +170,10 @@ fn projected(answered: Answered, projectors: Vec<String>) -> Synced {
 }
 
 impl Commands for Counter {
-    type Failure = Coded;
+    type Failure = CodedError;
 
-    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
-        Coded::new(
+    fn unknown_aggregate(&self, aggregate: &str) -> CodedError {
+        CodedError::new(
             Code::NotFound,
             "counter-unknown-aggregate",
             [("aggregate".to_string(), aggregate.to_string())],
@@ -182,7 +182,7 @@ impl Commands for Counter {
 
     /// `Count` appends one event; `Overflow` is refused; another type is
     /// the counter's bug.
-    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone().unwrap_or_default();
             let page = book.page.unwrap_or_default();
@@ -206,12 +206,16 @@ impl Commands for Counter {
                         .await?;
                     Ok(Answer::Accepted(answered))
                 }
-                _ => Err(Coded::new(Code::Internal, "counter-unknown-command", [])),
+                _ => Err(CodedError::new(
+                    Code::Internal,
+                    "counter-unknown-command",
+                    [],
+                )),
             }
         })
     }
 
-    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Coded>> {
+    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), CodedError>> {
         Box::pin(async move { self.handle(book).await.map(|_| ()) })
     }
 
@@ -219,7 +223,7 @@ impl Commands for Counter {
         &'a self,
         book: CommandBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Answer<Synced>, Coded>> {
+    ) -> BoxFuture<'a, Result<Answer<Synced>, CodedError>> {
         Box::pin(async move {
             let answer = self.handle(book).await?;
             Ok(answer.map(|answered| projected(answered, projectors)))
@@ -227,14 +231,14 @@ impl Commands for Counter {
     }
 
     /// A fact is keyed by its origin's external id: recorded once.
-    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone().unwrap_or_default();
             let page = book.page.unwrap_or_default();
             let origin = match page.provenance {
                 Some(fact_page::Provenance::External(origin)) => origin,
                 _ => {
-                    return Err(Coded::new(
+                    return Err(CodedError::new(
                         Code::InvalidArgument,
                         "counter-external-only",
                         [],
@@ -268,20 +272,20 @@ impl Commands for Counter {
         &'a self,
         book: ReferenceBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Synced, Coded>> {
+    ) -> BoxFuture<'a, Result<Synced, CodedError>> {
         Box::pin(async move {
             let answered = self.record(book).await?;
             Ok(projected(answered, projectors))
         })
     }
 
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
+    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), CodedError>> {
         // The counter's store is in memory: nothing it answers is worth a
         // retry inside the call, so its failure is answered as it converts.
         Box::pin(async move {
             let meta = EventMeta::default();
             let ended = angzarr_ports::Editions::end_edition(&*self.store, &name, &meta).await;
-            ended.map(|_| ()).map_err(|error| Coded::from(&error))
+            ended.map(|_| ()).map_err(|error| error.coded())
         })
     }
 }
@@ -414,7 +418,7 @@ pub async fn serve(path: PathBuf) -> Harness {
 /// declares `arrival` (the socket's own default, loopback, when `None`).
 pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival>) -> Harness {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), reach)].into();
+    let served = Exposure::new([(AGGREGATE, reach)]);
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),
@@ -449,7 +453,7 @@ pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival
 /// is asked for).
 pub async fn serve_trusted(path: PathBuf) -> Running {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
+    let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),

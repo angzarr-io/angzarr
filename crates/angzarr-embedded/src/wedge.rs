@@ -47,7 +47,7 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{StoreError, Time, WriteLockHook};
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 
-use crate::diagnostic::DiagnosticToWire;
+use angzarr_coordinator_base::DiagnosticToWire;
 
 /// The default `wedged_write_factor`: three lock waits.
 pub const DEFAULT_WEDGED_WRITE_FACTOR: u32 = 3;

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use angzarr_coordinator::angzarr_coordinator_base::{
-    Code, Coded, Input, Key, Upcast, UpcastError, Upcasted,
+    Code, CodedError, DiagnosticToWire, Input, Key, Upcast, UpcastError, Upcasted,
 };
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::v1::{event_page, EventPage, Sequence};
@@ -91,7 +91,10 @@ fn answered(pages: Vec<EventPage>, lone: bool) -> Vec<Upcasted> {
 fn failed(error: angzarr_embedded::UpcastError) -> UpcastError {
     match error {
         angzarr_embedded::UpcastError::Unavailable { cause } => UpcastError::Unavailable { cause },
-        other => UpcastError::Refused(Coded::from_diagnostic(Code::Internal, &other)),
+        other => UpcastError::Refused(CodedError::from_diagnostic(
+            Code::Internal,
+            &other.to_wire(),
+        )),
     }
 }
 

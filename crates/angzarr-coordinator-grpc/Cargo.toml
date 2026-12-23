@@ -3,7 +3,7 @@ name = "angzarr-coordinator-grpc"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "The coordinators' gRPC server, shared by the embedded and distributed runtimes: the listener policy (UDS 0600 in a 0700 directory, TCP, an Arrival declared per listener, limits per listener), Code to tonic::Status with an ErrorInfo, the bearer read from metadata, health and shutdown"
+description = "The coordinators' gRPC server, shared by the embedded and distributed runtimes: the listener policy (UDS 0600 in a 0700 directory, TCP, an Arrival declared per listener, limits per listener), a Refusal as a tonic::Status, the bearer read from metadata, health and shutdown"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
@@ -31,7 +31,7 @@ subscribe = ["reads", "tokio/time", "tokio/macros"]
 tls = ["tonic/tls-ring"]
 
 [dependencies]
-# Code, Coded and Refusal: what a status is made from.
+# Refusal: what a status is made from.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # The edge: Coordinator, Session, Gate, Credential, Arrival, Reach, Commands.
 angzarr-coordinator = { path = "../angzarr-coordinator", default-features = false }
@@ -42,13 +42,13 @@ coded-diagnostic = { workspace = true }
 angzarr-ports = { path = "../angzarr-ports" }
 # The wire messages the services speak.
 angzarr-proto = { path = "../angzarr-proto" }
+# A coded error as the status a client reads.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 # The services as tonic stubs (server side).
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # The read engine, behind the `reads` feature.
 angzarr-reads = { path = "../angzarr-reads", optional = true }
-# google.rpc.Status and ErrorInfo, on the wire as googleapis defines them
-# (already in the lock, with `Any`).
-prost = "0.14"
+# A deadline's instant as text (`Timestamp`).
 prost-types = "0.14"
 # A bounded stop's grace is a timer (time).
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
@@ -84,7 +84,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 # The limits' tests bound every wait (time) and speak raw HTTP/2 (io-util).
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "router", "server"] }
-# The probe service's codec.
+# The probe service's message and codec.
+prost = "0.14"
 tonic-prost = "0.14"
 # Certificates the TLS tests mint (ring, never aws-lc: one provider).
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }

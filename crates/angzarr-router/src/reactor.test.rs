@@ -53,5 +53,5 @@ fn a_reactor_with_no_refusal_callback_answers_no_refusal_handler() {
     let effects: Box<dyn DynReactorComponent> = Box::new(Booker);
     let refused = now(effects.react_to_refusal(&cpb::ReactorRefusal::default()));
     let error = refused.unwrap_err();
-    assert_eq!(error.code, AngzarrReason::NoRefusalHandler.as_str_name());
+    assert_eq!(error.key, AngzarrReason::NoRefusalHandler.as_str_name());
 }

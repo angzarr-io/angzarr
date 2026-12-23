@@ -48,14 +48,14 @@ use std::sync::Arc;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, FeedCursors,
-    Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
-    ReadStore, ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch,
-    Write, Written,
+    Follower, Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore,
+    Processed, ReadStore, ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability,
+    Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
-use crate::diagnostic::DiagnosticToWire;
 use crate::WriteWatch;
+use angzarr_coordinator_base::DiagnosticToWire;
 
 /// `store`, its calls' outcomes setting and clearing `conditions`.
 pub struct Observed<S> {
@@ -271,7 +271,7 @@ impl<S: PositionStore> PositionStore for Observed<S> {
         &self,
         handler: &str,
     ) -> Result<Vec<(Cover, Position, Vec<crate::LetterId>)>, StoreError> {
-        self.store.waiting(handler).await
+        self.answered(self.store.waiting(handler).await)
     }
 }
 
@@ -354,6 +354,10 @@ impl<S: Watch> Watch for Observed<S> {
 impl<S: CommitNotify> CommitNotify for Observed<S> {
     fn next_commit(&self) -> CommitWait {
         self.store.next_commit()
+    }
+
+    fn follow(&self) -> Follower {
+        self.store.follow()
     }
 }
 

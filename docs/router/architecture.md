@@ -94,8 +94,8 @@ fully-qualified type name.
   implementor is, and whose `dyn` is the trait again: components are held
   and registered boxed as `Box<dyn Dyn…>`.
 - `Refusal` (a typed refusal object, `Refusal::of(&message)`),
-  `CodedError`, `HandlerError` and the reason keys (`error::AngzarrReason`,
-  re-exported from angzarr-proto), and the wire types re-exported as `pb`
+  `HandlerError`, `CodedError` and the reason keys (`error::AngzarrReason`),
+  both re-exported from angzarr-proto, and the wire types re-exported as `pb`
   (core) and `cpb` (the component contract).
 
 ## Semantics
@@ -136,9 +136,10 @@ coordinator.
   declared args and the spec's catalog.
 - Mutation is Cherenkov's: `just mutants-all` (with
   `MUTANTS_ONLY="angzarr-router"` for this crate alone) weekly in CI,
-  every crate held to a 90% kill rate; `just mutants-push`, by hand, over
-  the Rust a push changes, and `just mutants-staged` (cargo-mutants) over
-  the staged diff. No git hook runs mutation.
+  every crate held to a 90% kill rate. No git hook runs mutation, and
+  routine work does not: `just mutants-push`, over the Rust a push changes,
+  and `just mutants-staged` (cargo-mutants), over the staged diff, are for
+  the owner's own use.
 - `just push-check` (pre-push): every test, in each pushed commit's tree
   checked out alone, or, when the push's `just check` tests that very tree
   (one ref, its tree HEAD's, the working tree clean), left to it. Red tests pushed to a branch pass with a warning;

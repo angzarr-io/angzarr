@@ -3,12 +3,13 @@
 //! crates that build on it are the reads engine, the pipeline and the edge,
 //! each beside this one, never in it).
 //!
-//! - [`Code`] and [`Coded`]: a status, a KEY and an ARGUMENT MAP (decision
-//!   14.37), the shape every refusal takes before it crosses a boundary. The
-//!   status table is the router's, duplicated here so a read-only container
-//!   needs no router; `tests/it/status_table.rs` holds it to a copy of the
-//!   router's, kept as data. [`Refusal`] is what answers as one, and a
-//!   [`StoreError`](angzarr_ports::StoreError) converts ([`store`]).
+//! - [`Refusal`]: what answers as a [`CodedError`] (angzarr-proto's: a
+//!   status, a KEY and an ARGUMENT MAP, decision 14.37). A
+//!   [`StoreError`](angzarr_ports::StoreError) is one ([`store`], the one
+//!   table of a store failure's answers), and [`by_recovery`] is the status
+//!   of a failure with none of its own.
+//! - [`DiagnosticToWire`] and [`WireDiagnosticExt`]: a diagnostic as the
+//!   wire's and back; [`flat_args`], its args as text.
 //! - [`Upcast`], the port a component's upcaster sits behind, on core's
 //!   messages (`EventPage`, `Any`), with its two drivers
 //!   [`upcast_pages`] and [`upcast_input`]; a sidecar that cannot be reached
@@ -25,8 +26,9 @@
 //!   and its args.
 
 mod answered;
-mod code;
-mod coded;
+mod diagnostic;
+mod recovery;
+mod refusal;
 pub mod rules;
 pub mod store;
 mod upcast;
@@ -35,9 +37,12 @@ mod upcast;
 #[path = "support.test.rs"]
 mod support;
 
+/// The coded error and its status, angzarr-proto's.
+pub use angzarr_proto::{google::rpc::Code, CodedError};
 pub use answered::{Answer, Answered};
-pub use code::Code;
-pub use coded::{flat_args, Coded, Refusal};
+pub use diagnostic::{flat_args, DiagnosticToWire, WireDiagnosticExt};
+pub use recovery::by_recovery;
+pub use refusal::Refusal;
 pub use upcast::{
     upcast_input, upcast_pages, Input, Key, RuleProblem, Upcast, UpcastError, Upcasted,
 };

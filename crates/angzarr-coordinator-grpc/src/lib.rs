@@ -126,13 +126,11 @@
 //!   SETTINGS; a stream beyond it is REFUSED_STREAM). Against tonic's own
 //!   defaults, what changes is: a handshake timeout, keepalive pings, a
 //!   connection age, and a stream limit where tonic advertises none. Each is tonic's own knob.
-//! - [`status`]: a [`Coded`](angzarr_coordinator_base::Coded) or any
-//!   [`Refusal`](angzarr_coordinator_base::Refusal) as a `tonic::Status`:
-//!   its code, its key as the message, and a `google.rpc.ErrorInfo` with
-//!   the key as reason and the args as metadata (a business refusal is
-//!   never a status: it is an OK answer's refused arm, decision 14.124);
-//!   [`unauthenticated`] for a
-//!   credential that is malformed.
+//! - [`status_of`]: any [`Refusal`](angzarr_coordinator_base::Refusal) as
+//!   a `tonic::Status` (angzarr-proto-status's `to_status`): its code, its
+//!   key as the message, and a `google.rpc.ErrorInfo` with the key as reason
+//!   and the args as metadata (a business refusal is never a status: it is
+//!   an OK answer's refused arm, decision 14.124).
 //! - [`bearer`]: the bearer credential read from a request's metadata,
 //!   opaque and redacted ([`Bearer`]).
 //!
@@ -165,18 +163,16 @@ mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
 
+/// The read half [`Edge`] serves the query service over.
+#[cfg(feature = "reads")]
+pub use angzarr_coordinator::{Queries, ServedReads};
 pub use arrival::{arrival_for_bind, arrival_of, Arrival, DeclareArrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;
-#[cfg(feature = "reads")]
-pub use query::{Queries, ServedReads};
 pub use runtime::RuntimeReadiness;
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
-pub use status::{
-    error_info, status, status_of, tonic_code, unauthenticated, ErrorInfo,
-    DIAGNOSTIC_LIST_TYPE_URL, ERROR_DOMAIN, ERROR_INFO_TYPE_URL,
-};
+pub use status::status_of;
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};
 

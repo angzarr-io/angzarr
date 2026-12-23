@@ -46,7 +46,9 @@ angzarr-router = { path = "../angzarr-router" }
 # angzarr's pipeline rules (`angzarr_coordinator_base::rules`: conflict
 # modes, the race and window caps, an answer's checks against its
 # declarations, the edition-ended skip), stated once for every runtime: the
-# kernel judges by them and answers their verdicts as its own errors.
+# kernel judges by them and answers their verdicts as its own errors. And
+# the one table of what a store's failure answers
+# (`angzarr_coordinator_base::store`), a diagnostic on the wire and back.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # The kernel's log seam (`angzarr_embedded::log`): what it accepts or fails
 # without a dead letter (a stale COMMUTATIVE command accepted at the head,

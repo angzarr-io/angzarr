@@ -383,17 +383,19 @@ fn a_command_to_an_edition_not_forked_is_refused_and_writes_nothing() {
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("refused before its handler: {failure:?}")
     };
-    assert_eq!(coded.code, "ANGZARR_REASON_EDITION_NOT_FORKED");
+    assert_eq!(coded.key, "ANGZARR_REASON_EDITION_NOT_FORKED");
     assert_eq!(
-        coded.grpc,
-        crate::angzarr_router::error::GrpcCode::FailedPrecondition
+        coded.code,
+        crate::angzarr_router::error::Code::FailedPrecondition
+    );
+    // The stream alone: its edition is the other arg (C-0633), as the store's
+    // own refusal of the write names it.
+    assert_eq!(
+        coded.args.get("stream").map(String::as_str),
+        Some("account/0a000000-0000-0000-0000-000000000001")
     );
     assert_eq!(
-        coded.extras.get("stream").map(String::as_str),
-        Some(crate::error::cover_text(&stream).as_str())
-    );
-    assert_eq!(
-        coded.extras.get("edition").map(String::as_str),
+        coded.args.get("edition").map(String::as_str),
         Some("what-if")
     );
     assert_eq!(failure.recovery(), Recovery::Business);
@@ -433,17 +435,19 @@ fn an_input_to_an_ended_edition_is_refused_before_its_handler() {
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("refused before its handler: {failure:?}")
     };
-    assert_eq!(coded.code, "ANGZARR_REASON_EDITION_ENDED");
+    assert_eq!(coded.key, "ANGZARR_REASON_EDITION_ENDED");
     assert_eq!(
-        coded.grpc,
-        crate::angzarr_router::error::GrpcCode::FailedPrecondition
+        coded.code,
+        crate::angzarr_router::error::Code::FailedPrecondition
+    );
+    // The stream alone: its edition is the other arg (C-0633), as the store's
+    // own refusal of the write names it.
+    assert_eq!(
+        coded.args.get("stream").map(String::as_str),
+        Some("account/0a000000-0000-0000-0000-000000000001")
     );
     assert_eq!(
-        coded.extras.get("stream").map(String::as_str),
-        Some(crate::error::cover_text(&stream).as_str())
-    );
-    assert_eq!(
-        coded.extras.get("edition").map(String::as_str),
+        coded.args.get("edition").map(String::as_str),
         Some("what-if")
     );
     assert_eq!(pages(&store, &stream).len(), before, "nothing written");
@@ -3749,9 +3753,9 @@ impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
     async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
         Err(CodedError {
             errors: Vec::new(),
-            code: self.0.to_string(),
-            extras: Default::default(),
-            grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
+            key: self.0.to_string(),
+            args: Default::default(),
+            code: crate::angzarr_router::error::Code::InvalidArgument,
         })
     }
 }
@@ -3876,9 +3880,9 @@ impl crate::angzarr_router::router::CommandHandler for PickyLedger {
     async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
         Err(CodedError {
             errors: Vec::new(),
-            code: "TOY_PICKY".to_string(),
-            extras: Default::default(),
-            grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
+            key: "TOY_PICKY".to_string(),
+            args: Default::default(),
+            code: crate::angzarr_router::error::Code::InvalidArgument,
         })
     }
     async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
@@ -3972,9 +3976,9 @@ impl crate::angzarr_router::router::CommandHandler for RefusesAll {
 fn toy_refused() -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: "TOY_REFUSED".to_string(),
-        extras: Default::default(),
-        grpc: crate::angzarr_router::error::GrpcCode::FailedPrecondition,
+        key: "TOY_REFUSED".to_string(),
+        args: Default::default(),
+        code: crate::angzarr_router::error::Code::FailedPrecondition,
     }
 }
 
@@ -4582,9 +4586,9 @@ impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
         if root == Some(two_ledgers_root(0)) {
             return Err(CodedError {
                 errors: Vec::new(),
-                code: "toy-ledger-fault".to_string(),
-                extras: Default::default(),
-                grpc: crate::angzarr_router::error::GrpcCode::Internal,
+                key: "toy-ledger-fault".to_string(),
+                args: Default::default(),
+                code: crate::angzarr_router::error::Code::Internal,
             });
         }
         let recorded = ledger::Recorded {
@@ -4874,9 +4878,9 @@ fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
     fn faults() -> crate::angzarr_router::error::HandlerError {
         CodedError {
             errors: Vec::new(),
-            code: "toy-ledger-fault".to_string(),
-            extras: Default::default(),
-            grpc: crate::angzarr_router::error::GrpcCode::Internal,
+            key: "toy-ledger-fault".to_string(),
+            args: Default::default(),
+            code: crate::angzarr_router::error::Code::Internal,
         }
         .into()
     }

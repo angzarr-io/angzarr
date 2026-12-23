@@ -3076,9 +3076,9 @@ async fn a_relayed_refusal_its_callback_fails_on_retryably_is_answered_once_it_r
 fn aborted() -> angzarr_router::error::HandlerError {
     CodedError {
         errors: Vec::new(),
-        code: "toy-ledger-aborted".to_string(),
-        extras: Default::default(),
-        grpc: angzarr_router::error::GrpcCode::Aborted,
+        key: "toy-ledger-aborted".to_string(),
+        args: Default::default(),
+        code: angzarr_router::error::Code::Aborted,
     }
     .into()
 }
@@ -3090,9 +3090,9 @@ fn unavailable() -> angzarr_router::error::HandlerError {
 fn faulty() -> angzarr_router::error::HandlerError {
     CodedError {
         errors: Vec::new(),
-        code: "toy-ledger-fault".to_string(),
-        extras: Default::default(),
-        grpc: angzarr_router::error::GrpcCode::Internal,
+        key: "toy-ledger-fault".to_string(),
+        args: Default::default(),
+        code: angzarr_router::error::Code::Internal,
     }
     .into()
 }
@@ -3154,9 +3154,9 @@ impl ProjectorHandler for Faulting {
         }
         Err(CodedError {
             errors: Vec::new(),
-            code: "toy-view-aborted".to_string(),
-            extras: Default::default(),
-            grpc: angzarr_router::error::GrpcCode::Aborted,
+            key: "toy-view-aborted".to_string(),
+            args: Default::default(),
+            code: angzarr_router::error::Code::Aborted,
         })
     }
 }
@@ -4015,7 +4015,7 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
         assert!(stepped.is_err(), "{error}: its bug answered");
         assert_eq!(
             stored_letters(&store),
-            std::slice::from_ref(&error.code),
+            std::slice::from_ref(&error.key),
             "{error}"
         );
         let position = position(&store, ONBOARDING, &cover("account", 1));
@@ -4391,13 +4391,13 @@ fn registry_awaiting_the_upcaster() -> Registry {
 
 /// Whether `relayed` answers UNAVAILABLE ANGZARR_REASON_UPCASTER_UNAVAILABLE.
 fn upcaster_unavailable(relayed: &Result<(), crate::KernelError>) -> bool {
-    use crate::angzarr_router::error::GrpcCode;
+    use crate::angzarr_router::error::Code;
     let coded = relayed
         .as_ref()
         .err()
         .and_then(crate::KernelError::as_coded);
     coded.is_some_and(|coded| {
-        coded.code == "ANGZARR_REASON_UPCASTER_UNAVAILABLE" && coded.grpc == GrpcCode::Unavailable
+        coded.key == "ANGZARR_REASON_UPCASTER_UNAVAILABLE" && coded.code == Code::Unavailable
     })
 }
 
