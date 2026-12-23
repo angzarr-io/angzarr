@@ -21,15 +21,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_ports::contract::{
-    append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
+    append, at, command, correlated, created_page, edition_stream, entry, main_stream, page,
+    put_outbox, put_snapshot, snapshot,
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Arg, ChangeCursor, Changed, Changes, CommitNotify, CommitWait, EventStore, Export, ExportRow,
-    Migrations, Outbox, PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamRef, Watch,
+    Mark, Migrations, Outbox, PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -1262,6 +1263,19 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
     }
 }
 
+/// Why: a start reads the streams its handlers wait on, and must cost what
+/// is waiting: read off the positions, it would cost every stream ever
+/// handled. It reads the index that holds the waiting ones alone, already
+/// in the order it answers in.
+#[tokio::test]
+async fn a_start_reads_the_streams_that_wait_and_no_other() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let plan = plan_of(&database, &crate::statements::waiting("order-ledger")).await;
+    let index = "SEARCH positions USING INDEX positions_waiting (handler=?)";
+    assert_eq!(plan, [index], "no sort beside it");
+}
+
 // ------------------------------------------------- opening, by those who read
 
 /// What a reader that answers empty for a store never written does: `list`
@@ -1403,7 +1417,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -1959,7 +1973,11 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         handler: "any",
         stream: s,
     };
-    assert_eq!(store.position(key).await, Ok(0), "no handler positioned");
+    assert_eq!(
+        store.position(key).await.map(|at| at.next),
+        Ok(0),
+        "no handler positioned"
+    );
     assert_eq!(store.pending(10).await, Ok(vec![]), "the outbox empty");
     let next = correlated(2, 3, 0xC1);
     assert_eq!(
@@ -2391,6 +2409,7 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         stream: source,
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     let outbox = [angzarr_ports::contract::entry(1, "stepper", 1)];
     let written = store
@@ -2416,7 +2435,11 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         handler: "stepper",
         stream: source,
     };
-    assert_eq!(store.position(key).await, Ok(0), "no position");
+    assert_eq!(
+        store.position(key).await.map(|at| at.next),
+        Ok(0),
+        "no position"
+    );
     assert_eq!(store.pending(9).await, Ok(vec![]), "no outbox entry");
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     drop(store);
@@ -2920,7 +2943,11 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
         assert_eq!(store.head(stream(n)).await.map(|h| h.next_sequence), Ok(1));
     }
     assert_eq!(store.read(stream(1), 0, None).await, Ok(kept), "events");
-    assert_eq!(store.position(key).await, Ok(0), "positions");
+    assert_eq!(
+        store.position(key).await.map(|at| at.next),
+        Ok(0),
+        "positions"
+    );
     assert_eq!(store.purge_snapshots().await, Ok(0), "nothing left");
 }
 
@@ -3094,6 +3121,69 @@ async fn a_handle_counts_the_statements_it_sends() {
     assert_eq!(store.round_trips(), 7);
 }
 
+/// Why: every command and every handled event is one write, so a statement
+/// more in judging it is paid on each. What a step costs is what it holds:
+/// `BEGIN` and `COMMIT`; one a claim, which clears it; four for its events,
+/// as above; one a mark, which moves it; two for a state, its version and
+/// itself. A fork asks also whether the stream is forked already, and a
+/// forked stream's events that and whether it has ended. A mark on an
+/// edition's stream costs one more where the stream is forked, which says
+/// that its edition exists, and two where it is not.
+#[tokio::test]
+async fn a_step_is_judged_by_the_statements_that_land_it() {
+    let store = open_in_memory().await.unwrap();
+    let (trigger, own) = (stream(1), stream(2));
+    let early = edition_stream("tasks", 1, "early");
+    let unforked = edition_stream("tasks", 3, "early");
+    append(&store, trigger, 0, &[page(0, 1)]).await.unwrap();
+    let sent = [entry(1, "wallet", 1)];
+    put_outbox(&store, &sent).await;
+    let state = snapshot(0, "asked");
+    let mark_of = |stream, expected| Mark {
+        stream,
+        expected,
+        next: expected + 1,
+        waiting: None,
+    };
+    let cost = async |write: Write<'_>| {
+        let before = store.round_trips();
+        store.write(write).await.unwrap();
+        store.round_trips() - before
+    };
+    let marks = [mark_of(trigger, 0)];
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "a mark");
+    let (marks, claimed, first) = ([mark_of(trigger, 1)], [sent[0].id], [page(0, 1)]);
+    let step = Write {
+        marks: &marks,
+        claimed: &claimed,
+        reactor_state: Some(StateWrite {
+            stream: trigger,
+            expected: 0,
+            state: &state,
+        }),
+        ..Write::append("wallet", own, 0, &first)
+    };
+    assert_eq!(cost(step).await, 10, "a whole step");
+    let fork = [created_page(1)];
+    let forking = Write::append("wallet", early, 1, &fork);
+    assert_eq!(
+        cost(forking).await,
+        7,
+        "a fork: whether it is one, and main's"
+    );
+    let later = [page(2, 1)];
+    let marks = [mark_of(early, 0)];
+    let write = Write {
+        marks: &marks,
+        ..Write::append("wallet", early, 2, &later)
+    };
+    assert_eq!(cost(write).await, 9, "in an edition, its own stream marked");
+    let marks = [mark_of(early, 1)];
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 4, "forked");
+    let marks = [mark_of(unforked, 0)];
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 5, "unforked");
+}
+
 /// Why: a read to the end, from any sequence, is the range and the head
 /// of ONE moment, and one statement is one moment without the `BEGIN`,
 /// head and `COMMIT` round trips of a transaction. A
@@ -3256,6 +3346,7 @@ async fn a_policy_steps_entries_order_on_its_triggers_stream() {
         stream: a,
         expected: 0,
         next: 3,
+        waiting: None,
     }];
     store
         .write(Write {
@@ -3339,6 +3430,7 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         stream: s,
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     store
         .write(Write {
@@ -3355,7 +3447,7 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         Ok(vec![letter]),
         "kept on the file"
     );
-    assert_eq!(store.position(key).await, Ok(1));
+    assert_eq!(store.position(key).await.map(|at| at.next), Ok(1));
 }
 
 /// A stored letter that does not decode is the port's

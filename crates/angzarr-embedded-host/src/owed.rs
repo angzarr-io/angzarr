@@ -4,7 +4,7 @@
 //! next opened; an owner with no further traffic would never see either,
 //! so the App resends it on the host's clock.
 //!
-//! Wired as the store's write retention is (`App::retry_kept`): when an
+//! Wired when the App first opens the store (`App::watched_store`): when an
 //! owner of a store's runtime memory is left owing (whatever left it so: a
 //! call's step, a drive, a served step, a subscription opened;
 //! [`RuntimeMemory::on_owing`]) and no resend runs, one task is handed to
@@ -37,11 +37,10 @@ use crate::app::{Core, Held};
 /// `held`'s memory told to start the host's resend when an owner of it is
 /// left owing: on a task of `spawn`, the host's spawner, through `core`'s
 /// kernel, on `store`, the store whose runtime `held` is.
-pub(crate) fn resend_on<S>(core: &Arc<Core>, held: &Held, store: S, spawn: &Arc<dyn Spawn>)
+pub(crate) fn resend_on<S>(core: &Arc<Core>, held: &Held, store: Arc<S>, spawn: &Arc<dyn Spawn>)
 where
     S: Store + Send + Sync + 'static,
 {
-    let store = Arc::new(store);
     // Weak: the memory holds what it tells, which must not hold it.
     let memory = Arc::downgrade(&held.memory);
     let (core, spawn, name) = (Arc::clone(core), Arc::clone(spawn), held.store.clone());

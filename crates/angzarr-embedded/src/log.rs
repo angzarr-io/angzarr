@@ -90,12 +90,6 @@
 //!   the stream ([`STREAM`]) and the anomaly: its code ([`REASON`]) and
 //!   its code and args ([`ERROR`]).
 //!
-//! - a write the medium refused, kept for its retry (decision 14.164),
-//!   that its retry abandoned: the store refused it for good (neither
-//!   unavailable, lost nor damaged). Its caller was answered at its first
-//!   failure; at warn under [`RETENTION`], naming the store's failure:
-//!   its code ([`REASON`]) and its code and args ([`ERROR`]).
-//!
 //! - a relayed step's own failure (not the store's, nor an upcaster
 //!   unreached, which are answered): opening a subscription, as each
 //!   serve and each drive does, relays what its policy or process manager
@@ -185,8 +179,6 @@ pub const SERVE: &str = "angzarr_embedded::serve";
 pub const BUS: &str = "angzarr_embedded::bus";
 /// The target of a sequencing anomaly a bus reports.
 pub const SEQUENCING: &str = "angzarr_embedded::sequencing";
-/// The target of a kept write its retry abandoned.
-pub const RETENTION: &str = "angzarr_embedded::retention";
 /// The target of a relayed owed step's own failure.
 pub const RELAY: &str = "angzarr_embedded::relay";
 /// The target of a dead letter the store refused to keep, with no
@@ -606,17 +598,6 @@ pub fn child_output_failed(component: &str, output: &str, ext_err_txt: &str) {
         output = %output,
         ext_err_txt = %ext_err_txt,
         "a copy of a child's output failed: the child's pipe is closed",
-    );
-}
-
-/// A kept write its retry abandoned, the store refusing it with `refused`,
-/// at warn under [`RETENTION`].
-pub(crate) fn kept_write_abandoned(refused: &StoreError) {
-    tracing::warn!(
-        target: RETENTION,
-        reason = %refused.code(),
-        error = %refused,
-        "a kept write abandoned: the store refused its retry",
     );
 }
 

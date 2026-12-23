@@ -16,7 +16,7 @@ pub enum Record {
     Page(PageRecord),
     /// A stream's snapshot.
     Snapshot(SnapshotRecord),
-    /// A handler's position on a stream, above 0.
+    /// A handler's position on a stream, above 0 or waiting.
     Position(PositionRecord),
     /// A reactor's state on a stream.
     ReactorState(ReactorStateRecord),
@@ -62,13 +62,17 @@ pub struct SnapshotRecord {
     pub snapshot: Value,
 }
 
-/// A handler's next sequence on a stream.
+/// A handler's next sequence on a stream, and what it waits on there: a
+/// failure's stable code, or `""` for work it has not finished; absent
+/// while it waits on nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PositionRecord {
     pub cover: Value,
     pub handler: String,
     pub next: Count,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 /// A reactor's state on a stream it reacts to (`Cover`, `Snapshot`).

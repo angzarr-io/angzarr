@@ -425,6 +425,7 @@ pub async fn a_write_that_lands_no_event_reports_nothing<F: ChangesFixture>(fixt
         stream: stream(1),
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     store
         .write(Write::marks("follower", &marks))

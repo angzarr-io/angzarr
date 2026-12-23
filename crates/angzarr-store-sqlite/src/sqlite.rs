@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{
     Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
 };
@@ -35,14 +36,14 @@ use angzarr_ports::import::ImportPlan;
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
-    CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
-    EventStore, Export, ExportRow, FeedCursors, FeedParkMark, Follower, Head, Import, ImportRow,
-    Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
+    edition_ended, is_ended, Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify,
+    CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore,
+    Export, ExportRow, FeedCursors, FeedParkMark, Follower, Head, Import, ImportRow, Imported,
+    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
     PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation, ReadStore, ReadUnit,
     ReadUntilTime, Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StateWrite,
-    StoreError, StreamChange, StreamRef, Suspension, Touched, Unlanded, Uuid, Watch, WireStamp,
-    Write, Written,
+    StoreError, StreamChange, StreamRef, Suspension, Touched, Unlanded, Uuid, Waiting, Watch,
+    WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -56,7 +57,8 @@ use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    bad_identity, damaged, no_data_version, unavailable, undecodable, Damage, SqlError,
+    another_store, bad_identity, damaged, no_data_version, unavailable, undecodable, Damage,
+    SqlError,
 };
 use crate::returns::{HandOver, Taken};
 use crate::schema::{ReactorStates, Snapshots};
@@ -283,6 +285,43 @@ impl Conn {
         self.ended(&mut conn, done).await
     }
 
+    /// A test write on `conn`: the store's identity changed and changed
+    /// back, committed, telling no follower and marking no change, for
+    /// nothing changed; rolled back as [`Conn::written`] is where it fails.
+    /// `opened` for it, `conn` may have reached another file than the
+    /// store's: one whose identity is not the store's own is not written.
+    async fn tested(&self, conn: &mut SqliteConnection, opened: bool) -> Result<(), StoreError> {
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let tx = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(unavailable)?;
+        let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            let identity = ex.identity().await?;
+            if opened && identity != self.own_identity().await? {
+                return Err(another_store());
+            }
+            let identity = identity.into_bytes();
+            ex.execute(statements::set_identity(identity.map(|byte| !byte)))
+                .await?;
+            ex.execute(statements::set_identity(identity)).await
+        };
+        let done = self.committed(tx, body, |_| {}).await;
+        self.ended(conn, done).await.map(drop)
+    }
+
+    /// The identity of the file the store's own connections reach, read on
+    /// the watch's: never one of the calls', which a store with a single
+    /// one could be waiting for.
+    async fn own_identity(&self) -> Result<Uuid, StoreError> {
+        let mut own = Exec {
+            conn: self.watching().await?,
+            sent: &self.sent,
+            touched: Vec::new(),
+        };
+        own.identity().await
+    }
+
     /// `body` on `tx`, then its `COMMIT`, `ending` given the streams it
     /// touched before that is sent.
     async fn committed<T>(
@@ -375,7 +414,8 @@ impl SqliteStore {
     }
 
     /// The store over `connections`, the host's: it reads and writes with
-    /// them and opens none of its own. Several stores over the same
+    /// them and opens none of its own, but for a test write where they were
+    /// given the way to ([`EventStore::probe`]). Several stores over the same
     /// connections (or clones of them) share them, and their commit signal.
     pub fn over(connections: SqliteConnections) -> SqliteStore {
         SqliteStore::on(connections, &MIGRATOR)
@@ -741,6 +781,14 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         self.sent.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// The store's identity. One not sixteen bytes long is damage.
+    async fn identity(&mut self) -> Result<Uuid, StoreError> {
+        let rows = self.rows(statements::store_identity()).await?;
+        let row = rows.first().ok_or_else(no_data_version)?;
+        let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
+        Uuid::from_slice(&bytes).map_err(|_| bad_identity(bytes.len()))
+    }
+
     /// The rows `statement` answers.
     async fn rows(&mut self, statement: impl SqlxBinder) -> Result<Vec<SqliteRow>, StoreError> {
         let (sql, values) = statements::sqlite(&statement);
@@ -903,29 +951,11 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         })
     }
 
-    /// `owner`'s state on `kept`'s stream, checked: refused
-    /// [`StoreError::ReactorStateMoved`] unless it is at the version `kept`
-    /// expects, 0 while none is kept.
-    async fn check_reactor_state(
-        &mut self,
-        owner: &str,
-        kept: StateWrite<'_>,
-    ) -> Result<(), StoreError> {
-        let of = statements::reactor_key(PositionKey {
-            handler: owner,
-            stream: kept.stream,
-        });
+    /// The version `key`'s state is at, 0 while none is kept.
+    async fn reactor_state_version(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        let of = statements::reactor_key(key);
         let rows = self.rows(statements::reactor_state(of)).await?;
-        let actual = rows.first().map_or(Ok(0), state_version)?;
-        if actual == kept.expected {
-            return Ok(());
-        }
-        Err(StoreError::reactor_state_moved(
-            owner,
-            kept.stream,
-            kept.expected,
-            actual,
-        ))
+        rows.first().map_or(Ok(0), state_version)
     }
 
     /// The first sequence of `stream`'s own rows in its edition: none while
@@ -947,91 +977,62 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(!found.is_empty())
     }
 
-    /// The events of a write, checked against the stream as read in its
-    /// edition, nothing yet inserted: whether the stream holds rows of its
-    /// own once they land.
-    async fn admit(&mut self, append: Append<'_>) -> Result<bool, StoreError> {
-        let Append {
-            stream,
-            expected,
-            pages,
-            snapshot: _,
-        } = append;
-        let actual = self.head(stream).await?.next_sequence;
-        let creates = pages.first().is_some_and(is_fork);
-        let holds = match stream.edition {
-            None if pages.iter().any(is_fork) => return Err(StoreError::EditionNameRequired),
-            None => true,
-            Some(_) if pages.iter().skip(1).any(is_fork) => {
-                return Err(StoreError::edition_already_forked(stream))
-            }
-            Some(_) => {
-                let forked = self.own_first(stream).await?.is_some();
-                match (forked, creates) {
-                    (true, true) => return Err(StoreError::edition_already_forked(stream)),
-                    (true, false) if !pages.is_empty() && self.ended(stream).await? => {
-                        return Err(StoreError::edition_ended(stream))
-                    }
-                    (false, false) if !pages.is_empty() => {
-                        return Err(StoreError::edition_not_forked(stream))
-                    }
-                    // A fork lands at its fork sequence, its own page's
-                    // sequence: its parent's head or any sequence below it
-                    // (14.36, decision 14.107); a parent edition holds the
-                    // stream (decision 14.142).
-                    (false, true) => {
-                        let parent = statements::parent(&pages[0]);
-                        let parent = StreamRef {
-                            edition: parent.as_deref(),
-                            ..stream
-                        };
-                        if parent.edition.is_some() && self.own_first(parent).await?.is_none() {
-                            return Err(StoreError::edition_not_forked(parent));
-                        }
-                        let actual = self.head(parent).await?.next_sequence;
-                        if expected > actual {
-                            return Err(StoreError::conflict(stream, expected, actual));
-                        }
-                        check_run(stream, expected, pages)?;
-                        return Ok(true);
-                    }
-                    _ => forked,
-                }
-            }
-        };
-        if expected != actual {
-            return Err(StoreError::conflict(stream, expected, actual));
-        }
-        check_run(stream, expected, pages)?;
-        Ok(holds)
-    }
-
-    /// A step's positions and its reactor's state on edition streams,
-    /// checked: one on a stream with
-    /// no row of its own (and none landing in this write) of an edition
-    /// that does not exist would leave a row of it behind, so it is refused
-    /// `EditionNotFound`; once the edition exists, either lands on any
-    /// stream of it, forked or not.
-    async fn check_positions(
+    /// The fact of `owner`'s write the admission rule needs next, added to
+    /// `facts`. A claimed entry is asked after by clearing it, and a
+    /// position by moving it, each one statement: the write's refusal
+    /// undoes either with its transaction.
+    async fn learn(
         &mut self,
-        write: &Write<'_>,
-        landing: Option<StreamRef<'_>>,
+        owner: &str,
+        need: Need<'_>,
+        facts: &mut Facts,
     ) -> Result<(), StoreError> {
-        let marked = write.marks.iter().map(|mark| mark.stream);
-        for stream in marked.chain(write.reactor_state.map(|kept| kept.stream)) {
-            let Some(name) = stream.edition else {
-                continue;
-            };
-            if landing == Some(stream) || self.own_first(stream).await?.is_some() {
-                continue;
+        match need {
+            Need::Pending(id) => {
+                let cleared = self.execute(statements::clear(id, owner)).await?;
+                facts.pending.push(cleared > 0);
             }
-            if !self.edition_exists(name).await? {
-                return Err(StoreError::EditionNotFound {
-                    name: name.to_string(),
-                });
+            Need::Forked(stream) => facts.forked = Some(self.forked(stream).await?),
+            Need::Ended(stream) => facts.ended = Some(self.ended(stream).await?),
+            Need::ParentForked(stream) => facts.parent_forked = Some(self.forked(stream).await?),
+            Need::Length(stream) => {
+                facts.length = Some(self.head(stream).await?.next_sequence);
+            }
+            Need::Edition { name, stream } => {
+                let exists = self.forked(stream).await? || self.edition_exists(name).await?;
+                facts.editions.push(exists);
+            }
+            Need::Position(mark) => facts.positions.push(self.put_position(owner, mark).await?),
+            Need::StateVersion(kept) => {
+                let of = PositionKey {
+                    handler: owner,
+                    stream: kept.stream,
+                };
+                facts.state_version = Some(self.reactor_state_version(of).await?);
             }
         }
         Ok(())
+    }
+
+    /// Whether `stream` holds a row of its own in its edition.
+    async fn forked(&mut self, stream: StreamRef<'_>) -> Result<bool, StoreError> {
+        Ok(self.own_first(stream).await?.is_some())
+    }
+
+    /// `write`'s rows, claims, events and editions judged
+    /// ([`admission::lands`]), its claims cleared, nothing yet inserted.
+    async fn admit<'w>(
+        &mut self,
+        write: &Write<'w>,
+        facts: &mut Facts,
+    ) -> Result<Landing<'w>, StoreError> {
+        loop {
+            match admission::lands(write, facts) {
+                Ok(landing) => return Ok(landing),
+                Err(Halt::Needs(need)) => self.learn(write.owner, need, facts).await?,
+                Err(Halt::Refused(refused)) => return Err(refused),
+            }
+        }
     }
 
     /// `pages`, continuing the stream from `expected`, inserted: the
@@ -1051,22 +1052,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(expected + pages.len() as u64)
     }
 
-    /// The stream part of a write: admitted, the step's positions checked
-    /// against the edition they name, the pages inserted, the stream's
-    /// snapshot replaced by the one it carries, the stream touched. The
-    /// appended stream's new length.
-    async fn land(&mut self, write: &Write<'_>) -> Result<Option<u64>, StoreError> {
-        let admitted = match write.events {
-            Some(append) => Some((append, self.admit(append).await?)),
-            None => None,
-        };
-        let landing = admitted
-            .filter(|(_, holds)| *holds)
-            .map(|(append, _)| append.stream);
-        self.check_positions(write, landing).await?;
-        let Some((append, _)) = admitted else {
-            return Ok(None);
-        };
+    /// The stream part of an admitted write: the pages inserted, the
+    /// stream's snapshot replaced by the one it carries, the stream touched.
+    async fn land(&mut self, append: Append<'_>) -> Result<(), StoreError> {
         let next = (self.insert(append.stream, append.expected, append.pages)).await?;
         if let Some(snapshot) = append.snapshot {
             let key = statements::snapshot_key(append.stream);
@@ -1076,20 +1064,27 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         if !append.pages.is_empty() {
             self.touch(append.stream, false, next).await?;
         }
-        Ok(Some(next))
+        Ok(())
     }
 
     /// The write's positions moved, and its reactor's state on a stream,
-    /// each over the one it expects: a position forgotten takes the owner's
-    /// state there with it, and the state the write carries lands after.
-    async fn put_marks(&mut self, write: &Write<'_>) -> Result<(), StoreError> {
-        for mark in write.marks {
-            self.put_position(write.owner, *mark).await?;
+    /// each admitted over the one it expects ([`Landing::moves`]): a
+    /// position forgotten takes the owner's state there with it, and the
+    /// state the write carries lands after.
+    async fn put_marks(
+        &mut self,
+        write: &Write<'_>,
+        landing: &Landing<'_>,
+        facts: &mut Facts,
+    ) -> Result<(), StoreError> {
+        loop {
+            match landing.moves(facts) {
+                Ok(()) => break,
+                Err(Halt::Needs(need)) => self.learn(write.owner, need, facts).await?,
+                Err(Halt::Refused(refused)) => return Err(refused),
+            }
         }
-        if let Some(kept) = write.reactor_state {
-            self.check_reactor_state(write.owner, kept).await?;
-        }
-        for mark in write.marks.iter().filter(|mark| mark.next == 0) {
+        for mark in write.marks.iter().filter(|mark| mark.forgets()) {
             let forgotten = PositionKey {
                 handler: write.owner,
                 stream: mark.stream,
@@ -1159,39 +1154,17 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok((identity as u64, head as u64))
     }
 
-    /// `owner`'s `mark`, landed only over the position it expects:
-    /// refused [`StoreError::PositionMoved`] otherwise, with the position
-    /// found.
-    async fn put_position(&mut self, owner: &str, mark: Mark<'_>) -> Result<(), StoreError> {
+    /// `owner`'s `mark`, landed only over the position it expects: the
+    /// position found, which is that one exactly when the mark landed.
+    async fn put_position(&mut self, owner: &str, mark: &Mark<'_>) -> Result<u64, StoreError> {
         if self.execute(statements::put_position(owner, mark)?).await? == 1 {
-            return Ok(());
+            return Ok(mark.expected);
         }
         let key = PositionKey {
             handler: owner,
             stream: mark.stream,
         };
-        let actual = self.position(key).await?;
-        Err(StoreError::position_moved(
-            owner,
-            mark.stream,
-            mark.expected,
-            actual,
-        ))
-    }
-
-    /// Clear `owner`'s entries `ids`, each still pending as its own, or
-    /// refuse [`StoreError::NotPending`] at the first that is not, the
-    /// transaction then landing nothing ([`Write::claimed`]).
-    async fn claim(&mut self, owner: &str, ids: &[Uuid]) -> Result<(), StoreError> {
-        for id in ids {
-            if self.execute(statements::clear(*id, owner)).await? == 0 {
-                return Err(StoreError::NotPending {
-                    owner: owner.into(),
-                    id: *id,
-                });
-            }
-        }
-        Ok(())
+        Ok(self.position(key).await?.next)
     }
 
     /// Clear `owner`'s pending entries of `ids`: how many were.
@@ -1203,13 +1176,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(cleared)
     }
 
-    async fn position(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&mut self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         let rows = self.rows(statements::position(key)).await?;
-        let next: i64 = match rows.first() {
-            Some(row) => row.try_get(0).map_err(unavailable)?,
-            None => 0,
-        };
-        Ok(next.unsigned_abs())
+        (rows.first()).map_or_else(|| Ok(Position::default()), |row| stored_position(row, 0))
     }
 
     /// Keep `entry`, the `place`th of its write, under `at`: the stream it
@@ -1448,20 +1417,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 }
 
-/// Refuse pages whose sequences do not run on from `expected`.
-fn check_run(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<(), StoreError> {
-    for (due, page) in (expected..).zip(pages) {
-        if page.sequence != Some(Sequence::at(due)) {
-            return Err(StoreError::discontinuous(
-                stream,
-                due,
-                page.plain_sequence(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// The head after `last`, a stream's last page: 0 and no instant for none.
 fn head_after(last: Option<&EventPage>) -> Head {
     Head {
@@ -1490,10 +1445,18 @@ impl SqliteStore {
     ) -> Result<Written, StoreError> {
         self.conn
             .written_hooked(hook, async |ex| {
-                write.foreign_row()?;
-                ex.claim(write.owner, write.claimed).await?;
-                let next_sequence = ex.land(&write).await?;
-                ex.put_marks(&write).await?;
+                let mut facts = Facts::default();
+                let landing = ex.admit(&write, &mut facts).await?;
+                if let Some(append) = write.events {
+                    ex.land(append).await?;
+                }
+                // Before the marks: a write's own mark is the last word on
+                // its stream, whatever a removed letter's release left.
+                for id in write.removed_letters {
+                    ex.remove_letters(statements::owned_letter(*id, write.owner))
+                        .await?;
+                }
+                ex.put_marks(&write, &landing, &mut facts).await?;
                 // The stream the entries order on: the one the write appends to, at
                 // its first sequence; for a write appending none (a policy's step),
                 // its trigger's, at the triggering event's sequence, the position it
@@ -1509,16 +1472,14 @@ impl SqliteStore {
                 for (place, entry) in write.outbox.iter().enumerate() {
                     ex.put_outbox(entry, at, place).await?;
                 }
-                for id in write.removed_letters {
-                    ex.remove_letters(statements::owned_letter(*id, write.owner))
-                        .await?;
-                }
                 for letter in write.dead_letters {
                     ex.put_dead_letter(letter).await?;
                 }
                 ex.put_parks(&write).await?;
                 self.midway(Point::Write).await;
-                Ok(Written { next_sequence })
+                Ok(Written {
+                    next_sequence: landing.next_sequence(),
+                })
             })
             .await
     }
@@ -1551,14 +1512,9 @@ impl EventStore for SqliteStore {
     /// one read. One not sixteen bytes long is damage.
     async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
         self.conn
-            .moment(async |moment| {
-                let rows = moment.rows(statements::store_identity()).await?;
-                let row = rows.first().ok_or_else(no_data_version)?;
-                let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-                let identity = Uuid::from_slice(&bytes);
-                identity.map(Some).map_err(|_| bad_identity(bytes.len()))
-            })
+            .moment(async |moment| moment.identity().await)
             .await
+            .map(Some)
     }
 
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
@@ -1625,6 +1581,36 @@ impl EventStore for SqliteStore {
             .await
     }
 
+    /// The store's identity (migration 0017) changed and changed back, in
+    /// one `BEGIN IMMEDIATE` transaction ([`Conn::tested`]). Not set to what
+    /// it is: SQLite writes nothing for that, and says ok on a full disk.
+    ///
+    /// Over connections [`crate::connect`] made to a file, on a connection
+    /// opened for it and closed after it (ruling 72), one at a time, never
+    /// creating the file: so a file deleted, or that this process may no
+    /// longer write, fails it, and another store's in its place is this one
+    /// lost (`angzarr-store-sqlite-another-store`). In memory, and over a
+    /// host's own pools, on a connection of the calls' pool: a full disk
+    /// fails it, but a file deleted, replaced or made read-only since that
+    /// connection was opened does not.
+    async fn probe(&self) -> Result<(), StoreError> {
+        let held = self.conn.held.held();
+        let Some(probing) = &held.probing else {
+            return self
+                .conn
+                .tested(&mut *self.conn.acquire().await?, false)
+                .await;
+        };
+        let _turn = probing.turn.acquire(1).await;
+        #[cfg(test)]
+        held.opened.fetch_add(1, Ordering::Relaxed);
+        let mut conn = probing.connect().await.map_err(unavailable)?;
+        let tested = self.conn.tested(&mut conn, true).await;
+        // Its answer is the test's: a close that fails leaves nothing open.
+        let _ = conn.close().await;
+        tested
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn.exec().await?.covers(aggregate).await
     }
@@ -1641,8 +1627,35 @@ impl SnapshotStore for SqliteStore {
 }
 
 impl PositionStore for SqliteStore {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.conn.exec().await?.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
+        let (streams, parks) = self
+            .conn
+            .moment(async |moment| {
+                let streams = moment.rows(statements::waiting(handler)).await?;
+                let parks = moment.rows(statements::park_marks(handler)).await?;
+                Ok((streams, parks))
+            })
+            .await?;
+        let mut letters: BTreeMap<StoredKey, Vec<LetterId>> = BTreeMap::new();
+        for row in &parks {
+            let (key, _) = stored_stream(row)?;
+            let id: i64 = row.try_get(3).map_err(unavailable)?;
+            (letters.entry(key).or_default()).push(LetterId(id.unsigned_abs()));
+        }
+        (streams.iter())
+            .map(|row| {
+                let (key, stream) = stored_stream(row)?;
+                let parking = letters.remove(&key).unwrap_or_default();
+                Ok((stream, stored_position(row, 3)?, parking))
+            })
+            .collect()
     }
 }
 
@@ -2401,6 +2414,16 @@ fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
     Ok(((aggregate, edition, root), cover))
 }
 
+/// The position in `row`'s columns `(next, waiting)` from `first` on.
+fn stored_position(row: &SqliteRow, first: usize) -> Result<Position, StoreError> {
+    let next: i64 = row.try_get(first).map_err(unavailable)?;
+    let waiting: Option<String> = row.try_get(first + 1).map_err(unavailable)?;
+    Ok(Position {
+        next: next.unsigned_abs(),
+        waiting: waiting.as_deref().map(Waiting::of_code),
+    })
+}
+
 /// The snapshot in a `(snapshot, wire, ..)` row on `stream`, decoded as the
 /// wire version that wrote it.
 fn stored_snapshot(stream: StreamRef<'_>, row: &SqliteRow) -> Result<Snapshot, StoreError> {
@@ -2485,10 +2508,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(statements::upsert_snapshot::<ReactorStates>(key, state)?)
                 .await?;
         }
-        for (stream, handler, next) in &plan.positions {
-            let position =
-                statements::import_position(StreamRef::try_from(stream)?, handler, *next)?;
-            self.execute(position).await?;
+        for (stream, handler, position) in &plan.positions {
+            let row = statements::import_position(StreamRef::try_from(stream)?, handler, position)?;
+            self.execute(row).await?;
         }
         for kept in &plan.dead_letters {
             self.execute(statements::import_dead_letter(kept)?).await?;
@@ -2561,11 +2583,10 @@ impl Export for SqliteStore {
                 })?;
                 let positions = moment.rows(statements::export_positions()).await?;
                 gathered.add(positions, |stream, row| {
-                    let next: i64 = row.try_get(4).map_err(unavailable)?;
                     Ok(ExportRow::Position {
                         stream,
                         handler: row.try_get(3).map_err(unavailable)?,
-                        next: next.unsigned_abs(),
+                        position: stored_position(row, 4)?,
                     })
                 })?;
                 let states = moment
@@ -2635,6 +2656,10 @@ mod handover_tests;
 #[cfg(test)]
 #[path = "held.test.rs"]
 mod held_tests;
+
+#[cfg(test)]
+#[path = "probe_write.test.rs"]
+mod probe_write_tests;
 
 #[cfg(test)]
 #[path = "runtime_state.test.rs"]

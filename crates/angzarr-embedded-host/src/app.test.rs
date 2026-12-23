@@ -1908,8 +1908,8 @@ mod wedge {
 
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_ports::{
-        BoxFuture, Head, ListStreams, LockHeld, PositionKey, PositionStore, Processed, Slice,
-        SnapshotStore, Uuid, Write, WriteLockHook, Written,
+        BoxFuture, Head, ListStreams, LockHeld, Position, PositionKey, PositionStore, Processed,
+        Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
     };
     use angzarr_embedded::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
     use angzarr_embedded::Registry;
@@ -1975,6 +1975,10 @@ mod wedge {
             self.store.find_command(stream, command_id).await
         }
 
+        async fn probe(&self) -> Result<(), StoreError> {
+            self.store.probe().await
+        }
+
         async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
             self.store.covers(aggregate).await
         }
@@ -1997,8 +2001,15 @@ mod wedge {
     }
 
     impl PositionStore for Locked {
-        async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
             self.store.position(key).await
+        }
+
+        async fn waiting(
+            &self,
+            handler: &str,
+        ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
+            self.store.waiting(handler).await
         }
     }
 
@@ -2248,21 +2259,19 @@ mod wedge {
         assert!(!conditions.holds(RuntimeCondition::WriterWedged));
     }
 
-    /// C-1188, decision 14.164 (`health.md` §4): the failed write is the
-    /// probe. A command whose write the store's medium refuses is answered
-    /// as it failed and its write kept; the runtime reports UNWRITABLE.
-    /// Once the medium has room, the retried write (on the host's timer)
-    /// commits, UNWRITABLE clears and readiness serves again, and the
-    /// caller's resend of that command is answered as a duplicate: it
-    /// landed once.
+    /// C-1188, decision 14.200 (`health.md` §4): a command whose write the
+    /// store's medium refuses is answered as it failed, and the App keeps
+    /// nothing of it. The runtime reports UNWRITABLE and tests the medium
+    /// on the host's time; once a test write lands UNWRITABLE clears and
+    /// readiness serves again, with no call made, and the caller's resend
+    /// is accepted as the first of its command: a write made again by the
+    /// App as well would answer it a duplicate.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_refused_write_kept_and_retried_clears_unwritable_and_dedupes_the_resend() {
-        use angzarr_embedded::angzarr_ports::faulty::{Fault, FaultyStore};
+    async fn a_refused_write_is_not_kept_and_a_probe_clears_unwritable_for_the_resend() {
+        use angzarr_embedded::angzarr_ports::faulty::FaultyStore;
         use angzarr_embedded::angzarr_ports::Cause;
         use angzarr_embedded::v1::DeliveryOutcome;
         let store = Arc::new(FaultyStore::new(MemoryStore::new()));
-        let full = StoreError::unwritable(Cause::new("x-disk-full", []));
-        store.fail([Fault::Error(full)]);
         let held = Held::default();
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
@@ -2276,6 +2285,7 @@ mod wedge {
             .start()
             .await
             .expect("the app starts");
+        store.refuse_writes(Some(StoreError::unwritable(Cause::new("x-disk-full", []))));
         let command = || book("left", 1, 1, "/test.meet.v1.Meet");
         app.handle(command(), &super::sampled(1))
             .await
@@ -2288,19 +2298,22 @@ mod wedge {
             Duration::from_millis(900),
             "gRPC's backoff: 1 s, less a tenth (a draw of 0.25 of 0.2, either side)"
         );
+        store.refuse_writes(None);
         held.go.notify_one();
         until(|| !conditions.holds(RuntimeCondition::Unwritable)).await;
         assert!(conditions.statuses().readiness);
+        assert_eq!(store.probes(), 1);
         let resent = app
             .handle(command(), &super::sampled(2))
             .await
             .expect("the resend is answered");
         match resent {
             angzarr_embedded::Answer::Accepted(handled) => {
-                assert_eq!(handled.delivery(), DeliveryOutcome::Duplicate);
+                assert_eq!(handled.delivery(), DeliveryOutcome::Applied);
             }
             refused => panic!("{refused:?}"),
         }
+        app.shutdown().await;
     }
 
     /// `left` registered as the fixtures' meeting aggregate.

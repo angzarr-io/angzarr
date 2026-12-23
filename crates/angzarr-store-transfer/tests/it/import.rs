@@ -17,9 +17,9 @@ use angzarr_ports::contract::put_snapshot;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
-    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park,
-    PositionKey, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, StoreError, StreamRef,
-    Suspension, Uuid, Write, NO_ORIGIN,
+    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park, Position,
+    PositionKey, PositionStore, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, StoreError,
+    StreamRef, Suspension, Uuid, Waiting, Write, NO_ORIGIN,
 };
 use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{
@@ -90,6 +90,7 @@ async fn source() -> MemoryStore {
         stream: stream(),
         expected: 0,
         next: 2,
+        waiting: None,
     }];
     let letters = [DeadLetter {
         stream: stream().to_cover(),
@@ -217,7 +218,7 @@ async fn a_version_6_file_imports_with_no_reactors_state() {
     let report = import(&target, &pool(), file(&whole).as_slice())
         .await
         .unwrap();
-    assert_eq!((report.from, report.applied.as_slice()), (6, &[6][..]));
+    assert_eq!((report.from, report.applied.as_slice()), (6, &[6, 7][..]));
     let landed = report.imported;
     assert_eq!(
         (landed.pages, landed.snapshots, landed.positions),
@@ -273,7 +274,7 @@ async fn a_version_1_file_imports_stepped_with_what_has_no_counterpart_left_out(
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (1, SCHEMA_VERSION, &[1, 2, 3, 4, 5, 6][..])
+        (1, SCHEMA_VERSION, &[1, 2, 3, 4, 5, 6, 7][..])
     );
     assert_eq!(
         report.left_out,
@@ -313,7 +314,7 @@ async fn a_file_whose_header_names_no_version_imports_as_version_1() {
     let report = check(file(&lines).as_slice(), &pool()).unwrap();
     assert_eq!(
         (report.from, report.applied.as_slice()),
-        (1, &[1, 2, 3, 4, 5, 6][..])
+        (1, &[1, 2, 3, 4, 5, 6, 7][..])
     );
 }
 
@@ -337,13 +338,13 @@ async fn a_current_file_whose_header_names_no_version_is_refused_by_the_version_
 /// is parsed, never as a record this build cannot read.
 #[tokio::test]
 async fn a_newer_file_is_refused_naming_both_versions_before_any_record() {
-    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":8}}\n{\"garbage\":1}\n";
+    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":9}}\n{\"garbage\":1}\n";
     assert_eq!(
         check(&newer[..], &pool()),
         Err(ImportError::Migrate {
             line: 1,
             cause: MigrateError::TooNew {
-                found: 8,
+                found: 9,
                 current: SCHEMA_VERSION
             }
         })
@@ -427,7 +428,7 @@ async fn an_upgraded_file_is_current_and_reimports_with_no_step() {
     let upgraded = upgrade(old.as_slice(), &pool(), &mut out).unwrap();
     assert_eq!(
         (upgraded.from, upgraded.applied.as_slice()),
-        (1, &[1, 2, 3, 4, 5, 6][..])
+        (1, &[1, 2, 3, 4, 5, 6, 7][..])
     );
     assert_eq!(old, before, "the input is read, never written");
     let header = &lines(&out)[0]["header"];
@@ -733,7 +734,7 @@ async fn a_version_3_file_imports_through_its_steps() {
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (3, SCHEMA_VERSION, &[3, 4, 5, 6][..])
+        (3, SCHEMA_VERSION, &[3, 4, 5, 6, 7][..])
     );
     assert_eq!(report.imported.pages, 3);
     assert_eq!(report.imported.dead_letters, 1);
@@ -982,6 +983,130 @@ async fn a_park_mark_and_a_replays_warnings_preview_and_hold_cross_with_the_stor
     assert_eq!(exported(&target).await, original);
 }
 
+/// WHY: a store moved must keep which streams its handlers wait on, or no
+/// start of the store it became carries on with them: each position says
+/// what stopped its handler, by the failure's code, `""` for work owed with
+/// nothing wrong, and a handler that waits on nothing says nothing. One
+/// stopped at its first event crosses at 0.
+#[tokio::test]
+async fn what_a_handler_waits_on_crosses_with_its_position() {
+    let source = MemoryStore::new();
+    let refused = Waiting::Failed("shop-refused".to_string());
+    let (second, third) = (
+        StreamRef::main("tasks", uuid(2)),
+        StreamRef::main("tasks", uuid(3)),
+    );
+    let mark = |stream, next, waiting| Mark {
+        stream,
+        expected: 0,
+        next,
+        waiting,
+    };
+    let marks = [
+        mark(stream(), 0, Some(refused)),
+        mark(second, 2, Some(Waiting::Unfinished)),
+        mark(third, 3, None),
+    ];
+    source
+        .write(Write::marks("projector", &marks))
+        .await
+        .unwrap();
+    let original = exported(&source).await;
+    let said: Vec<(Value, Option<Value>)> = (lines(&original).iter())
+        .filter_map(|r| r.get("position"))
+        .map(|p| (p["next"].clone(), p.get("waiting").cloned()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (json!("0"), Some(json!("shop-refused"))),
+            (json!("2"), Some(json!(""))),
+            (json!("3"), None),
+        ]
+    );
+    let target = MemoryStore::new();
+    import(&target, &pool(), original.as_slice()).await.unwrap();
+    let waiting = target.waiting("projector").await;
+    assert_eq!(waiting, source.waiting("projector").await);
+    assert_eq!(waiting.unwrap().len(), 2, "both that wait");
+    assert_eq!(exported(&target).await, original);
+}
+
+/// WHY: a file written before positions said what their handlers wait on
+/// says a stream is parked by its letters alone. Landed as it is, the
+/// stream would be lost when the last of them went; the step marks each, as
+/// an upgraded store's migration does, once however many letters park it,
+/// its handler's position at 0 where the file holds none, and the file
+/// written again is the export of the store it lands as.
+#[tokio::test]
+async fn a_version_7_file_marks_the_streams_its_letters_park() {
+    let source = source().await;
+    let elsewhere = StreamRef::main("wallet", uuid(2));
+    for (owner, parked, n) in [
+        ("projector", stream(), 1),
+        ("projector", stream(), 2),
+        ("auditor", elsewhere, 0),
+    ] {
+        let letter = letter_on(stream(), n, owner);
+        let parks = [Park {
+            stream: parked,
+            letter: 0,
+        }];
+        let parking = Write {
+            dead_letters: std::slice::from_ref(&letter),
+            parks: &parks,
+            ..Write::by(owner)
+        };
+        source.write(parking).await.unwrap();
+    }
+    let mut whole = lines(&exported(&source).await);
+    whole[0]["header"]["schema_version"] = json!(7);
+    let target = MemoryStore::new();
+    let report = import(&target, &pool(), file(&whole).as_slice())
+        .await
+        .unwrap();
+    assert_eq!((report.from, report.applied.as_slice()), (7, &[7][..]));
+    assert_eq!(report.imported.positions, 2, "one there, one new");
+    let parked = |next| Position {
+        next,
+        waiting: Some(Waiting::Failed("dead-lettered".to_string())),
+    };
+    let ids: Vec<LetterId> = kept(&target).await.iter().map(|k| k.id).collect();
+    assert_eq!(
+        target.waiting("projector").await,
+        Ok(vec![(stream().to_cover(), parked(2), ids[..2].to_vec())])
+    );
+    assert_eq!(
+        target.waiting("auditor").await,
+        Ok(vec![(elsewhere.to_cover(), parked(0), ids[2..].to_vec())])
+    );
+    let mut upgraded = Vec::new();
+    upgrade(file(&whole).as_slice(), &pool(), &mut upgraded).unwrap();
+    assert_eq!(
+        lines(&upgraded)[1..],
+        lines(&exported(&target).await)[1..],
+        "every record, in the order a store exports it"
+    );
+}
+
+/// WHY: version 7 never wrote what a position waits on: a file that says it
+/// is version 7 and holds one is refused, as a key that version did not
+/// write, never taken as version 8's on a guess.
+#[tokio::test]
+async fn a_wait_in_a_version_7_file_is_refused() {
+    let mut whole = lines(&exported(&source().await).await);
+    whole[0]["header"]["schema_version"] = json!(7);
+    let at = whole.iter().position(|r| r.get("position").is_some());
+    let line = at.unwrap();
+    whole[line]["position"]["waiting"] = json!("");
+    let refused = check(file(&whole).as_slice(), &pool()).unwrap_err();
+    let named = u64::try_from(line).unwrap() + 1;
+    assert!(
+        matches!(&refused, ImportError::Unparsable { line, .. } if *line == named),
+        "{refused:?}"
+    );
+}
+
 /// The letter of an outbox entry whose bytes do not decode, written with
 /// no trigger on record: kept at the no-origin place, at the entry's id.
 fn no_origin_letter() -> DeadLetter {
@@ -1061,7 +1186,7 @@ async fn a_version_4_files_letters_import_with_ids_in_file_order() {
         .unwrap();
     assert_eq!(
         (report.from, report.applied.as_slice()),
-        (4, &[4, 5, 6][..])
+        (4, &[4, 5, 6, 7][..])
     );
     let landed = kept(&target).await;
     assert_eq!(

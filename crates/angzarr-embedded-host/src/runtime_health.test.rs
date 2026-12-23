@@ -136,11 +136,11 @@ impl Time for Instant {
 }
 
 /// The host's timer, its waits held until the test opens it, then over
-/// at once: a write the medium refused is kept and not retried until
-/// then, so the only write that can commit meanwhile is one the test
-/// makes. Not [`Instant`] where a test reads the conditions a refused
-/// write set: a retry that never waits races the read, and its commit
-/// clears them first. Opened before the App's shutdown, which waits out
+/// at once: a medium that refused a write is not tested until then, so the
+/// only write that can land meanwhile is one the test makes. Not
+/// [`Instant`] where a test reads the conditions a refused write set: a
+/// test write that never waits races the read, and landing clears them
+/// first. Opened before the App's shutdown, which waits out
 /// each store's wedge watch, itself waiting on this timer.
 #[derive(Clone, Default)]
 pub(crate) struct Gated {
@@ -320,11 +320,10 @@ async fn a_store_that_refuses_its_open_fails_the_start() {
 /// C-1187 and C-1188 (`health.md` §4): a command whose write the store's
 /// medium refuses is answered UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE`
 /// and drains the application (UNWRITABLE, with the store's failure),
-/// never restarting it; the next write that commits clears it. The kept
-/// write is not retried until the end ([`Gated`]), and the command is not
+/// never restarting it; the next command's write that lands clears it. The
+/// medium is not tested until the end ([`Gated`]), and the command is not
 /// retried in its call (no wait is taken on the held timer), so the drain
-/// is read before any write can commit, and the write that clears it is
-/// the next command's.
+/// is read before any write can land.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
     let timer = Gated::default();

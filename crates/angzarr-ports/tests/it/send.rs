@@ -28,6 +28,7 @@ async fn step<S: Store + 'static>(store: Arc<S>) -> Result<u64, StoreError> {
             stream: source,
             expected: 0,
             next: 1,
+            waiting: None,
         }];
         let pages = [page(at, 1)];
         let written = store
@@ -61,7 +62,8 @@ async fn a_generic_step_spawns_on_a_multi_threaded_runtime() {
                 handler: "account-ledger",
                 stream: source,
             })
-            .await,
+            .await
+            .map(|at| at.next),
         Ok(1)
     );
 }
@@ -82,6 +84,7 @@ async fn a_shared_store_answers_its_record_and_its_listing() {
         stream,
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     store.write(Write::marks("h", &marks)).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![(stream.to_cover(), 1)]));

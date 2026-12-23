@@ -180,7 +180,7 @@ impl From<SystemTime> for UnixTime {
 /// ([`jittered`](crate::jitter::jittered)), after gRPC's connection
 /// backoff (`connection-backoff.md`). Every backoff of angzarr's is one:
 /// the bus's retry policy and its patience, the embedded kernel's retries,
-/// an App's rejoin and kept writes, a host's restart backoff and the
+/// an App's rejoin and test writes, a host's restart backoff and the
 /// remote store's resubscription. How many retries there are, where any
 /// bound, is its user's, beside it.
 #[derive(Clone, Copy, Debug, PartialEq)]

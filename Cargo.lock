@@ -172,6 +172,8 @@ dependencies = [
  "angzarr-ports",
  "angzarr-proto",
  "coded-diagnostic",
+ "futures-channel",
+ "prost-types",
  "tokio",
 ]
 

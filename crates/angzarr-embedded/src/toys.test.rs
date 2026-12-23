@@ -1882,6 +1882,7 @@ pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u6
         .position(PositionKey { handler, stream })
         .ready()
         .unwrap()
+        .next
 }
 
 /// `handler` caught up on every stream it is behind on, as an operator

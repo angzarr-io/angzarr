@@ -412,8 +412,9 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
 
 /// Why: the owner's ruling (2026-12-12): angzarr starts no task of its
 /// own. The App's bus is served on one task handed to the host's spawner,
-/// which the host counts; the App drains that task at shutdown and spawns
-/// nothing more.
+/// which the host counts, beside the one its store's medium is tested on
+/// while it refuses writes (decision 14.200); the App ends both at shutdown
+/// and spawns nothing more.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
     let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
@@ -424,10 +425,14 @@ async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
         .start()
         .await
         .expect("the bus serves");
-    assert_eq!(counting.spawned(), 1, "the bus's serve");
+    assert_eq!(
+        counting.spawned(),
+        2,
+        "the bus's serve, and the medium's tests"
+    );
     let stopped = app.shutdown().await;
     assert!(stopped.bus.expect("its bus").is_ok());
-    assert_eq!(counting.spawned(), 1, "stopping spawns nothing");
+    assert_eq!(counting.spawned(), 2, "stopping spawns nothing");
 }
 
 /// Why: a host keeps the App's standing ([`App::standing`]) to ask a
@@ -1009,7 +1014,7 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         handler: name,
         stream: angzarr_ports::StreamRef::try_from(&table).expect("a stream"),
     };
-    until(|| futures_ready(store.position(at)).unwrap() == 1).await;
+    until(|| futures_ready(store.position(at)).unwrap().next == 1).await;
     let stream =
         angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Stream(cover("table"));
     let at = sampled(2);
@@ -1292,6 +1297,60 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
         pages(&store, &cover("player")).is_empty(),
         "nothing written"
     );
+    app.shutdown().await;
+    writer.shutdown().await;
+}
+
+/// Why (decision 14.200; `health.md` §4): the bus pauses while the store's
+/// medium refuses writes, so once it has paused no write of the bus's can
+/// find room, and an application no caller sends commands to makes no other.
+/// Nothing found out that the disk had room again: the bus stood still
+/// until a restart. The App's test writes find out, and the bus takes up
+/// the event it could not handle, with no call made to the App.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_that_met_a_full_disk_goes_on_after_it_with_no_call() {
+    use angzarr_embedded::angzarr_ports::Cause;
+    use angzarr_embedded::v1::RuntimeCondition;
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let mut seated = registry();
+    (seated.described_policy(seating_descriptor(), seating())).unwrap();
+    let app = App::builder(Arc::new(faulty.clone()), seated)
+        .spawn_on(crate::counted::current())
+        .rejoin_on(angzarr_embedded::Backoff {
+            initial: Duration::from_millis(1),
+            max: Duration::from_millis(5),
+            ..crate::bus::REJOIN
+        })
+        .bus_over(Flaky::over(&store, 0))
+        .start()
+        .await
+        .expect("the bus serves");
+    served(app.standing(), &[POLICY]).await;
+    let full = angzarr_embedded::StoreError::unwritable(Cause::new("x-disk-full", []));
+    faulty.refuse_writes(Some(full));
+    let writer = App::builder(Arc::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the writer starts");
+    writer
+        .handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("committed by another writer");
+    let conditions = app.runtime_conditions();
+    until(|| conditions.holds(RuntimeCondition::Unwritable)).await;
+    until(|| faulty.probes() >= 3).await;
+    assert!(
+        conditions.holds(RuntimeCondition::Unwritable),
+        "the test writes met the full disk too"
+    );
+    assert!(pages(&store, &cover("player")).is_empty());
+
+    faulty.refuse_writes(None);
+    until(|| !pages(&store, &cover("player")).is_empty()).await;
+    assert!(app.runtime_readiness().conditions.is_empty());
     app.shutdown().await;
     writer.shutdown().await;
 }

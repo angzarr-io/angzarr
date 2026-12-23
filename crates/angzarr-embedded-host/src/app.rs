@@ -87,6 +87,7 @@ use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, HeldCovers, Holds, LetterCount};
 use angzarr_embedded::v1::{CommandBook, ComponentReadiness, Cover, EventPage, ReferenceBook};
+use angzarr_embedded::Observed;
 use angzarr_embedded::{Answer, HandledSync, Misconfigured};
 use angzarr_embedded::{
     Backoff, CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting,
@@ -95,7 +96,6 @@ use angzarr_embedded::{
     StreamRef, Time, WriteWatch, WriteWatches,
 };
 use angzarr_embedded::{CatchUpError, Lifted};
-use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
@@ -217,7 +217,7 @@ impl<R: Stores> AppBuilder<R> {
     /// ticks on. Until given, [`TokioTime`], on the timer of the host's
     /// tokio runtime, with no thread of its own. Its draw is the host's
     /// randomness for every backoff of the App's: the kernel's retries,
-    /// its bus's held deliveries, its rejoin and its kept writes
+    /// its bus's held deliveries, its rejoin and its test writes
     /// ([`TokioTime::drawing`] gives the host's own).
     pub fn time_with(mut self, time: Arc<dyn Time>) -> AppBuilder<R> {
         self.seams.time = time;
@@ -229,8 +229,10 @@ impl<R: Stores> AppBuilder<R> {
     /// curve's delay for the attempt ([`Backoff::delay`]), its jitter drawn
     /// from [`AppBuilder::time_with`]'s time and waited out on it, and back
     /// to the first once a rejoined serve receives a message. A serve
-    /// rejoins until stopped. Until given, gRPC's connection backoff
-    /// (`crate::bus::REJOIN`).
+    /// rejoins until stopped. And the backoff a store whose medium refused a
+    /// write is tested on until it takes them again (decision 14.200;
+    /// `health.md` §4), back to the first once work lands. Until given,
+    /// gRPC's connection backoff (`crate::bus::REJOIN`).
     pub fn rejoin_on(mut self, backoff: Backoff) -> AppBuilder<R> {
         self.seams.rejoin = backoff;
         self
@@ -452,7 +454,6 @@ impl<R: Stores> AppBuilder<R> {
             conditions: self.conditions,
             watched: Mutex::new(Vec::new()),
             factor: self.wedged_write_factor,
-            retentions: Mutex::new(Vec::new()),
             spawn: self.spawn.clone(),
         };
         let Some(spawn) = self.spawn else {
@@ -648,11 +649,8 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     watched: Mutex<Vec<Watched<R::Key>>>,
     /// The wedge bound's multiple of each store's lock wait.
     factor: u32,
-    /// The writes each store's medium refused, kept for their retry
-    /// ([`Retention`]), by the store's key.
-    retentions: Mutex<Vec<(R::Key, Arc<Retention>)>>,
-    /// The host's spawner: what a kept write's retry runs on (none only
-    /// in an application refused at start).
+    /// The host's spawner: what each store's watches and its resend run on
+    /// (none only in an application refused at start).
     spawn: Option<Arc<dyn Spawn>>,
 }
 
@@ -750,12 +748,14 @@ pub(crate) struct Core {
     watches: Arc<WriteWatches>,
 }
 
-/// One store's wedge watch: the hook every write to it is made with, and
-/// its ticking, while the store has a write lock of this process's.
+/// One store's watch: the hook every write to it is made with; its
+/// ticking, while the store has a write lock of this process's; and the
+/// tests of its medium while it refuses writes.
 struct Watched<K> {
     key: K,
     watch: Arc<WriteWatch>,
     ticking: Option<crate::wedged::Watching>,
+    recovering: Option<crate::wedged::Watching>,
 }
 
 /// What the runtime holds in memory of one store: what it keeps of its
@@ -859,54 +859,60 @@ impl<R: Stores> App<R> {
     /// task of the host's spawner, until [`App::shutdown`]. A store with no
     /// write lock of this process's
     /// ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
-    /// `None`) is watched but never ticks: nothing of it can wedge. Its
-    /// runtime's resend of owed outputs is wired then too
-    /// ([`App::resend_wired`]).
+    /// `None`) is watched but never ticks: nothing of it can wedge.
+    ///
+    /// Begun with it, through one handle of the runtime's own on the store,
+    /// opened first, so that a store that cannot be opened twice is not
+    /// taken for one watched: the tests of the store's medium while it
+    /// refuses writes ([`crate::wedged::recovering`]), on a task for as
+    /// long, and the resend of owed outputs ([`crate::owed`]), on the host's
+    /// clock. None of them without a spawner (an App refused at start).
     async fn watched_store(&self, key: &R::Key) -> Result<(R::Store, Arc<WriteWatch>), StoreError> {
         let store = self.stores.store(key).await?;
-        let (watch, first) = self.watch_of(key, &store);
-        if first {
-            self.resend_wired(key, &watch).await?;
-        }
+        let watch = match self.watch_of(key) {
+            Some(watch) => watch,
+            None => self.watch_begun(key, self.stores.store(key).await?),
+        };
         Ok((store, watch))
     }
 
-    /// The runtime of the store of `key`, watched by `watch`, resending
-    /// what its policies and process managers owe on the host's clock
-    /// ([`crate::owed`]), through its own handle on the store, observed.
-    /// Nothing without a spawner (an App refused at start).
-    async fn resend_wired(&self, key: &R::Key, watch: &Arc<WriteWatch>) -> Result<(), StoreError> {
-        let Some(spawn) = &self.spawn else {
-            return Ok(());
-        };
-        let store = self.stores.store(key).await?;
-        let observed = Observed::new(store, self.conditions.clone()).watched(Arc::clone(watch));
-        crate::owed::resend_on(&self.core, &self.held_of(key), observed, spawn);
-        Ok(())
+    /// The watch of the store of `key`, once begun ([`App::watched_store`]).
+    fn watch_of(&self, key: &R::Key) -> Option<Arc<WriteWatch>> {
+        let watched = (self.watched.lock()).unwrap_or_else(PoisonError::into_inner);
+        let found = watched.iter().find(|w| &w.key == key)?;
+        Some(Arc::clone(&found.watch))
     }
 
-    /// The wedge watch of the store of `key` ([`App::watched_store`]), and
-    /// whether it was begun now, on `store`.
-    fn watch_of(&self, key: &R::Key, store: &R::Store) -> (Arc<WriteWatch>, bool) {
+    /// The watch of the store of `key` begun, `own` the runtime's own handle
+    /// on it ([`App::watched_store`]); the one another call began meanwhile,
+    /// if one did.
+    fn watch_begun(&self, key: &R::Key, own: R::Store) -> Arc<WriteWatch> {
         let mut watched = (self.watched.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = watched.iter().find(|w| &w.key == key) {
-            return (Arc::clone(&found.watch), false);
+            return Arc::clone(&found.watch);
         }
         let watch = self.core.watches.watch_of(self.stores.named(key));
-        let ticking = store
-            .lock_wait()
-            .zip(self.spawn.as_ref())
-            .map(|(lock_wait, spawn)| {
-                let bound = angzarr_embedded::wedge_bound(lock_wait, self.factor);
-                let time = Arc::clone(&self.core.seams.time);
-                crate::wedged::start(Arc::clone(&watch), time, bound, &**spawn)
-            });
-        watched.push(Watched {
+        let mut begun = Watched {
             key: key.clone(),
             watch: Arc::clone(&watch),
-            ticking,
-        });
-        (watch, true)
+            ticking: None,
+            recovering: None,
+        };
+        if let Some(spawn) = &self.spawn {
+            let time = || Arc::clone(&self.core.seams.time);
+            begun.ticking = own.lock_wait().map(|lock_wait| {
+                let bound = angzarr_embedded::wedge_bound(lock_wait, self.factor);
+                crate::wedged::start(Arc::clone(&watch), time(), bound, &**spawn)
+            });
+            let own = Observed::new(own, self.conditions.clone()).watched(Arc::clone(&watch));
+            let own = Arc::new(own);
+            let backoff = self.core.seams.rejoin;
+            let recovering = crate::wedged::recovering(Arc::clone(&own), time(), backoff, &**spawn);
+            begun.recovering = Some(recovering);
+            crate::owed::resend_on(&self.core, &self.held_of(key), own, spawn);
+        }
+        watched.push(begun);
+        watch
     }
 
     /// Every store of `keys` (those the start resumes), opened, in their
@@ -933,24 +939,6 @@ impl<R: Stores> App<R> {
         Ok(Observed::new(store, self.conditions.clone()).watched(watch))
     }
 
-    /// The writes the medium of the store of `key` refused, kept for
-    /// their retry: one [`Retention`] per store, from its first call on.
-    fn retention_of(&self, key: &R::Key) -> Arc<Retention> {
-        let mut kept = (self.retentions.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, retention)) = kept.iter().find(|(k, _)| k == key) {
-            return Arc::clone(retention);
-        }
-        let retention = Arc::new(Retention::new());
-        kept.push((key.clone(), Arc::clone(&retention)));
-        retention
-    }
-
-    /// The writes `retention` keeps for the store of `key` retried, when it
-    /// keeps one and none is being retried: on a task handed to the host's
-    /// spawner, through the store observed (so a retry that commits clears
-    /// UNWRITABLE), on the host's time and gRPC's connection backoff
-    /// (`crate::bus::REJOIN`), until it lands. Decision 14.164; `health.md`
-    /// §4.
     /// The start's drive of an App with no bus served
     /// ([`crate::driven`]): the restart read of each store it opens at
     /// start, its bus refusing a receiver failing the start. A failure of
@@ -1041,26 +1029,6 @@ impl<R: Stores> App<R> {
         if let Some(cursor) = cursor {
             let _undriven = self.drive_from(key, Some(&cursor), excused).await;
         }
-    }
-
-    async fn retry_kept(&self, key: &R::Key, retention: &Arc<Retention>) {
-        let Some(spawn) = &self.spawn else {
-            return;
-        };
-        if !retention.start_retry() {
-            return;
-        }
-        let retention = Arc::clone(retention);
-        let Ok(store) = self.observed_of(key).await else {
-            retention.retry_abandoned();
-            return;
-        };
-        let time = Arc::clone(&self.core.seams.time);
-        spawn.spawn(Box::pin(async move {
-            retention
-                .retry(&store, &*time, crate::bus::REJOIN, None)
-                .await;
-        }));
     }
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
@@ -1232,9 +1200,7 @@ impl<R: Stores> App<R> {
         book: CommandBook,
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
         let answered = off_worker(
@@ -1242,7 +1208,6 @@ impl<R: Stores> App<R> {
             kernel.handle_any(&store, book, sampled),
         )
         .await;
-        self.retry_kept(key, &retention).await;
         self.drive_after(key, cursor, None).await;
         answered
     }
@@ -1256,9 +1221,7 @@ impl<R: Stores> App<R> {
         book: ReferenceBook,
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
         let answered = off_worker(
@@ -1266,7 +1229,6 @@ impl<R: Stores> App<R> {
             kernel.record_any(&store, book, sampled),
         )
         .await;
-        self.retry_kept(key, &retention).await;
         self.drive_after(key, cursor, None).await;
         answered
     }
@@ -1281,9 +1243,7 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
         let stream = book.cover.clone().unwrap_or_default();
@@ -1292,7 +1252,6 @@ impl<R: Stores> App<R> {
             kernel.handle_sync(&store, book, projectors, sampled),
         )
         .await;
-        self.retry_kept(key, &retention).await;
         self.drive_after(key, cursor, Some((projectors, &stream)))
             .await;
         answered
@@ -1307,9 +1266,7 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
         let stream = book.cover.clone().unwrap_or_default();
@@ -1318,7 +1275,6 @@ impl<R: Stores> App<R> {
             kernel.record_sync(&store, book, projectors, sampled),
         )
         .await;
-        self.retry_kept(key, &retention).await;
         self.drive_after(key, cursor, Some((projectors, &stream)))
             .await;
         answered
@@ -1482,8 +1438,10 @@ impl<R: Stores> App<R> {
             None => None,
         };
         let watched = watched.into_inner().unwrap_or_else(PoisonError::into_inner);
-        for ticking in watched.into_iter().filter_map(|w| w.ticking) {
-            ticking.stopped().await;
+        for store in watched {
+            for watching in store.ticking.into_iter().chain(store.recovering) {
+                watching.stopped().await;
+            }
         }
         let children = host.shutdown().await;
         let stores = stores.close_opened().await;

@@ -151,6 +151,7 @@ impl<S: EventStore + Processed> Positions for DurablePositions<'_, S> {
                 stream: StreamRef::try_from(stream)?,
                 expected: from,
                 next: to,
+                waiting: None,
             }];
             self.store().write(Write::marks(name, &marks)).await?;
             Ok(())

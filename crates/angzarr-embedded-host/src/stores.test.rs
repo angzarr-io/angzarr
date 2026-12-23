@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use angzarr_embedded::v1::{Cover, EventPage, Snapshot, Uuid};
 use angzarr_embedded::{
-    EventStore, ListStreams, PositionKey, PositionStore, Processed, Registry, Sampled,
+    EventStore, ListStreams, Position, PositionKey, PositionStore, Processed, Registry, Sampled,
     SnapshotStore, StoreError, StreamRef, Timestamp, Write, Written,
 };
 use angzarr_ports::contract::{append, main_stream, page};
@@ -163,6 +163,10 @@ impl EventStore for Closable {
         self.store.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.store.probe().await
+    }
+
     async fn covers(
         &self,
         aggregate: &str,
@@ -189,8 +193,15 @@ impl SnapshotStore for Closable {
 }
 
 impl PositionStore for Closable {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.store.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
+        self.store.waiting(handler).await
     }
 }
 

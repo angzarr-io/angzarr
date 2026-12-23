@@ -43,16 +43,19 @@ use angzarr_proto::v1::{
 use prost::Message;
 use prost_types::Timestamp;
 
+use crate::admission::{self, Facts, Halt, Landing, Need};
 use crate::changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
+#[cfg(feature = "purge")]
+use crate::store::is_fork;
 use crate::store::{
-    edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
-    DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import,
-    ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
+    edition_ended, is_ended, parent_of, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
+    DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import, ImportRow,
+    Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
     PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, SnapshotStore, Watch, Write, Written,
+    ReplayOutcome, SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -310,7 +313,7 @@ struct Data {
     /// its fork on. Only a stream holding a row has a log here.
     streams: Arc<BTreeMap<Key, Arc<Log>>>,
     snapshots: Arc<BTreeMap<Key, Snapshot>>,
-    positions: Arc<BTreeMap<PositionPlace, u64>>,
+    positions: Arc<BTreeMap<PositionPlace, Position>>,
     /// Each reactor's state on each stream it reacts to, keyed as its
     /// position there is, with its version ([`crate::ReactorState`]).
     reactor_states: Arc<BTreeMap<PositionPlace, (u64, Snapshot)>>,
@@ -391,22 +394,8 @@ impl Data {
         self.edition_streams(name).next().is_some()
     }
 
-    /// That a row about stream `k` makes no edition (only a fork does): it
-    /// is refused `EditionNotFound` in an edition that does not exist,
-    /// unless `k` holds a row of its own there or is `landing` one.
-    fn edition_holds(&self, k: &Key, landing: Option<&Key>) -> Result<(), StoreError> {
-        match &k.1 {
-            Some(name)
-                if self.own(k).is_empty() && landing != Some(k) && !self.edition_exists(name) =>
-            {
-                Err(StoreError::EditionNotFound { name: name.clone() })
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// `owner`'s positions moved by `marks`, one put to 0 taking its state
-    /// on the stream with it; then `reactor_state`, kept where it is keyed,
+    /// `owner`'s positions as `marks` say, one forgotten taking its state on
+    /// the stream with it; then `reactor_state`, kept where it is keyed,
     /// one version past the one there (1 where none is).
     fn land_marks(
         &mut self,
@@ -416,10 +405,14 @@ impl Data {
     ) {
         for mark in marks {
             let at = (key(mark.stream), owner.to_string());
-            if mark.next == 0 && self.reactor_states.contains_key(&at) {
+            if mark.forgets() && self.reactor_states.contains_key(&at) {
                 Arc::make_mut(&mut self.reactor_states).remove(&at);
             }
-            Arc::make_mut(&mut self.positions).insert(at, mark.next);
+            let position = Position {
+                next: mark.next,
+                waiting: (mark.waiting.as_ref()).map(|waiting| Waiting::of_code(waiting.code())),
+            };
+            Arc::make_mut(&mut self.positions).insert(at, position);
         }
         if let Some((at, kept)) = reactor_state {
             let version = self.state_version(&at) + 1;
@@ -427,31 +420,49 @@ impl Data {
         }
     }
 
-    /// The reactor's state `write` carries, where it is kept: its stream's
-    /// edition holding ([`Data::edition_holds`]), and refused
-    /// [`StoreError::ReactorStateMoved`] unless the state there is at the
-    /// version the write expects.
-    fn state_admitted(
-        &self,
-        write: &Write<'_>,
-        landing: Option<&Key>,
-    ) -> Result<Option<(PositionPlace, Snapshot)>, StoreError> {
-        let Some(kept) = write.reactor_state else {
-            return Ok(None);
-        };
-        let k = key(kept.stream);
-        self.edition_holds(&k, landing)?;
-        let at = (k, write.owner.to_string());
-        let actual = self.state_version(&at);
-        if actual != kept.expected {
-            return Err(StoreError::reactor_state_moved(
-                write.owner,
-                kept.stream,
-                kept.expected,
-                actual,
-            ));
+    /// The fact of `write` the admission rule needs next, added to `facts`.
+    fn learn(&self, write: &Write<'_>, need: Need<'_>, facts: &mut Facts) {
+        let owner = || write.owner.to_string();
+        let holds = |stream| !self.own(&key(stream)).is_empty();
+        match need {
+            Need::Pending(id) => {
+                let ours = |kept: &OutboxEntry| kept.origin == write.owner && kept.id == id;
+                facts.pending.push(self.outbox.iter().any(ours));
+            }
+            Need::Forked(stream) => facts.forked = Some(holds(stream)),
+            Need::Ended(stream) => facts.ended = Some(self.own(&key(stream)).is_ended()),
+            Need::ParentForked(stream) => facts.parent_forked = Some(holds(stream)),
+            Need::Length(stream) => {
+                facts.length = Some(self.view(&key(stream)).len() as u64);
+            }
+            Need::Edition { name, .. } => facts.editions.push(self.edition_exists(name)),
+            Need::Position(mark) => {
+                let before = write.marks[..facts.positions.len()].iter();
+                let moved = before.rev().find(|moved| moved.stream == mark.stream);
+                let kept = || self.positions.get(&(key(mark.stream), owner()));
+                facts.positions.push(match moved {
+                    Some(moved) => moved.next,
+                    None => kept().map_or(0, |position| position.next),
+                });
+            }
+            Need::StateVersion(kept) => {
+                facts.state_version = Some(self.state_version(&(key(kept.stream), owner())));
+            }
         }
-        Ok(Some((at, kept.state.clone())))
+    }
+
+    /// Whether `write` may land, whole ([`crate::admission`]).
+    fn admitted<'a>(&self, write: &Write<'a>) -> Result<Landing<'a>, StoreError> {
+        let mut facts = Facts::default();
+        loop {
+            let judged = admission::lands(write, &facts)
+                .and_then(|landing| landing.moves(&facts).map(|()| landing));
+            match judged {
+                Ok(landing) => return Ok(landing),
+                Err(Halt::Needs(need)) => self.learn(write, need, &mut facts),
+                Err(Halt::Refused(refused)) => return Err(refused),
+            }
+        }
     }
 
     /// The version the reactor's state at `at` is at: 0 while none is kept.
@@ -465,6 +476,17 @@ impl Data {
             .iter()
             .filter(move |((stream, ..), _)| stream == k)
             .map(|(_, kept)| kept)
+    }
+
+    /// The letters in `owner`'s park mark on `stream`, by id.
+    fn parking(&self, owner: &str, stream: &Cover) -> Vec<LetterId> {
+        let mut letters: Vec<LetterId> = (self.dead_letters.values())
+            .filter(|kept| kept.letter.letter.source_component == owner)
+            .filter(|kept| kept.parks.as_ref() == Some(stream))
+            .map(|kept| kept.id)
+            .collect();
+        letters.sort();
+        letters
     }
 
     /// The kept letter of id `id`.
@@ -572,11 +594,11 @@ impl Data {
         rows.extend(
             self.positions
                 .iter()
-                .filter(|((on, _), next)| on == k && **next > 0)
-                .map(|((_, handler), next)| ExportRow::Position {
+                .filter(|((on, _), position)| on == k && position.says_anything())
+                .map(|((_, handler), position)| ExportRow::Position {
                     stream: stream.clone(),
                     handler: handler.clone(),
-                    next: *next,
+                    position: position.clone(),
                 }),
         );
         rows.extend(
@@ -601,8 +623,9 @@ impl Data {
     }
 
     /// Remove every row of stream `k` a purge removes: its events (and
-    /// so its command ids), its snapshot, the reactors' states on it and
-    /// the dead letters about it, never the positions on it (decision 14.68).
+    /// so its command ids), its snapshot, and the reactors' states
+    /// on it, never the positions on it (decision 14.68). The dead letters
+    /// about it are the caller's ([`State::remove_letters`]).
     ///
     /// Each collection is changed only if it holds a row of `k`, so a purge
     /// copies no collection it leaves as it was.
@@ -632,34 +655,6 @@ impl Data {
         log.push(tombstone::page(head));
         removed
     }
-}
-
-/// Refuse an append to a stream of `length` that does not expect that
-/// length, or whose pages do not run on from it.
-fn check_append(
-    stream: StreamRef<'_>,
-    length: u64,
-    expected: u64,
-    pages: &[EventPage],
-) -> Result<(), StoreError> {
-    if expected != length {
-        return Err(StoreError::conflict(stream, expected, length));
-    }
-    check_run(stream, expected, pages)
-}
-
-/// Refuse pages whose sequences do not run on from `expected`.
-fn check_run(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<(), StoreError> {
-    for (due, page) in (expected..).zip(pages) {
-        if page.sequence != Some(Sequence::at(due)) {
-            return Err(StoreError::discontinuous(
-                stream,
-                due,
-                page.plain_sequence(),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// `view`, the whole of a stream, as a slice of `from <= sequence < to`:
@@ -730,76 +725,6 @@ fn find_in(commands: &Commands, view: &View<'_>, id: Uuid) -> Vec<EventPage> {
         })
         .cloned()
         .collect()
-}
-
-/// What a write's stream part lands: its own rows to add.
-struct Landing<'a> {
-    key: Key,
-    pages: &'a [EventPage],
-}
-
-/// Check a write's stream part against `data`, as 14.32's rules have it
-/// (with 14.107's explicit forks): what lands (if anything), and the
-/// stream's length after.
-fn check_events<'a>(
-    data: &Data,
-    events: Append<'a>,
-) -> Result<(Option<Landing<'a>>, u64), StoreError> {
-    let Append {
-        stream,
-        expected,
-        pages,
-        snapshot: _,
-    } = events;
-    let k = key(stream);
-    let length = data.view(&k).len() as u64;
-    let landing = |key| Some(Landing { key, pages });
-    if stream.edition.is_none() {
-        if pages.iter().any(is_fork) {
-            return Err(StoreError::EditionNameRequired);
-        }
-        check_append(stream, length, expected, pages)?;
-        return Ok((landing(k), length + pages.len() as u64));
-    }
-    if pages.iter().skip(1).any(is_fork) {
-        return Err(StoreError::edition_already_forked(stream));
-    }
-    if !data.own(&k).is_empty() {
-        if pages.first().is_some_and(is_fork) {
-            return Err(StoreError::edition_already_forked(stream));
-        }
-        if !pages.is_empty() && data.own(&k).is_ended() {
-            return Err(StoreError::edition_ended(stream));
-        }
-        check_append(stream, length, expected, pages)?;
-        return Ok((landing(k), length + pages.len() as u64));
-    }
-    // A stream with no row in the edition: only its fork lands first.
-    match pages.first() {
-        None => {
-            check_append(stream, length, expected, pages)?;
-            Ok((None, length))
-        }
-        Some(first) if is_fork(first) => {
-            // 14.36: the fork is where it says, at or below its parent's
-            // head; a parent edition must hold the stream (decision 14.142).
-            let parent = parent_of(first);
-            let parent_key = (k.0.clone(), parent.map(str::to_string), k.2);
-            if let (Some(edition), true) = (parent, data.own(&parent_key).is_empty()) {
-                return Err(StoreError::edition_not_forked(StreamRef {
-                    edition: Some(edition),
-                    ..stream
-                }));
-            }
-            let length = data.view(&parent_key).len() as u64;
-            if expected > length {
-                return Err(StoreError::conflict(stream, expected, length));
-            }
-            check_run(stream, expected, pages)?;
-            Ok((landing(k), expected + pages.len() as u64))
-        }
-        Some(_) => Err(StoreError::edition_not_forked(stream)),
-    }
 }
 
 /// What the store's lock guards: the data, and the index of its commands.
@@ -908,8 +833,8 @@ impl State {
         self.touched.push(stream);
     }
 
-    /// Remove the dead letters `gone` says, each out of its park mark: the
-    /// stream it parked is the followers' to hear of. What was removed.
+    /// Remove the dead letters `gone` says, each out of its park mark
+    /// ([`State::release`]). What was removed.
     fn remove_letters(
         &mut self,
         gone: impl Fn(&LetterPlace, &KeptLetter) -> bool,
@@ -925,9 +850,30 @@ impl State {
         let data = Arc::make_mut(&mut self.data);
         let letters = Arc::make_mut(&mut data.dead_letters);
         let removed: Vec<KeptLetter> = places.iter().filter_map(|p| letters.remove(p)).collect();
-        self.touched
-            .extend(removed.iter().filter_map(|kept| kept.parks.clone()));
+        for kept in &removed {
+            self.release(kept);
+        }
         removed.into_iter().map(|kept| kept.letter).collect()
+    }
+
+    /// After `let_go` left its park mark: the stream it parked is the
+    /// followers' to hear of, and its receiver's position there is left
+    /// unfinished if it was the mark's last letter ([`PositionStore`]).
+    fn release(&mut self, let_go: &KeptLetter) {
+        let Some(stream) = &let_go.parks else {
+            return;
+        };
+        self.touched.push(stream.clone());
+        let owner = &let_go.letter.letter.source_component;
+        if !self.data.parking(owner, stream).is_empty() {
+            return;
+        }
+        if let Ok(parked) = StreamRef::try_from(stream) {
+            let at = (key(parked), owner.clone());
+            let data = Arc::make_mut(&mut self.data);
+            let position = Arc::make_mut(&mut data.positions).entry(at).or_default();
+            position.waiting = Some(Waiting::Unfinished);
+        }
     }
 
     /// Land `pages` on `k`'s own log, and index their commands.
@@ -976,7 +922,7 @@ impl State {
         let data = &self.data;
         data.streams.values().any(|log| !log.is_empty())
             || !data.snapshots.is_empty()
-            || data.positions.values().any(|next| *next > 0)
+            || data.positions.values().any(Position::says_anything)
             || !data.reactor_states.is_empty()
             || !data.outbox.is_empty()
             || !data.dead_letters.is_empty()
@@ -1045,9 +991,8 @@ impl MemoryStore {
         }
         let place = place.clone();
         let data = Arc::make_mut(&mut state.data);
-        let letters = Arc::make_mut(&mut data.dead_letters);
-        let mut released = None;
-        if let Some(kept) = letters.get_mut(&place) {
+        let mut let_go = None;
+        if let Some(kept) = Arc::make_mut(&mut data.dead_letters).get_mut(&place) {
             let held = kept
                 .replays
                 .last()
@@ -1057,13 +1002,16 @@ impl MemoryStore {
             }
             kept.replays.push(replay.clone());
             if replay.outcome.landed() {
-                released = kept.parks.take();
+                let_go = Some(kept.clone());
+                kept.parks = None;
             }
         }
         if replay.outcome.landed() && data.feed_parks.contains_key(&id) {
             Arc::make_mut(&mut data.feed_parks).remove(&id);
         }
-        state.touched.extend(released);
+        if let Some(let_go) = let_go {
+            state.release(&let_go);
+        }
         self.committed(state);
         crate::Unlanded::Recorded
     }
@@ -1107,49 +1055,23 @@ impl EventStore for MemoryStore {
     }
 
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        write.foreign_row()?;
         let mut state = self.lock();
-        // Check it all first: a refusal lands nothing.
-        let (landing, next_sequence) = match write.events {
-            Some(events) => {
-                let (landing, length) = check_events(&state.data, events)?;
-                (landing, Some(length))
-            }
-            None => (None, None),
-        };
-        let landing_key = landing.as_ref().map(|l| l.key.clone());
-        let pending = |id: &Uuid| {
-            (state.data.outbox.iter()).any(|kept| kept.origin == write.owner && kept.id == *id)
-        };
-        if let Some(id) = write.claimed.iter().find(|id| !pending(id)) {
-            return Err(StoreError::NotPending {
-                owner: write.owner.into(),
-                id: *id,
-            });
-        }
-        for mark in write.marks {
-            let k = key(mark.stream);
-            let at = (k.clone(), write.owner.to_string());
-            let actual = state.data.positions.get(&at).copied().unwrap_or(0);
-            if actual != mark.expected {
-                return Err(StoreError::position_moved(
-                    write.owner,
-                    mark.stream,
-                    mark.expected,
-                    actual,
-                ));
-            }
-            state.data.edition_holds(&k, landing_key.as_ref())?;
-        }
-        let reactor_state = state.data.state_admitted(&write, landing_key.as_ref())?;
+        // Judge it all first: a refusal lands nothing.
+        let next_sequence = state.data.admitted(&write)?.next_sequence();
+        let reactor_state = (write.reactor_state).map(|kept| {
+            (
+                (key(kept.stream), write.owner.to_string()),
+                kept.state.clone(),
+            )
+        });
         let letters = write
             .dead_letters
             .iter()
             .map(|letter| Ok((letter_place(letter.key()?), letter.clone())))
             .collect::<Result<Vec<_>, StoreError>>()?;
-        let lands_pages = landing.as_ref().is_some_and(|l| !l.pages.is_empty());
+        let landing = write.events.filter(|events| !events.pages.is_empty());
         let snapshot = (write.events).and_then(|e| Some((key(e.stream), e.snapshot?.clone())));
-        if !lands_pages
+        if landing.is_none()
             && snapshot.is_none()
             && reactor_state.is_none()
             && write.marks.is_empty()
@@ -1161,18 +1083,17 @@ impl EventStore for MemoryStore {
         {
             return Ok(Written { next_sequence });
         }
-        if let Some(Landing { key: k, pages }) = landing {
-            if !pages.is_empty() {
-                state.land(k, pages);
-            }
+        if let Some(events) = landing {
+            state.land(key(events.stream), events.pages);
         }
         let data = Arc::make_mut(&mut state.data);
         if let Some((k, snapshot)) = snapshot {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
-        data.land_marks(write.owner, write.marks, reactor_state);
+        // Before the marks: a write's own mark is the last word on its stream.
         state.remove_letters(|_, kept| removed_by(kept, write.owner, write.removed_letters));
         let data = Arc::make_mut(&mut state.data);
+        data.land_marks(write.owner, write.marks, reactor_state);
         // Keep-first (decision 14.162): a letter under a key already kept
         // leaves the kept one unchanged.
         let places: Vec<LetterPlace> = letters.iter().map(|(place, _)| place.clone()).collect();
@@ -1213,6 +1134,11 @@ impl EventStore for MemoryStore {
         Ok(self.lock().find_command(&key(stream), command_id))
     }
 
+    /// Landed: a store in memory has no medium to refuse a write.
+    async fn probe(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         Ok(covers_of(&self.lock().data.streams, aggregate))
     }
@@ -1239,14 +1165,30 @@ impl SnapshotStore for MemoryStore {
 }
 
 impl PositionStore for MemoryStore {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         Ok(self
             .lock()
             .data
             .positions
             .get(&place(key))
-            .copied()
-            .unwrap_or(0))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
+        let state = self.lock();
+        let data = &state.data;
+        Ok((data.positions.iter())
+            .filter(|((_, of), position)| of == handler && position.waiting.is_some())
+            .map(|((k, _), position)| {
+                let stream = cover(k);
+                let letters = data.parking(handler, &stream);
+                (stream, position.clone(), letters)
+            })
+            .collect())
     }
 }
 
@@ -1605,8 +1547,8 @@ impl Processed for MemoryStore {
             .data
             .positions
             .iter()
-            .filter(|((_, of), next)| of == handler && **next > 0)
-            .map(|((k, _), next)| (cover(k), *next))
+            .filter(|((_, of), position)| of == handler && position.next > 0)
+            .map(|((k, _), position)| (cover(k), position.next))
             .collect())
     }
 }
@@ -1710,15 +1652,7 @@ impl DeadLetterStore for MemoryStore {
         owner: &str,
         stream: StreamRef<'_>,
     ) -> Result<Vec<LetterId>, StoreError> {
-        let cover = stream.to_cover();
-        let state = self.lock();
-        let mut letters: Vec<LetterId> = (state.data.dead_letters.values())
-            .filter(|kept| kept.letter.letter.source_component == owner)
-            .filter(|kept| kept.parks.as_ref() == Some(&cover))
-            .map(|kept| kept.id)
-            .collect();
-        letters.sort();
-        Ok(letters)
+        Ok(self.lock().data.parking(owner, &stream.to_cover()))
     }
 
     async fn park_marks(&self, owner: &str) -> Result<Vec<ParkMark>, StoreError> {
@@ -1826,8 +1760,9 @@ impl Import for MemoryStore {
             snapshots.insert(key(StreamRef::try_from(stream)?), snapshot.clone());
         }
         let positions = Arc::make_mut(&mut data.positions);
-        for (stream, handler, next) in &plan.positions {
-            positions.insert((key(StreamRef::try_from(stream)?), handler.clone()), *next);
+        for (stream, handler, position) in &plan.positions {
+            let at = (key(StreamRef::try_from(stream)?), handler.clone());
+            positions.insert(at, position.clone());
         }
         let states = Arc::make_mut(&mut data.reactor_states);
         for (stream, reactor, state) in &plan.reactor_states {

@@ -88,6 +88,12 @@
 //! [`CreditGate`], [`Delayed`] for held deliveries, and the recovery and
 //! resolution above.
 //!
+//! **Components on tasks.** [`component`] runs one component on tasks of its
+//! own, on the host's [`Spawn`](angzarr_ports::Spawn), reached by the streams
+//! written and by calls through a [`LocalClient`](component::LocalClient).
+//! [`Hub`] and [`Bus`] do not run on it; it is there for the hub whose
+//! handlers have tasks of their own, and for the aggregates.
+//!
 //! The handler types are the implementation's ([`Bus::Projector`],
 //! [`Bus::Policy`]): angzarr-router's `ProjectorHandler` and
 //! `PolicyComponent` depend on this workspace, so nothing here names them.
@@ -101,6 +107,8 @@
 //!   [`contract::reference`], the suites' reference run, whose live feed is
 //!   any transport's (it takes angzarr-ports' in-memory and faulty stores,
 //!   prost-types and tokio's timer).
+
+pub mod component;
 
 mod credit;
 mod decode;

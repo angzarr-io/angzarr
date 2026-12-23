@@ -100,25 +100,17 @@ impl Home {
 }
 
 /// A database on the embedded store's schema at `path`, written by
-/// `SqliteStore` itself (not the opener under test), closed, so the file
-/// holds everything. The store's connection closes on its own thread after
-/// the store is dropped, and the last connection's close checkpoints the log
-/// into the file and removes it: that removal is waited for, up to a
-/// deadline, as the sign the file is whole.
+/// `SqliteStore` itself (not the opener under test) and closed by it, so the
+/// file holds everything and no log is beside it. Closed, not dropped: a
+/// dropped store's connections close in no order, and where the last is a
+/// read-only one SQLite cannot move the log into the file.
 fn written(home: &Home, path: &Path) {
     home.mkdir(path.parent().unwrap());
     let real = home.real(path);
-    block_on(async { drop(direct(&real).await.unwrap()) });
+    block_on(async { direct(&real).await.unwrap().close().await.unwrap() });
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    while home.exists(Path::new(&wal)) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the store's connection never closed: its log is still beside the file"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    assert!(!home.exists(Path::new(&wal)), "closed, its log is gone");
 }
 
 /// An arg's value as text, a nested cause as its code.

@@ -1,14 +1,24 @@
 //! What a store reads and writes with: connections the host made and
-//! holds, handed in as sqlx pools ([`SqliteConnections`]). A store never
-//! opens a connection: every call and every read unit takes one of these
-//! and gives it back. [`crate::connect`] is the host's way to make them as
-//! the store's guarantees want them; a host may make its own instead.
+//! holds, handed in as sqlx pools ([`SqliteConnections`]). A store
+//! opens no connection for a call: every call and every read unit takes one
+//! of these and gives it back. [`crate::connect`] is the host's way to make
+//! them as the store's guarantees want them; a host may make its own
+//! instead.
+//!
+//! One thing opens a connection of its own: a test write
+//! ([`EventStore::probe`](angzarr_ports::EventStore::probe)), since only an
+//! open by path finds the file deleted, replaced or made read-only. The way
+//! to is [`crate::connect`]'s to give, with the connections it makes to a
+//! file. Connections a host made carry none: a store over them tests on one
+//! of the calls', which finds a full disk and misses those three.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use angzarr_ports::CommitSignal;
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
+use sqlx::ConnectOptions;
+use sqlx_core::sync::AsyncSemaphore;
 
 use crate::connect::Backer;
 use crate::returns::{Returns, Taken};
@@ -77,9 +87,30 @@ pub(crate) struct Held {
     pub(crate) returns: Arc<Returns>,
     /// Where a backup before a migration is written: see [`Backups`].
     pub(crate) backups: Backups,
+    /// The way to open a test write's connection, where whoever made these
+    /// gave one ([`crate::connect`] does, for a file).
+    pub(crate) probing: Option<Probing>,
     /// How many connections [`crate::connect`] opened for these.
     #[cfg(test)]
     pub(crate) opened: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// How a store tests that its file takes writes
+/// ([`EventStore::probe`](angzarr_ports::EventStore::probe)): one
+/// connection at a time, opened for the test write and closed after it.
+pub(crate) struct Probing {
+    /// How it is made: as the calls' connections are, the file never
+    /// created.
+    options: SqliteConnectOptions,
+    /// Held by the test write under way.
+    pub(crate) turn: AsyncSemaphore,
+}
+
+impl Probing {
+    /// A new connection to the file, for one test write.
+    pub(crate) async fn connect(&self) -> Result<SqliteConnection, sqlx::Error> {
+        self.options.connect().await
+    }
 }
 
 /// Where a store writes the backup it takes before a migration or an undo
@@ -133,10 +164,23 @@ impl SqliteConnections {
                 signal: CommitSignal::new(),
                 returns: Arc::default(),
                 backups,
+                probing: None,
                 #[cfg(test)]
                 opened: Arc::default(),
             }),
         }
+    }
+
+    /// These, a store over them given the way to open a connection for its
+    /// test write: as `options` do, the file never created.
+    pub(crate) fn probed(mut self, options: SqliteConnectOptions) -> Self {
+        Arc::get_mut(&mut self.held)
+            .expect("given as they are made")
+            .probing = Some(Probing {
+            options: options.create_if_missing(false),
+            turn: AsyncSemaphore::new(true, 1),
+        });
+        self
     }
 
     /// These, counting the connections opened for them on `opened`.
@@ -172,6 +216,18 @@ impl SqliteConnections {
     /// store's callers ([`Returns`]).
     pub(crate) async fn taken(&self) -> Result<Taken, sqlx::Error> {
         self.held.returns.acquire(&self.held.calls).await
+    }
+
+    /// The watch's connection made to read the file now. SQLite opens the
+    /// write-ahead log beside a file at a connection's first read, by its
+    /// path: left to a test write that asks it whose file this is, it could
+    /// find another store's there.
+    pub(crate) async fn reached(&self) -> Result<(), sqlx::Error> {
+        let mut watch = self.held.returns.acquire(&self.held.watch).await?;
+        sqlx::query("PRAGMA schema_version")
+            .execute(&mut *watch)
+            .await
+            .map(drop)
     }
 
     /// Close every connection, the watch's first, then the read units',

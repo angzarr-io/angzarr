@@ -112,6 +112,7 @@
 //! three `grpc.health.v1` statuses that follow from them, shared by the
 //! runtime that sets them and the server that serves them.
 
+pub mod admission;
 mod changes;
 mod error;
 pub mod import;
@@ -161,9 +162,10 @@ pub use store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
     DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, FeedPark,
     FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Park, ParkMark, PositionStore, Processed, ReactorState, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning, SnapshotStore,
-    StateWrite, Store, Unlanded, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
+    OutboxEntry, Park, ParkMark, Position, PositionStore, Processed, ReactorState,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning,
+    SnapshotStore, StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
+    UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};

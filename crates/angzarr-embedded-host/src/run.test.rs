@@ -397,8 +397,10 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
 /// Why: the owner's ruling (2026-12-12): `run` is the generated main's one
 /// call, and every task it runs is the host's. The config's read, which
 /// blocks, is handed to the host's spawner, counted, never to a blocking
-/// pool or a thread of angzarr's; so is the watch of its store's write lock
-/// (the wedge bound, decision 14.164), which its SQLite store has. An
+/// pool or a thread of angzarr's; so are the watch of its store's write lock
+/// (the wedge bound, decision 14.164), which its SQLite store has, and the
+/// tests of its store's medium while it refuses writes (decision 14.200).
+/// An
 /// application of in-process components only runs nothing else off its
 /// caller.
 #[tokio::test(flavor = "multi_thread")]
@@ -424,8 +426,8 @@ async fn run_hands_its_config_read_to_the_hosts_spawner() {
     assert!(app.is_ok(), "{:?}", app.err());
     assert_eq!(
         counting.spawned(),
-        2,
-        "the config's read, and the wedge bound's watch"
+        3,
+        "the config's read, the wedge bound's watch, and the medium's tests"
     );
 }
 

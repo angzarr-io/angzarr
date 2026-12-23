@@ -690,7 +690,11 @@ async fn position(app: &App<Arc<SqliteStore>>, handler: &str) -> u64 {
         handler,
         stream: StreamRef::try_from(&table).unwrap(),
     };
-    app.store().position(key).await.expect("read")
+    app.store()
+        .position(key)
+        .await
+        .map(|at| at.next)
+        .expect("read")
 }
 
 /// Every outbox entry not yet cleared.

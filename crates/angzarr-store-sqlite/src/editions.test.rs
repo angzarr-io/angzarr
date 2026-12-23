@@ -106,7 +106,7 @@ async fn a_position_on_a_stream_of_a_missing_edition_is_refused_with_its_write()
         store.write(write).await.map(|w| w.next_sequence),
         Ok(Some(1))
     );
-    assert_eq!(store.position(key("a", e)).await, Ok(1));
+    assert_eq!(store.position(key("a", e)).await.map(|at| at.next), Ok(1));
 }
 
 /// Why: only the pre-write state counts: a fork landing in the write
@@ -142,7 +142,7 @@ async fn a_fork_in_the_write_vouches_for_its_own_streams_position_alone() {
         })
         .await
         .unwrap();
-    assert_eq!(store.position(key("a", e)).await, Ok(1));
+    assert_eq!(store.position(key("a", e)).await.map(|at| at.next), Ok(1));
 }
 
 /// Why: a stream of its own rows needs no vouching: a position on a
@@ -155,8 +155,11 @@ async fn a_position_on_a_forked_or_a_main_stream_lands() {
     put(&store, key("a", main), 4).await.unwrap();
     fork(&store, e).await;
     put(&store, key("a", e), 2).await.unwrap();
-    assert_eq!(store.position(key("a", main)).await, Ok(4));
-    assert_eq!(store.position(key("a", e)).await, Ok(2));
+    assert_eq!(
+        store.position(key("a", main)).await.map(|at| at.next),
+        Ok(4)
+    );
+    assert_eq!(store.position(key("a", e)).await.map(|at| at.next), Ok(2));
 }
 
 /// Why: an end is a commit like a write: the change feed tells a follower
@@ -226,7 +229,11 @@ async fn an_end_keeps_the_neighbours_of_its_edition() {
     assert_eq!(store.end_edition("x", &ended_meta()).await, Ok(2));
     for (s, read) in streams.into_iter().zip(before) {
         assert_eq!(store.read(s, 0, None).await, Ok(read), "{s:?}");
-        assert_eq!(store.position(key("a", s)).await, Ok(1), "{s:?}");
+        assert_eq!(
+            store.position(key("a", s)).await.map(|at| at.next),
+            Ok(1),
+            "{s:?}"
+        );
         assert!(store.read_snapshot(s).await.unwrap().is_some(), "{s:?}");
     }
     for s in [e, sibling] {

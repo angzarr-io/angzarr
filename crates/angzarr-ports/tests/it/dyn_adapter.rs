@@ -43,6 +43,7 @@ async fn the_outbox_is_written_and_drained_through_dyn() {
         stream: main_stream("order", 1),
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     let entries = [entry(1, "policy", 1)];
     EventStore::write(
