@@ -21,15 +21,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_ports::contract::{
-    append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
+    append, at, command, correlated, created_page, edition_stream, entry, main_stream, page,
+    put_outbox, put_snapshot, snapshot,
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Arg, ChangeCursor, Changed, Changes, CommitNotify, CommitWait, EventStore, Export, ExportRow,
-    Migrations, Outbox, PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamRef, Watch,
+    Mark, Migrations, Outbox, PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -3118,6 +3119,69 @@ async fn a_handle_counts_the_statements_it_sends() {
     assert_eq!(store.round_trips(), 6);
     store.read(stream(1), 0, None).await.unwrap();
     assert_eq!(store.round_trips(), 7);
+}
+
+/// Why: every command and every handled event is one write, so a statement
+/// more in judging it is paid on each. What a step costs is what it holds:
+/// `BEGIN` and `COMMIT`; one a claim, which clears it; four for its events,
+/// as above; one a mark, which moves it; two for a state, its version and
+/// itself. A fork asks also whether the stream is forked already, and a
+/// forked stream's events that and whether it has ended. A mark on an
+/// edition's stream costs one more where the stream is forked, which says
+/// that its edition exists, and two where it is not.
+#[tokio::test]
+async fn a_step_is_judged_by_the_statements_that_land_it() {
+    let store = open_in_memory().await.unwrap();
+    let (trigger, own) = (stream(1), stream(2));
+    let early = edition_stream("tasks", 1, "early");
+    let unforked = edition_stream("tasks", 3, "early");
+    append(&store, trigger, 0, &[page(0, 1)]).await.unwrap();
+    let sent = [entry(1, "wallet", 1)];
+    put_outbox(&store, &sent).await;
+    let state = snapshot(0, "asked");
+    let mark_of = |stream, expected| Mark {
+        stream,
+        expected,
+        next: expected + 1,
+        waiting: None,
+    };
+    let cost = async |write: Write<'_>| {
+        let before = store.round_trips();
+        store.write(write).await.unwrap();
+        store.round_trips() - before
+    };
+    let marks = [mark_of(trigger, 0)];
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "a mark");
+    let (marks, claimed, first) = ([mark_of(trigger, 1)], [sent[0].id], [page(0, 1)]);
+    let step = Write {
+        marks: &marks,
+        claimed: &claimed,
+        reactor_state: Some(StateWrite {
+            stream: trigger,
+            expected: 0,
+            state: &state,
+        }),
+        ..Write::append("wallet", own, 0, &first)
+    };
+    assert_eq!(cost(step).await, 10, "a whole step");
+    let fork = [created_page(1)];
+    let forking = Write::append("wallet", early, 1, &fork);
+    assert_eq!(
+        cost(forking).await,
+        7,
+        "a fork: whether it is one, and main's"
+    );
+    let later = [page(2, 1)];
+    let marks = [mark_of(early, 0)];
+    let write = Write {
+        marks: &marks,
+        ..Write::append("wallet", early, 2, &later)
+    };
+    assert_eq!(cost(write).await, 9, "in an edition, its own stream marked");
+    let marks = [mark_of(early, 1)];
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 4, "forked");
+    let marks = [mark_of(unforked, 0)];
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 5, "unforked");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head

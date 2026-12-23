@@ -43,16 +43,19 @@ use angzarr_proto::v1::{
 use prost::Message;
 use prost_types::Timestamp;
 
+use crate::admission::{self, Facts, Halt, Landing, Need};
 use crate::changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
+#[cfg(feature = "purge")]
+use crate::store::is_fork;
 use crate::store::{
-    edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
-    DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import,
-    ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
-    Position, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
-    Replay, ReplayOutcome, SnapshotStore, Waiting, Watch, Write, Written,
+    edition_ended, is_ended, parent_of, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
+    DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import, ImportRow,
+    Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
+    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
+    ReplayOutcome, SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -391,20 +394,6 @@ impl Data {
         self.edition_streams(name).next().is_some()
     }
 
-    /// That a row about stream `k` makes no edition (only a fork does): it
-    /// is refused `EditionNotFound` in an edition that does not exist,
-    /// unless `k` holds a row of its own there or is `landing` one.
-    fn edition_holds(&self, k: &Key, landing: Option<&Key>) -> Result<(), StoreError> {
-        match &k.1 {
-            Some(name)
-                if self.own(k).is_empty() && landing != Some(k) && !self.edition_exists(name) =>
-            {
-                Err(StoreError::EditionNotFound { name: name.clone() })
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// `owner`'s positions as `marks` say, one forgotten taking its state on
     /// the stream with it; then `reactor_state`, kept where it is keyed,
     /// one version past the one there (1 where none is).
@@ -431,31 +420,49 @@ impl Data {
         }
     }
 
-    /// The reactor's state `write` carries, where it is kept: its stream's
-    /// edition holding ([`Data::edition_holds`]), and refused
-    /// [`StoreError::ReactorStateMoved`] unless the state there is at the
-    /// version the write expects.
-    fn state_admitted(
-        &self,
-        write: &Write<'_>,
-        landing: Option<&Key>,
-    ) -> Result<Option<(PositionPlace, Snapshot)>, StoreError> {
-        let Some(kept) = write.reactor_state else {
-            return Ok(None);
-        };
-        let k = key(kept.stream);
-        self.edition_holds(&k, landing)?;
-        let at = (k, write.owner.to_string());
-        let actual = self.state_version(&at);
-        if actual != kept.expected {
-            return Err(StoreError::reactor_state_moved(
-                write.owner,
-                kept.stream,
-                kept.expected,
-                actual,
-            ));
+    /// The fact of `write` the admission rule needs next, added to `facts`.
+    fn learn(&self, write: &Write<'_>, need: Need<'_>, facts: &mut Facts) {
+        let owner = || write.owner.to_string();
+        let holds = |stream| !self.own(&key(stream)).is_empty();
+        match need {
+            Need::Pending(id) => {
+                let ours = |kept: &OutboxEntry| kept.origin == write.owner && kept.id == id;
+                facts.pending.push(self.outbox.iter().any(ours));
+            }
+            Need::Forked(stream) => facts.forked = Some(holds(stream)),
+            Need::Ended(stream) => facts.ended = Some(self.own(&key(stream)).is_ended()),
+            Need::ParentForked(stream) => facts.parent_forked = Some(holds(stream)),
+            Need::Length(stream) => {
+                facts.length = Some(self.view(&key(stream)).len() as u64);
+            }
+            Need::Edition { name, .. } => facts.editions.push(self.edition_exists(name)),
+            Need::Position(mark) => {
+                let before = write.marks[..facts.positions.len()].iter();
+                let moved = before.rev().find(|moved| moved.stream == mark.stream);
+                let kept = || self.positions.get(&(key(mark.stream), owner()));
+                facts.positions.push(match moved {
+                    Some(moved) => moved.next,
+                    None => kept().map_or(0, |position| position.next),
+                });
+            }
+            Need::StateVersion(kept) => {
+                facts.state_version = Some(self.state_version(&(key(kept.stream), owner())));
+            }
         }
-        Ok(Some((at, kept.state.clone())))
+    }
+
+    /// Whether `write` may land, whole ([`crate::admission`]).
+    fn admitted<'a>(&self, write: &Write<'a>) -> Result<Landing<'a>, StoreError> {
+        let mut facts = Facts::default();
+        loop {
+            let judged = admission::lands(write, &facts)
+                .and_then(|landing| landing.moves(&facts).map(|()| landing));
+            match judged {
+                Ok(landing) => return Ok(landing),
+                Err(Halt::Needs(need)) => self.learn(write, need, &mut facts),
+                Err(Halt::Refused(refused)) => return Err(refused),
+            }
+        }
     }
 
     /// The version the reactor's state at `at` is at: 0 while none is kept.
@@ -650,34 +657,6 @@ impl Data {
     }
 }
 
-/// Refuse an append to a stream of `length` that does not expect that
-/// length, or whose pages do not run on from it.
-fn check_append(
-    stream: StreamRef<'_>,
-    length: u64,
-    expected: u64,
-    pages: &[EventPage],
-) -> Result<(), StoreError> {
-    if expected != length {
-        return Err(StoreError::conflict(stream, expected, length));
-    }
-    check_run(stream, expected, pages)
-}
-
-/// Refuse pages whose sequences do not run on from `expected`.
-fn check_run(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<(), StoreError> {
-    for (due, page) in (expected..).zip(pages) {
-        if page.sequence != Some(Sequence::at(due)) {
-            return Err(StoreError::discontinuous(
-                stream,
-                due,
-                page.plain_sequence(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// `view`, the whole of a stream, as a slice of `from <= sequence < to`:
 /// only the pages in it are copied.
 fn slice(view: &View<'_>, from: u64, to: Option<u64>) -> Slice {
@@ -746,76 +725,6 @@ fn find_in(commands: &Commands, view: &View<'_>, id: Uuid) -> Vec<EventPage> {
         })
         .cloned()
         .collect()
-}
-
-/// What a write's stream part lands: its own rows to add.
-struct Landing<'a> {
-    key: Key,
-    pages: &'a [EventPage],
-}
-
-/// Check a write's stream part against `data`, as 14.32's rules have it
-/// (with 14.107's explicit forks): what lands (if anything), and the
-/// stream's length after.
-fn check_events<'a>(
-    data: &Data,
-    events: Append<'a>,
-) -> Result<(Option<Landing<'a>>, u64), StoreError> {
-    let Append {
-        stream,
-        expected,
-        pages,
-        snapshot: _,
-    } = events;
-    let k = key(stream);
-    let length = data.view(&k).len() as u64;
-    let landing = |key| Some(Landing { key, pages });
-    if stream.edition.is_none() {
-        if pages.iter().any(is_fork) {
-            return Err(StoreError::EditionNameRequired);
-        }
-        check_append(stream, length, expected, pages)?;
-        return Ok((landing(k), length + pages.len() as u64));
-    }
-    if pages.iter().skip(1).any(is_fork) {
-        return Err(StoreError::edition_already_forked(stream));
-    }
-    if !data.own(&k).is_empty() {
-        if pages.first().is_some_and(is_fork) {
-            return Err(StoreError::edition_already_forked(stream));
-        }
-        if !pages.is_empty() && data.own(&k).is_ended() {
-            return Err(StoreError::edition_ended(stream));
-        }
-        check_append(stream, length, expected, pages)?;
-        return Ok((landing(k), length + pages.len() as u64));
-    }
-    // A stream with no row in the edition: only its fork lands first.
-    match pages.first() {
-        None => {
-            check_append(stream, length, expected, pages)?;
-            Ok((None, length))
-        }
-        Some(first) if is_fork(first) => {
-            // 14.36: the fork is where it says, at or below its parent's
-            // head; a parent edition must hold the stream (decision 14.142).
-            let parent = parent_of(first);
-            let parent_key = (k.0.clone(), parent.map(str::to_string), k.2);
-            if let (Some(edition), true) = (parent, data.own(&parent_key).is_empty()) {
-                return Err(StoreError::edition_not_forked(StreamRef {
-                    edition: Some(edition),
-                    ..stream
-                }));
-            }
-            let length = data.view(&parent_key).len() as u64;
-            if expected > length {
-                return Err(StoreError::conflict(stream, expected, length));
-            }
-            check_run(stream, expected, pages)?;
-            Ok((landing(k), expected + pages.len() as u64))
-        }
-        Some(_) => Err(StoreError::edition_not_forked(stream)),
-    }
 }
 
 /// What the store's lock guards: the data, and the index of its commands.
@@ -1146,49 +1055,23 @@ impl EventStore for MemoryStore {
     }
 
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        write.foreign_row()?;
         let mut state = self.lock();
-        // Check it all first: a refusal lands nothing.
-        let (landing, next_sequence) = match write.events {
-            Some(events) => {
-                let (landing, length) = check_events(&state.data, events)?;
-                (landing, Some(length))
-            }
-            None => (None, None),
-        };
-        let landing_key = landing.as_ref().map(|l| l.key.clone());
-        let pending = |id: &Uuid| {
-            (state.data.outbox.iter()).any(|kept| kept.origin == write.owner && kept.id == *id)
-        };
-        if let Some(id) = write.claimed.iter().find(|id| !pending(id)) {
-            return Err(StoreError::NotPending {
-                owner: write.owner.into(),
-                id: *id,
-            });
-        }
-        for mark in write.marks {
-            let k = key(mark.stream);
-            let at = (k.clone(), write.owner.to_string());
-            let actual = (state.data.positions.get(&at)).map_or(0, |position| position.next);
-            if actual != mark.expected {
-                return Err(StoreError::position_moved(
-                    write.owner,
-                    mark.stream,
-                    mark.expected,
-                    actual,
-                ));
-            }
-            state.data.edition_holds(&k, landing_key.as_ref())?;
-        }
-        let reactor_state = state.data.state_admitted(&write, landing_key.as_ref())?;
+        // Judge it all first: a refusal lands nothing.
+        let next_sequence = state.data.admitted(&write)?.next_sequence();
+        let reactor_state = (write.reactor_state).map(|kept| {
+            (
+                (key(kept.stream), write.owner.to_string()),
+                kept.state.clone(),
+            )
+        });
         let letters = write
             .dead_letters
             .iter()
             .map(|letter| Ok((letter_place(letter.key()?), letter.clone())))
             .collect::<Result<Vec<_>, StoreError>>()?;
-        let lands_pages = landing.as_ref().is_some_and(|l| !l.pages.is_empty());
+        let landing = write.events.filter(|events| !events.pages.is_empty());
         let snapshot = (write.events).and_then(|e| Some((key(e.stream), e.snapshot?.clone())));
-        if !lands_pages
+        if landing.is_none()
             && snapshot.is_none()
             && reactor_state.is_none()
             && write.marks.is_empty()
@@ -1200,10 +1083,8 @@ impl EventStore for MemoryStore {
         {
             return Ok(Written { next_sequence });
         }
-        if let Some(Landing { key: k, pages }) = landing {
-            if !pages.is_empty() {
-                state.land(k, pages);
-            }
+        if let Some(events) = landing {
+            state.land(key(events.stream), events.pages);
         }
         let data = Arc::make_mut(&mut state.data);
         if let Some((k, snapshot)) = snapshot {
