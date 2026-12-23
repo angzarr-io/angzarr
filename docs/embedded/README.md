@@ -43,7 +43,7 @@ bus conformance suite holds it to the interface.
 | [`angzarr-store-sqlite`](../../crates/angzarr-store-sqlite) | angzarr-ports on SQLite, the one SQLite adapter angzarr-embedded and angzarr share: a leaf (nothing of angzarr-embedded), sea-query statements on sqlx, with its migrations; held to the ports' conformance suite |
 | [`angzarr-embedded-serve`](../../crates/angzarr-embedded-serve) | serves an embedded kernel over the coordinator edges |
 | [`sqlite-store-opener`](../../crates/sqlite-store-opener) | places a project's SQLite store and makes its connections |
-| [`angzarr-store-remote`](../../crates/angzarr-store-remote) | the broker-free Subscribe client: a feed of the bus's hub over `Subscribe`, `EventRead` over `GetEvents` |
+| [`angzarr-store-remote`](../../crates/angzarr-store-remote) | the broker-free Subscribe client: the bus's transport over `Subscribe`, `EventRead` over `GetEvents` |
 | [`angzarr-embedded-catalog-check`](../../crates/angzarr-embedded-catalog-check) | test-only: every error code has a message, with exactly its args, in every shipped Fluent catalog |
 | [`angzarr-embedded-conformance`](../../crates/angzarr-embedded-conformance) | test-only: the spec's coordinator-contract tier (its `.feature` files read through the `angzarr-project` package) run against the kernel by cucumber; each scenario it does not run is tagged with why, the one record of where angzarr-embedded and the contract part |
 
