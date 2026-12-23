@@ -43,6 +43,7 @@ use super::failures::OnHandlerFailure;
 use super::handle::{Kernel, OutboxOwner, Subscribed};
 use super::hatch::Projector;
 use super::kept::{KeptPositions, OwnPositions};
+use super::misconfigured::Misconfigured;
 use super::projector::project_request;
 use super::route::Handed;
 use super::store::{Stands, Store, StoreError};
@@ -110,6 +111,31 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
     /// Its registered name.
     pub fn name(&self) -> &str {
         self.receives.name()
+    }
+
+    /// Whether it can run here.
+    ///
+    /// # Errors
+    ///
+    /// It has nothing to handle, or handles the events of another
+    /// application's aggregate, which this store never holds.
+    pub(crate) fn admitted(&self) -> Result<(), Misconfigured> {
+        let catalog = self.kernel.registry().catalog();
+        let component = || self.name().to_string();
+        if let (true, Some(owner)) = (self.sources.is_empty(), self.receives.owner()) {
+            return Err(Misconfigured::NoInputAggregate {
+                component: component(),
+                kind: owner.component().kind.as_str_name().to_string(),
+            });
+        }
+        let remote = self.sources.iter().find(|source| catalog.is_remote(source));
+        match remote {
+            Some(aggregate) => Err(Misconfigured::RemoteSource {
+                aggregate: aggregate.clone(),
+                component: component(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The aggregates whose events it handles.
@@ -477,4 +503,4 @@ fn coded_report(report: &Report) -> CodedError {
 
 #[cfg(test)]
 #[path = "event_handler.test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -52,6 +52,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_ports::{Changes, FeedCursors, ListStreams, Processed};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -105,6 +106,15 @@ pub enum CatchUpError {
     /// bug, INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the call
     /// named in the `cause`. Nothing was handed, and no retry mends it.
     PositionCallMissing { cause: coded_diagnostic::Report },
+    /// The handler `component` waited for did not come to the end of
+    /// `stream` ([`EventHandlers::caught_up`](crate::EventHandlers::caught_up)):
+    /// it is held there, or parked or halted, for the `cause`.
+    /// FAILED_PRECONDITION.
+    Stuck {
+        component: String,
+        stream: Box<Cover>,
+        cause: coded_diagnostic::Report,
+    },
 }
 
 impl CatchUpError {
@@ -113,9 +123,9 @@ impl CatchUpError {
     pub fn status(&self) -> Code {
         match self {
             CatchUpError::ComponentNotFound { .. } => Code::NotFound,
-            CatchUpError::NotEventHandler { .. } | CatchUpError::ScopeUnread { .. } => {
-                Code::FailedPrecondition
-            }
+            CatchUpError::NotEventHandler { .. }
+            | CatchUpError::ScopeUnread { .. }
+            | CatchUpError::Stuck { .. } => Code::FailedPrecondition,
             CatchUpError::RequestInvalid { .. } => Code::InvalidArgument,
             CatchUpError::StoreUnavailable { cause }
                 if matches!(cause.first(), StoreError::Damaged { .. }) =>
@@ -153,6 +163,7 @@ impl Diagnostic for CatchUpError {
             CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
             CatchUpError::PositionUnanswered { .. } => AngzarrReason::ProjectorPositionUnanswered,
             CatchUpError::PositionCallMissing { .. } => AngzarrReason::UnhandledHandlerError,
+            CatchUpError::Stuck { .. } => return coded_diagnostic::code!("handler-not-caught-up"),
         };
         reason.as_str_name()
     }
@@ -180,6 +191,15 @@ impl Diagnostic for CatchUpError {
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::StoreLost { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::PositionCallMissing { cause } => vec![(args::CAUSE, Arg::nested(cause))],
+            CatchUpError::Stuck {
+                component,
+                stream,
+                cause,
+            } => vec![
+                (args::COMPONENT, component.as_str().into()),
+                (args::STREAM, crate::error::cover_text(stream).into()),
+                (args::CAUSE, Arg::nested(cause)),
+            ],
             CatchUpError::PositionUnanswered { component, cause } => vec![
                 (args::COMPONENT, component.as_str().into()),
                 (args::CAUSE, Arg::nested(cause)),
@@ -231,6 +251,11 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
             cause: coded_diagnostic::Report::of(&crate::kept::PositionCallMissing {
                 call: angzarr_router::cpb::projector_service_calls::CLEAR.to_string(),
             }),
+        },
+        CatchUpError::Stuck {
+            component: "order-summary".to_string(),
+            stream: Box::new(crate::sample_stream()),
+            cause: coded_diagnostic::Report::of(&StoreError::PurgeNotEnabled),
         },
     ]
 }
@@ -565,6 +590,7 @@ impl Kernel {
             lettered: 0,
         };
         let ran = match &handler {
+            _ if self.memory().on_tasks(name).is_some() => self.told(name, &cover, ran).await,
             Handler::Projector(_) | Handler::Stepped => {
                 self.driven_owed(store, name, &cover, ran).await
             }
@@ -588,6 +614,24 @@ impl Kernel {
             done: 0,
             total: 0,
         })
+    }
+
+    /// `name`, which runs on tasks of its own, told of `cover`'s stream up to
+    /// the head read, and waited for: its turns on the stream are the ones an
+    /// event of it brings, so it is handed nothing beside them. Its failure is
+    /// in the outcome. A stream this parks was parked by one letter.
+    async fn told(&self, name: &str, cover: &Cover, mut ran: Ran) -> Result<Ran, CatchUpError> {
+        let stream = StreamKey::try_from(cover).map_err(unavailable)?;
+        let Some(runs) = self.memory().on_tasks(name) else {
+            return Ok(ran);
+        };
+        if ran.from >= ran.head {
+            return Ok(ran);
+        }
+        let before = runs.is_paused(&stream).await.map_err(unavailable)?;
+        let turned = runs.tell(&stream, ran.head).await;
+        ran.lettered = u32::from(!before && turned == Turned::Paused);
+        Ok(ran)
     }
 
     /// Where `handler` (named `name`) is on `cover`'s stream: its position

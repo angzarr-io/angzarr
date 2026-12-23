@@ -372,20 +372,23 @@ impl<H: Handler> Hub<H> {
     /// # Errors
     ///
     /// The marks cannot be read. Nothing was taken up; it is asked again.
-    pub async fn take_up(&self) -> Result<(), StoreError> {
+    pub fn take_up(&self) -> BoxFuture<'static, Result<(), StoreError>> {
         let notices = self.running.notices();
-        for waiting in self.positions.waiting().await? {
-            if waiting.parked {
-                continue;
+        let positions = Arc::clone(&self.positions);
+        Box::pin(async move {
+            for waiting in positions.waiting().await? {
+                if waiting.parked {
+                    continue;
+                }
+                // The head is not known, and need not be: a turn reads to the
+                // end. Given back once the hub stops: the mark stands as it is.
+                let _ = notices.tell(Touched {
+                    stream: waiting.stream.cover().clone(),
+                    head: waiting.position.next,
+                });
             }
-            // The head is not known, and need not be: a turn reads to the end.
-            // Given back once the hub stops: the mark stands as it is.
-            let _ = notices.tell(Touched {
-                stream: waiting.stream.cover().clone(),
-                head: waiting.position.next,
-            });
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Tell the handler of `stream`, whose head is `head`, whoever else did,

@@ -120,6 +120,7 @@ mod driven_kernel;
 mod driver;
 mod error;
 mod event_handler;
+mod event_handlers;
 mod failures;
 mod fixture;
 mod halts;
@@ -279,6 +280,7 @@ pub use error::{
     StepError, UpcastError, UpcasterUndescribed,
 };
 pub use event_handler::{Answered, EventHandler};
+pub use event_handlers::{EventHandlers, OnTasks, Pending};
 pub use failures::{
     FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
 };

@@ -1032,6 +1032,12 @@ impl Kernel {
             };
             let books = committed.duplicate.into_iter().chain(committed.steps);
             let books: Vec<&EventBook> = books.filter(ours).collect();
+            if let Some(runs) = self.memory.on_tasks(&entry.name) {
+                for book in books {
+                    waited.asked(&entry.name, &*runs, book).await;
+                }
+                continue;
+            }
             self.project_named(port, entry, &books, letters, waited)
                 .await;
         }

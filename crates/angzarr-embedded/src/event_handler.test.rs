@@ -25,30 +25,32 @@ use crate::toys::{at, cover, ledger, ledger_root, no_retries, registry, Account,
 use crate::v1::{Cover, EventBook, EventPage, RuntimeCondition};
 use crate::{Kernel, OnHandlerFailure, OnRetryable, Registry, Settings};
 
-const POLICY: &str = "scripted-policy";
-const PROJECTOR: &str = "scripted-view";
+pub(crate) const POLICY: &str = "scripted-policy";
+pub(crate) const PROJECTOR: &str = "scripted-view";
 
 /// Business code that fails as its script says, then works.
 #[derive(Clone, Default)]
-struct Scripted(Arc<Mutex<Script>>);
+pub(crate) struct Scripted(pub(crate) Arc<Mutex<Script>>);
 
 #[derive(Default)]
-struct Script {
-    failures: VecDeque<CodedError>,
+pub(crate) struct Script {
+    pub(crate) failures: VecDeque<CodedError>,
     handed: Vec<u64>,
     /// How long each attempt was given.
     given: Vec<Option<Duration>>,
+    /// It works on what it is handed until this is let go.
+    pub(crate) busy: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Scripted {
-    fn failing(failures: impl IntoIterator<Item = CodedError>) -> Scripted {
+    pub(crate) fn failing(failures: impl IntoIterator<Item = CodedError>) -> Scripted {
         let scripted = Scripted::default();
         scripted.0.lock().unwrap().failures.extend(failures);
         scripted
     }
 
     /// The sequence of each event it was handed, each attempt.
-    fn handed(&self) -> Vec<u64> {
+    pub(crate) fn handed(&self) -> Vec<u64> {
         self.0.lock().unwrap().handed.clone()
     }
 
@@ -62,7 +64,7 @@ impl Scripted {
 }
 
 /// [`Scripted`] as a projector of the account.
-struct View(Scripted);
+pub(crate) struct View(pub(crate) Scripted);
 
 impl cpb::ProjectorService for View {
     fn project<'a>(
@@ -72,8 +74,20 @@ impl cpb::ProjectorService for View {
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         self.0 .0.lock().unwrap().given.push(deadline.span());
         let ran = self.0.ran(request.events.as_ref());
-        let answered = ran.map(|_| cpb::ProjectResponse::default());
-        Box::pin(std::future::ready(answered))
+        let answered = ran.map(|page| cpb::ProjectResponse {
+            projection: Some(crate::pack(&ledger::Record {
+                source_sequence: page.plain_sequence(),
+                cents: 0,
+            })),
+            ..cpb::ProjectResponse::default()
+        });
+        let busy = self.0 .0.lock().unwrap().busy.clone();
+        Box::pin(async move {
+            if let Some(busy) = busy {
+                busy.notified().await;
+            }
+            answered
+        })
     }
 }
 
@@ -84,7 +98,7 @@ impl Named for View {
 }
 
 /// [`Scripted`] as a policy that books each account event in the ledger.
-struct Books(Scripted);
+pub(crate) struct Books(pub(crate) Scripted);
 
 impl cpb::PolicyService for Books {
     fn react<'a>(
@@ -131,17 +145,17 @@ impl Named for Books {
 }
 
 /// A failure that may pass.
-fn away() -> CodedError {
+pub(crate) fn away() -> CodedError {
     CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-away", [])
 }
 
 /// One that will not.
-fn bug() -> CodedError {
+pub(crate) fn bug() -> CodedError {
     CodedError::bug("toy-bug", [])
 }
 
 /// The host's executor: tokio's, the test's own.
-struct Tasks;
+pub(crate) struct Tasks;
 
 impl angzarr_ports::Spawn for Tasks {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
@@ -150,7 +164,7 @@ impl angzarr_ports::Spawn for Tasks {
 }
 
 /// Tokio's clock.
-struct Clock;
+pub(crate) struct Clock;
 
 impl crate::Time for Clock {
     fn sleep(&self, span: Duration) -> BoxFuture<'_, ()> {
@@ -166,15 +180,23 @@ impl crate::Time for Clock {
     }
 }
 
+/// A second, then doubling to a minute.
+pub(crate) const RETRY: Backoff = Backoff {
+    initial: Duration::from_secs(1),
+    multiplier: 2.0,
+    max: Duration::from_secs(60),
+    jitter: 0.0,
+};
+
 /// An application over a store: its kernel, and its handlers' hubs.
-struct World {
-    store: Arc<MemoryStore>,
-    kernel: Kernel,
-    unwritable: RuntimeConditions,
+pub(crate) struct World {
+    pub(crate) store: Arc<MemoryStore>,
+    pub(crate) kernel: Kernel,
+    pub(crate) unwritable: RuntimeConditions,
 }
 
 impl World {
-    fn new(registry: Registry, set: impl FnOnce(Settings) -> Settings) -> World {
+    pub(crate) fn new(registry: Registry, set: impl FnOnce(Settings) -> Settings) -> World {
         let settings = Settings::new(registry)
             .log_with(Arc::new(crate::MemoryDeadLetters::new()))
             .on_retryable(no_retries())
@@ -186,22 +208,22 @@ impl World {
         }
     }
 
-    fn projecting(view: &Scripted) -> World {
+    pub(crate) fn projecting(view: &Scripted) -> World {
         World::projecting_so(view, |settings| settings)
     }
 
-    fn projecting_so(view: &Scripted, set: impl FnOnce(Settings) -> Settings) -> World {
+    pub(crate) fn projecting_so(view: &Scripted, set: impl FnOnce(Settings) -> Settings) -> World {
         let mut registry = registry();
         let view = View(view.clone());
         registry.handler_projector(&["account"], view).unwrap();
         World::new(registry, set)
     }
 
-    fn reacting(policy: &Scripted) -> World {
+    pub(crate) fn reacting(policy: &Scripted) -> World {
         World::reacting_so(policy, |settings| settings)
     }
 
-    fn reacting_so(policy: &Scripted, set: impl FnOnce(Settings) -> Settings) -> World {
+    pub(crate) fn reacting_so(policy: &Scripted, set: impl FnOnce(Settings) -> Settings) -> World {
         let mut registry = registry();
         registry.component_policy(Books(policy.clone())).unwrap();
         World::new(registry, set)
@@ -219,32 +241,27 @@ impl World {
             events: Arc::new(Events::new(Arc::clone(&self.store), Arc::new(Opaque))),
             commits: self.store.follow(),
             instances: NonZeroUsize::MIN,
-            retry: Backoff {
-                initial: Duration::from_secs(1),
-                multiplier: 2.0,
-                max: Duration::from_secs(60),
-                jitter: 0.0,
-            },
+            retry: RETRY,
         };
         start(name, parts, &Tasks, Arc::new(Clock))
     }
 
     /// The account's `n`th command, accepted: its event `n - 1`.
-    async fn commit(&self, n: u128) {
+    pub(crate) async fn commit(&self, n: u128) {
         let when = at(n as i64);
         let handled = (self.kernel).handle::<Account, _>(&*self.store, nth(n), &when);
         crate::toys::accepted(handled.await.expect("handled"));
     }
 
     /// Where `handler`'s row says it stands on the account.
-    fn row(&self, handler: &str) -> Position {
+    pub(crate) fn row(&self, handler: &str) -> Position {
         let stream = account();
         let stream = sref(&stream);
         let key = PositionKey { handler, stream };
         self.store.position(key).ready().expect("read")
     }
 
-    fn letters(&self) -> Vec<angzarr_ports::KeptLetter> {
+    pub(crate) fn letters(&self) -> Vec<angzarr_ports::KeptLetter> {
         use angzarr_ports::DeadLetterStore as _;
         self.store.kept_letters(None, 100).ready().expect("read")
     }
@@ -260,15 +277,15 @@ impl World {
     }
 }
 
-fn account() -> Cover {
+pub(crate) fn account() -> Cover {
     cover("account", 1)
 }
 
-fn key() -> StreamKey {
+pub(crate) fn key() -> StreamKey {
     StreamKey::try_from(&account()).expect("a stream")
 }
 
-fn at_rest(next: u64) -> Position {
+pub(crate) fn at_rest(next: u64) -> Position {
     Position {
         next,
         waiting: None,
@@ -276,7 +293,7 @@ fn at_rest(next: u64) -> Position {
 }
 
 /// Held or parked by a failure of the handler's own code.
-fn failed(next: u64) -> Position {
+pub(crate) fn failed(next: u64) -> Position {
     let code = AngzarrReason::UnhandledHandlerError.as_str_name();
     Position {
         next,

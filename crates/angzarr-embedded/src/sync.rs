@@ -63,8 +63,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, StoreError, Time};
-use angzarr_proto::v1::{Cover, EventBook, Projection};
+use angzarr_bus::event_hub::{StreamKey, Turned};
+use angzarr_ports::{BoxFuture, StoreError, Time, UnixTime};
+use angzarr_proto::v1::{AngzarrReason, Cover, EventBook, Projection};
 use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
@@ -72,6 +73,7 @@ use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::answer::Handled;
 use super::error::KernelError;
+use super::event_handlers::Runs;
 use super::handle::{keep_failure, Weighed};
 use super::registry::Registry;
 use super::route::Handed;
@@ -248,6 +250,8 @@ pub(crate) struct Waited<'w> {
     wait: &'w dyn Time,
     /// Started the first time a named projector does not answer at once.
     timer: Option<BoxFuture<'w, ()>>,
+    /// When the first projector on tasks of its own was asked.
+    began: Option<UnixTime>,
     answered: BTreeMap<String, Projection>,
     failed: Option<Missed>,
 }
@@ -283,6 +287,7 @@ impl<'w> Waited<'w> {
             deadline,
             wait,
             timer: None,
+            began: None,
             answered: BTreeMap::new(),
             failed: None,
         }
@@ -346,6 +351,83 @@ impl<'w> Waited<'w> {
             }
         };
         Err(Report::of(self.keep(failed_at(name, book, cause), false)))
+    }
+
+    /// The named projector `name`, which runs on tasks of its own as `runs`,
+    /// asked to have applied `book`, and waited for, within the deadline: it
+    /// is handed the events between first, in the stream's one turn. What it
+    /// answered the last event of `book` is its projection. A named projector
+    /// is asked nothing once the call has failed.
+    pub(crate) async fn asked(&mut self, name: &str, runs: &dyn Runs, book: &EventBook) {
+        let (Some(cover), Some(last)) = (&book.cover, book.pages.last()) else {
+            return;
+        };
+        if self.failed.is_some() {
+            return;
+        }
+        let stream = match StreamKey::try_from(cover) {
+            Ok(stream) => stream,
+            Err(error) => {
+                self.unread(name, book, error);
+                return;
+            }
+        };
+        let head = last.plain_sequence() + 1;
+        let called = runs.call(&stream, head, self.left());
+        let called = match self.within(called).await {
+            Some(Ok(called)) => called,
+            Some(Err(error)) if error.code != Code::DeadlineExceeded => {
+                self.keep_coded(name, book, error);
+                return;
+            }
+            _ => {
+                let deadline = self.deadline.unwrap_or_default();
+                self.fail(name, book, Report::of(&DeadlinePassed { deadline }));
+                return;
+            }
+        };
+        match (called.turned, called.answer.flatten()) {
+            (Turned::To { .. }, Some(response)) => {
+                self.answered.insert(
+                    name.to_string(),
+                    Projection {
+                        cover: book.cover.clone(),
+                        projector: name.to_string(),
+                        next_sequence: Some(angzarr_proto::v1::Sequence::at(head)),
+                        projection: response.projection,
+                    },
+                );
+            }
+            (Turned::To { .. }, None) => self.covered(name, book),
+            (Turned::Held(error), _) => self.keep_coded(name, book, error),
+            (Turned::Paused | Turned::Unread | Turned::Stopped, _) => {
+                self.stopped(name, book);
+            }
+        }
+    }
+
+    /// The call failed at the named projector `name` over `book`'s stream for
+    /// `error`, kept as the store's failure if it is one.
+    fn keep_coded(&mut self, name: &str, book: &EventBook, error: CodedError) {
+        let stored = [
+            AngzarrReason::StoreUnavailable,
+            AngzarrReason::StoreLost,
+            AngzarrReason::StoreDamaged,
+        ];
+        let stored = stored.iter().any(|key| key.as_str_name() == error.key);
+        let cause = Report::of(&KernelError::Router(error));
+        self.keep(failed_at(name, book, cause), stored);
+    }
+
+    /// The time left of the call's deadline, which counts from the first time
+    /// this is asked.
+    fn left(&mut self) -> Deadline {
+        let Some(deadline) = self.deadline else {
+            return Deadline::NONE;
+        };
+        let now = self.wait.now();
+        let began = *self.began.get_or_insert(now);
+        Deadline::within(deadline.saturating_sub(now.duration_since(began)))
     }
 
     /// The named projector `name` is past `book`, so is handed nothing of
