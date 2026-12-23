@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use angzarr_coordinator::{Allowlist, Exposure, NoCommands, ReadOp, Served};
-use angzarr_coordinator_grpc::{Follows, Queries, ServedReads};
-use angzarr_embedded::angzarr_ports::{BoxFuture, Follower, ListStreams as _};
+use angzarr_coordinator_grpc::{Queries, ServedReads};
+use angzarr_embedded::angzarr_ports::{BoxFuture, ListStreams as _};
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
@@ -63,12 +63,6 @@ impl Queries for Counted {
             self.events.fetch_add(1, Ordering::SeqCst);
             read
         })
-    }
-}
-
-impl Follows for Counted {
-    fn follow(&self) -> Follower {
-        self.reads.follow()
     }
 }
 
