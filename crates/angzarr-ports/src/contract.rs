@@ -1762,6 +1762,237 @@ pub async fn a_mark_lands_only_over_the_position_it_expects<S: Store>(store: S) 
     assert_eq!(next_of(&store, k).await, Ok(0), "a reset is a mark too");
 }
 
+/// One thing wrong with a write, and what refuses it for that alone.
+struct Wrong {
+    part: Part,
+    refused: StoreError,
+}
+
+/// The part of a write that is wrong.
+#[derive(Clone, Debug)]
+enum Part {
+    Entry(OutboxEntry),
+    Claim(Uuid),
+    Events(StreamRef<'static>, u64, Vec<EventPage>),
+    Mark(Mark<'static>),
+    State(StreamRef<'static>, u64),
+    Letter(Box<DeadLetter>),
+}
+
+impl Part {
+    /// Whether one write can hold both: it has one append and one state.
+    fn fits(&self, other: &Part) -> bool {
+        !matches!(
+            (self, other),
+            (Part::Events(..), Part::Events(..)) | (Part::State(..), Part::State(..))
+        )
+    }
+}
+
+/// The component whose writes [`wrongs`] are wrong in.
+const WRONG_OWNER: &str = "wallet";
+
+/// `parts` in one write of [`WRONG_OWNER`]'s, in their order: what it is
+/// answered.
+async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, StoreError> {
+    let state = snapshot(9, "late");
+    let (mut outbox, mut claimed, mut marks, mut letters) = (vec![], vec![], vec![], vec![]);
+    let (mut events, mut reactor_state) = (None, None);
+    for part in parts {
+        match part {
+            Part::Entry(entry) => outbox.push(entry.clone()),
+            Part::Claim(id) => claimed.push(*id),
+            Part::Events(stream, expected, pages) => {
+                events = Some(Append {
+                    stream: *stream,
+                    expected: *expected,
+                    pages,
+                    snapshot: None,
+                });
+            }
+            Part::Mark(mark) => marks.push(mark.clone()),
+            Part::State(stream, expected) => {
+                reactor_state = Some(StateWrite {
+                    stream: *stream,
+                    expected: *expected,
+                    state: &state,
+                });
+            }
+            Part::Letter(letter) => letters.push(DeadLetter::clone(letter)),
+        }
+    }
+    let write = Write {
+        events,
+        marks: &marks,
+        outbox: &outbox,
+        claimed: &claimed,
+        dead_letters: &letters,
+        reactor_state,
+        ..Write::by(WRONG_OWNER)
+    };
+    store.write(write).await
+}
+
+/// The store [`wrongs`] are wrong about: (order, 1) two events long, forked
+/// in `early` and one event past its fork; (order, 2) ended in `early`; the
+/// owner at 1 on (order, 1), its state there at its first version.
+async fn store_to_be_wrong_about<S: Store>(store: &S) {
+    let main = main_stream("order", 1);
+    append(store, main, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
+    let forked = edition_stream("order", 1, "early");
+    append(store, forked, 2, &[created_page(2)]).await.unwrap();
+    let ended = edition_stream("order", 2, "early");
+    append(store, ended, 0, &[created_page(0), ended_page(1)])
+        .await
+        .unwrap();
+    put_state(store, key(WRONG_OWNER, main), 1, &snapshot(0, "kept"))
+        .await
+        .unwrap();
+}
+
+/// Appends each wrong in more than one way (every one is also at a length
+/// its stream does not have), refused for the first.
+fn wrong_appends() -> Vec<Wrong> {
+    let main = main_stream("order", 1);
+    let forked = edition_stream("order", 1, "early");
+    let ended = edition_stream("order", 2, "early");
+    let unforked = edition_stream("order", 3, "early");
+    let at_nine = |stream, pages, refused| Wrong {
+        part: Part::Events(stream, 9, pages),
+        refused,
+    };
+    vec![
+        // A fork before a length, on main.
+        at_nine(main, vec![created_page(7)], StoreError::EditionNameRequired),
+        // A length before a gap.
+        at_nine(main, vec![page(7, 1)], conflict(main, 9, 2)),
+        at_nine(forked, vec![page(7, 1)], conflict(forked, 9, 3)),
+        at_nine(unforked, vec![], conflict(unforked, 9, 0)),
+        at_nine(unforked, vec![created_page(7)], conflict(unforked, 9, 0)),
+        // A second fork before a length, an end and the first fork's own
+        // place.
+        at_nine(
+            forked,
+            vec![created_page(7)],
+            StoreError::edition_already_forked(forked),
+        ),
+        at_nine(
+            ended,
+            vec![created_page(7)],
+            StoreError::edition_already_forked(ended),
+        ),
+        at_nine(
+            unforked,
+            vec![page(7, 1), created_page(8)],
+            StoreError::edition_already_forked(unforked),
+        ),
+        // An end, no fork and a parent with none, each before a length.
+        at_nine(ended, vec![page(7, 1)], StoreError::edition_ended(ended)),
+        at_nine(
+            unforked,
+            vec![page(7, 1)],
+            StoreError::edition_not_forked(unforked),
+        ),
+        at_nine(
+            unforked,
+            vec![created_from(7, "late")],
+            StoreError::edition_not_forked(edition_stream("order", 3, "late")),
+        ),
+    ]
+}
+
+/// Everything that can be wrong with a write to
+/// [`store_to_be_wrong_about`] in a store keeping neither an outbox nor
+/// letters, in the order a store judges: the events, the editions its
+/// marks name and then its state's, its positions, its state's version.
+fn wrongs() -> Vec<Wrong> {
+    let main = main_stream("order", 1);
+    let no_edition = |name: &str| StoreError::EditionNotFound { name: name.into() };
+    let nowhere = edition_stream("order", 1, "nowhere");
+    let mut wrongs = wrong_appends();
+    wrongs.extend([
+        // Its position is not the one it expects, either.
+        Wrong {
+            part: Part::Mark(mark(key(WRONG_OWNER, nowhere), 5, 6)),
+            refused: no_edition("nowhere"),
+        },
+        // Nor is its state's version.
+        Wrong {
+            part: Part::State(edition_stream("order", 1, "neverwhere"), 5),
+            refused: no_edition("neverwhere"),
+        },
+        Wrong {
+            part: Part::Mark(mark(key(WRONG_OWNER, main), 5, 6)),
+            refused: StoreError::position_moved(WRONG_OWNER, main, 5, 1),
+        },
+        Wrong {
+            part: Part::State(main, 5),
+            refused: StoreError::reactor_state_moved(WRONG_OWNER, main, 5, 1),
+        },
+    ]);
+    wrongs
+}
+
+/// Each of `wrongs`, which are in the order a store judges, refused for
+/// itself alone, and each two that fit one write refused for the first, the
+/// second put before it wherever a write keeps an order. None of it lands.
+async fn the_first_wrong_answers<S: Store>(store: &S, wrongs: &[Wrong]) {
+    for (at, first) in wrongs.iter().enumerate() {
+        assert_eq!(
+            write_of(store, &[&first.part]).await,
+            Err(first.refused.clone()),
+            "alone: {:?}",
+            first.part
+        );
+        let after = wrongs[at + 1..].iter();
+        for second in after.filter(|second| first.part.fits(&second.part)) {
+            assert_eq!(
+                write_of(store, &[&second.part, &first.part]).await,
+                Err(first.refused.clone()),
+                "{:?} before {:?}",
+                first.part,
+                second.part
+            );
+        }
+    }
+    let k = key(WRONG_OWNER, main_stream("order", 1));
+    assert_eq!(next_of(store, k).await, Ok(1), "no mark landed");
+    assert_eq!(version_of(store, k).await, 1, "nor a state");
+    assert_eq!(store.head(k.stream).await.unwrap().next_sequence, 2);
+}
+
+/// Why: what a write is refused with says what its caller does next: read
+/// again and retry, or stop, its step done by another copy. A store that
+/// judges in an order of its own sends one caller two ways, and a test on
+/// one store proves nothing of another. Every pair of the things a base
+/// store judges, wrong in one write, is refused for the same one.
+pub async fn a_write_wrong_in_two_ways_is_refused_alike_by_every_store<S: Store>(store: S) {
+    store_to_be_wrong_about(&store).await;
+    the_first_wrong_answers(&store, &wrongs()).await;
+}
+
+/// Why: two marks of one stream in one write move it twice, in their order,
+/// so the second expects where the first leaves it. A store that judges
+/// each over the position it holds refuses the true pair, and lands the
+/// pair whose second never saw the first.
+pub async fn a_second_mark_on_a_stream_is_judged_over_the_first<S: Store>(store: S) {
+    let k = key("wallet", main_stream("order", 1));
+    let unseen = [mark(k, 0, 1), mark(k, 0, 2)];
+    assert_eq!(
+        store.write(Write::marks(k.handler, &unseen)).await,
+        Err(StoreError::position_moved(k.handler, k.stream, 0, 1))
+    );
+    assert_eq!(next_of(&store, k).await, Ok(0), "neither landed");
+    let in_turn = [mark(k, 0, 1), mark(k, 1, 2)];
+    store
+        .write(Write::marks(k.handler, &in_turn))
+        .await
+        .unwrap();
+    assert_eq!(next_of(&store, k).await, Ok(2));
+}
+
 /// A write's marks are its owner's positions: the same stream marked by
 /// two owners is two positions, each moved only by its own owner's write.
 pub async fn a_writes_marks_are_its_owners_positions<S: Store>(store: S) {
@@ -4412,6 +4643,57 @@ where
     assert_eq!(store.pending(10).await, Ok(vec![theirs]), "left pending");
 }
 
+/// Why: as [`a_write_wrong_in_two_ways_is_refused_alike_by_every_store`],
+/// for what a store keeping an outbox judges before all of that: another
+/// component's row, then the entry the write claims. A refusal answered
+/// twice is `NotPending` whatever else its late copy has wrong, which is
+/// what says it was answered.
+pub async fn a_write_wrong_in_its_claim_and_another_way_is_refused_alike_by_every_store<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    store_to_be_wrong_about(&store).await;
+    let mut wrong = vec![
+        Wrong {
+            part: Part::Entry(entry(1, "ledger", 1)),
+            refused: StoreError::foreign_row(WRONG_OWNER, "outbox", "ledger"),
+        },
+        Wrong {
+            part: Part::Claim(command(9)),
+            refused: StoreError::NotPending {
+                owner: WRONG_OWNER.into(),
+                id: command(9),
+            },
+        },
+    ];
+    wrong.extend(wrongs());
+    the_first_wrong_answers(&store, &wrong).await;
+    assert_eq!(store.pending(9).await, Ok(vec![]), "nor an entry");
+}
+
+/// Why: a claim is for one answer. A write that claims an entry twice finds
+/// it gone the second time, as a second write would.
+pub async fn an_entry_claimed_twice_by_one_write_refuses_it<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let kept = [entry(1, "wallet", 1)];
+    put_outbox(&store, &kept).await;
+    let twice = [kept[0].id, kept[0].id];
+    let write = Write {
+        claimed: &twice,
+        ..Write::by("wallet")
+    };
+    assert_eq!(
+        store.write(write).await,
+        Err(StoreError::NotPending {
+            owner: "wallet".into(),
+            id: kept[0].id,
+        })
+    );
+    assert_eq!(store.pending(9).await, Ok(kept.to_vec()), "still pending");
+}
+
 /// Write `entries` with one page appended to `stream` at `expected`: the
 /// step of a component whose output beyond its stream is `entries`.
 async fn put_outbox_on<S: EventStore>(
@@ -5854,6 +6136,36 @@ where
         Err(StoreError::malformed_stream(letter.stream.clone()))
     );
     assert_eq!(next_of(&store, k).await, Ok(0), "nothing landed");
+}
+
+/// Why: as [`a_write_wrong_in_two_ways_is_refused_alike_by_every_store`],
+/// for the letters a store keeping them judges: another component's before
+/// anything, one about no stream after everything, since a step another
+/// copy did whole is refused for its position, whatever its letter says.
+pub async fn a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store<S>(
+    store: S,
+) where
+    S: Store + DeadLetterStore,
+{
+    store_to_be_wrong_about(&store).await;
+    let about = |component| {
+        let stream = main_stream("order", 1);
+        dead_letter(stream, DeadLetterAt::Sequence(0), component, 1)
+    };
+    let mut malformed = about(WRONG_OWNER);
+    malformed.stream.edition = Some(String::new());
+    let mut wrong = vec![Wrong {
+        part: Part::Letter(Box::new(about("ledger"))),
+        refused: StoreError::foreign_row(WRONG_OWNER, "dead-letter", "ledger"),
+    }];
+    wrong.extend(wrongs());
+    wrong.push(Wrong {
+        refused: StoreError::malformed_stream(malformed.stream.clone()),
+        part: Part::Letter(Box::new(malformed)),
+    });
+    the_first_wrong_answers(&store, &wrong).await;
+    let kept = store.kept_letters(None, 9).await;
+    assert_eq!(kept, Ok(vec![]), "nor a letter");
 }
 
 #[cfg(feature = "purge")]
@@ -7714,6 +8026,8 @@ macro_rules! store_contract {
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
             a_mark_lands_only_over_the_position_it_expects,
+            a_second_mark_on_a_stream_is_judged_over_the_first,
+            a_write_wrong_in_two_ways_is_refused_alike_by_every_store,
             a_writes_marks_are_its_owners_positions,
             a_mark_says_its_root_waits_beside_its_position,
             a_slow_copy_cannot_mark_a_root_that_moved,
@@ -7894,6 +8208,8 @@ macro_rules! store_contract {
             a_write_holding_another_components_entry_is_refused,
             a_write_clears_only_its_owners_entries,
             a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
+            an_entry_claimed_twice_by_one_write_refuses_it,
+            a_write_wrong_in_its_claim_and_another_way_is_refused_alike_by_every_store,
             a_store_keeping_an_outbox_offers_it,
         );
     };
@@ -7913,6 +8229,7 @@ macro_rules! store_contract {
             a_drain_takes_one_streams_dead_letters,
             dead_lettered_lists_an_aggregates_streams_holding_letters,
             a_dead_letter_on_a_malformed_stream_refuses_its_write,
+            a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store,
             a_write_holding_another_components_letter_is_refused,
             letter_counts_tally_every_kept_letter_by_receiver_and_sender,
             a_letter_removed_drained_or_raised_again_counts_as_kept,

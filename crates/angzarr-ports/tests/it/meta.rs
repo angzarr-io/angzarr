@@ -33,12 +33,12 @@ use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
-    DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Follower,
-    Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark,
-    Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore,
-    StateWrite, StoreError, StreamChange, StreamRef, Touched, Unlanded, Uuid, Waiting, Watch,
-    Write, Written,
+    DeadLetter, DeadLetterKey, DeadLetterStore, EditionKnown, Editions, EventStore, Export,
+    ExportRow, Follower, Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId,
+    ListStreams, Mark, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
+    ReactorState, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, Slice,
+    SnapshotStore, StateWrite, StoreError, StreamChange, StreamRef, Touched, Unlanded, Uuid,
+    Waiting, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -456,6 +456,22 @@ enum Bug {
     /// A write's claims are cleared as its clears are, the write landing
     /// whether or not they were pending.
     ClaimUnchecked,
+    /// An entry a write claims twice is taken as claimed once.
+    ClaimedTwiceTaken,
+    // ---- the order a write is judged in
+    /// It looks for the entries a write claims before all else.
+    ClaimsJudgedFirst,
+    /// It judges a write's expected length before all else.
+    LengthJudgedFirst,
+    /// It judges the editions a write's marks name before all else.
+    EditionsJudgedFirst,
+    /// It judges a write's marks before all else, each over the position
+    /// it holds.
+    PositionsJudgedFirst,
+    /// It judges a write's reactor state's version before all else.
+    StateJudgedFirst,
+    /// It judges a write's letters before all else.
+    LettersJudgedFirst,
     /// An import drops each letter's replays.
     ImportDropsReplays,
     /// A letter removed or drained still counts.
@@ -827,6 +843,11 @@ impl Broken {
     ) -> (Vec<angzarr_ports::Uuid>, Vec<angzarr_ports::Uuid>) {
         match self.bug {
             Bug::ClearedIgnored => (Vec::new(), write.claimed.to_vec()),
+            Bug::ClaimedTwiceTaken => {
+                let mut claimed = write.claimed.to_vec();
+                claimed.dedup();
+                (write.cleared.to_vec(), claimed)
+            }
             Bug::ClaimUnchecked => ([write.cleared, write.claimed].concat(), Vec::new()),
             _ => (write.cleared.to_vec(), write.claimed.to_vec()),
         }
@@ -1244,6 +1265,103 @@ impl Broken {
         Ok(())
     }
 
+    /// The part of `write` the bug judges before all the rest, judged.
+    async fn judged_early(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        match self.bug {
+            Bug::ClaimsJudgedFirst => self.claims_judged(write).await,
+            Bug::LengthJudgedFirst => self.length_judged(write).await,
+            Bug::EditionsJudgedFirst => self.editions_judged(write).await,
+            Bug::PositionsJudgedFirst => self.positions_judged(write).await,
+            Bug::StateJudgedFirst => self.state_judged(write).await,
+            Bug::EndedRefusesMarks if write.events.is_none() => self.ends_judged(write).await,
+            Bug::LettersJudgedFirst => {
+                (write.dead_letters.iter()).try_for_each(|letter| letter.key().map(drop))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn ends_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        for mark in write.marks {
+            let last = self.inner.read(mark.stream, 0, None).await?.pages.pop();
+            if last.as_ref().is_some_and(is_ended) {
+                return Err(StoreError::edition_ended(mark.stream));
+            }
+        }
+        Ok(())
+    }
+
+    async fn claims_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        let pending = self.inner.pending(usize::MAX).await?;
+        let gone = |id: &&Uuid| !pending.iter().any(|kept| kept.id == **id);
+        match write.claimed.iter().find(gone) {
+            Some(id) => Err(StoreError::NotPending {
+                owner: write.owner.into(),
+                id: *id,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    async fn length_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        let Some(append) = write.events else {
+            return Ok(());
+        };
+        let length = self.inner.head(append.stream).await?.next_sequence;
+        if append.expected > length {
+            return Err(StoreError::conflict(append.stream, append.expected, length));
+        }
+        Ok(())
+    }
+
+    async fn editions_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        for name in write.marks.iter().filter_map(|mark| mark.stream.edition) {
+            if !self.inner.edition_known(name).await? {
+                return Err(StoreError::EditionNotFound { name: name.into() });
+            }
+        }
+        Ok(())
+    }
+
+    async fn positions_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        for mark in write.marks {
+            let at = PositionKey {
+                handler: write.owner,
+                stream: mark.stream,
+            };
+            let actual = self.inner.position(at).await?.next;
+            if actual != mark.expected {
+                return Err(StoreError::position_moved(
+                    write.owner,
+                    mark.stream,
+                    mark.expected,
+                    actual,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn state_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        let Some(kept) = write.reactor_state else {
+            return Ok(());
+        };
+        let at = PositionKey {
+            handler: write.owner,
+            stream: kept.stream,
+        };
+        let actual = self.inner.read_reactor_state(at).await?.version;
+        if actual != kept.expected {
+            return Err(StoreError::reactor_state_moved(
+                write.owner,
+                kept.stream,
+                kept.expected,
+                actual,
+            ));
+        }
+        Ok(())
+    }
+
     /// What of a write refused for a conflict the bug lands anyway.
     fn landed_despite<'a>(&self, bent: &'a Bent<'_>) -> Option<Write<'a>> {
         match self.bug {
@@ -1338,14 +1456,7 @@ impl Broken {
 
 impl EventStore for Broken {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        if self.is(Bug::EndedRefusesMarks) && write.events.is_none() {
-            for mark in write.marks {
-                let last = self.inner.read(mark.stream, 0, None).await?.pages.pop();
-                if last.as_ref().is_some_and(is_ended) {
-                    return Err(StoreError::edition_ended(mark.stream));
-                }
-            }
-        }
+        self.judged_early(&write).await?;
         let (stream, pages) = match write.events {
             Some(append) => match self.bent_events(append).await? {
                 ControlFlow::Break(answer) => return Ok(answer),
@@ -3170,6 +3281,51 @@ macro_rules! passes {
 }
 
 // ------------------------------------------------- base: each check catches
+
+/// Why: the order of judging is proven only if a store with any one part
+/// judged ahead of its place is caught, by the section that holds that part.
+#[test]
+fn the_order_checks_catch_each_part_judged_ahead_of_its_place() {
+    catches!(
+        a_write_wrong_in_two_ways_is_refused_alike_by_every_store,
+        broken,
+        LengthJudgedFirst,
+        EditionsJudgedFirst,
+        PositionsJudgedFirst,
+        StateJudgedFirst,
+    );
+    catches!(
+        a_write_wrong_in_its_claim_and_another_way_is_refused_alike_by_every_store,
+        broken,
+        ClaimsJudgedFirst,
+        LengthJudgedFirst,
+        EditionsJudgedFirst,
+        PositionsJudgedFirst,
+        StateJudgedFirst,
+    );
+    catches!(
+        a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store,
+        broken,
+        LettersJudgedFirst,
+    );
+}
+
+/// Why: a write may move one stream twice and may not claim one entry
+/// twice, and a store judging each part over what it holds has both wrong.
+#[test]
+fn the_checks_of_one_thing_named_twice_catch_a_store_judging_each_alone() {
+    catches!(
+        a_second_mark_on_a_stream_is_judged_over_the_first,
+        broken,
+        PositionsJudgedFirst,
+    );
+    catches!(
+        an_entry_claimed_twice_by_one_write_refuses_it,
+        broken,
+        ClaimedTwiceTaken,
+        ClaimUnchecked,
+    );
+}
 
 #[test]
 fn the_append_checks_catch_a_gap_and_an_unchecked_expected_length() {

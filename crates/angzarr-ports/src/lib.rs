@@ -112,6 +112,7 @@
 //! three `grpc.health.v1` statuses that follow from them, shared by the
 //! runtime that sets them and the server that serves them.
 
+pub mod admission;
 mod changes;
 mod error;
 pub mod import;
