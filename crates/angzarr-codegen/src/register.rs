@@ -141,8 +141,8 @@ fn registration(
     let codec = match generation {
         Generation::Ordinary => {
             let layers = (kept.iter())
-                .map(|c| Ok(home(c, &components, *generation)?.path(domain).to_string()))
-                .collect::<Result<Vec<_>, CodegenError>>()?;
+                .map(|c| home(c, &components, *generation).path(domain).to_string())
+                .collect::<Vec<_>>();
             Some(codec(&layers))
         }
         Generation::PoliciesAlone => None,
@@ -151,10 +151,10 @@ fn registration(
     let registers = kept
         .iter()
         .map(|c| {
-            let layer = home(c, &components, *generation)?.path(domain);
-            Ok(one(c, layer, rules_version))
+            let layer = home(c, &components, *generation).path(domain);
+            one(c, layer, rules_version)
         })
-        .collect::<Result<Vec<_>, CodegenError>>()?;
+        .collect::<Vec<_>>();
     let source = file(quote! {
         #first
         #codec

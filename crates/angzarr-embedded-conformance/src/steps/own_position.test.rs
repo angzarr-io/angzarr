@@ -300,6 +300,7 @@ impl Def {
                 input_aggregates: vec![self.source.clone()],
                 accepts_resequenced: false,
                 keeps_position: self.keeps,
+                per_call: 0,
             })),
         }
     }

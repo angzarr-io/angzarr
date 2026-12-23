@@ -14,7 +14,8 @@
 //! The tombstone is an ordinary [`EventPage`] whose body is the event arm,
 //! an `Any` of [`StreamClosed`] (the spec's `io.angzarr.v1.StreamClosed`,
 //! decision 14.68) under [`StreamClosed::type_url`]. It carries no `meta`:
-//! a purge has no cause, clock or rules of its own.
+//! a purge has no cause, clock or rules of its own. It names no purge event:
+//! none is recorded.
 
 pub use angzarr_proto::v1::StreamClosed;
 use angzarr_proto::v1::{event_page, EventPage, Sequence};
@@ -28,6 +29,7 @@ pub const PURGED: &str = "purged";
 pub fn page(sequence: u64) -> EventPage {
     let closed = StreamClosed {
         reason: PURGED.to_string(),
+        purge_event: None,
     };
     EventPage {
         meta: None,

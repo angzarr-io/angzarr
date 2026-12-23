@@ -44,7 +44,7 @@ use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
     aggregate, config, health, kind, mode, noted, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
-    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS, STARTING_ENV, TARGET_ENV,
+    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS, STARTING_ENV,
 };
 use crate::hooks::Hooks;
 use test_dir::TestFile;
@@ -169,6 +169,7 @@ fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
             events: vec![payload],
             state: None,
             outputs: Vec::new(),
+            causes: Vec::new(),
         })),
         rules_version: rules_version.to_string(),
     }
@@ -199,6 +200,7 @@ impl CommandHandler for Table {
                 events: vec![fact_input(req)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             }),
             rules_version: "Table-1".to_string(),
         })
@@ -374,7 +376,6 @@ fn policy_aggregate(log: &Path) -> ComponentConfig {
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
             (LOG_ENV, log.to_str().unwrap()),
         ],
     );
@@ -895,21 +896,22 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
 }
 
 /// The host validates a child's descriptor at start (decision 14.42,
-/// C-0687): a policy child whose descriptor names no output aggregate is
+/// C-0687): a policy child whose descriptor names no input aggregate is
 /// refused, naming the component and the reason, and no child is left
 /// running.
 #[test]
-fn a_policy_child_with_no_output_aggregate_is_refused_at_start() {
-    let log = log_file("policy-no-output");
+fn a_policy_child_with_no_input_aggregate_is_refused_at_start() {
+    let log = log_file("policy-no-input");
     let mut policy = policy_aggregate(&log);
-    policy.env.remove(TARGET_ENV);
+    policy.env.remove(INPUT_ENV);
     let refused = Host::start_blocking(config(vec![policy])).err();
     assert_eq!(
         refused,
         Some(HostError::Descriptor {
             aggregate: "table-wallet".to_string(),
-            cause: angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
+            cause: angzarr_embedded::Misconfigured::NoInputAggregate {
                 component: "TableWalletPolicy".to_string(),
+                kind: "COMPONENT_KIND_POLICY".to_string(),
             },
         })
     );

@@ -460,11 +460,11 @@ impl<'k> Kernel<'k> {
 }
 
 impl Run<'_> {
-    /// `delivered`, refused with `rejected`: its policy's ReactToRefusal
+    /// `delivered`, refused with `rejected`: its policy's HandleRefusal
     /// answers as React does (decision 14.140), its outputs checked and
-    /// stamped ([`Run::react_to_refusal`]), which replace the refused
+    /// stamped ([`Run::handle_refusal`]), which replace the refused
     /// command's outbox `entry` in one write, and are relayed in turn.
-    /// ReactToRefusal's failure is the policy's bug, the refused command
+    /// HandleRefusal's failure is the policy's bug, the refused command
     /// dead-lettered and its entry cleared, the letter parking the
     /// trigger's stream as the policy's failure setting says
     /// ([`Run::parked_after`]; decision 14.168). Of the failures, a store failure
@@ -480,7 +480,7 @@ impl Run<'_> {
     ) -> Option<StepError> {
         let store = |e| Some(StepError::Kernel(KernelError::Store(e)));
         let refused = (rejected.refusal_object(), delivered);
-        let orders = match self.react_to_refusal(policy, event, refused).await {
+        let orders = match self.handle_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {
                 let trigger = trigger_of(delivered);

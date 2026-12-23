@@ -105,7 +105,11 @@ impl ProcessManager for Tracking {
         }
     }
 
-    fn on_refused(&self, refused: &Refused) -> Result<Reaction, crate::markup::Bug> {
+    fn on_refused(
+        &self,
+        refused: &Refused,
+        _: &crate::markup::RefusedBy,
+    ) -> Result<Reaction, crate::markup::Bug> {
         let mut refusals = self.refusals.lock().unwrap();
         refusals.push((refused.clone(), self.folded));
         Ok(Reaction {
@@ -157,6 +161,7 @@ fn descriptor(aggregate: &str, sources: &[&str]) -> ComponentDescriptor {
                 starting_types: vec![OPENED.to_string()],
                 sends: vec![RECORD.to_string()],
                 events: vec![RECORDED.to_string()],
+                per_call: 0,
             },
         )),
     }

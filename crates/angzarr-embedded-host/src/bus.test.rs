@@ -96,6 +96,7 @@ impl CommandHandler for OneEvent {
                 events: vec![any(self.event)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })
@@ -181,7 +182,7 @@ const POLICY: &str = "saga-table-player";
 /// The policy from the table to the player: each Seated sits the player
 /// down.
 pub(crate) fn seating() -> PolicyDispatch {
-    PolicyDispatch::new(POLICY, "player")
+    PolicyDispatch::new(POLICY)
         .sending(["test.player.v1.SitDown"])
         .on_event("table", SEATED, |_, page| {
             let root = page.cover.and_then(|c| c.root.clone());
@@ -195,8 +196,8 @@ pub(crate) fn seating_descriptor() -> ComponentDescriptor {
         rules_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["table".to_string()],
-            output_aggregate: "player".to_string(),
             sends: vec!["test.player.v1.SitDown".to_string()],
+            per_call: 0,
         })),
     }
 }
@@ -249,6 +250,7 @@ fn usher_descriptor() -> ComponentDescriptor {
                 starting_types: vec![SEATED.to_string()],
                 sends: Vec::new(),
                 events: vec![NOTED.to_string()],
+                per_call: 0,
             },
         )),
     }
@@ -275,6 +277,7 @@ fn described(name: &str, sources: &[String]) -> ComponentDescriptor {
                 input_aggregates: sources.to_vec(),
                 accepts_resequenced: false,
                 keeps_position: false,
+                per_call: 0,
             },
         )),
     }

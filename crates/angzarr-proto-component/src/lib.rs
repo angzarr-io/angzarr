@@ -10,7 +10,7 @@
 //!   a typed refusal (decision 14.124); `Record` takes a fact and answers
 //!   accepted only (decision 14.121).
 //! - **Policy**: `React` on one stream's events answers `Output`s (a root,
-//!   a command or fact arm, and the event that caused it); `ReactToRefusal`, the
+//!   a command or fact arm, and the event that caused it); `HandleRefusal`, the
 //!   one refusal callback, answers a fact.
 //! - **Process manager**: `CommandHandlerService.Record` of the fact its
 //!   coordinator wraps, `RecordTrigger` (an event it receives) or
@@ -18,7 +18,7 @@
 //!   with its own events, state and outputs (decision 14.168).
 //! - **Reactor** (decision 14.173): `Verdict` on one trigger or refusal
 //!   answers DELIVER or SKIP (with SKIP, the applied effect's outputs);
-//!   `React` and `ReactToRefusal` run the effect, answering as a policy's.
+//!   `React` and `HandleRefusal` run the effect, answering as a policy's.
 //! - **Projector**: `Project`. **Upcaster**: `Upcast`. **Component**:
 //!   `Describe`, answering core's `ComponentDescriptor`.
 //!

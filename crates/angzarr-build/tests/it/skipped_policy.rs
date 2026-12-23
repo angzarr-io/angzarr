@@ -69,7 +69,7 @@ fn a_skipped_policy_is_a_cargo_warning_naming_it_and_its_missing_aggregate() {
     for named in [
         "angzarr-codegen-policy-skipped",
         "naming.v1.BooksNowherePolicy",
-        "nowhere",
+        "shelves",
     ] {
         assert!(warnings[0].contains(named), "{named}: {stdout}");
     }

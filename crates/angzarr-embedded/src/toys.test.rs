@@ -286,18 +286,17 @@ pub trait Declared: Aggregate {
 }
 
 /// What a test policy's proto would declare: its name and what it sends
-/// (its sources and target are its `Policy` types').
+/// (its sources are its `Policy` types').
 pub trait DeclaredPolicy: Policy {
     const NAME: &'static str;
     const SENDS: &'static [crate::markup::TypeName];
 }
 
 /// A policy's descriptor: `name`, reading `inputs`, sending `sends` (full
-/// names) to `output`.
+/// names).
 pub fn policy_descriptor<S: AsRef<str>>(
     name: &str,
     inputs: &[S],
-    output: &str,
     sends: &[S],
 ) -> crate::v1::ComponentDescriptor {
     let strings = |all: &[S]| all.iter().map(|s| s.as_ref().to_string()).collect();
@@ -307,7 +306,7 @@ pub fn policy_descriptor<S: AsRef<str>>(
         kind: Some(crate::v1::component_descriptor::Kind::Policy(
             crate::v1::PolicyDescriptor {
                 input_aggregates: strings(inputs),
-                output_aggregate: output.to_string(),
+                per_call: 0,
                 sends: strings(sends),
             },
         )),
@@ -327,6 +326,7 @@ pub fn projector_descriptor<S: AsRef<str>>(
                 input_aggregates: sources.iter().map(|s| s.as_ref().to_string()).collect(),
                 accepts_resequenced: false,
                 keeps_position: false,
+                per_call: 0,
             },
         )),
     }
@@ -334,33 +334,22 @@ pub fn projector_descriptor<S: AsRef<str>>(
 
 /// The descriptor test policy `P` stands in for.
 pub fn declared_policy<P: DeclaredPolicy>() -> crate::v1::ComponentDescriptor {
-    use crate::policy::{CommandTarget, EventSources};
+    use crate::policy::EventSources;
     let inputs: Vec<&str> = <P::Sources as EventSources>::sources()
         .into_iter()
         .map(|(aggregate, _)| aggregate)
         .collect();
     let sends: Vec<String> = P::SENDS.iter().map(|t| t.full_name()).collect();
     let sends: Vec<&str> = sends.iter().map(String::as_str).collect();
-    policy_descriptor(
-        P::NAME,
-        &inputs,
-        <P::Target as CommandTarget>::AGGREGATE,
-        &sends,
-    )
+    policy_descriptor(P::NAME, &inputs, &sends)
 }
 
 /// The descriptor a policy built as angzarr-router's `PolicyComponent`
-/// stands in for, its outputs going to `output`.
+/// stands in for.
 pub fn component_descriptor(
     policy: &impl crate::angzarr_router::router::PolicyComponent,
-    output: &str,
 ) -> crate::v1::ComponentDescriptor {
-    policy_descriptor(
-        policy.name(),
-        policy.input_aggregates(),
-        output,
-        policy.sends(),
-    )
+    policy_descriptor(policy.name(), policy.input_aggregates(), policy.sends())
 }
 
 /// The toys' registry with test policy `P` registered as its descriptor
@@ -372,13 +361,12 @@ pub fn serving<P: DeclaredPolicy>(policy: P) -> Registry {
 }
 
 /// The toys' registry with `policy`, built as angzarr-router's
-/// `PolicyComponent`, registered, its outputs going to `output`.
+/// `PolicyComponent`, registered.
 pub fn serving_component(
     policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
-    output: &str,
 ) -> Registry {
     let mut served = registry();
-    (served.described_policy(component_descriptor(&policy, output), policy)).unwrap();
+    (served.described_policy(component_descriptor(&policy), policy)).unwrap();
     served
 }
 
@@ -408,12 +396,10 @@ pub trait Declares {
         table: crate::angzarr_router::policy::PolicyDispatch,
     ) -> Result<&mut Registry, Misconfigured>;
 
-    /// A policy built as angzarr-router's `PolicyComponent`, its outputs
-    /// going to `output`.
+    /// A policy built as angzarr-router's `PolicyComponent`.
     fn component_policy(
         &mut self,
         policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
-        output: &str,
     ) -> Result<&mut Registry, Misconfigured>;
 
     /// A projector built as angzarr-router's `ProjectorHandler`, of
@@ -437,16 +423,14 @@ impl Declares for Registry {
         &mut self,
         table: crate::angzarr_router::policy::PolicyDispatch,
     ) -> Result<&mut Registry, Misconfigured> {
-        let output = table.output_aggregate().to_string();
-        self.component_policy(table, &output)
+        self.component_policy(table)
     }
 
     fn component_policy(
         &mut self,
         policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
-        output: &str,
     ) -> Result<&mut Registry, Misconfigured> {
-        self.described_policy(component_descriptor(&policy, output), policy)
+        self.described_policy(component_descriptor(&policy), policy)
     }
 
     fn handler_projector(
@@ -1656,13 +1640,11 @@ pub struct Bookkeeping;
 
 impl Policy for Bookkeeping {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let event = event.any();
         let cents = match AccountEvent::from_any(event) {
             Ok(AccountEvent::Deposited(cents)) => cents,
@@ -1673,7 +1655,11 @@ impl Policy for Bookkeeping {
             source_sequence: trigger_sequence(ctx),
             cents,
         };
-        Ok(Some(Commands::none().send(ledger_root(), &record)))
+        Ok(Some(
+            Commands::<Ledger>::none()
+                .send(ledger_root(), &record)
+                .into_outputs(),
+        ))
     }
 }
 
@@ -1690,21 +1676,19 @@ pub struct TwoLedgers;
 
 impl Policy for TwoLedgers {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         _: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let record = ledger::Record {
             source_sequence: trigger_sequence(ctx),
             cents: 0,
         };
-        let commands = Commands::none()
+        let commands = Commands::<Ledger>::none()
             .send(two_ledgers_root(0), &record)
             .send(two_ledgers_root(1), &record);
-        Ok(Some(commands))
+        Ok(Some(commands.into_outputs()))
     }
 }
 
@@ -2027,13 +2011,11 @@ pub struct Unlucky;
 
 impl crate::Policy for Unlucky {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
@@ -2049,7 +2031,9 @@ impl crate::Policy for Unlucky {
             cents,
         };
         Ok(Some(
-            crate::markup::Commands::none().send(ledger_root(), &record),
+            crate::markup::Commands::<Ledger>::none()
+                .send(ledger_root(), &record)
+                .into_outputs(),
         ))
     }
 }
@@ -2068,13 +2052,11 @@ pub struct Undecodable;
 
 impl crate::Policy for Undecodable {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         _ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(_)) =
             crate::toys::AccountEvent::from_any(event)

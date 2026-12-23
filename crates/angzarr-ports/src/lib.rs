@@ -151,7 +151,7 @@ pub use migrate::{
 pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
 pub use page::{Opaque, Page, PageBody};
 pub use readiness::{
-    held_at_failure, held_by_marks, parked, Against, CountsAgainst, Holds, LetterCount,
+    held_at_failure, held_by_marks, parked, Against, CountsAgainst, HeldCovers, Holds, LetterCount,
     LetterCounts,
 };
 pub use runtime_store::{RuntimeStore, Suspension};

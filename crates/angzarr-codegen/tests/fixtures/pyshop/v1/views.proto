@@ -72,6 +72,6 @@ message Tallied {
 message PagesTallyPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-pages-tally"
-    policy: {output_aggregate: "tally" sends: "pyshop.v1.Tallied"}
+    policy: {sends: "pyshop.v1.Tallied"}
   };
 }

@@ -173,16 +173,16 @@ fn test_a_policys_adapter_reads_its_targets_layer() {
     );
 }
 
-/// A policy's adapter names its ends by their domain layers: its source's
-/// `<Aggregate>Event` and its target's `<Aggregate>Output`, each at its
+/// A policy's adapter names its source by its domain layer: its
+/// `<Aggregate>Event`, at its
 /// package's layer, so it needs no other adapter (decision 14.153).
 #[test]
-fn test_a_policys_adapter_names_its_ends_by_their_domain_layers() {
+fn test_a_policys_adapter_names_its_source_by_its_domain_layer() {
     let adapters =
         squash(&adapters_with(&descriptors(WIRING), WIRING, &[], WIRING_DOMAIN).unwrap());
     for ends in [
-        "typeSources=crate::domain::approvals::ApprovalsEvent;typeTarget=SchedulerOutput;",
-        "typeSources=crate::domain::scheduler::SchedulerEvent;typeTarget=ApprovalsOutput;",
+        "typeSources=crate::domain::approvals::ApprovalsEvent;",
+        "typeSources=crate::domain::scheduler::SchedulerEvent;",
     ] {
         assert!(adapters.contains(ends), "{ends} in {adapters}");
     }

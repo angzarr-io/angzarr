@@ -12,6 +12,7 @@
 //! streams, its halt read from the marks), from the world's own store and
 //! memory.
 
+use angzarr_embedded::angzarr_ports::HeldCovers as _;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
@@ -221,7 +222,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         let name = c.arg::<String>(0);
         Box::pin(async move {
             let readiness = readiness(w, &name).await;
-            assert_eq!(readiness.held_streams, [], "{readiness:?}");
+            assert_eq!(readiness.held, [], "{readiness:?}");
         })
     }),
     given(
@@ -278,7 +279,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         Box::pin(async move {
             let readiness = readiness(w, &name).await;
             assert_eq!(readiness.conditions, Vec::<i32>::new(), "{readiness:?}");
-            assert_eq!(readiness.held_streams, [], "{readiness:?}");
+            assert_eq!(readiness.held, [], "{readiness:?}");
         })
     }),
 ];
@@ -537,7 +538,7 @@ async fn degraded_holding(w: &mut Coordinator, name: &str, letters: u64) {
     assert_eq!(readiness.conditions, [degraded], "{readiness:?}");
     assert_eq!(readiness.unreplayed_letters, letters, "{readiness:?}");
     let order = w.cover("order", "order-1");
-    assert_eq!(readiness.held_streams, [order], "{readiness:?}");
+    assert_eq!(readiness.held_covers(), [order], "{readiness:?}");
 }
 
 /// `name`'s readiness as an App with no bus served reads it: its letters

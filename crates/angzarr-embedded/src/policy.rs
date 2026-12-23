@@ -14,10 +14,10 @@
 //!   systems) is a policy whose target records the change in its own
 //!   events.
 //!
-//! A policy's output is a root and a payload in the arm of its kind
-//! (`io.angzarr.component.v1.Output`; decision 14.78). The kernel
-//! addresses it (the policy's one output aggregate, at the root, in the
-//! trigger's edition) and stamps it with produced provenance (decision
+//! A policy's output is a Cover, whose root alone is the policy's, and a
+//! payload in the arm of its kind (`io.angzarr.component.v1.Output`;
+//! decision 14.179). The kernel addresses it (the aggregate whose
+//! declaration takes its type, at the root, in the trigger's edition) and stamps it with produced provenance (decision
 //! 14.119), either arm alike: its id [`ids::reaction_id`](super::ids::reaction_id)(trigger,
 //! the policy's name, index), commands and facts counted in one index
 //! space, the trigger's correlation, the trigger as its cause, the policy
@@ -54,7 +54,7 @@ use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Input, Malformed};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::hatch::DescribedPolicy;
-use super::markup::{Commands, DomainMessage, PolicyContext, Received};
+use super::markup::{DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
 
@@ -81,140 +81,142 @@ impl coded_diagnostic::Diagnostic for OutputNoBody {
     }
 }
 
-/// [`OutputNoBody`], as the bug the policy's answer is refused with.
-fn output_no_body() -> CodedError {
-    use coded_diagnostic::Diagnostic as _;
-    CodedError::bug(OutputNoBody.code(), [])
+/// A fact output carrying an expected sequence, which only a command may
+/// (decision 14.196): its sender's bug, the cause of its
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct FactExpectsSequence {
+    /// The fact's full name.
+    pub(crate) output_type: String,
 }
 
-/// What a policy declares its outputs are held to: its name, its one
-/// output aggregate and its `sends` (decision 14.126), the full names of the
-/// commands and facts it may send.
+impl std::fmt::Display for FactExpectsSequence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for FactExpectsSequence {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("fact-output-expects-sequence")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("output_type", self.output_type.as_str().into())]
+    }
+}
+
+/// What an event handler's outputs are held to: its name, its `sends`
+/// (decision 14.126), the full names of the commands and facts it may
+/// send, and whether this answer may go to its trigger's own stream.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Declared<'a> {
     pub(crate) name: &'a str,
-    pub(crate) output_aggregate: &'a str,
     pub(crate) sends: &'a [String],
+    pub(crate) own_stream: bool,
 }
 
-/// A policy's outputs for one trigger event (`ReactResponse.outputs`),
-/// checked and addressed by the kernel (decision 14.42), every output
-/// against these rules; one failure refuses the whole answer as the
-/// policy's bug, INTERNAL:
-/// - **root**: named, 16 bytes (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
-///   naming the destination aggregate and the output's type; decision 14.36,
-///   as amended);
-/// - **body**: a command or a fact, with its payload (a body-less output is
-///   the same bug, `ANGZARR_REASON_POLICY_COMMAND_NO_ROOT` cannot name its
-///   type, so it is refused as a handler's bug);
-/// - **declared**: its type one the policy lists in its `sends`
-///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`, naming the policy and the
-///   output's type; decision 14.126);
-/// - **not the trigger's own stream**: its own aggregate at another root is
-///   allowed, the trigger's root never, its edition being the trigger's
-///   (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`, naming the stream and its
-///   type; decision 14.71).
+/// An event handler's `outputs`, a policy's, a reactor's or a process
+/// manager's, for one trigger or one refusal alike, checked and addressed
+/// by the kernel (decisions 14.42 and 14.179): the one addressing of an
+/// output. One failure refuses the whole answer as the handler's bug,
+/// INTERNAL:
+/// - **body**: a command or a fact, with its payload, a fact expecting no
+///   sequence ([`FactExpectsSequence`]);
+/// - **root**: its Cover's, 16 bytes (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
+///   naming the destination aggregate and the output's type; decision
+///   14.36, as amended);
+/// - **declared**: its type one the handler lists in its `sends`
+///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`; decision 14.126). A payload
+///   naming no type is not the declaration's to judge: its destination
+///   refuses it as one no handler takes (C-1076);
+/// - **aggregate**: one is known
+///   (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`);
+/// - **own stream**: whether its declaration lets one go there
+///   (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`; decision 14.71).
 ///
-/// Each passes as the stream it is for: the declared output aggregate at its
-/// root, in the `trigger` stream's edition (an Output names none, decision
-/// 14.78), with its body.
-pub(crate) fn check_outputs(
-    declared: Declared<'_>,
-    trigger: &Cover,
-    outputs: Vec<cpb::Output>,
-) -> Result<Vec<(Cover, OutputBody)>, CodedError> {
-    use angzarr_proto::v1::reason_args as args;
-    let output_aggregate = declared.output_aggregate;
-    let mut addressed = Vec::with_capacity(outputs.len());
-    for output in outputs {
-        let body = match output.body {
-            Some(cpb::output::Body::Command(any)) => OutputBody::Command(any),
-            Some(cpb::output::Body::Fact(any)) => OutputBody::Fact(any),
-            None => return Err(output_no_body()),
-        };
-        let command_type = type_name(&body.payload().type_url).to_string();
-        let root = output
-            .root
-            .filter(|root| root.is_well_formed())
-            .ok_or_else(|| {
-                super::route::spec_coded(
-                    AngzarrReason::PolicyCommandNoRoot,
-                    [
-                        (args::AGGREGATE.to_string(), output_aggregate.to_string()),
-                        (args::COMMAND_TYPE.to_string(), command_type.clone()),
-                    ],
-                )
-            })?;
-        angzarr_coordinator_base::rules::output(declared.name, declared.sends, &command_type)
-            .map_err(super::route::verdict)?;
-        let cover = cover_in(output_aggregate, trigger, &root);
-        if cover.aggregate == trigger.aggregate && cover.root == trigger.root {
-            return Err(super::route::spec_coded(
-                AngzarrReason::PolicyTargetsItsTrigger,
-                [
-                    (args::STREAM.to_string(), super::error::cover_text(&cover)),
-                    (args::COMMAND_TYPE.to_string(), command_type),
-                ],
-            ));
-        }
-        addressed.push((cover, body));
-    }
-    Ok(addressed)
-}
-
-/// A policy's ReactToRefusal outputs for one refusal (decision 14.140),
-/// checked and addressed as React's are ([`check_outputs`]): each with a
-/// body and a root, its type one the policy's `sends` lists; but each for
-/// any aggregate, the one handled here whose descriptor declares its type
-/// ([`Catalog::taker`]), else the trigger's own (a compensation back to the
-/// source), and the trigger's own stream allowed: a compensation goes
-/// there. An output whose payload names no type is not the policy's
-/// declaration's to judge: it goes to the trigger's aggregate, which
-/// refuses it as a fact no handler takes (C-1076). Each in the `trigger`
-/// stream's edition.
-pub(crate) fn check_refusal_outputs(
+/// Each passes as the stream it is for, with its body. Of its Cover only
+/// the root is the handler's: the aggregate is the one here whose
+/// declaration takes its type ([`Catalog::taker`]), and the Cover's own
+/// only for a type nothing here declares (decision 14.187); the edition is
+/// the `trigger` stream's.
+pub(crate) fn addressed(
     declared: Declared<'_>,
     catalog: &Catalog,
     trigger: &Cover,
     outputs: Vec<cpb::Output>,
 ) -> Result<Vec<(Cover, OutputBody)>, CodedError> {
+    (outputs.into_iter())
+        .map(|output| address(declared, catalog, trigger, output))
+        .collect()
+}
+
+/// One of [`addressed`]'s outputs.
+fn address(
+    declared: Declared<'_>,
+    catalog: &Catalog,
+    trigger: &Cover,
+    output: cpb::Output,
+) -> Result<(Cover, OutputBody), CodedError> {
     use angzarr_proto::v1::reason_args as args;
-    let mut addressed = Vec::with_capacity(outputs.len());
-    for output in outputs {
-        let body = match output.body {
-            Some(cpb::output::Body::Command(any)) => OutputBody::Command(any),
-            Some(cpb::output::Body::Fact(any)) => OutputBody::Fact(any),
-            None => return Err(output_no_body()),
-        };
-        let output_type = type_name(&body.payload().type_url).to_string();
-        let aggregate = catalog
-            .taker(&output_type)
-            .unwrap_or_else(|| trigger.aggregate.clone());
-        let root = (output.root)
-            .filter(|root| root.is_well_formed())
-            .ok_or_else(|| {
-                super::route::spec_coded(
-                    AngzarrReason::PolicyCommandNoRoot,
-                    [
-                        (args::AGGREGATE.to_string(), aggregate.clone()),
-                        (args::COMMAND_TYPE.to_string(), output_type.clone()),
-                    ],
-                )
-            })?;
-        if !output_type.is_empty() {
-            angzarr_coordinator_base::rules::output(declared.name, declared.sends, &output_type)
-                .map_err(super::route::verdict)?;
-        }
-        addressed.push((cover_in(&aggregate, trigger, &root), body));
+    let body = output_body(output.body, output.expected_sequence)?;
+    let output_type = type_name(&body.payload().type_url).to_string();
+    let named = output.cover.unwrap_or_default();
+    let aggregate = catalog.taker(&output_type).unwrap_or(named.aggregate);
+    let refused = |reason, first: (&str, String)| {
+        let first = (first.0.to_string(), first.1);
+        let command_type = (args::COMMAND_TYPE.to_string(), output_type.clone());
+        super::route::spec_coded(reason, [first, command_type])
+    };
+    let Some(root) = named.root.filter(Uuid::is_well_formed) else {
+        let aggregate = (args::AGGREGATE, aggregate);
+        return Err(refused(AngzarrReason::PolicyCommandNoRoot, aggregate));
+    };
+    if !output_type.is_empty() {
+        angzarr_coordinator_base::rules::output(declared.name, declared.sends, &output_type)
+            .map_err(super::route::verdict)?;
     }
-    Ok(addressed)
+    if aggregate.is_empty() {
+        let reason = AngzarrReason::PolicyCommandUnknownAggregate;
+        return Err(refused(reason, (args::AGGREGATE, aggregate)));
+    }
+    let cover = cover_in(&aggregate, trigger, &root);
+    let own = cover.aggregate == trigger.aggregate && cover.root == trigger.root;
+    if own && !declared.own_stream {
+        let stream = (args::STREAM, super::error::cover_text(&cover));
+        return Err(refused(AngzarrReason::PolicyTargetsItsTrigger, stream));
+    }
+    Ok((cover, body))
+}
+
+/// An output's `body` with the sequence it expects: one with neither arm
+/// ([`OutputNoBody`]) and a fact expecting one ([`FactExpectsSequence`])
+/// are its sender's bug.
+fn output_body(
+    body: Option<cpb::output::Body>,
+    expected: Option<Sequence>,
+) -> Result<OutputBody, CodedError> {
+    use coded_diagnostic::Diagnostic as _;
+    match (body, expected) {
+        (Some(cpb::output::Body::Command(any)), expected) => Ok(OutputBody::Command(any, expected)),
+        (Some(cpb::output::Body::Fact(any)), None) => Ok(OutputBody::Fact(any)),
+        (Some(cpb::output::Body::Fact(any)), Some(_)) => {
+            let expects = FactExpectsSequence {
+                output_type: type_name(&any.type_url).to_string(),
+            };
+            let output_type = ("output_type".to_string(), expects.output_type.clone());
+            Err(CodedError::bug(expects.code(), [output_type]))
+        }
+        (None, _) => Err(CodedError::bug(OutputNoBody.code(), [])),
+    }
 }
 
 /// One output's payload, in the arm of its kind: a command for its
-/// destination's Handle, a fact for its Record.
+/// destination's Handle, with the sequence of that stream it expects, if
+/// any (decision 14.196); a fact for its Record.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum OutputBody {
-    Command(angzarr_proto::Any),
+    Command(angzarr_proto::Any, Option<Sequence>),
     Fact(angzarr_proto::Any),
 }
 
@@ -222,12 +224,12 @@ impl OutputBody {
     /// The payload, either arm.
     pub(crate) fn payload(&self) -> &angzarr_proto::Any {
         match self {
-            OutputBody::Command(any) | OutputBody::Fact(any) => any,
+            OutputBody::Command(any, _) | OutputBody::Fact(any) => any,
         }
     }
 }
 
-/// What a policy sends commands to ([`Policy::Target`]): an aggregate known by
+/// What typed [`Commands`](super::markup::Commands) go to: an aggregate known by
 /// its name and the commands it decides, wherever it is decided. Every [`Aggregate`] is one, so a policy
 /// targets an aggregate registered here by its own type; an aggregate a coordinator
 /// elsewhere owns ([`Registry::remote`](super::Registry::remote)), or one
@@ -352,7 +354,7 @@ impl<D: Aggregate> EventSource for D {
     }
 }
 
-/// A refusal of a command a policy sent, as its ONE ReactToRefusal callback
+/// A refusal of a command a policy sent, as its ONE HandleRefusal callback
 /// reads it ([`Policy::on_refused`]; decision 14.89): the refused command
 /// as it was sent (its cover, its produced provenance and the id the
 /// kernel derived), the target's typed refusal, and the trigger the
@@ -369,7 +371,7 @@ pub struct Refused {
 impl Refused {
     /// A refusal for a callback's own unit tests: `command`, refused with
     /// `refusal`, the reaction to `trigger`, recorded with `meta`. The
-    /// kernel builds the real one from the ReactToRefusal request.
+    /// kernel builds the real one from the HandleRefusal request.
     pub fn new(command: CommandBook, refusal: Any, trigger: EventRef, meta: EventMeta) -> Refused {
         Refused {
             command,
@@ -379,7 +381,7 @@ impl Refused {
         }
     }
 
-    /// What the router hands a ReactToRefusal callback, as a [`Refused`].
+    /// What the router hands a HandleRefusal callback, as a [`Refused`].
     pub(crate) fn of(refusal: &Any, ctx: &RefusalContext<'_>) -> Refused {
         Refused {
             command: ctx.command.clone(),
@@ -460,7 +462,7 @@ impl Refused {
     }
 }
 
-/// The refusal a policy without a ReactToRefusal callback answers (decision
+/// The refusal a policy without a HandleRefusal callback answers (decision
 /// 14.89: a bug by default): `ANGZARR_REASON_NO_REFUSAL_HANDLER` itself,
 /// under its declared status, naming the refused command's type, as the
 /// router answers a handler with no callback. What [`Policy::on_refused`]
@@ -475,9 +477,8 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 }
 
 /// Event → commands and facts: its source aggregates (the aggregates of the
-/// events it names, decision 14.118), one target aggregate, and what each
-/// source event is owed, each with the root of the target stream it is
-/// for. Stateless: what it owes is a function of the event.
+/// events it names, decision 14.118), and what each source event is owed,
+/// each with the Cover of the target stream it is for. Stateless: what it owes is a function of the event.
 ///
 /// **Policies should not fail for business reasons**: they react to events
 /// the application's own aggregates created, so an `Err` from
@@ -499,7 +500,7 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 /// policy's bad output, its trigger dead-lettered and its position moved as
 /// the bug setting says. Each command is decided by
 /// its target and may be refused with a typed refusal: the policy's ONE
-/// ReactToRefusal callback ([`Policy::on_refused`]) answers it as React
+/// HandleRefusal callback ([`Policy::on_refused`]) answers it as React
 /// answers an event, with outputs (decision 14.140), a compensation to its
 /// source among them; a policy that does not answer one answers a bug,
 /// and the request the callback was handed is dead-lettered whole
@@ -520,8 +521,7 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 ///
 /// What it is declared as is its generated descriptor's, never its Rust's
 /// (ruling R9): its name, the `component` its commands' ids are derived
-/// from and its position's handler; its input aggregates; its target; and
-/// its `sends` (decision 14.126), any other output its bug, refused before
+/// from and its position's handler; its input aggregates; and its `sends` (decision 14.126), any other output its bug, refused before
 /// anything is delivered (`ANGZARR_REASON_UNDECLARED_OUTPUT`). It is
 /// registered with that descriptor
 /// ([`Registry::policy`](super::Registry::policy)).
@@ -533,15 +533,12 @@ pub trait Policy: Send + Sync + 'static {
     /// handle; a refusal's fact goes to the stream of the event that caused
     /// the refused command.
     type Sources: EventSources;
-    /// The one aggregate it sends commands and facts to, known by its name
-    /// ([`CommandTarget`]): an aggregate here, by its own type, or a remote
-    /// one's command set. Its descriptor's output aggregate.
-    type Target: CommandTarget;
-
     /// The commands and facts this policy sends for `event` (an event of
     /// its source, packed, the one trigger it is called for: decision 46,
-    /// Q3), each with its target stream's root; `None` for an event it does
-    /// not handle; or why it cannot answer the event, a bug (an event that
+    /// Q3), each a Cover and a payload in the arm its type declares, to any
+    /// aggregate its `sends` lists ([`Commands::into_outputs`] and
+    /// [`Outputs::into_outputs`](super::outputs::Outputs::into_outputs)
+    /// answer them); `None` for an event it does not handle; or why it cannot answer the event, a bug (an event that
     /// cannot happen, or one of a type it handles that does not decode):
     /// its step fails as
     /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), is
@@ -553,9 +550,9 @@ pub trait Policy: Send + Sync + 'static {
         &self,
         event: &Received<'_>,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Self::Target>>, Bug>;
+    ) -> Result<Option<Vec<cpb::Output>>, Bug>;
 
-    /// angzarr's `PolicyService.ReactToRefusal`, the policy's ONE refusal
+    /// angzarr's `PolicyService.HandleRefusal`, the policy's ONE refusal
     /// callback (decision 14.89), for the refusal of a command it sent: its
     /// outputs, React's shape (decision 14.140), each a root and a payload
     /// in the arm its type declares, possibly none, to any aggregate its
@@ -708,12 +705,6 @@ impl Order {
     }
 }
 
-/// The stream a policy's command for `root` goes to, for a source event in
-/// `source`: the target aggregate's, in the source's edition.
-pub fn target_cover<P: Policy>(source: &Cover, root: &Uuid) -> Cover {
-    cover_in(<P::Target as CommandTarget>::AGGREGATE, source, root)
-}
-
 /// `aggregate`'s stream at `root`, in `source`'s edition.
 pub(crate) fn cover_in(aggregate: &str, source: &Cover, root: &Uuid) -> Cover {
     Cover {
@@ -813,13 +804,14 @@ fn stamped(
             let id = id(index);
             let correlation_id = Some(correlation_id.clone());
             let input = match body {
-                OutputBody::Command(payload) => Input::Command(CommandBook {
+                OutputBody::Command(payload, expected_sequence) => Input::Command(CommandBook {
                     cover: Some(cover),
                     page: Some(CommandPage {
                         payload: Some(payload),
                         provenance: Some(command_page::Provenance::Produced(produced.clone())),
                         command_id: id,
                         correlation_id,
+                        expected_sequence,
                     }),
                 }),
                 OutputBody::Fact(payload) => Input::Fact(ReferenceBook {
@@ -868,47 +860,46 @@ fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
 }
 
 /// `policy` as `descriptor`, its generated descriptor, declares it: a
-/// policy's, whose output aggregate is `P`'s target and whose input
-/// aggregates are among `P`'s sources. Refused for a descriptor that is not
-/// a policy's ([`Misconfigured::DescriptorNoKind`]) and for one
-/// naming another target or a source `P` does not read
+/// policy's, whose input aggregates are among `P`'s sources. Refused for a
+/// descriptor that is not a policy's
+/// ([`Misconfigured::DescriptorNoKind`]) and for one naming a source `P`
+/// does not read
 /// ([`Misconfigured::DescriptorNotItsComponent`]): the descriptor of another
 /// policy.
 pub(crate) fn described<P: Policy>(
     descriptor: ComponentDescriptor,
     policy: P,
-) -> Result<(DescribedPolicy<PolicyDispatch>, String), Misconfigured> {
-    let target = <P::Target as CommandTarget>::AGGREGATE;
+) -> Result<DescribedPolicy<PolicyDispatch>, Misconfigured> {
     let sources = <P::Sources as EventSources>::sources();
-    let (described, output_aggregate) = DescribedPolicy::new(descriptor, dispatch(policy, target))?;
+    let described = DescribedPolicy::new(descriptor, dispatch(policy))?;
     let unread = described
         .input_aggregates()
         .iter()
         .any(|input| !sources.iter().any(|(source, _)| source == input));
-    if output_aggregate != target || unread {
+    if unread {
         return Err(Misconfigured::DescriptorNotItsComponent {
             component: described.name().to_string(),
             kind: ComponentKind::Policy.as_str_name().to_string(),
         });
     }
-    Ok((described, output_aggregate))
+    Ok(described)
 }
 
 /// `policy` as angzarr-router's table: each event of its sources, with
 /// the aggregate recording it ([`sourced_events`]), runs
 /// [`Policy::on_event`] with the trigger's place and its whole metadata,
-/// each output for the target's stream at the root it names; and its one
-/// ReactToRefusal callback runs [`Policy::on_refused`]. Either's error is
+/// each output for the stream its Cover names; and its one
+/// HandleRefusal callback runs [`Policy::on_refused`]. Either's error is
 /// carried as a handler's bug (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`,
 /// its code and args the cause; `on_event`'s under its status when it is
 /// retryable), but for the default translation, which is
 /// answered as the router answers a policy with no callback,
 /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`. The kernel addresses and checks the
-/// outputs ([`check_outputs`]).
+/// outputs ([`addressed`]).
 /// Its name and sends are its descriptor's ([`described`]).
-fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
+fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
     let policy = Arc::new(policy);
-    let mut table = PolicyDispatch::new("", target);
+    let mut table = PolicyDispatch::new("");
     for (aggregate, event_type) in sourced_events::<P>() {
         let policy = Arc::clone(&policy);
         table = table.on_event(aggregate, &event_type, move |event, page| {
@@ -921,7 +912,7 @@ fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
             let outputs = policy
                 .on_event(&Received::of(event, typed), &ctx)
                 .map_err(angzarr_router::error::HandlerError::from)?
-                .map_or_else(Vec::new, Commands::into_outputs);
+                .unwrap_or_default();
             Ok(outputs)
         });
     }

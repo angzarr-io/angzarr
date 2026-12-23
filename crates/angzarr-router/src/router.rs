@@ -17,7 +17,7 @@
 //!   aggregate, once the coordinator has admitted it (decision 14.42);
 //! - `Record`, the trigger or refusal its coordinator wrapped as a fact, to
 //!   the process manager (decision 14.168);
-//! - `React`, one stream's book of events, and `ReactToRefusal`, one refusal of
+//! - `React`, one stream's book of events, and `HandleRefusal`, one refusal of
 //!   a command it sent, to the policy;
 //! - `Project`, one stream's run, to the projector.
 //!
@@ -267,12 +267,12 @@ pub trait PolicyComponent: MaybeSend + MaybeSync {
         &self,
         req: &cpb::ReactRequest,
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
-    /// `PolicyService.ReactToRefusal`: one refusal of a command it sent, as a
-    /// fact of its own source.
-    fn react_to_refusal(
+    /// `PolicyService.HandleRefusal`: one refusal of a command it sent,
+    /// answered with the outputs that follow from it.
+    fn handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
+    ) -> impl Future<Output = Result<cpb::HandleRefusalResponse, CodedError>> + MaybeSend;
 }
 
 /// [`PolicyComponent`], object-safe: its futures boxed. Every
@@ -290,11 +290,11 @@ pub trait DynPolicyComponent: MaybeSend + MaybeSync {
         &'a self,
         req: &'a cpb::ReactRequest,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
-    /// [`PolicyComponent::react_to_refusal`], boxed.
-    fn react_to_refusal<'a>(
+    /// [`PolicyComponent::handle_refusal`], boxed.
+    fn handle_refusal<'a>(
         &'a self,
         req: &'a crate::pb::RefusedCommand,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>;
 }
 
 impl<T: PolicyComponent> DynPolicyComponent for T {
@@ -313,11 +313,11 @@ impl<T: PolicyComponent> DynPolicyComponent for T {
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(PolicyComponent::react(self, req))
     }
-    fn react_to_refusal<'a>(
+    fn handle_refusal<'a>(
         &'a self,
         req: &'a crate::pb::RefusedCommand,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        Box::pin(PolicyComponent::react_to_refusal(self, req))
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(PolicyComponent::handle_refusal(self, req))
     }
 }
 
@@ -334,11 +334,11 @@ impl PolicyComponent for dyn DynPolicyComponent + '_ {
     async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         DynPolicyComponent::react(self, req).await
     }
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
-        DynPolicyComponent::react_to_refusal(self, req).await
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
+        DynPolicyComponent::handle_refusal(self, req).await
     }
 }
 
@@ -358,11 +358,11 @@ impl<T: PolicyComponent + ?Sized> PolicyComponent for Box<T> {
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         (**self).react(req)
     }
-    fn react_to_refusal(
+    fn handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        (**self).react_to_refusal(req)
+    ) -> impl Future<Output = Result<cpb::HandleRefusalResponse, CodedError>> + MaybeSend {
+        (**self).handle_refusal(req)
     }
 }
 
@@ -383,12 +383,12 @@ impl PolicyComponent for PolicyDispatch {
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         std::future::ready(PolicyDispatch::react(self, req))
     }
-    /// [`PolicyDispatch::react_to_refusal`]'s answer, ready.
-    fn react_to_refusal(
+    /// [`PolicyDispatch::handle_refusal`]'s answer, ready.
+    fn handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        std::future::ready(PolicyDispatch::react_to_refusal(self, req))
+    ) -> impl Future<Output = Result<cpb::HandleRefusalResponse, CodedError>> + MaybeSend {
+        std::future::ready(PolicyDispatch::handle_refusal(self, req))
     }
 }
 
@@ -774,14 +774,14 @@ impl Router {
         }
     }
 
-    /// `PolicyService.ReactToRefusal`: the policy's one refusal callback on a
+    /// `PolicyService.HandleRefusal`: the policy's one refusal callback on a
     /// refusal of a command it sent (decision 14.89).
-    pub async fn dispatch_react_to_refusal(
+    pub async fn dispatch_handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         match &self.component {
-            Component::Policy(policy) => PolicyComponent::react_to_refusal(policy, req).await,
+            Component::Policy(policy) => PolicyComponent::handle_refusal(policy, req).await,
             _ => Err(wrong_kind()),
         }
     }

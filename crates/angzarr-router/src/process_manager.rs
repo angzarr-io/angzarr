@@ -15,13 +15,15 @@
 //! page's events folded in, and answers a [`Reaction`]: its own events and
 //! its outputs; a page of an undeclared type answers nothing. Each output
 //! names the handed event that caused it ([`crate::caused_by`]), as a
-//! policy's does; its events name no cause, since one Record has one
-//! trigger, which the coordinator stamps on each of them.
+//! policy's does, and so does each of its events, in `Accepted.causes`
+//! (decision 14.174).
 //!
 //! Its one refusal callback ([`ProcessManagerDispatch::on_refused`]) is
-//! handed the refused command's payload, the destination's typed refusal
+//! handed the refused command's payload, what came back of it
+//! ([`Refused`]: the destination's typed refusal, or that its target moved)
 //! and the instance's state, and answers as a trigger's handler does (the
-//! owner's ruling Q3, 2026-12-09): its outputs name the trigger event. A
+//! owner's ruling Q3, 2026-12-09): its events and its outputs name the
+//! trigger event. A
 //! process manager written by hand with no callback answers
 //! ANGZARR_REASON_NO_REFUSAL_HANDLER.
 //!
@@ -57,12 +59,39 @@ pub struct Reaction {
 pub type EventFn<S> =
     Box<dyn for<'a> Fn(&Any, &S, &PageContext<'a>) -> Result<Reaction, HandlerError> + Send + Sync>;
 
+/// What came back of a command a process manager sent (decision 14.196):
+/// exactly one of the two ways a sent command can end without being done.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refused {
+    /// The destination's business refused it: its typed refusal, packed.
+    ByBusiness(Any),
+    /// The destination's stream has moved past the sequence the command
+    /// stated it expected.
+    Moved {
+        expected: pb::Sequence,
+        actual: pb::Sequence,
+    },
+}
+
+impl Refused {
+    /// What `refused` says came back.
+    fn of(refused: &pb::RefusedCommand) -> Refused {
+        match refused.moved {
+            Some(pb::TargetMoved { expected, actual }) => Refused::Moved {
+                expected: expected.unwrap_or_default(),
+                actual: actual.unwrap_or_default(),
+            },
+            None => Refused::ByBusiness(refused.refusal.clone().unwrap_or_default()),
+        }
+    }
+}
+
 /// The process manager's ONE refusal callback: the refused command's
-/// payload, the destination's typed refusal, packed, the instance's state
-/// and the context; answers as its event handlers do, or a bug for a refusal it does
-/// not handle.
+/// payload, what came back of it, the instance's state and the context;
+/// answers as its event handlers do, or a bug for a refusal it does not
+/// handle.
 pub type RefusalFn<S> = Box<
-    dyn for<'a> Fn(&Any, &Any, &S, &RefusalContext<'a>) -> Result<Reaction, HandlerError>
+    dyn for<'a> Fn(&Any, &Refused, &S, &RefusalContext<'a>) -> Result<Reaction, HandlerError>
         + Send
         + Sync,
 >;
@@ -82,6 +111,8 @@ pub struct ProcessManagerDispatch<S> {
 struct Answering<S> {
     state: S,
     events: Vec<Any>,
+    /// Each event's cause, in the events' order.
+    causes: Vec<pb::Sequence>,
     outputs: Vec<cpb::Output>,
 }
 
@@ -128,7 +159,7 @@ impl<S> ProcessManagerDispatch<S> {
     /// earlier one: every refusal of a command it sent reaches it.
     pub fn on_refused(
         mut self,
-        thunk: impl for<'a> Fn(&Any, &Any, &S, &RefusalContext<'a>) -> Result<Reaction, HandlerError>
+        thunk: impl for<'a> Fn(&Any, &Refused, &S, &RefusalContext<'a>) -> Result<Reaction, HandlerError>
             + Send
             + Sync
             + 'static,
@@ -159,26 +190,27 @@ impl<S> ProcessManagerDispatch<S> {
         Ok(Answering {
             state,
             events: Vec::new(),
+            causes: Vec::new(),
             outputs: Vec::new(),
         })
     }
 
     /// Folds `reaction`'s events into the state, each seen as it will be
     /// persisted on the instance's stream: at its sequence on from the
-    /// history's head, with the meta its coordinator stamps on an event of
-    /// the trigger `stamped` names ([`PageContext::caused_meta`]: the
-    /// causation, the correlation, the acceptance instant and the rules
-    /// version it will carry); then adds them, and its outputs each naming
-    /// `cause`, the page whose handler answered them, to the answer.
+    /// history's head, with the meta its coordinator stamps on an event
+    /// `cause` caused ([`PageContext::caused_meta`]: the causation, the
+    /// correlation, the acceptance instant and the rules version it will
+    /// carry); then adds them, and its outputs, each naming `cause`, the
+    /// page whose handler answered them, to the answer.
     fn take(
         &self,
         answering: &mut Answering<S>,
         reaction: Reaction,
-        (stamped, cause): (&PageContext<'_>, &PageContext<'_>),
+        cause: &PageContext<'_>,
         stream: &Stream<'_>,
     ) -> Result<(), CodedError> {
         let at = stream.next_sequence + answering.events.len() as u64;
-        let meta = stamped.caused_meta(&self.name, stream.recorded_at, &self.rules_version);
+        let meta = cause.caused_meta(&self.name, stream.recorded_at, &self.rules_version);
         self.rebuilder.apply_emitted(
             &mut answering.state,
             &reaction.events,
@@ -186,6 +218,7 @@ impl<S> ProcessManagerDispatch<S> {
             at,
             &meta,
         )?;
+        (answering.causes).extend(reaction.events.iter().map(|_| cause.sequence));
         answering.events.extend(reaction.events);
         answering
             .outputs
@@ -201,6 +234,7 @@ impl<S> ProcessManagerDispatch<S> {
                 events: answering.events,
                 state: self.rebuilder.encode_state(&answering.state),
                 outputs: answering.outputs,
+                causes: answering.causes,
             }),
             rules_version: self.rules_version.clone(),
         }
@@ -236,9 +270,8 @@ impl<S> ProcessManagerDispatch<S> {
     /// A `RecordTrigger`: rebuilds the instance's state from its stream,
     /// then runs each page of the trigger whose type it declares, in
     /// order, each on the state with the earlier pages' events folded in;
-    /// answers every page's events and outputs, in order, each output
-    /// naming its page, every event caused by the trigger, the stored
-    /// event its first page is (the coordinator stamps each so). A page of
+    /// answers every page's events and outputs, in order, each naming its
+    /// page as its cause. A page of
     /// an undeclared type, or a meta-event, answers nothing. A failing
     /// handler fails the whole trigger: a bug, nothing answered.
     fn on_trigger(
@@ -250,10 +283,6 @@ impl<S> ProcessManagerDispatch<S> {
         let Some(book) = trigger else {
             return Ok(self.answer(answering));
         };
-        let Some(first) = book.pages.first() else {
-            return Ok(self.answer(answering));
-        };
-        let stamped = PageContext::of(book.cover.as_ref(), first);
         for page in &book.pages {
             let Some(event) = crate::page_event(page) else {
                 continue;
@@ -267,14 +296,14 @@ impl<S> ProcessManagerDispatch<S> {
             let context = PageContext::of(book.cover.as_ref(), page);
             let reaction = call_handler(|| thunk(event, &answering.state, &context))?;
             let stream = Stream::of(req.history.as_ref(), req.recorded_at);
-            self.take(&mut answering, reaction, (&stamped, &context), &stream)?;
+            self.take(&mut answering, reaction, &context, &stream)?;
         }
         Ok(self.answer(answering))
     }
 
     /// A `RecordRefusal`: rebuilds the instance's state, then runs the one
-    /// refusal callback on the refused command's payload and the
-    /// destination's refusal; answers as a trigger does, its outputs
+    /// refusal callback on the refused command's payload and what came
+    /// back of it; answers as a trigger does, its events and outputs
     /// naming the trigger event (the one the refused command's provenance
     /// names). With no callback (a process manager written by hand),
     /// ANGZARR_REASON_NO_REFUSAL_HANDLER naming the refused command's type
@@ -297,13 +326,12 @@ impl<S> ProcessManagerDispatch<S> {
         let Some(callback) = self.refused.as_ref() else {
             return Err(no_refusal_handler(command));
         };
-        let refusal = refused.refusal.as_ref().unwrap_or(&untyped);
+        let came_back = Refused::of(refused);
         let context = refusal_context(refused.trigger.as_ref(), sent);
         let mut answering = self.start(req.history.as_ref())?;
-        let reaction = call_handler(|| callback(command, refusal, &answering.state, &context))?;
+        let reaction = call_handler(|| callback(command, &came_back, &answering.state, &context))?;
         let stream = Stream::of(req.history.as_ref(), req.recorded_at);
-        let trigger = &context.trigger;
-        self.take(&mut answering, reaction, (trigger, trigger), &stream)?;
+        self.take(&mut answering, reaction, &context.trigger, &stream)?;
         Ok(self.answer(answering))
     }
 }

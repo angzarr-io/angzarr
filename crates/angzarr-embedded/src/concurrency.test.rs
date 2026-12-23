@@ -103,6 +103,7 @@ impl CommandHandler for &'static Racing {
                 events: vec![any("/toy.till.v1.Rung")],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "till-1".to_string(),
         })

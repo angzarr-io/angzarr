@@ -172,6 +172,7 @@ impl CommandHandler for &'static Orders {
                 events: vec![any(event)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "order-1".to_string(),
         })

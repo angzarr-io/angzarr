@@ -85,7 +85,7 @@ impl PolicyComponent for RcPolicy {
         across_an_await(Rc::clone(&self.0)).await;
         Ok(cpb::ReactResponse::default())
     }
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _req: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
@@ -159,7 +159,7 @@ fn components_that_are_not_send_box_through_their_twins() {
     assert!(now(CommandHandler::record(&aggregate, &Default::default())).is_ok());
     assert!(now(ProcessManagerHandler::record(&pm, &Default::default())).is_ok());
     assert!(now(PolicyComponent::react(&policy, &Default::default())).is_ok());
-    assert!(now(PolicyComponent::react_to_refusal(
+    assert!(now(PolicyComponent::handle_refusal(
         &policy,
         &Default::default()
     ))

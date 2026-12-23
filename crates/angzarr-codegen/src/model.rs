@@ -12,7 +12,7 @@ use prost_reflect::{
 
 mod resolve;
 
-use angzarr_proto::v1::{ConflictMode, RootKind};
+use angzarr_proto::v1::{CallShape, ConflictMode, RootKind};
 
 use crate::error::{CodegenError, MarkupError, ProtoError, UseError};
 use crate::warnings::Warning;
@@ -171,11 +171,12 @@ pub(crate) struct Component {
     pub aggregate: String,
     /// A policy's source aggregate, derived from the events it names.
     pub input_aggregate: String,
-    /// A policy's target aggregate.
-    pub output_aggregate: String,
     /// A process manager's `starting_types`: the full names of the events
     /// it handles that may start an instance, as it declares them.
     pub starting_types: Vec<String>,
+    /// What a call hands an event handler (decision 14.174): one event, or
+    /// a book of one or more; one event when its declaration says neither.
+    pub per_call: CallShape,
     /// A projector's `accepts_resequenced` (decision 14.168): it takes an
     /// event out of order, so a replay of one it skipped may be
     /// resequenced to it. False for every other kind.
@@ -245,17 +246,6 @@ impl Component {
         format!("default_{}", crate::common::snake(&self.name))
     }
 
-    /// A policy's target: the stateful component of `components` owning its
-    /// output aggregate, refused when none does.
-    pub fn target<'a>(&self, components: &'a [Component]) -> Result<&'a Component, MarkupError> {
-        owner(components, &self.output_aggregate).ok_or_else(|| {
-            MarkupError::UnownedOutputAggregate {
-                policy: self.anchor.full_name().to_string(),
-                aggregate: self.output_aggregate.clone(),
-            }
-        })
-    }
-
     /// Its interface's handlers, each by its method's name, with the
     /// message it takes: one per input of an aggregate, per event a process
     /// manager handles or a policy or projector reacts to, and a fold
@@ -279,14 +269,15 @@ impl Component {
     }
 
     /// A component an application of `components` runs: a policy each of
-    /// whose sources and whose target an aggregate or process manager of
-    /// them owns, a process manager each of whose sources one does (the
+    /// whose sources an aggregate or process manager of them owns, and each
+    /// of whose `sends` an aggregate of them takes, a process manager each of whose sources one does (the
     /// adapter of either names each source), and any other.
     pub fn is_connected(&self, components: &[Component]) -> bool {
         let owned = |aggregate: &String| owner(components, aggregate).is_some();
         match self.kind {
             ComponentKind::Policy => {
-                self.sources.iter().all(owned) && owned(&self.output_aggregate)
+                let sent = crate::common::sent(self, components).count();
+                self.sources.iter().all(owned) && sent == self.sends.len()
             }
             ComponentKind::ProcessManager => self.sources.iter().all(owned),
             _ => true,
@@ -898,8 +889,7 @@ impl<'a> Markup<'a> {
 
     /// The component `message` declares; `None` when it declares none, or
     /// one of a kind outside `kinds` (a projector beside the markup, the
-    /// write side). Refused: a declaration setting no kind, and a policy
-    /// naming no output aggregate.
+    /// write side). Refused: a declaration setting no kind.
     fn declared(
         &self,
         message: &MessageDescriptor,
@@ -921,13 +911,6 @@ impl<'a> Markup<'a> {
         if !kinds.contains(&kind) {
             return Ok(None);
         }
-        let output_aggregate = string_field(&declaration, "output_aggregate");
-        if kind == ComponentKind::Policy && output_aggregate.is_empty() {
-            return Err(MarkupError::NoOutputAggregate {
-                component: full_name(),
-            }
-            .into());
-        }
         let component_name = string_field(&options, "component_name");
         if !crate::names::well_formed(&component_name) {
             return Err(MarkupError::ComponentName {
@@ -947,8 +930,8 @@ impl<'a> Markup<'a> {
                 component_name,
                 aggregate: string_field(&declaration, "aggregate"),
                 input_aggregate: String::new(),
-                output_aggregate,
                 starting_types: strings_field(&declaration, "starting_types"),
+                per_call: call_shape(&declaration),
                 accepts_resequenced: bool_field(&declaration, "accepts_resequenced"),
                 inputs: Vec::new(),
                 events: Vec::new(),
@@ -1358,6 +1341,15 @@ fn bool_field(message: &DynamicMessage, name: &str) -> bool {
         message.get_field_by_name(name).as_deref(),
         Some(Value::Bool(true))
     )
+}
+
+/// The `per_call` of `declaration`, one event when it is unset or of a kind
+/// that declares none.
+fn call_shape(declaration: &DynamicMessage) -> CallShape {
+    match declaration.get_field_by_name("per_call").as_deref() {
+        Some(Value::EnumNumber(n)) if *n == CallShape::Book as i32 => CallShape::Book,
+        _ => CallShape::Event,
+    }
 }
 
 /// A repeated string field's values.

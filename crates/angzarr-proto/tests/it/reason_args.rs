@@ -255,15 +255,16 @@ fn every_declared_name_has_its_constant() {
         reason_args::SUGGESTED_NAME,
         reason_args::TYPE_NAME,
         reason_args::VALUE,
-        // Decision 14.160's payload kind, and 14.163's suspension root.
+        // Decision 14.160's payload kind.
         reason_args::KIND,
-        reason_args::ROOT,
         // Decision 14.168's resequencing check.
         reason_args::CHECK,
         // Decision 14.172 as amended: what a discontinuous position found.
         reason_args::FOUND,
         // Decision 14.173: the verdict an invalid one answered.
         reason_args::VERDICT,
+        // The editions that keep a main stream from its purge.
+        reason_args::EDITIONS,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }

@@ -272,19 +272,17 @@ fn two_aggregates(w: &mut Generator, first: String, a: String, second: String, b
 /// A policy, in a package of its own: it owns no aggregate; the events it
 /// names, and what it sends, as the scenario says.
 #[given(
-    regex = r#"^a policy "([\w-]+)" with (?:output_aggregate "([\w-]+)"|no output_aggregate)(?: whose \(event\) entries name "([^"]+)"(?: and "([^"]+)")?(?: and whose sends lists "([^"]+)"(?: and "([^"]+)")?)?)?$"#
+    regex = r#"^a policy "([\w-]+)"(?: whose \(event\) entries name "([^"]+)"(?: and "([^"]+)")?(?: and whose sends lists "([^"]+)"(?: and "([^"]+)")?)?)?$"#
 )]
 fn policy(
     w: &mut Generator,
     name: String,
-    output: String,
     event: String,
     second: String,
     sends: String,
     more: String,
 ) {
-    w.component(&name, "POLICY", "policies").output_aggregate =
-        Some(output).filter(|o| !o.is_empty());
+    w.component(&name, "POLICY", "policies");
     for event in [event, second].iter().filter(|e| !e.is_empty()) {
         w.sourced(event);
         w.consumed(event, &name);
@@ -561,19 +559,18 @@ fn built_as(w: &mut Generator, version: String) {
 /// A policy or projector, in a package of its own, or a process manager in
 /// its aggregate's, that no `(event)` entry names.
 #[given(
-    regex = r#"^(a policy with output_aggregate "([\w-]+)"|a projector|a process manager owning aggregate "([\w-]+)") "([\w-]+)" that no \(event\) entry names$"#
+    regex = r#"^(a policy|a projector|a process manager owning aggregate "([\w-]+)") "([\w-]+)" that no \(event\) entry names$"#
 )]
-fn names_no_event(w: &mut Generator, _words: String, output: String, owned: String, name: String) {
+fn names_no_event(w: &mut Generator, words: String, owned: String, name: String) {
     if !owned.is_empty() {
         w.component(&name, "PROCESS_MANAGER", &owned).aggregate = Some(owned.clone());
         return;
     }
-    let (kind, package) = if output.is_empty() {
-        ("PROJECTOR", "projectors")
-    } else {
-        ("POLICY", "policies")
+    let (kind, package) = match words.as_str() {
+        "a policy" => ("POLICY", "policies"),
+        _ => ("PROJECTOR", "projectors"),
     };
-    w.component(&name, kind, package).output_aggregate = Some(output).filter(|o| !o.is_empty());
+    w.component(&name, kind, package);
 }
 
 /// A process manager naming another aggregate's event: the event it

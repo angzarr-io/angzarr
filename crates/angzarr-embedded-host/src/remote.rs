@@ -344,19 +344,17 @@ impl PolicyComponent for RemotePolicyHandler {
             .await
     }
 
-    /// `PolicyService.ReactToRefusal` on the child: the refused command, its
+    /// `PolicyService.HandleRefusal` on the child: the refused command, its
     /// trigger and the typed refusal in, a fact's payload out, which the
     /// kernel addresses and identifies (decisions 14.42 and 14.89).
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         req: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let req = req.clone();
         self.inner
             .call(move |channel| async move {
-                PolicyServiceClient::new(channel)
-                    .react_to_refusal(req)
-                    .await
+                PolicyServiceClient::new(channel).handle_refusal(req).await
             })
             .await
     }

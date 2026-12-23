@@ -13,7 +13,7 @@ use crate::v1::{
     EventMeta, EventRef, Produced, Sequence,
 };
 
-use super::{answered, check_outputs, Declared, OutputBody, Refused};
+use super::{addressed, answered, Declared, OutputBody, Refused};
 
 fn record() -> crate::Any {
     crate::pack(&ledger::Record {
@@ -24,9 +24,13 @@ fn record() -> crate::Any {
 
 fn to_ledger(body: cpb::output::Body) -> cpb::Output {
     cpb::Output {
-        root: Some(ledger_root()),
+        cover: Some(crate::v1::Cover {
+            root: Some(ledger_root()),
+            ..Default::default()
+        }),
         body: Some(body),
         cause: None,
+        expected_sequence: None,
     }
 }
 
@@ -34,8 +38,8 @@ fn to_ledger(body: cpb::output::Body) -> cpb::Output {
 fn to_ledger_declared() -> Declared<'static> {
     Declared {
         name: "account-ledger",
-        output_aggregate: "ledger",
         sends: crate::toys::sends!(ledger::Record),
+        own_stream: false,
     }
 }
 
@@ -50,8 +54,9 @@ fn ledger_in(edition: Option<&str>) -> Cover {
 #[test]
 fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
     let trigger = cover_in("account", 1, "what-if");
-    let checked = check_outputs(
+    let checked = addressed(
         to_ledger_declared(),
+        crate::toys::registry().catalog(),
         &trigger,
         vec![
             to_ledger(cpb::output::Body::Command(record())),
@@ -62,12 +67,16 @@ fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
     assert_eq!(
         checked,
         [
-            (ledger_in(Some("what-if")), OutputBody::Command(record())),
+            (
+                ledger_in(Some("what-if")),
+                OutputBody::Command(record(), None)
+            ),
             (ledger_in(Some("what-if")), OutputBody::Fact(record())),
         ]
     );
-    let main = check_outputs(
+    let main = addressed(
         to_ledger_declared(),
+        crate::toys::registry().catalog(),
         &cover("account", 1),
         vec![to_ledger(cpb::output::Body::Command(record()))],
     )
@@ -83,13 +92,18 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
             value: vec![1; 15].into(),
         }),
     ] {
-        let refused = check_outputs(
+        let refused = addressed(
             to_ledger_declared(),
+            crate::toys::registry().catalog(),
             &cover("account", 1),
             vec![cpb::Output {
-                root: root.clone(),
+                cover: Some(crate::v1::Cover {
+                    root: root.clone(),
+                    ..Default::default()
+                }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: None,
+                expected_sequence: None,
             }],
         )
         .unwrap_err();
@@ -106,13 +120,18 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
 
 #[test]
 fn an_output_with_no_body_is_the_policys_bug() {
-    let refused = check_outputs(
+    let refused = addressed(
         to_ledger_declared(),
+        crate::toys::registry().catalog(),
         &cover("account", 1),
         vec![cpb::Output {
-            root: Some(ledger_root()),
+            cover: Some(crate::v1::Cover {
+                root: Some(ledger_root()),
+                ..Default::default()
+            }),
             body: None,
             cause: None,
+            expected_sequence: None,
         }],
     )
     .unwrap_err();
@@ -133,8 +152,9 @@ fn an_output_never_addresses_its_triggers_own_stream() {
         root: Some(ledger_root()),
         edition: Some("what-if".to_string()),
     };
-    let refused = check_outputs(
+    let refused = addressed(
         to_ledger_declared(),
+        crate::toys::registry().catalog(),
         &trigger,
         vec![to_ledger(cpb::output::Body::Fact(record()))],
     )
@@ -147,13 +167,18 @@ fn an_output_never_addresses_its_triggers_own_stream() {
     );
     assert_eq!(extra("command_type"), Some("toy.ledger.cmd.v1.Record"));
     // Its own aggregate at another root is another stream.
-    let elsewhere = check_outputs(
+    let elsewhere = addressed(
         to_ledger_declared(),
+        crate::toys::registry().catalog(),
         &trigger,
         vec![cpb::Output {
-            root: Some(crate::toys::root(7)),
+            cover: Some(crate::v1::Cover {
+                root: Some(crate::toys::root(7)),
+                ..Default::default()
+            }),
             body: Some(cpb::output::Body::Command(record())),
             cause: None,
+            expected_sequence: None,
         }],
     );
     assert!(elsewhere.is_ok(), "{elsewhere:?}");
@@ -169,8 +194,9 @@ fn an_output_the_policy_does_not_list_in_its_sends_is_its_bug() {
         source_sequence: 0,
         cents: 1,
     });
-    let refused = check_outputs(
+    let refused = addressed(
         to_ledger_declared(),
+        crate::toys::registry().catalog(),
         &cover("account", 1),
         vec![
             to_ledger(cpb::output::Body::Command(record())),
@@ -187,15 +213,20 @@ fn an_output_the_policy_does_not_list_in_its_sends_is_its_bug() {
 
 #[test]
 fn one_bad_output_refuses_the_whole_answer() {
-    let refused = check_outputs(
+    let refused = addressed(
         to_ledger_declared(),
+        crate::toys::registry().catalog(),
         &cover("account", 1),
         vec![
             to_ledger(cpb::output::Body::Command(record())),
             cpb::Output {
-                root: None,
+                cover: Some(crate::v1::Cover {
+                    root: None,
+                    ..Default::default()
+                }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: None,
+                expected_sequence: None,
             },
         ],
     );
@@ -263,7 +294,7 @@ fn each_output_is_stamped_its_reaction_identity_commands_and_facts_in_one_index_
         &trigger,
         &recorded_by(2),
         vec![
-            (ledger_in(None), OutputBody::Command(record())),
+            (ledger_in(None), OutputBody::Command(record(), None)),
             (ledger_in(None), OutputBody::Fact(record())),
         ],
     );
@@ -293,7 +324,7 @@ fn an_output_of_a_clients_event_is_one_deep() {
         "bookkeeping",
         &trigger_at(1),
         &recorded_by(0),
-        vec![(ledger_in(None), OutputBody::Command(record()))],
+        vec![(ledger_in(None), OutputBody::Command(record(), None))],
     );
     assert_eq!(stamp_of(&orders[0]).0.depth, 1);
 }
@@ -308,7 +339,7 @@ fn an_order_unpacks_as_it_was_packed() {
         &trigger_at(3),
         &recorded_by(0),
         vec![
-            (ledger_in(None), OutputBody::Command(record())),
+            (ledger_in(None), OutputBody::Command(record(), None)),
             (ledger_in(None), OutputBody::Fact(record())),
         ],
     );
@@ -323,7 +354,7 @@ fn an_order_unpacks_as_it_was_packed() {
     }
 }
 
-/// A refusal hands the policy's ReactToRefusal the refused command whole, its
+/// A refusal hands the policy's HandleRefusal the refused command whole, its
 /// typed refusal and the trigger, the command and the refusal each read back
 /// as its domain type: what it needs to answer the refusal fact
 /// (policies.md §4). It carries no status (decision 14.124). With no
@@ -436,13 +467,11 @@ struct Witness;
 
 impl crate::Policy for Witness {
     type Sources = crate::toys::Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         _event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let _event = _event.any();
         WITNESSED.lock().unwrap().push(ctx.meta().clone());
         Ok(None)
@@ -474,21 +503,19 @@ struct Both;
 
 impl crate::Policy for Both {
     type Sources = (crate::toys::Account, crate::toys::Ledger);
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         _event: &crate::markup::Received<'_>,
         _ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let _event = _event.any();
         Ok(None)
     }
 }
 
-/// [`Both`]'s descriptor, reading `inputs` and sending to `output`.
-fn both(inputs: &[&str], output: &str) -> crate::v1::ComponentDescriptor {
-    crate::toys::policy_descriptor("both", inputs, output, &[])
+/// [`Both`]'s descriptor, reading `inputs`.
+fn both(inputs: &[&str]) -> crate::v1::ComponentDescriptor {
+    crate::toys::policy_descriptor("both", inputs, &[])
 }
 
 /// A policy's input aggregates are its descriptor's, never its Rust's
@@ -498,7 +525,7 @@ fn both(inputs: &[&str], output: &str) -> crate::v1::ComponentDescriptor {
 #[test]
 fn a_policys_input_aggregates_are_its_descriptors() {
     let mut registry = crate::toys::registry();
-    registry.policy(both(&["ledger"], "ledger"), Both).unwrap();
+    registry.policy(both(&["ledger"]), Both).unwrap();
     let registered = registry.all_policies().next().expect("both registered");
     assert_eq!(registered.sources(), ["ledger"]);
     assert_eq!(
@@ -509,7 +536,7 @@ fn a_policys_input_aggregates_are_its_descriptors() {
     );
 }
 
-/// A descriptor naming a target or a source the policy's Rust cannot
+/// A descriptor naming a source the policy's Rust cannot
 /// serve is another policy's: registering by it is refused, naming the
 /// descriptor's component, and nothing is listed.
 #[test]
@@ -524,8 +551,7 @@ fn a_policy_by_another_policys_descriptor_is_refused() {
         component: "both".to_string(),
         kind: "COMPONENT_KIND_POLICY".to_string(),
     });
-    assert_eq!(refused(both(&["ledger"], "account")), another);
-    assert_eq!(refused(both(&["shelf"], "ledger")), another);
+    assert_eq!(refused(both(&["shelf"])), another);
 }
 
 /// A book of the account's events at `sequences`.

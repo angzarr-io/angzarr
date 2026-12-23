@@ -1067,16 +1067,16 @@ impl crate::angzarr_router::router::PolicyComponent for Keeper {
         })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         refused: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         self.translations.fetch_add(1, SeqCst);
         if self.translating_fails.load(SeqCst) {
             return Err(CodedError::bug("toy-keeper-translates-nothing", []));
         }
         if self.accepting.load(SeqCst) {
-            return Ok(cpb::ReactResponse::default());
+            return Ok(cpb::HandleRefusalResponse::default());
         }
         let record = crate::pack(&crate::toys::ledger::Record {
             source_sequence: TRANSLATED,
@@ -1084,7 +1084,8 @@ impl crate::angzarr_router::router::PolicyComponent for Keeper {
         });
         let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
         let trigger = refused.trigger.clone().unwrap_or_default();
-        Ok(cpb::ReactResponse {
+        Ok(cpb::HandleRefusalResponse {
+            state: None,
             outputs: crate::angzarr_router::caused_by(vec![output], first_page(&trigger)),
         })
     }
@@ -1110,7 +1111,7 @@ impl Keeping {
     fn under(setting: OnHandlerFailure) -> Keeping {
         let keeper = Keeper::default();
         let mut registry = registry();
-        registry.component_policy(keeper.clone(), "ledger").unwrap();
+        registry.component_policy(keeper.clone()).unwrap();
         let keeping = Keeping {
             keeper,
             registry,
@@ -1699,9 +1700,7 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     }
     let projector = Fails::default();
     let mut beside = registry();
-    beside
-        .component_policy(keeping.keeper.clone(), "ledger")
-        .unwrap();
+    beside.component_policy(keeping.keeper.clone()).unwrap();
     beside
         .handler_projector(&["account"], projector.clone())
         .unwrap();

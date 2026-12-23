@@ -40,16 +40,11 @@ pub enum MarkupError {
     /// A policy's `input_aggregate` names an aggregate no aggregate or
     /// process manager owns.
     UnownedAggregate { policy: String, aggregate: String },
-    /// A policy's `output_aggregate` names an aggregate no aggregate or
-    /// process manager owns.
-    UnownedOutputAggregate { policy: String, aggregate: String },
     /// A component declaring no arm of its kind (`kind` 0).
     UnsupportedKind { component: String, kind: i32 },
     /// A component's `component_name` that is not lower-case ASCII letters,
     /// digits and `-`, starting with a letter (empty: none declared).
     ComponentName { component: String, name: String },
-    /// A policy declaring no `output_aggregate`: its one destination (C-0582).
-    NoOutputAggregate { component: String },
     /// A command's `refuses` naming a message of another package
     /// (`package`), another aggregate's: a command refuses with its own
     /// aggregate's types, of its package (`aggregate_package`; C-0626,
@@ -156,7 +151,6 @@ impl MarkupError {
                 K::RootFieldUnusable
             }
             E::UnownedAggregate { .. } => K::InputAggregateAbsent,
-            E::UnownedOutputAggregate { .. } => K::OutputAggregateAbsent,
             E::UnsupportedKind { .. } => K::DescriptorNoKind,
             E::ComponentName { .. } => K::ComponentNameInvalid,
             E::NoEvent { .. } => K::EventHandlerNoEvent,
@@ -166,7 +160,6 @@ impl MarkupError {
             E::StartingTypeNotHandled { .. } => K::StartingTypeNotHandled,
             E::InputToProcessManager { .. } => K::InputForProcessManager,
             E::CommandAndFact { .. } => K::CommandAndFact,
-            E::NoOutputAggregate { .. } => K::PolicyNoOutputAggregate,
             E::ForeignRefusal { .. } | E::ForeignInput { .. } => K::OutsideAggregatePackage,
             E::SendsNotInput { .. } => K::SendsNotInput,
             E::DuplicateName { .. } => K::DuplicateComponent,
@@ -219,11 +212,10 @@ impl MarkupError {
                 other: field,
                 ..
             } => vec![message, field],
-            E::UnownedAggregate { policy, aggregate }
-            | E::UnownedOutputAggregate { policy, aggregate } => vec![policy, aggregate],
-            E::UnsupportedKind { component, .. }
-            | E::NoOutputAggregate { component }
-            | E::CommandAndFact { message: component } => vec![component],
+            E::UnownedAggregate { policy, aggregate } => vec![policy, aggregate],
+            E::UnsupportedKind { component, .. } | E::CommandAndFact { message: component } => {
+                vec![component]
+            }
             E::ComponentName { component, name } => vec![component, name],
             E::NoEvent { component, kind } => vec![component, kind],
             E::OverrideOnOwned {
@@ -301,10 +293,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
             policy: text("component"),
             aggregate: text("aggregate"),
         },
-        E::UnownedOutputAggregate {
-            policy: text("component"),
-            aggregate: text("aggregate"),
-        },
         E::UnsupportedKind {
             component: text("component"),
             kind: 0,
@@ -334,9 +322,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::StartingTypeNotHandled {
             component: text("component"),
             starting_type: text("starting_type"),
-        },
-        E::NoOutputAggregate {
-            component: text("component"),
         },
         E::SendsNotInput {
             component: text("component"),

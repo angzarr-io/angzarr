@@ -320,7 +320,10 @@ impl IngesterComponent for PaymentFeed {
         let left = (db.records.iter().zip(1_u64..)).skip(usize::try_from(from).expect("a count"));
         let facts: Vec<cpb::IngestedFact> = left
             .map(|(id, n)| cpb::IngestedFact {
-                root: (db.rootless.as_ref() != Some(id)).then(|| root(id)),
+                cover: Some(angzarr_embedded::v1::Cover {
+                    root: (db.rootless.as_ref() != Some(id)).then(|| root(id)),
+                    ..Default::default()
+                }),
                 fact: Some(payload(&self.aggregate, &self.fact)),
                 external_id: id.clone(),
                 after: Some(cursor(n)),

@@ -59,54 +59,46 @@ pub(crate) fn output_name(target: &crate::model::Component) -> String {
     format!("{}Output", target.name)
 }
 
-/// What `policy` sends of `target`'s inputs: each its `sends` lists
-/// (decision 14.126), in the target's order. Its reactions return only
-/// these.
+/// What `sender`, a policy or a process manager, sends: each command and
+/// fact its `sends` lists (decision 14.126) that an aggregate of `pool`
+/// takes, with the aggregate, in the order it lists them. Its outputs are
+/// exactly these.
 pub(crate) fn sent<'a>(
-    policy: &'a crate::model::Component,
-    target: &'a crate::model::Component,
-) -> impl Iterator<Item = &'a crate::model::Input> {
-    target
-        .inputs
-        .iter()
-        .filter(|i| policy.sends.iter().any(|s| s == i.message.full_name()))
-}
-
-/// The commands `policy` sends whose refusal reaches its one callback
-/// (decisions 14.89, 14.95, 14.126): each sent command that declares a
-/// `refuses` type. A command naming none cannot refuse, and a fact is
-/// never refused.
-pub(crate) fn sent_refusals<'a>(
-    policy: &'a crate::model::Component,
-    target: &'a crate::model::Component,
-) -> impl Iterator<Item = &'a crate::model::Input> {
-    sent(policy, target).filter(|i| !i.fact && !i.refuses.is_empty())
-}
-
-/// The commands of the aggregates of `pool` a process manager sends whose
-/// refusal reaches its one callback (decision 14.140): each sent command
-/// that declares a `refuses` type, in the order its `sends` lists them.
-pub(crate) fn managed_refusals<'a>(
-    manager: &'a crate::model::Component,
+    sender: &'a crate::model::Component,
     pool: &'a [crate::model::Component],
-) -> impl Iterator<Item = &'a crate::model::Input> {
-    manager.sends.iter().filter_map(move |sends| {
+) -> impl Iterator<Item = (&'a crate::model::Component, &'a crate::model::Input)> {
+    sender.sends.iter().filter_map(move |sends| {
         (pool.iter())
             .filter(|c| c.kind == crate::model::ComponentKind::Aggregate)
-            .flat_map(|c| &c.inputs)
-            .find(|i| i.message.full_name() == sends && !i.fact && !i.refuses.is_empty())
+            .flat_map(|c| c.inputs.iter().map(move |i| (c, i)))
+            .find(|(_, i)| i.message.full_name() == sends)
     })
 }
 
-/// The refusal messages the commands `policy` sends name, each once, in
+/// The commands `sender` sends that can come back to its one refusal
+/// callback, in the order its `sends` lists them (decisions 14.89, 14.95,
+/// 14.126, 14.196): a process manager's every command, its target refusing
+/// it or having moved past the sequence it expected; a policy's each one
+/// declaring a `refuses` type, since a policy states no sequence. A fact
+/// never comes back.
+pub(crate) fn returnable<'a>(
+    sender: &'a crate::model::Component,
+    pool: &'a [crate::model::Component],
+) -> impl Iterator<Item = &'a crate::model::Input> {
+    let moves = sender.kind == crate::model::ComponentKind::ProcessManager;
+    (sent(sender, pool).map(|(_, input)| input))
+        .filter(move |i| !i.fact && (moves || !i.refuses.is_empty()))
+}
+
+/// The refusal messages the commands `sender` sends name, each once, in
 /// the order first named: the arms of its refusal choice (decisions 14.95,
 /// 14.126).
 pub(crate) fn sent_refusal_messages(
-    policy: &crate::model::Component,
-    target: &crate::model::Component,
+    sender: &crate::model::Component,
+    pool: &[crate::model::Component],
 ) -> Vec<MessageDescriptor> {
     let mut refusals: Vec<MessageDescriptor> = Vec::new();
-    for refusal in sent_refusals(policy, target).flat_map(|i| &i.refuses) {
+    for refusal in returnable(sender, pool).flat_map(|i| &i.refuses) {
         if !refusals.contains(refusal) {
             refusals.push(refusal.clone());
         }

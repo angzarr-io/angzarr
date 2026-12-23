@@ -50,7 +50,7 @@ use std::collections::BTreeSet;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
-use crate::common::{Arm, local_name, managed_refusals, sent, sent_refusals, snake, wire_name};
+use crate::common::{Arm, local_name, returnable, sent, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
@@ -137,15 +137,14 @@ struct Unit {
     component: Component,
     /// Its name in an application: its `component_name`.
     name: String,
-    /// What a policy's reactions send its target: each command and fact of
-    /// the target its `sends` lists (decision 14.126), in the target's
-    /// order.
-    reacts_with: Vec<MessageDescriptor>,
-    /// What a policy's refusal callback, when it has one, or a process
-    /// manager's handlers and refusal callback, answer (decision 14.140):
-    /// each command and fact its `sends` lists, of any aggregate, in the
+    /// What a policy's or a process manager's handlers, and its refusal
+    /// callback when it has one, answer (decision 14.140): each command and fact its `sends` lists, of any aggregate, in the
     /// order it lists them.
     answers_with: Vec<MessageDescriptor>,
+    /// The aggregate the first of a policy's `sends` goes to: what the
+    /// pinned client's `PolicyDispatch` takes as the policy's output
+    /// aggregate. Empty for any other kind.
+    first_target: String,
     /// Every command its outputs may carry, each once: what the dispatch
     /// sends in the command arm.
     commands: Vec<MessageDescriptor>,
@@ -426,33 +425,28 @@ impl<'a> Project<'a> {
 }
 
 /// `component` with what its kind needs beside it, from the descriptor
-/// set's `pool`: what a policy's reactions send its target (refused when no
-/// aggregate or process manager of the set owns its `output_aggregate`),
-/// exactly its `sends` (decision 14.126), what its refusal callback
-/// answers, and, when a command it sends can refuse, its refusal path; a
-/// process manager's sends and refusal path; a projector's sources.
+/// set's `pool`: what a policy or a process manager sends, exactly its
+/// `sends` (decision 14.126), and, when a command it sends can refuse, its
+/// refusal path; a projector's sources.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
-    let mut reacts_with = Vec::new();
-    let mut answers_with = Vec::new();
-    let mut refusal = None;
-    match component.kind {
-        ComponentKind::Policy => {
-            let target = component.target(pool)?;
-            reacts_with = sent(&component, target)
-                .map(|i| i.message.clone())
-                .collect();
-            refusal = RefusalPath::of(sent_refusals(&component, target));
-            answers_with = all_sends(&component, pool);
-        }
-        ComponentKind::ProcessManager => {
-            answers_with = all_sends(&component, pool);
-            refusal = RefusalPath::of(managed_refusals(&component, pool));
-        }
-        ComponentKind::Aggregate | ComponentKind::Projector => {}
-    }
+    let first_target = match component.kind {
+        ComponentKind::Policy => (sent(&component, pool).next())
+            .map_or(String::new(), |(target, _)| target.aggregate.clone()),
+        _ => String::new(),
+    };
+    let (answers_with, refusal) = match component.kind {
+        ComponentKind::Policy | ComponentKind::ProcessManager => (
+            (sent(&component, pool))
+                .map(|(_, i)| i.message.clone())
+                .collect(),
+            // The pinned client hands its callback a typed refusal alone.
+            RefusalPath::of(returnable(&component, pool).filter(|i| !i.refuses.is_empty())),
+        ),
+        ComponentKind::Aggregate | ComponentKind::Projector => (Vec::new(), None),
+    };
     let mut commands: Vec<MessageDescriptor> = Vec::new();
     let mut sent_facts: Vec<MessageDescriptor> = Vec::new();
-    for message in reacts_with.iter().chain(&answers_with) {
+    for message in &answers_with {
         let arm = (aggregate_inputs(pool))
             .find(|i| i.message == *message)
             .map(Arm::of);
@@ -473,8 +467,8 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
     Ok(Unit {
         name: component.component_name.clone(),
         component,
-        reacts_with,
         answers_with,
+        first_target,
         commands,
         sent_facts,
         sources,
@@ -487,19 +481,6 @@ fn aggregate_inputs(pool: &[Component]) -> impl Iterator<Item = &Input> {
     (pool.iter())
         .filter(|c| c.kind == ComponentKind::Aggregate)
         .flat_map(|c| &c.inputs)
-}
-
-/// Each command and fact `sender`'s `sends` lists that an aggregate of
-/// `pool` takes, in the order it lists them: what its refusal callback, or
-/// a process manager, may answer (decision 14.140).
-fn all_sends(sender: &Component, pool: &[Component]) -> Vec<MessageDescriptor> {
-    (sender.sends.iter())
-        .filter_map(|sends| {
-            aggregate_inputs(pool)
-                .find(|i| i.message.full_name() == sends)
-                .map(|i| i.message.clone())
-        })
-        .collect()
 }
 
 /// What the project serves, for its docs: `the player aggregate`, `the

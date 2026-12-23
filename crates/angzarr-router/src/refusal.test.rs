@@ -1,4 +1,4 @@
-//! PolicyDispatch's ReactToRefusal: the one refusal path through the policy's
+//! PolicyDispatch's HandleRefusal: the one refusal path through the policy's
 //! ONE refusal callback (decision 14.89), handed the refused command as it
 //! was sent, the destination's typed refusal, packed, and the full context
 //! (decision 14.126), and answering in React's shape (decision 14.140):
@@ -50,6 +50,7 @@ fn sent(cause: u64, sub: u32) -> pb::CommandBook {
             })),
             command_id: Some(uuid_of(9)),
             correlation_id: Some(uuid_of(7)),
+            expected_sequence: None,
         }),
     }
 }
@@ -80,6 +81,7 @@ fn request() -> crate::pb::RefusedCommand {
         command: Some(sent(3, 0)),
         refusal: Some(insufficient()),
         instance: None,
+        moved: None,
     }
 }
 
@@ -103,7 +105,7 @@ type Seen = Arc<
 /// the trigger's root and a ReleaseFunds command for wallet 4, and every
 /// other refusal a Bug.
 fn buyin_wallet(seen: Seen) -> PolicyDispatch {
-    PolicyDispatch::new("buyin-wallet", "wallet").on_refused(move |command, refusal, ctx| {
+    PolicyDispatch::new("buyin-wallet").on_refused(move |command, refusal, ctx| {
         seen.lock().unwrap().push((
             command.clone(),
             refusal.clone(),
@@ -138,27 +140,36 @@ fn buyin_wallet(seen: Seen) -> PolicyDispatch {
 // answers, in order, commands and facts alike, each naming the trigger
 // event as its cause; the router addresses none of them.
 #[test]
-fn react_to_refusal_answers_the_callbacks_outputs_caused_by_the_trigger() {
+fn handle_refusal_answers_the_callbacks_outputs_caused_by_the_trigger() {
     let answer = buyin_wallet(Seen::default())
-        .react_to_refusal(&request())
+        .handle_refusal(&request())
         .expect("translated");
     assert_eq!(
         answer,
-        cpb::ReactResponse {
+        cpb::HandleRefusalResponse {
+            state: None,
             outputs: vec![
                 cpb::Output {
-                    root: Some(uuid_of(7)),
+                    cover: Some(pb::Cover {
+                        root: Some(uuid_of(7)),
+                        ..Default::default()
+                    }),
                     body: Some(cpb::output::Body::Fact(any_of(&FundsUnavailable {
                         available: 100
                     }))),
                     cause: Some(pb::Sequence::at(3)),
+                    expected_sequence: None,
                 },
                 cpb::Output {
-                    root: Some(uuid_of(4)),
+                    cover: Some(pb::Cover {
+                        root: Some(uuid_of(4)),
+                        ..Default::default()
+                    }),
                     body: Some(cpb::output::Body::Command(any_of(&ReleaseFunds {
                         amount: 150
                     }))),
                     cause: Some(pb::Sequence::at(3)),
+                    expected_sequence: None,
                 },
             ],
         }
@@ -172,7 +183,7 @@ fn react_to_refusal_answers_the_callbacks_outputs_caused_by_the_trigger() {
 fn the_callback_reads_the_command_refusal_trigger_and_command() {
     let seen = Seen::default();
     buyin_wallet(seen.clone())
-        .react_to_refusal(&request())
+        .handle_refusal(&request())
         .expect("translated");
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -220,13 +231,13 @@ fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
     let mut req = request();
     req.refusal = Some(any_of(&ReleaseFunds { amount: 1 }));
     let err = buyin_wallet(Seen::default())
-        .react_to_refusal(&req)
+        .handle_refusal(&req)
         .expect_err("a bug");
     assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
-    let failing = PolicyDispatch::new("p", "wallet")
+    let failing = PolicyDispatch::new("p")
         .on_refused(|_command, _refusal, _ctx| Err(HandlerError::Other("boom".to_string())));
     assert_eq!(
-        failing.react_to_refusal(&request()).expect_err("a bug").key,
+        failing.handle_refusal(&request()).expect_err("a bug").key,
         AngzarrReason::UnhandledHandlerError.as_str_name()
     );
 }
@@ -235,14 +246,14 @@ fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
 // refused command's type URL (C-0670).
 #[test]
 fn with_no_callback_translate_is_no_refusal_handler() {
-    let err = PolicyDispatch::new("p", "wallet")
-        .react_to_refusal(&request())
+    let err = PolicyDispatch::new("p")
+        .handle_refusal(&request())
         .expect_err("no callback");
     assert_eq!(err.key, AngzarrReason::NoRefusalHandler.as_str_name());
     assert_eq!(err.args.get("command_type"), Some(&hold_funds().type_url));
     assert_eq!(err.code, crate::error::Code::Internal);
-    let err = PolicyDispatch::new("p", "wallet")
-        .react_to_refusal(&crate::pb::RefusedCommand::default())
+    let err = PolicyDispatch::new("p")
+        .handle_refusal(&crate::pb::RefusedCommand::default())
         .expect_err("no callback");
     assert_eq!(err.args.get("command_type"), Some(&String::new()));
 }
@@ -253,7 +264,7 @@ fn with_no_callback_translate_is_no_refusal_handler() {
 fn an_empty_request_reaches_the_callback_as_empty_parts() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
-    let policy = PolicyDispatch::new("p", "wallet").on_refused(move |command, refusal, ctx| {
+    let policy = PolicyDispatch::new("p").on_refused(move |command, refusal, ctx| {
         captured.lock().unwrap().push((
             command.clone(),
             refusal.clone(),
@@ -264,8 +275,9 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
         Ok(vec![crate::policy::fact(None, Any::default())])
     });
     assert_eq!(
-        policy.react_to_refusal(&crate::pb::RefusedCommand::default()),
-        Ok(cpb::ReactResponse {
+        policy.handle_refusal(&crate::pb::RefusedCommand::default()),
+        Ok(cpb::HandleRefusalResponse {
+            state: None,
             outputs: crate::policy::caused_by(
                 vec![crate::policy::fact(None, Any::default())],
                 Default::default()
@@ -288,7 +300,7 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
 // A later on_refused replaces the earlier: there is one callback.
 #[test]
 fn there_is_one_callback_per_policy() {
-    let policy = PolicyDispatch::new("p", "wallet")
+    let policy = PolicyDispatch::new("p")
         .on_refused(|_c, _r, _x| {
             Ok(vec![crate::policy::fact(
                 None,
@@ -302,7 +314,7 @@ fn there_is_one_callback_per_policy() {
             )])
         });
     assert_eq!(
-        facts_of(policy.react_to_refusal(&request()).expect("translated")),
+        facts_of(policy.handle_refusal(&request()).expect("translated")),
         [any_of(&BuyInFailed { requested: 2 })]
     );
 }
@@ -313,7 +325,7 @@ fn a_policy_router_translates_and_no_other_router_does() {
         .policy(buyin_wallet(Seen::default()))
         .build()
         .expect("one policy");
-    assert!(now(router.dispatch_react_to_refusal(&request())).is_ok());
+    assert!(now(router.dispatch_handle_refusal(&request())).is_ok());
     let router = RouterBuilder::new()
         .aggregate(crate::aggregate::AggregateDispatch::new(
             "wallet",
@@ -322,6 +334,25 @@ fn a_policy_router_translates_and_no_other_router_does() {
         ))
         .build()
         .expect("one aggregate");
-    let err = now(router.dispatch_react_to_refusal(&request())).expect_err("no policy");
+    let err = now(router.dispatch_handle_refusal(&request())).expect_err("no policy");
     assert_eq!(err.key, AngzarrReason::NoComponentOfKind.as_str_name());
+}
+
+// A policy states no expected sequence (decision 14.196), so one told its
+// target moved has no callback for it: never the refusal callback run on
+// a refusal nobody answered.
+#[test]
+fn a_moved_target_is_no_refusal_of_a_policys() {
+    let moved = crate::pb::RefusedCommand {
+        refusal: None,
+        moved: Some(pb::TargetMoved {
+            expected: Some(pb::Sequence::at(4)),
+            actual: Some(pb::Sequence::at(6)),
+        }),
+        ..request()
+    };
+    let error = buyin_wallet(Seen::default())
+        .handle_refusal(&moved)
+        .expect_err("no callback");
+    assert_eq!(error.key, AngzarrReason::NoRefusalHandler.as_str_name());
 }

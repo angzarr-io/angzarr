@@ -44,7 +44,6 @@ fn process_manager() -> ProcessManagerDescriptor {
 fn policy() -> PolicyDescriptor {
     PolicyDescriptor {
         input_aggregates: vec!["cart".to_string()],
-        output_aggregate: "inventory".to_string(),
         ..PolicyDescriptor::default()
     }
 }
@@ -54,6 +53,7 @@ fn projector() -> ProjectorDescriptor {
         input_aggregates: vec!["cart".to_string()],
         accepts_resequenced: false,
         keeps_position: false,
+        per_call: 0,
     }
 }
 
@@ -158,17 +158,11 @@ fn each_rule_refuses_under_its_key() {
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
         (
-            named(Kind::Policy(PolicyDescriptor {
-                output_aggregate: String::new(),
-                ..policy()
-            })),
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
-        ),
-        (
             named(Kind::Projector(ProjectorDescriptor {
                 input_aggregates: Vec::new(),
                 accepts_resequenced: false,
                 keeps_position: false,
+                per_call: 0,
             })),
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
@@ -183,6 +177,7 @@ fn a_refusal_names_the_component_and_its_kind() {
         input_aggregates: Vec::new(),
         accepts_resequenced: false,
         keeps_position: false,
+        per_call: 0,
     })))
     .unwrap_err();
     assert_eq!(

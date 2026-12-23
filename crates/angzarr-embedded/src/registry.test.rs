@@ -501,17 +501,13 @@ fn the_registry_names_its_policies_and_projectors_in_order() {
     assert_eq!(registry.catalog().policy_names().count(), 0);
     assert_eq!(registry.catalog().projector_names().count(), 0);
     registry
-        .dispatch_policy(PolicyDispatch::new("b-policy", "y").on_event(
-            "x",
-            "x.v1.Noted",
-            |_, _| Ok(vec![]),
-        ))
+        .dispatch_policy(
+            PolicyDispatch::new("b-policy").on_event("x", "x.v1.Noted", |_, _| Ok(vec![])),
+        )
         .unwrap()
-        .dispatch_policy(PolicyDispatch::new("a-policy", "y").on_event(
-            "x",
-            "x.v1.Noted",
-            |_, _| Ok(vec![]),
-        ))
+        .dispatch_policy(
+            PolicyDispatch::new("a-policy").on_event("x", "x.v1.Noted", |_, _| Ok(vec![])),
+        )
         .unwrap()
         .handler_projector(&["x"], Named("b-view"))
         .unwrap()
@@ -644,7 +640,7 @@ fn manager_named(name: &str) -> angzarr_proto::v1::ComponentDescriptor {
 
 /// A policy named `name`, of the account, sending to the ledger.
 fn policy_named(name: &str) -> angzarr_router::policy::PolicyDispatch {
-    angzarr_router::policy::PolicyDispatch::new(name, "ledger").on_event(
+    angzarr_router::policy::PolicyDispatch::new(name).on_event(
         "account",
         "toy.account.v1.Opened",
         |_, _| Ok(vec![]),

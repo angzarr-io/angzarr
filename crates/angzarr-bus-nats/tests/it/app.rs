@@ -53,6 +53,7 @@ impl CommandHandler for Table {
                 events: vec![any(SEATED)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })
@@ -98,6 +99,7 @@ fn seeing(seen: &Seen) -> Registry {
             input_aggregates: vec!["table".to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     };
     (registry.described_projector(descriptor, seen.clone())).expect("the projector registers");

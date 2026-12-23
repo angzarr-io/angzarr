@@ -8,7 +8,7 @@
 #[allow(clippy::result_large_err)]
 pub mod adapters {
     #[allow(unused_imports)]
-    use ::angzarr_embedded::markup::{Commands, IntoBug, PolicyContext, Refused, Report};
+    use ::angzarr_embedded::markup::{PolicyContext, Refused};
     use crate::domain::*;
     /// `wiring.policies.v1.ApprovalsSchedulerPolicy`, delegating to `crate::domain::ApprovalsSchedulerPolicy` on its implementation, `crate::default_approvals_scheduler_policy::DefaultApprovalsSchedulerPolicy` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,23 +24,17 @@ pub mod adapters {
             &self,
             event: &::wa::domain::ApprovalRequested,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<
-            Commands<::ws::domain::SchedulerOutput>,
-            ::angzarr_embedded::markup::Bug,
-        > {
+        ) -> ::core::result::Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
             crate::domain::ApprovalsSchedulerPolicy::approval_requested(
-                    &self.0,
-                    event,
-                    ctx,
-                )
-                .map_err(::angzarr_embedded::markup::Bug::from)?
-                .into_commands()
-                .map_err(|underived| Report::of(&underived).into_bug())
+                &self.0,
+                event,
+                ctx,
+            )
         }
         fn refused(
             &self,
             refused: &Refused,
-        ) -> ::core::result::Result<Outputs<ApprovalsSchedulerPolicyRefusalSends>, Bug> {
+        ) -> ::core::result::Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
             let (command, refusal) = ApprovalsSchedulerPolicyRefusal::read(refused)?;
             crate::domain::ApprovalsSchedulerPolicy::refused(
                 &self.0,
@@ -53,7 +47,6 @@ pub mod adapters {
     impl<I: crate::domain::ApprovalsSchedulerPolicy> ::angzarr_embedded::markup::Policy
     for ApprovalsSchedulerPolicy<I> {
         type Sources = ::wa::domain::ApprovalsEvent;
-        type Target = ::ws::domain::SchedulerOutput;
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
@@ -71,19 +64,15 @@ pub mod adapters {
             event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
-            ::core::option::Option<
-                ::angzarr_embedded::markup::Commands<
-                    <Self as ::angzarr_embedded::markup::Policy>::Target,
-                >,
-            >,
+            ::core::option::Option<::std::vec::Vec<::angzarr_embedded::markup::Output>>,
             ::angzarr_embedded::markup::Bug,
         > {
             match event.read::<::wa::domain::ApprovalRequested>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return ::angzarr_embedded::markup::policy_answer::<
-                        <Self as ::angzarr_embedded::markup::Policy>::Target,
-                        _,
-                    >(Self::approval_requested(self, &event, ctx));
+                    return ::angzarr_embedded::markup::policy_answer(
+                        Self::approval_requested(self, &event, ctx)
+                            .map_err(::angzarr_embedded::markup::Bug::from),
+                    );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
@@ -112,38 +101,27 @@ pub mod adapters {
             &self,
             event: &::ws::domain::Fired,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<
-            Commands<::wa::domain::ApprovalsOutput>,
-            ::angzarr_embedded::markup::Bug,
-        > {
+        ) -> ::core::result::Result<Outputs<SchedulerApprovalsPolicySends>, Bug> {
             crate::domain::SchedulerApprovalsPolicy::fired(&self.0, event, ctx)
-                .map_err(::angzarr_embedded::markup::Bug::from)?
-                .into_commands()
-                .map_err(|underived| Report::of(&underived).into_bug())
         }
     }
     impl<I: crate::domain::SchedulerApprovalsPolicy> ::angzarr_embedded::markup::Policy
     for SchedulerApprovalsPolicy<I> {
         type Sources = ::ws::domain::SchedulerEvent;
-        type Target = ::wa::domain::ApprovalsOutput;
         fn on_event(
             &self,
             event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
-            ::core::option::Option<
-                ::angzarr_embedded::markup::Commands<
-                    <Self as ::angzarr_embedded::markup::Policy>::Target,
-                >,
-            >,
+            ::core::option::Option<::std::vec::Vec<::angzarr_embedded::markup::Output>>,
             ::angzarr_embedded::markup::Bug,
         > {
             match event.read::<::ws::domain::Fired>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return ::angzarr_embedded::markup::policy_answer::<
-                        <Self as ::angzarr_embedded::markup::Policy>::Target,
-                        _,
-                    >(Self::fired(self, &event, ctx));
+                    return ::angzarr_embedded::markup::policy_answer(
+                        Self::fired(self, &event, ctx)
+                            .map_err(::angzarr_embedded::markup::Bug::from),
+                    );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {

@@ -913,7 +913,7 @@ fn receiver<'r>(registry: &'r Registry, letter: &AngzarrDeadLetter) -> Option<Re
 impl Run<'_> {
     /// `request`, the request a refusal callback failed on, handed to
     /// `callback` once more as it was (dlq-admin.md §4, refusal entries;
-    /// decision 14.151): a policy's ReactToRefusal, its answer delivered
+    /// decision 14.151): a policy's HandleRefusal, its answer delivered
     /// as any is ([`Run::deliver`]), `moved` written with it; a process
     /// manager's, its instance's history loaded afresh
     /// ([`Run::refused_managed`]). Its failure, as a report: one raised
@@ -933,7 +933,7 @@ impl Run<'_> {
         let refused = (&refusal, &checked.identify(self.sampled));
         match callback {
             Callback::Policy(policy) => {
-                let orders = self.react_to_refusal(policy, &trigger, refused).await;
+                let orders = self.handle_refusal(policy, &trigger, refused).await;
                 let orders = orders.map_err(|e| Report::of(&e))?;
                 let delivered = self.deliver(port, (policy, &trigger), orders, moved, &[]);
                 (Box::pin(delivered).await).map_err(|((_, e), _)| Report::of(&e))

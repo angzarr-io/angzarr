@@ -15,14 +15,13 @@
 use std::marker::PhantomData;
 
 use angzarr_proto::ids::{compute_root, UuidError};
-use angzarr_proto::v1::Uuid;
+use angzarr_proto::v1::{Sequence, Uuid};
 use coded_diagnostic::Report;
 
 use angzarr_router::process_manager::Reaction;
 
-use super::markup::{pack_message, Commands, Context, DomainMessage, Failed};
+use super::markup::{pack_message, Context, DomainMessage, Failed};
 use super::payload::Payload;
-use super::policy::CommandTarget;
 
 /// What a policy declares it sends: its generated marker `M` implements
 /// `Sends<C>` for each command or fact its `sends` lists, so a reaction
@@ -42,9 +41,20 @@ pub enum Unsendable {}
 /// A command or fact type: whether its destination records it as a fact
 /// (never refused) or decides it as a command.
 pub trait Sendable: DomainMessage {
+    /// The aggregate whose declaration lists it: the one its Cover names.
+    const AGGREGATE: &'static str;
     /// Declared `(fact)`, not `(command)`.
     const FACT: bool;
 }
+
+/// A type its aggregate declares a command: the one kind that states the
+/// sequence its sender expects the target's stream to be at
+/// ([`Managed::send_expecting`]). A fact, always accepted, states none.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a command: only a command states an expected sequence",
+    label = "declared a fact"
+)]
+pub trait SentCommand: Sendable {}
 
 /// A command or fact type whose `(root)` field names its stream: its
 /// sender names no root.
@@ -128,9 +138,30 @@ pub struct Outputs<M> {
 
 /// One output, packed.
 struct Sent {
+    aggregate: &'static str,
     root: Uuid,
     payload: angzarr_proto::Any,
     fact: bool,
+    /// The sequence a command expects its target's stream to be at.
+    expected: Option<Sequence>,
+}
+
+/// `payload` for `aggregate`'s stream at `root`, as a fact or a command.
+pub(crate) fn output(
+    aggregate: &str,
+    root: Uuid,
+    payload: angzarr_proto::Any,
+    fact: bool,
+) -> angzarr_router::cpb::Output {
+    let arm = match fact {
+        true => angzarr_router::policy::fact,
+        false => angzarr_router::policy::command,
+    };
+    let mut output = arm(Some(root), payload);
+    if let Some(cover) = &mut output.cover {
+        cover.aggregate = aggregate.to_string();
+    }
+    output
 }
 
 impl<M> Default for Outputs<M> {
@@ -156,13 +187,7 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Rooted,
     {
-        match input.root() {
-            Ok(root) => self.push(root, &input),
-            Err(error) => self.fail(UnderivedRoot {
-                input_type: <C::Wire as prost::Name>::full_name(),
-                ext_err_txt: error.to_string(),
-            }),
-        }
+        self.rooted(&input, None)
     }
 
     /// These outputs and `input`, of a type naming no stream: sent to
@@ -172,8 +197,7 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Unrooted,
     {
-        let root = root.uuid().clone();
-        self.push(root, &input)
+        self.push(root.uuid().clone(), &input, None)
     }
 
     /// Whether nothing is sent.
@@ -181,40 +205,42 @@ impl<M> Outputs<M> {
         self.sent.is_empty()
     }
 
-    /// These outputs as the kernel's [`Commands`] to `T`, or why a root
-    /// could not be derived: a bug of the reaction.
-    pub fn into_commands<T: CommandTarget>(self) -> Result<Commands<T>, Report> {
-        if let Some(error) = self.failed {
-            return Err(Report::of(&error));
-        }
-        Ok(
-            (self.sent.into_iter()).fold(Commands::none(), |commands, sent| {
-                commands.sent(sent.root, sent.payload, sent.fact)
-            }),
-        )
-    }
-
-    /// These outputs as the router's `Output`s, each its root and its
-    /// payload in the arm its type declares, in order, to whichever
-    /// aggregate declares its type: a refusal callback's answer (decision
-    /// 14.140). Or why a root could not be derived: a bug of the callback.
+    /// These outputs as the router's `Output`s, each the Cover of its
+    /// stream (its type's aggregate, its root) and its payload in the arm
+    /// its type declares, in order: a reaction's answer, and a refusal
+    /// callback's (decision 14.140). Or why a root could not be derived: a
+    /// bug of the reaction.
     pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, Report> {
         if let Some(error) = self.failed {
             return Err(Report::of(&error));
         }
         Ok((self.sent.into_iter())
-            .map(|sent| match sent.fact {
-                true => angzarr_router::policy::fact(Some(sent.root), sent.payload),
-                false => angzarr_router::policy::command(Some(sent.root), sent.payload),
+            .map(|sent| angzarr_router::cpb::Output {
+                expected_sequence: sent.expected,
+                ..output(sent.aggregate, sent.root, sent.payload, sent.fact)
             })
             .collect())
     }
 
-    fn push<C: Sendable>(mut self, root: Uuid, input: &C) -> Self {
+    /// These outputs and `input`, sent to the root its `(root)` field
+    /// names, expecting its stream at `expected` when it says.
+    fn rooted<C: Rooted>(self, input: &C, expected: Option<Sequence>) -> Self {
+        match input.root() {
+            Ok(root) => self.push(root, input, expected),
+            Err(error) => self.fail(UnderivedRoot {
+                input_type: <C::Wire as prost::Name>::full_name(),
+                ext_err_txt: error.to_string(),
+            }),
+        }
+    }
+
+    fn push<C: Sendable>(mut self, root: Uuid, input: &C, expected: Option<Sequence>) -> Self {
         self.sent.push(Sent {
+            aggregate: C::AGGREGATE,
             root,
             payload: pack_message(input),
             fact: C::FACT,
+            expected,
         });
         self
     }
@@ -276,6 +302,31 @@ impl<E, M> Managed<E, M> {
         C: Unrooted,
     {
         self.outputs = self.outputs.send_to(root, input);
+        self
+    }
+
+    /// This answer and `command`, of a type naming its own stream, sent
+    /// expecting that stream's next sequence to be `expected` (decision
+    /// 14.196): moved past it, nothing is decided, and the command comes
+    /// back to the refusal callback, its target moved.
+    pub fn send_expecting<C>(mut self, command: C, expected: Sequence) -> Self
+    where
+        M: Sends<C>,
+        C: Rooted + SentCommand,
+    {
+        self.outputs = self.outputs.rooted(&command, Some(expected));
+        self
+    }
+
+    /// This answer and `command`, of a type naming no stream, sent to
+    /// `root` expecting as [`Managed::send_expecting`] does.
+    pub fn send_to_expecting<C>(mut self, root: C::Root, command: C, expected: Sequence) -> Self
+    where
+        M: Sends<C>,
+        C: Unrooted + SentCommand,
+    {
+        let root = root.uuid().clone();
+        self.outputs = self.outputs.push(root, &command, Some(expected));
         self
     }
 

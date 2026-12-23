@@ -16,7 +16,7 @@
 //!
 //! The router answers a status and a key, and never classifies (decision
 //! 14.42): which of decision 14.37's four classes a status is, and what
-//! reaches a policy's ReactToRefusal, are the coordinator's. No class,
+//! reaches a policy's HandleRefusal, are the coordinator's. No class,
 //!
 //! ```compile_fail
 //! use angzarr_router::error::ErrorClass;

@@ -691,7 +691,7 @@ impl<'h, S: Store> Ingest<'h, S> {
             (catalog.taker(super::payload::type_name(&payload.type_url))).unwrap_or_default();
         let cover = Cover {
             aggregate,
-            root: fact.root.clone(),
+            root: fact.cover.as_ref().and_then(|cover| cover.root.clone()),
             edition: None,
         };
         let origin = FactOrigin {

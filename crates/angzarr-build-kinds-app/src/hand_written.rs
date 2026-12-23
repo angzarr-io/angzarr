@@ -40,7 +40,7 @@ impl ProjectorHandler for Tally {
 /// policy's name, its name, sources, target and sends are its generated
 /// descriptor's, which the kernel holds its outputs to.
 pub fn ledger_audit() -> PolicyDispatch {
-    PolicyDispatch::new(crate::names::LEDGERAUDITPOLICY, "audit").on_event(
+    PolicyDispatch::new(crate::names::LEDGERAUDITPOLICY).on_event(
         "ledger",
         &crate::wire::Noted::full_name(),
         |_event, page| {

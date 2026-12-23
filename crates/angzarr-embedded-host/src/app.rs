@@ -85,7 +85,7 @@ use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, LetterCount};
+use angzarr_embedded::angzarr_ports::{held_at_failure, HeldCovers, Holds, LetterCount};
 use angzarr_embedded::v1::{CommandBook, ComponentReadiness, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::{Answer, HandledSync, Misconfigured};
 use angzarr_embedded::{
@@ -1605,6 +1605,15 @@ where
     }
 }
 
+/// `ready`, each held stream among `parked` said to be: letters park it, so
+/// it waits for a person.
+fn marking_parked(mut ready: ComponentReadiness, parked: &[Cover]) -> ComponentReadiness {
+    for held in &mut ready.held {
+        held.parked = (held.stream.as_ref()).is_some_and(|stream| parked.contains(stream));
+    }
+    ready
+}
+
 /// Readiness (decision 14.159): each component's second status, beside the
 /// host's `grpc.health.v1`, which it never changes: a component is SERVING
 /// whatever its readiness, behind included.
@@ -1654,7 +1663,8 @@ where
         let (kernel, sampled) = (self.kernel_in(key), self.sample());
         let _unsettled = kernel.settle_replays(&store, component, &sampled).await;
         let Some((standing, kind)) = on_bus else {
-            let (letters, mut held, halted) = self.halts_in(key, &store, component).await?;
+            let (letters, parked, halted) = self.halts_in(key, &store, component).await?;
+            let mut held = parked.clone();
             for stream in self.kernel_in(key).held_in_memory(component) {
                 if !held.contains(&stream) {
                     held.push(stream);
@@ -1664,7 +1674,8 @@ where
                 streams: held,
                 halted,
             };
-            return Ok(Some(letters.readiness(component, kind, holds)));
+            let ready = letters.readiness(component, kind, holds);
+            return Ok(Some(marking_parked(ready, &parked)));
         };
         loop {
             // The bus holds a stream only once the park mark its failure
@@ -1673,10 +1684,10 @@ where
             // the two reads is read again, never answered beside marks
             // read before it (a held stream not yet halted).
             let before = standing.held(component);
-            let (letters, _, halted) = self.halts_in(key, &store, component).await?;
+            let (letters, parked, halted) = self.halts_in(key, &store, component).await?;
             let ready = standing.readiness(component, kind, letters, halted);
-            if ready.held_streams == before {
-                return Ok(Some(ready));
+            if ready.held_covers() == before {
+                return Ok(Some(marking_parked(ready, &parked)));
             }
         }
     }

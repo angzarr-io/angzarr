@@ -332,6 +332,9 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
                 \n    language: python\
                 \n    dir: player\
                 \n    entry: [angzarr-player]\
+                \n  - name: policy-table-wallet\
+                \n    kind: policy\
+                \n    language: rust\
                 \n  - name: policy-table-player\
                 \n    kind: policy\
                 \n    language: rust\
@@ -743,7 +746,7 @@ fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
 }
 
 #[test]
-fn lint_app_flags_a_policy_whose_target_is_not_in_the_app_unless_declared_remote() {
+fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
     const WALLET: &str = "io/angzarr/examples/v1/wallet.proto";
     let files = [BLACKJACK[0], BLACKJACK[1], BLACKJACK[2], WALLET];
     let set = descriptors(&files);
@@ -761,16 +764,10 @@ fn lint_app_flags_a_policy_whose_target_is_not_in_the_app_unless_declared_remote
                 \n";
     assert_eq!(
         lint_app(base, &set, &files).unwrap().lints,
-        [
-            AppLint::PolicyTargetAbsent {
-                policy: "policy-table-wallet".to_string(),
-                aggregate: "wallet".to_string(),
-            },
-            AppLint::UnlistedAggregate {
-                aggregate: "wallet".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            },
-        ]
+        [AppLint::UnlistedAggregate {
+            aggregate: "wallet".to_string(),
+            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        },]
     );
     // The wallet declared remote, a child of its own: no lint.
     let remote = format!(

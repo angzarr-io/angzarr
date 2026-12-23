@@ -54,6 +54,10 @@ fn every_distributed_service_has_a_generated_client_and_server() {
         }
         EditionAdminService, edition_admin_service_server::EditionAdminServiceServer, edition_admin_service_client::EditionAdminServiceClient {
             fork_stream => "ForkStream", list_editions => "ListEditions", end_edition => "EndEdition",
+            end_stream => "EndStream",
+        }
+        PurgeAdminService, purge_admin_service_server::PurgeAdminServiceServer, purge_admin_service_client::PurgeAdminServiceClient {
+            get_purge_reach => "GetPurgeReach",
         }
         DlqAdminService, dlq_admin_service_server::DlqAdminServiceServer, dlq_admin_service_client::DlqAdminServiceClient {
             list_dead_letters => "ListDeadLetters", get_dead_letter => "GetDeadLetter",

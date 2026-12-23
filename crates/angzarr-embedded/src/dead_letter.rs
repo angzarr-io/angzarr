@@ -39,7 +39,7 @@
 //! English (decision 14.37), and the kernel never sets the transport arm:
 //!
 //! - a reaction its destination refused with a typed refusal, which never
-//!   reaches its policy's ReactToRefusal, or a client's asynchronous one: the
+//!   reaches its policy's HandleRefusal, or a client's asynchronous one: the
 //!   `refusal` arm, the object whole, keyed by its type;
 //! - every other failure, the `reason` arm, the key the spec spells and its
 //!   args as they were answered (decision 14.48, as amended), never

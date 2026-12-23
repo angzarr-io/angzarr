@@ -14,7 +14,6 @@ message ApprovalsSchedulerPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-approvals-scheduler"
     policy: {
-      output_aggregate: "scheduler"
       sends: ["wiring.scheduler.v1.Schedule", "wiring.approvals.v1.RecordScheduleRefused"]
     }
   };
@@ -25,6 +24,6 @@ message ApprovalsSchedulerPolicy {
 message SchedulerApprovalsPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-scheduler-approvals"
-    policy: {output_aggregate: "approvals", sends: ["wiring.approvals.v1.RecordFired"]}
+    policy: {sends: ["wiring.approvals.v1.RecordFired"]}
   };
 }

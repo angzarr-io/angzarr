@@ -19,7 +19,7 @@
 //! component registered by its new descriptor before it is published
 //! (C-0563): a registered aggregate's whole descriptor is replaced, and a
 //! child describing another component (another name or kind, or a policy
-//! or projector of other inputs or another output aggregate) is not published.
+//! or projector of other inputs or outputs) is not published.
 //!
 //! Every child's gRPC health (`grpc.health.v1`) serves two named statuses,
 //! which the child protocol has every child serve (decisions 14.63 and
@@ -749,7 +749,7 @@ pub(crate) fn check_kind(
 /// Whether `described`, a restarted child's descriptor, is of the same
 /// component as `registered`, the one its component was registered by: the
 /// same name and kind, and for a policy, a projector or a process manager
-/// the same whole declaration (its inputs, its output aggregate, a process
+/// the same whole declaration (its inputs, its outputs, a process
 /// manager's starts, sends and events), which its registration routes by.
 fn same_component(
     kind: ComponentKindConfig,

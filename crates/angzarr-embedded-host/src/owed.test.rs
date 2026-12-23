@@ -86,7 +86,7 @@ fn ledger_descriptor() -> ComponentDescriptor {
 
 /// The policy from the table to the ledger: each Seated books a fact.
 fn booking() -> PolicyDispatch {
-    PolicyDispatch::new(POLICY, "ledger")
+    PolicyDispatch::new(POLICY)
         .sending([BOOK])
         .on_event("table", SEATED, |_, page| {
             let root = page.cover.and_then(|c| c.root.clone());
@@ -100,8 +100,8 @@ fn booking_descriptor() -> ComponentDescriptor {
         rules_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["table".to_string()],
-            output_aggregate: "ledger".to_string(),
             sends: vec![BOOK.to_string()],
+            per_call: 0,
         })),
     }
 }

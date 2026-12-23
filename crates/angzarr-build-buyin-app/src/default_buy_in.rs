@@ -64,7 +64,10 @@ impl BuyIn for DefaultBuyIn {
         _ctx: &Refused,
     ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug> {
         let BuyInCommand::Hold(_) = command;
-        let BuyInRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal;
+        let BuyInRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal else {
+            // It sends no command expecting a sequence, so none moves.
+            return Err(Bug::new("target-moved-unexpected"));
+        };
         Ok(Managed::new()
             .record(BuyInFailed { short })
             .send_to(self.wallet(), RecordBuyInRefused { short }))

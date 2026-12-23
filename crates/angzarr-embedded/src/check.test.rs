@@ -472,6 +472,7 @@ fn produced_command(cover: Cover, payload: Any) -> CommandBook {
             provenance: Some(command_page::Provenance::Produced(provenance())),
             command_id: Some(stamp()),
             correlation_id: Some(correlation(8)),
+            expected_sequence: None,
         }),
     }
 }

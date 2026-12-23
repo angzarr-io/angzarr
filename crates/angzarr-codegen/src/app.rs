@@ -352,10 +352,6 @@ pub enum AppLint {
     /// application owns: nothing would ever trigger it.
     /// `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
     PolicySourceAbsent { policy: String, aggregate: String },
-    /// A policy the config lists whose target aggregate no component of the
-    /// application owns, in process or declared remote: its commands would
-    /// go nowhere. `ANGZARR_REASON_OUTPUT_AGGREGATE_ABSENT`.
-    PolicyTargetAbsent { policy: String, aggregate: String },
     /// An `expose` on what is not an aggregate: a policy, projector,
     /// upcaster or process manager (`kind`).
     /// `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
@@ -382,7 +378,6 @@ impl Diagnostic for AppLint {
             AppLint::DuplicateComponent { .. } => K::DuplicateComponent,
             AppLint::UnlistedAggregate { .. } => K::RegisteredNotConfigured,
             AppLint::PolicySourceAbsent { .. } => K::InputAggregateAbsent,
-            AppLint::PolicyTargetAbsent { .. } => K::OutputAggregateAbsent,
             AppLint::NotExposable { .. } => K::ExposedNotAggregate,
             AppLint::UnknownLanguage { .. } => return code!("app-unknown-language"),
             AppLint::EmptyLaunch { .. } => return code!("app-empty-launch"),
@@ -410,8 +405,7 @@ impl Diagnostic for AppLint {
             | AppLint::NotExposable { name, kind } => {
                 named(&[(args::COMPONENT, name), (args::COMPONENT_KIND, kind)])
             }
-            AppLint::PolicySourceAbsent { policy, aggregate }
-            | AppLint::PolicyTargetAbsent { policy, aggregate } => {
+            AppLint::PolicySourceAbsent { policy, aggregate } => {
                 named(&[(args::COMPONENT, policy), (args::AGGREGATE, aggregate)])
             }
             AppLint::EmptyLaunch { name } => texts![name],
@@ -436,10 +430,6 @@ pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
             kind: text("component_kind"),
         }),
         Box::new(AppLint::PolicySourceAbsent {
-            policy: text("component"),
-            aggregate: text("aggregate"),
-        }),
-        Box::new(AppLint::PolicyTargetAbsent {
             policy: text("component"),
             aggregate: text("aggregate"),
         }),
@@ -586,12 +576,6 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                                 aggregate: source.clone(),
                             });
                         }
-                    }
-                    if !aggregates.contains(&policy.output_aggregate.as_str()) {
-                        lints.push(AppLint::PolicyTargetAbsent {
-                            policy: listed.name.clone(),
-                            aggregate: policy.output_aggregate.clone(),
-                        });
                     }
                 }
             },

@@ -49,12 +49,32 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
     why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
 };
 
+/// A purge as an output (decision 14.174): the runtime takes none yet, so
+/// no generated choice offers one. What else the scenario says, each choice
+/// exactly the `sends`, is held by the goldens and tests/it/refusals.rs.
+const PENDING_PURGE_OUTPUT: Tag = Tag {
+    name: "pending_purge_output",
+    why: "no handler can send a purge: the runtime takes the purge meta-event with piece C4",
+};
+
+/// A reactor's code (decision 14.173): the generator emits none, a reactor
+/// being registered by hand over its descriptor.
+const PENDING_REACTOR: Tag = Tag {
+    name: "pending_reactor_generation",
+    why: "no reactor's interface is generated; a process manager's callback, generated, does take the moved target",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
+    ("C-1042#1", PENDING_PURGE_OUTPUT),
+    ("C-1042#2", PENDING_REACTOR),
+    ("C-1044", PENDING_PURGE_OUTPUT),
+    ("C-0861#2", PENDING_REACTOR),
     ("C-1047", PENDING_CLIENT_ANSWER),
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
+    ("C-1078", PENDING_PURGE_OUTPUT),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
 ];

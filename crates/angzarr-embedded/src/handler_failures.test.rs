@@ -108,6 +108,7 @@ impl CommandHandler for Remote {
                 })],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: REMOTE_RULES.to_string(),
         })
@@ -310,7 +311,7 @@ fn remote_registry(remote: Boxed) -> Registry {
         .unwrap();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("account-ledger", "ledger")
+            PolicyDispatch::new("account-ledger")
                 .sending([record_type()])
                 .on_event("account", "toy.account.v1.Deposited", |_, _| {
                     Ok(vec![crate::angzarr_router::policy::command(
@@ -1029,7 +1030,7 @@ fn reacting_with(error: CodedError) -> Registry {
         .unwrap();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("account-ledger", "ledger")
+            PolicyDispatch::new("account-ledger")
                 .sending([record_type()])
                 .on_event("account", "toy.account.v1.Deposited", move |_, _| {
                     Err(HandlerError::Coded(error.clone()))
@@ -1172,7 +1173,7 @@ fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
         .unwrap();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("account-ledger", "ledger")
+            PolicyDispatch::new("account-ledger")
                 .sending([record_type(), payment_type()])
                 .on_event("account", "toy.account.v1.Opened", |_, _| {
                     Ok(vec![crate::angzarr_router::policy::command(

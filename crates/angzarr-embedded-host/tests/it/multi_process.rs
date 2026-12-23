@@ -214,6 +214,7 @@ impl CommandHandler for OneEvent {
                 events: vec![any(self.event)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })
@@ -249,12 +250,13 @@ struct Seating {
 
 impl Seating {
     fn new(gate: Gate) -> Seating {
-        let inner = PolicyDispatch::new(POLICY, "player")
-            .sending([SIT_DOWN])
-            .on_event("table", SEATED, |_, page| {
-                let root = page.cover.and_then(|c| c.root.clone());
-                Ok(vec![command(root, any(SIT_DOWN))])
-            });
+        let inner =
+            PolicyDispatch::new(POLICY)
+                .sending([SIT_DOWN])
+                .on_event("table", SEATED, |_, page| {
+                    let root = page.cover.and_then(|c| c.root.clone());
+                    Ok(vec![command(root, any(SIT_DOWN))])
+                });
         Seating {
             inner: Arc::new(inner),
             gate,
@@ -268,8 +270,8 @@ impl Seating {
             rules_version: "1".to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: vec!["table".to_string()],
-                output_aggregate: "player".to_string(),
                 sends: vec![SIT_DOWN.to_string()],
+                per_call: 0,
             })),
         }
     }
@@ -303,11 +305,11 @@ impl PolicyComponent for Seating {
         answer
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         request: &RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
-        PolicyComponent::react_to_refusal(&*self.inner, request).await
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
+        PolicyComponent::handle_refusal(&*self.inner, request).await
     }
 }
 
@@ -335,6 +337,7 @@ impl Usher {
                     starting_types: vec![SEATED.to_string()],
                     sends: vec![SIT_DOWN.to_string()],
                     events: vec![NOTED.to_string()],
+                    per_call: 0,
                 },
             )),
         }
@@ -1012,6 +1015,7 @@ async fn a_bus_from_the_store_delivers_what_another_process_commits() {
             input_aggregates: vec!["table".to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     };
     (registry_b.described_projector(descriptor, Told(told))).unwrap();
@@ -1098,6 +1102,7 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
             input_aggregates: vec!["table".to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     };
     registry_a

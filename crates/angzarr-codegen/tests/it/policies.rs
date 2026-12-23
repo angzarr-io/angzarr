@@ -87,7 +87,7 @@ fn test_a_policy_only_layer_names_every_event_and_input_at_its_packages_domain_p
         "event:&::wa::domain::ApprovalRequested,",
         "event:&::ws::domain::Fired,",
         "Sends<::ws::domain::Schedule>forApprovalsSchedulerPolicySends",
-        "Sends<::wa::domain::RecordScheduleRefused>forApprovalsSchedulerPolicyRefusalSends",
+        "Sends<::wa::domain::RecordScheduleRefused>forApprovalsSchedulerPolicySends",
         "Sends<::wa::domain::RecordFired>forSchedulerApprovalsPolicySends",
         "pubenumApprovalsSchedulerPolicyCommand{Schedule(::ws::domain::Schedule)}",
         "pubenumApprovalsSchedulerPolicyRefusal{ScheduleRefused(::ws::domain::ScheduleRefused)}",
@@ -96,14 +96,14 @@ fn test_a_policy_only_layer_names_every_event_and_input_at_its_packages_domain_p
     }
 }
 
-/// A policy's adapter names its ends by their crates' domain layers, so the
+/// A policy's adapter names its source by its crate's domain layer, so the
 /// wiring crate needs neither aggregate crate's adapters.
 #[test]
-fn test_a_policy_only_adapter_names_its_ends_by_their_domain_layers() {
+fn test_a_policy_only_adapter_names_its_source_by_its_domain_layer() {
     let adapters = squash(&wiring().adapters);
     for ends in [
-        "typeSources=::wa::domain::ApprovalsEvent;typeTarget=::ws::domain::SchedulerOutput;",
-        "typeSources=::ws::domain::SchedulerEvent;typeTarget=::wa::domain::ApprovalsOutput;",
+        "typeSources=::wa::domain::ApprovalsEvent;",
+        "typeSources=::ws::domain::SchedulerEvent;",
     ] {
         assert!(adapters.contains(ends), "{ends} in {adapters}");
     }

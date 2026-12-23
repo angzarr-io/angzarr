@@ -41,7 +41,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         let BuyInWalletPolicyCommand::Hold(_) = command;
         match refusal {
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short })

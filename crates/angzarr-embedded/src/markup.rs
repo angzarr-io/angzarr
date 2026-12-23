@@ -33,7 +33,7 @@
 //!   answer, never a status), a fatal bug, or a retryable bug (under the
 //!   status it picks).
 //! - [`Refused`]: a refusal of a command a policy sent, as its ONE
-//!   ReactToRefusal callback reads it (decision 14.89).
+//!   HandleRefusal callback reads it (decision 14.89).
 //! - [`Compensation`]: a process manager's rollback (angzarr decision
 //!   14.74): each step paired in code with its undo, the failed event and
 //!   the completed steps' undos to send, newest first ([`Compensated`]), a
@@ -405,7 +405,7 @@ pub trait Decides<C: DomainMessage>: CommandTarget {}
 
 /// That `A` ingests fact `F`: generated for each fact of its adapter, or,
 /// for a child-hosted aggregate's event set ([`EventSource`]), beside it.
-/// What a policy's ReactToRefusal callback is checked against: it must return a
+/// What a policy's HandleRefusal callback is checked against: it must return a
 /// fact its source ingests; and what a policy's fact for its target is
 /// ([`Commands::fact`]).
 pub trait Ingests<F: DomainMessage>: EventSource {}
@@ -502,7 +502,7 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// - [`Failed::Rejected`]: the aggregate said no, with one of its command's
 ///   typed refusals. It is the business's answer, an OK answer in the
 ///   response's refused arm, never a status (decision 14.124), and it
-///   reaches the issuing policy's or process manager's ReactToRefusal.
+///   reaches the issuing policy's or process manager's HandleRefusal.
 /// - [`Failed::Bug`]: a defect, never a business answer: the report of
 ///   the bug value (a policy's `Err` is the same), its code and args. It
 ///   goes out as INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the code
@@ -629,6 +629,10 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), or, marked
 /// retryable ([`Bug::retryable`]), retried with capped backoff first.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
+/// Why a command a process manager sent came back to its refusal callback:
+/// its target's typed refusal, or the target having moved past the sequence
+/// it expected (decision 14.196).
+pub use angzarr_router::process_manager::Refused as RefusedBy;
 
 /// A typed process manager: the kernel's one
 /// [`ProcessManager`](super::ProcessManager) trait, which a generated
@@ -650,7 +654,7 @@ pub use angzarr_router::cpb::Output;
 /// implements for it: see [`outputs`](super::outputs).
 pub use super::outputs::{
     natural_root, AggregateRoot, Continuation, Managed, Outputs, Rooted, Sendable, Sends,
-    UnderivedRoot, Unrooted, Unsendable,
+    SentCommand, UnderivedRoot, Unrooted, Unsendable,
 };
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
@@ -700,12 +704,6 @@ impl<T: CommandTarget> Commands<T> {
         self.then(root, pack_message(&fact), true)
     }
 
-    /// These outputs and `payload`, already held to the policy's `sends`
-    /// ([`Outputs`](super::outputs::Outputs)), for `root`.
-    pub(crate) fn sent(self, root: Uuid, payload: Any, fact: bool) -> Commands<T> {
-        self.then(root, payload, fact)
-    }
-
     /// These outputs and `payload` for `root`, a fact or a command.
     fn then(self, root: Uuid, payload: Any, fact: bool) -> Commands<T> {
         let (mut orders, mut facts) = (self.orders, self.facts);
@@ -729,15 +727,13 @@ impl<T: CommandTarget> Commands<T> {
         self.facts.get(index).copied().unwrap_or(false)
     }
 
-    /// Each output as the router's `Output` (decision 14.78): its stream's
-    /// root and its payload in the arm of its kind, in order.
-    pub(crate) fn into_outputs(self) -> Vec<cpb::Output> {
-        self.orders
-            .into_iter()
-            .zip(self.facts)
-            .map(|((root, payload), fact)| match fact {
-                true => angzarr_router::policy::fact(Some(root), payload),
-                false => angzarr_router::policy::command(Some(root), payload),
+    /// Each output as a reaction answers it
+    /// ([`Policy::on_event`](super::Policy::on_event)): the Cover of `T`'s
+    /// stream at its root and its payload in the arm of its kind, in order.
+    pub fn into_outputs(self) -> Vec<cpb::Output> {
+        (self.orders.into_iter().zip(self.facts))
+            .map(|((root, payload), fact)| {
+                super::outputs::output(T::AGGREGATE, root, payload, fact)
             })
             .collect()
     }
@@ -1595,7 +1591,7 @@ where
     handler(state, fact, &ctx)
 }
 
-/// A ReactToRefusal callback's answer as [`Policy::on_refused`] returns it
+/// A HandleRefusal callback's answer as [`Policy::on_refused`] returns it
 /// (decision 14.140): its outputs, each in the arm its type declares with
 /// the root of its stream, possibly none; or its error as a [`Bug`]
 /// ([`IntoBug`]), retried first when it is retryable, or a root it could
@@ -1633,15 +1629,15 @@ pub fn managed_refusal_answer<E: super::Payload, M, X: IntoBug>(
     (answer.map_err(IntoBug::into_bug)?.into_reaction()).map_err(IntoBug::into_bug)
 }
 
-/// A policy's event handler's answer as
-/// [`Policy::on_event`] returns it: its commands
-/// for the target `T`, as handled (`Some`); or its error as a [`Bug`]
-/// ([`IntoBug`]), whose code and args are the dead letter's `cause`, and
-/// whose status, when it is retryable, the kernel retries it under.
-pub fn policy_answer<T: CommandTarget, E: IntoBug>(
-    answer: Result<Commands<T>, E>,
-) -> Result<Option<Commands<T>>, Bug> {
-    answer.map(Some).map_err(IntoBug::into_bug)
+/// A policy's event handler's answer as [`Policy::on_event`] returns it:
+/// its outputs, as handled (`Some`); or its error as a [`Bug`]
+/// ([`IntoBug`]), retried first when it is retryable, or a root it could
+/// not derive as a bug of its report, whose code and args are the dead
+/// letter's `cause`.
+pub fn policy_answer<M, E: IntoBug>(
+    answer: Result<Outputs<M>, E>,
+) -> Result<Option<Vec<cpb::Output>>, Bug> {
+    refusal_answer(answer).map(Some)
 }
 
 /// A projector handler's run, boxed as [`AsyncProjector::project`]

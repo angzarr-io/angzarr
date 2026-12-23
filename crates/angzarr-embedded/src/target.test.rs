@@ -146,6 +146,7 @@ impl CommandHandler for Till {
                 events: vec![any(&format!("/{RUNG}"))],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "till-1".to_string(),
         })
@@ -447,13 +448,12 @@ fn an_aggregate_neither_here_nor_remote_is_unknown() {
 /// A policy from the till into the bank: each Rung deposits into the bank
 /// stream of the till's root.
 fn till_to_bank() -> PolicyDispatch {
-    PolicyDispatch::new("till-bank", "bank")
+    PolicyDispatch::new("till-bank")
         .sending(["toy.bank.v1.Deposit"])
         .on_event("till", RUNG, |_, source| {
-            Ok(vec![angzarr_router::policy::command(
-                source.cover.and_then(|c| c.root.clone()),
-                any("/toy.bank.v1.Deposit"),
-            )])
+            let root = source.cover.and_then(|c| c.root.clone()).unwrap();
+            let deposit = any("/toy.bank.v1.Deposit");
+            Ok(vec![crate::outputs::output("bank", root, deposit, false)])
         })
 }
 
@@ -514,7 +514,7 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
 
 /// A policy of the till's events, into nothing it ever reaches.
 fn till_policy(name: &str, source: &str) -> PolicyDispatch {
-    PolicyDispatch::new(name, "till").on_event(source, RUNG, |_, _| Ok(vec![]))
+    PolicyDispatch::new(name).on_event(source, RUNG, |_, _| Ok(vec![]))
 }
 
 /// A projector, as the router's `ProjectorHandler`, that projects nothing.

@@ -26,8 +26,8 @@ use angzarr_router::aggregate::AggregateDispatch;
 use prost_types::Timestamp;
 
 use crate::markup::{
-    self, AsyncProjector, Bug, Commands, Context, Decides, DomainMessage, Failed, Policy,
-    PolicyContext, Projecting, ProjectionContext, Received, Routed, TypeName, Unrefusable,
+    self, AsyncProjector, Bug, Context, Decides, DomainMessage, Failed, Policy, PolicyContext,
+    Projecting, ProjectionContext, Received, Routed, TypeName, Unrefusable,
 };
 use crate::{
     Aggregate, Answer, Handled, Kernel, MessageCodec, Payload, PayloadError, Registry, Sampled,
@@ -259,13 +259,11 @@ struct Noting(Seen);
 
 impl Policy for Noting {
     type Sources = Tallies;
-    type Target = Tallies;
-
     fn on_event(
         &self,
         event: &Received<'_>,
         _: &PolicyContext,
-    ) -> Result<Option<Commands<Tallies>>, Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, Bug> {
         note(&self.0, event)?;
         Ok(None)
     }
@@ -291,7 +289,7 @@ fn policy_descriptor(name: &str) -> ComponentDescriptor {
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
-            output_aggregate: Tallies::NAME.to_string(),
+            per_call: 0,
             sends: Vec::new(),
         })),
     }
@@ -305,6 +303,7 @@ fn projector_descriptor(name: &str) -> ComponentDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     }
 }

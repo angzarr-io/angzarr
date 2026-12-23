@@ -503,50 +503,40 @@ pub struct NoteBumps;
 
 impl Policy for NoteBumps {
     type Sources = Counter;
-    type Target = Counter;
-
     fn on_event(
         &self,
         event: &::angzarr_embedded::markup::Received<'_>,
         _: &PolicyContext,
-    ) -> Result<Option<Commands<Counter>>, Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, Bug> {
         let event = event.any();
         let Some(_bumped) =
             markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
             return Ok(None);
         };
-        markup::policy_answer::<Counter, Bug>(Ok(Commands::none().to(notes(), Note)))
+        Ok(Some(
+            Commands::<Counter>::none().to(notes(), Note).into_outputs(),
+        ))
     }
 }
 
 impl NoteBumps {
     /// Its descriptor, as its proto declares it.
     fn descriptor() -> ComponentDescriptor {
-        policy_descriptor(
-            "counter-notes",
-            "counter",
-            "counter",
-            TypeName::of::<wire::Note>(),
-        )
+        policy_descriptor("counter-notes", "counter", TypeName::of::<wire::Note>())
     }
 }
 
 /// A policy's descriptor, as angzarr-build generates it: `name`, reading
-/// `source`, sending `sends` to `target`.
-fn policy_descriptor(
-    name: &str,
-    source: &str,
-    target: &str,
-    sends: TypeName,
-) -> ComponentDescriptor {
+/// `source`, sending `sends`.
+fn policy_descriptor(name: &str, source: &str, sends: TypeName) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(
             ::angzarr_embedded::v1::PolicyDescriptor {
                 input_aggregates: vec![source.to_string()],
-                output_aggregate: target.to_string(),
+                per_call: 0,
                 sends: vec![sends.full_name()],
             },
         )),
@@ -576,37 +566,34 @@ pub struct BankBumps;
 
 impl Policy for BankBumps {
     type Sources = Counter;
-    type Target = Bank;
-
     fn on_event(
         &self,
         event: &::angzarr_embedded::markup::Received<'_>,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Bank>>, Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, Bug> {
         let event = event.any();
         let Some(bumped) =
             markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
             return Ok(None);
         };
-        markup::policy_answer::<Bank, Bug>(Ok(Commands::none().to(
-            ctx.source_root().clone(),
-            Deposit {
-                cents: bumped.by * 100,
-            },
-        )))
+        Ok(Some(
+            Commands::<Bank>::none()
+                .to(
+                    ctx.source_root().clone(),
+                    Deposit {
+                        cents: bumped.by * 100,
+                    },
+                )
+                .into_outputs(),
+        ))
     }
 }
 
 impl BankBumps {
     /// Its descriptor, as its proto declares it.
     fn descriptor() -> ComponentDescriptor {
-        policy_descriptor(
-            "counter-bank",
-            "counter",
-            "bank",
-            TypeName::of::<wire::Deposit>(),
-        )
+        policy_descriptor("counter-bank", "counter", TypeName::of::<wire::Deposit>())
     }
 }
 
@@ -908,7 +895,7 @@ impl EventSource for Player {
     }
 }
 
-/// The fact a ReactToRefusal callback of the player's policy would answer: one
+/// The fact a HandleRefusal callback of the player's policy would answer: one
 /// the player ingests, written beside its event set as `Decides` is beside
 /// a command set.
 impl Ingests<Noted> for Player {}
@@ -935,6 +922,7 @@ impl CommandHandler for PlayerChild {
                 }],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "player-1".to_string(),
         })
@@ -971,19 +959,19 @@ pub struct PlayerBumps;
 
 impl Policy for PlayerBumps {
     type Sources = Player;
-    type Target = Counter;
-
     fn on_event(
         &self,
         event: &::angzarr_embedded::markup::Received<'_>,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Counter>>, Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, Bug> {
         let event = event.any();
         if type_name(&event.type_url) != MOVE_DECIDED {
             return Ok(None);
         }
-        markup::policy_answer::<Counter, Bug>(Ok(
-            Commands::none().to(ctx.source_root().clone(), Bump { by: 1 })
+        Ok(Some(
+            Commands::<Counter>::none()
+                .to(ctx.source_root().clone(), Bump { by: 1 })
+                .into_outputs(),
         ))
     }
 }
@@ -991,12 +979,7 @@ impl Policy for PlayerBumps {
 impl PlayerBumps {
     /// Its descriptor, as its proto declares it.
     fn descriptor() -> ComponentDescriptor {
-        policy_descriptor(
-            "player-bumps",
-            "player",
-            "counter",
-            TypeName::of::<wire::Bump>(),
-        )
+        policy_descriptor("player-bumps", "player", TypeName::of::<wire::Bump>())
     }
 }
 

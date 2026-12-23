@@ -300,15 +300,15 @@ mod tx {
 
     impl Policy for Probing {
         type Sources = Account;
-        type Target = ProbeAggregate;
-
         fn on_event(
             &self,
             _: &crate::markup::Received<'_>,
             _: &crate::markup::PolicyContext,
-        ) -> Result<Option<crate::markup::Commands<ProbeAggregate>>, crate::markup::Bug> {
+        ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
             Ok(Some(
-                crate::markup::Commands::none().send(probe_root(), &Probe {}),
+                crate::markup::Commands::<ProbeAggregate>::none()
+                    .send(probe_root(), &Probe {})
+                    .into_outputs(),
             ))
         }
     }
@@ -492,20 +492,19 @@ mod tx {
 
     impl Policy for ProbeToLedger {
         type Sources = ProbeAggregate;
-        type Target = crate::toys::Ledger;
-
         fn on_event(
             &self,
             _: &crate::markup::Received<'_>,
             ctx: &crate::markup::PolicyContext,
-        ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug>
-        {
+        ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
             let record = crate::toys::ledger::Record {
                 source_sequence: crate::toys::trigger_sequence(ctx),
                 cents: self.0,
             };
             Ok(Some(
-                crate::markup::Commands::none().send(crate::toys::ledger_root(), &record),
+                crate::markup::Commands::<crate::toys::Ledger>::none()
+                    .send(crate::toys::ledger_root(), &record)
+                    .into_outputs(),
             ))
         }
     }

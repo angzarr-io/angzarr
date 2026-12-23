@@ -67,6 +67,7 @@ fn hold_refused(cents: i64, refusal: Any) -> Refused {
             })),
             command_id: Some(hold_id()),
             correlation_id: Some(Uuid::from_bytes([0x0c; 16])),
+            expected_sequence: None,
         }),
     };
     Refused::new(command, refusal, trigger(), EventMeta::default())
@@ -83,7 +84,10 @@ fn answer(refused: &Refused) -> Result<Vec<Output>, Bug> {
 /// The buy-in's `HoldLost` of `short`, sent back to the trigger's buy-in.
 fn lost(short: i64) -> Vec<Output> {
     let buy_in = Uuid::from_bytes([0x0c; 16]);
-    vec![fact(Some(buy_in), any(HoldLost { short }))]
+    let mut lost = fact(Some(buy_in), any(HoldLost { short }));
+    // Its generated type names the aggregate that takes it.
+    lost.cover.as_mut().unwrap().aggregate = "buyin".to_string();
+    vec![lost]
 }
 
 /// The refusal callback is handed the refused command and its typed
@@ -188,7 +192,7 @@ impl BuyInWalletPolicy for HalfHold {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         Err(Bug::new("surface-half-hold-refused"))
     }
 }
@@ -241,7 +245,7 @@ impl BuyInWalletPolicy for Shrugs {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         Ok(Outputs::new())
     }
 }
@@ -339,7 +343,7 @@ impl BuyInWalletPolicy for Flaky {
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         DefaultBuyInWalletPolicy.refused(command, refusal, ctx)
     }
 }

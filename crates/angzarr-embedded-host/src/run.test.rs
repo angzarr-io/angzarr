@@ -670,8 +670,7 @@ mod listing {
     /// A policy from "left" to "right" that answers nothing: what a listing
     /// test registers, its one event giving it its source.
     fn idle_policy(name: &str) -> PolicyDispatch {
-        PolicyDispatch::new(name, "right")
-            .on_event("left", MET.trim_start_matches('/'), |_, _| Ok(vec![]))
+        PolicyDispatch::new(name).on_event("left", MET.trim_start_matches('/'), |_, _| Ok(vec![]))
     }
 
     /// An in-process `component` entry of `kind`.

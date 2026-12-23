@@ -1,5 +1,5 @@
 //! PolicyDispatch — a stateless policy: React to one source stream's book
-//! of events, ReactToRefusal one refusal of a command it sent (decision 14.118;
+//! of events, HandleRefusal one refusal of a command it sent (decision 14.118;
 //! docs/design/policies.md §6).
 //!
 //! A policy may read events of several aggregates: its sources are the
@@ -8,11 +8,11 @@
 //! it. A policy holds NO state and rebuilds nothing. React is handed ONE
 //! stream's EventBook of one or more pages (decision 14.118): each page of a
 //! declared event type answers its outputs, an undeclared one nothing
-//! (C-0051, C-0710). An output is the destination stream's root, the payload
-//! in the arm of its kind, a command or a fact (decisions 14.78 and 14.91),
-//! and its cause: the router names the handed event that caused it, by its
+//! (C-0051, C-0710). An output is a Cover naming the destination stream's
+//! root (decision 14.179), the payload in the arm of its kind, a command or a
+//! fact (decision 14.91), and its cause: the router names the handed event that caused it, by its
 //! sequence (and part), so batching keeps derived ids and the refusal path
-//! working. Everything else (its aggregate, edition, identity, correlation and
+//! working. Everything else (its Cover's aggregate and edition, its identity, correlation and
 //! provenance) is the coordinator's, which also checks every output
 //! (decision 14.42). The router passes the outputs through as business code
 //! returned them, in order.
@@ -54,12 +54,23 @@ pub type EventFn = Box<
 /// A command for the destination stream rooted at `root`: an Output in the
 /// command arm (decision 14.91), what generated code builds for a type its
 /// destination declares `(command)`. Its cause is the router's to name
-/// ([`caused_by`]).
+/// ([`caused_by`]). Its Cover names the root alone: the coordinator stamps
+/// the aggregate its type's declaration names, where its process has one
+/// (decision 14.187).
 pub fn command(root: Option<pb::Uuid>, payload: Any) -> cpb::Output {
+    to_root(root, cpb::output::Body::Command(payload))
+}
+
+/// `body` for the stream rooted at `root`.
+fn to_root(root: Option<pb::Uuid>, body: cpb::output::Body) -> cpb::Output {
     cpb::Output {
-        root,
-        body: Some(cpb::output::Body::Command(payload)),
+        cover: Some(pb::Cover {
+            root,
+            ..pb::Cover::default()
+        }),
+        body: Some(body),
         cause: None,
+        expected_sequence: None,
     }
 }
 
@@ -68,11 +79,7 @@ pub fn command(root: Option<pb::Uuid>, payload: Any) -> cpb::Output {
 /// destination declares `(fact)`. Its cause is the router's to name
 /// ([`caused_by`]).
 pub fn fact(root: Option<pb::Uuid>, payload: Any) -> cpb::Output {
-    cpb::Output {
-        root,
-        body: Some(cpb::output::Body::Fact(payload)),
-        cause: None,
-    }
+    to_root(root, cpb::output::Body::Fact(payload))
 }
 
 /// The policy's ONE refusal callback (decision 14.89): the refused
@@ -93,21 +100,18 @@ pub struct PolicyDispatch {
     /// The aggregates of the events it names, each once, in the order first
     /// named.
     input_aggregates: Vec<String>,
-    output_aggregate: String,
     sends: Vec<String>,
     handlers: HashMap<String, EventFn>,
     refused: Option<RefusalFn>,
 }
 
 impl PolicyDispatch {
-    /// An empty policy table with commands and facts for its one
-    /// destination aggregate, `output_aggregate` (decision 14.24). Its sources
-    /// are the aggregates of the events it names ([`PolicyDispatch::on_event`]).
-    pub fn new(name: impl Into<String>, output_aggregate: impl Into<String>) -> Self {
+    /// An empty policy table. It declares no destination (decision
+    /// 14.180): each output's is its type's. Its sources are the aggregates of the events it names ([`PolicyDispatch::on_event`]).
+    pub fn new(name: impl Into<String>) -> Self {
         PolicyDispatch {
             name: name.into(),
             input_aggregates: Vec::new(),
-            output_aggregate: output_aggregate.into(),
             sends: Vec::new(),
             handlers: HashMap::new(),
             refused: None,
@@ -168,13 +172,6 @@ impl PolicyDispatch {
         &self.input_aggregates
     }
 
-    /// The one aggregate its commands and facts go to: the descriptor's
-    /// output aggregate, which the coordinator addresses them to and checks
-    /// them against (decision 14.42).
-    pub fn output_aggregate(&self) -> &str {
-        &self.output_aggregate
-    }
-
     /// The full names of the commands and facts it declares it sends
     /// ([`PolicyDispatch::sending`]).
     pub fn sends(&self) -> &[String] {
@@ -215,7 +212,7 @@ impl PolicyDispatch {
         Ok(cpb::ReactResponse { outputs })
     }
 
-    /// `PolicyService.ReactToRefusal`: the policy's one refusal callback run on
+    /// `PolicyService.HandleRefusal`: the policy's one refusal callback run on
     /// the refused command's payload and the destination's refusal, its
     /// answer React's (decision 14.140): its outputs, as business code
     /// returned them, in order, each caused by the trigger event: the
@@ -223,11 +220,13 @@ impl PolicyDispatch {
     /// answering a bug for a refusal it does not handle, is a policy bug
     /// (dead-lettered and alerted; C-0854). With no callback (a policy
     /// written by hand), ANGZARR_REASON_NO_REFUSAL_HANDLER naming the
-    /// refused command's type URL (C-0670).
-    pub fn react_to_refusal(
+    /// refused command's type URL (C-0670), as for a command whose target
+    /// moved: a policy states no expected sequence, so it has no callback
+    /// for one (decision 14.196).
+    pub fn handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let unsent = pb::CommandBook::default();
         let sent = req.command.as_ref().unwrap_or(&unsent);
         let untyped = Any::default();
@@ -236,14 +235,15 @@ impl PolicyDispatch {
             .as_ref()
             .and_then(|page| page.payload.as_ref())
             .unwrap_or(&untyped);
-        let Some(refused) = self.refused.as_ref() else {
+        let Some(refused) = self.refused.as_ref().filter(|_| req.moved.is_none()) else {
             return Err(no_refusal_handler(command));
         };
         let refusal = req.refusal.as_ref().unwrap_or(&untyped);
         let context = refusal_context(req.trigger.as_ref(), sent);
         let outputs = call_handler(|| refused(command, refusal, &context))?;
-        Ok(cpb::ReactResponse {
+        Ok(cpb::HandleRefusalResponse {
             outputs: caused_by(outputs, context.trigger.sequence),
+            state: None,
         })
     }
 }

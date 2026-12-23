@@ -50,6 +50,7 @@ impl CommandHandler for Table {
                 }],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })

@@ -329,6 +329,8 @@ impl Def {
                     &self.effect.output,
                 )],
                 idempotent: self.idempotent,
+                per_call: 0,
+                state: None,
             })),
         }
     }
@@ -393,12 +395,16 @@ impl Instance {
             false => trigger_root,
         };
         cpb::Output {
-            root: Some(root),
+            cover: Some(angzarr_embedded::v1::Cover {
+                root: Some(root),
+                ..Default::default()
+            }),
             cause: Some(Sequence::at(at)),
             body: Some(cpb::output::Body::Fact(payload(
                 &self.effect.output_aggregate,
                 name,
             ))),
+            expected_sequence: None,
         }
     }
 
@@ -408,18 +414,20 @@ impl Instance {
 }
 
 impl ReactorComponent for Instance {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactResponse, CodedError> {
+    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
         let book = req.trigger.clone().unwrap_or_default();
         let (_, at, name) = trigger_of(&book);
         locked(&self.handed).push(at);
+        let key = req.keys.first().cloned();
         let mut seen = self.seen();
         if name == self.effect.on {
-            seen.effects.push(req.key.clone());
-            if !seen.records.contains(&req.key) {
-                seen.records.push(req.key.clone());
+            seen.effects.push(key.clone());
+            if !seen.records.contains(&key) {
+                seen.records.push(key.clone());
             }
         }
-        Ok(cpb::ReactResponse {
+        Ok(cpb::ReactorResponse {
+            state: None,
             outputs: self.outputs(&book),
         })
     }
@@ -433,7 +441,7 @@ impl ReactorVerdict for Instance {
         };
         let book = trigger.trigger.clone().unwrap_or_default();
         let (stream, at, _) = trigger_of(&book);
-        let key = trigger.key.clone();
+        let key = trigger.keys.first().cloned();
         let applied = self.seen().records.contains(&key);
         let (answer, response) = match &self.verdict {
             Verdict::Knows if applied => {
@@ -464,7 +472,7 @@ impl ReactorVerdict for Instance {
 struct Effects(Instance);
 
 impl ReactorComponent for Effects {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactResponse, CodedError> {
+    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
         self.0.react(req).await
     }
 }
@@ -472,16 +480,18 @@ impl ReactorComponent for Effects {
 /// The verdict `verdict`, carrying nothing.
 fn verdict(verdict: cpb::ReactorVerdict) -> cpb::VerdictResponse {
     cpb::VerdictResponse {
-        verdict: verdict.into(),
+        verdicts: vec![verdict.into()],
         outputs: Vec::new(),
+        state: None,
     }
 }
 
 /// SKIP, carrying `outputs`.
 fn skip(outputs: Vec<cpb::Output>) -> Result<cpb::VerdictResponse, CodedError> {
     Ok(cpb::VerdictResponse {
-        verdict: cpb::ReactorVerdict::Skip.into(),
+        verdicts: vec![cpb::ReactorVerdict::Skip.into()],
         outputs,
+        state: None,
     })
 }
 
@@ -545,7 +555,7 @@ fn output_stream(w: &Coordinator, def: &Def) -> Cover {
     let output = def.instance().fact(&stream, at, &def.effect.output);
     Cover {
         aggregate: def.effect.output_aggregate.clone(),
-        root: output.root,
+        root: output.cover.and_then(|cover| cover.root),
         edition: None,
     }
 }

@@ -55,7 +55,7 @@ use crate::store::{DeadLetterStore, ParkMark};
 use crate::stream::StreamRef;
 use angzarr_proto::v1::{
     command_page, fact_page, AngzarrDeadLetter, ComponentKind, ComponentReadiness, Cover,
-    ReadinessCondition,
+    HeldStream, ReadinessCondition,
 };
 
 /// Whose readiness a letter counts against.
@@ -136,6 +136,10 @@ impl LetterCount {
     /// `unreplayed_letters`; a halt is HALTED besides. An aggregate's (or a
     /// kind no runtime reports on: `UNSPECIFIED`) is empty, its counts
     /// zero, whatever it was given.
+    ///
+    /// Each held stream is named alone ([`HeldStream`]): what failed on it
+    /// and whether letters park it are its keeper's to say, not this
+    /// count's.
     pub fn readiness(
         self,
         component: &str,
@@ -171,10 +175,28 @@ impl LetterCount {
                 .collect(),
             unreplayed_letters: count.unreplayed_letters,
             undelivered_outputs: count.undelivered_outputs,
-            held_streams: held,
-            suspended_streams: Vec::new(),
-            suspended_aggregates: Vec::new(),
+            held: (held.into_iter())
+                .map(|stream| HeldStream {
+                    stream: Some(stream),
+                    ..HeldStream::default()
+                })
+                .collect(),
+            ..ComponentReadiness::default()
         }
+    }
+}
+
+/// The streams a readiness names as held.
+pub trait HeldCovers {
+    /// Each stream of `ComponentReadiness.held`, in its order.
+    fn held_covers(&self) -> Vec<Cover>;
+}
+
+impl HeldCovers for ComponentReadiness {
+    fn held_covers(&self) -> Vec<Cover> {
+        (self.held.iter())
+            .filter_map(|held| held.stream.clone())
+            .collect()
     }
 }
 

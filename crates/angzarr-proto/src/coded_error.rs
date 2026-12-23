@@ -201,7 +201,7 @@ impl CodedError {
     /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL), with `code` and `details` as its cause, flattened as
     /// `cause=<code>` and `cause.<arg>=<value>` (decision 14.37); the
     /// runtime alerts it and dead-letters the input, and it never reaches
-    /// a policy's ReactToRefusal.
+    /// a policy's HandleRefusal.
     pub fn bug(code: &str, details: impl IntoIterator<Item = (String, String)>) -> Self {
         Self::spec(
             AngzarrReason::UnhandledHandlerError,
@@ -214,7 +214,7 @@ impl CodedError {
     /// 2026-10-29, latest): that status, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `code`
     /// and `details` as its cause, flattened as [`Self::bug`]'s are. The
     /// runtime retries it with capped backoff, then dead-letters it; it
-    /// never reaches a policy's ReactToRefusal.
+    /// never reaches a policy's HandleRefusal.
     pub fn retryable_bug(
         status: RetryableStatus,
         code: &str,

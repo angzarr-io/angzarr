@@ -102,6 +102,7 @@ pub(crate) fn projected(
             input_aggregates: vec![source.to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     };
     (registry.described_projector(descriptor, projector))

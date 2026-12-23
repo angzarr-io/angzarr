@@ -26,7 +26,7 @@ impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
         _command: LedgerAuditPolicyCommand,
         refusal: LedgerAuditPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug> {
+    ) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
         println!("audit refused: {refusal:?}");
         let ledger = LedgerRoot::of(ctx.source_root());
         Ok(Outputs::new().send_to(ledger, Arrived {}))

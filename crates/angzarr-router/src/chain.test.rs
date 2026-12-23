@@ -54,7 +54,7 @@ fn buyin() -> AggregateDispatch<TestState> {
 }
 
 fn buyin_wallet() -> PolicyDispatch {
-    PolicyDispatch::new("buyin-wallet", "wallet")
+    PolicyDispatch::new("buyin-wallet")
         .on_event("buyin", &fq::<BuyInStarted>(), |event, _ctx| {
             let started = BuyInStarted::decode(event.value.clone()).expect("BuyInStarted");
             Ok(vec![policy::command(
@@ -88,7 +88,7 @@ fn sent(output: &cpb::Output, edition: Option<&str>, trigger: &pb::Cover) -> cpb
         command: Some(pb::CommandBook {
             cover: Some(pb::Cover {
                 aggregate: "wallet".to_string(),
-                root: output.root.clone(),
+                root: output.cover.as_ref().and_then(|c| c.root.clone()),
                 edition: edition.map(str::to_string),
             }),
             page: Some(pb::CommandPage {
@@ -98,6 +98,7 @@ fn sent(output: &cpb::Output, edition: Option<&str>, trigger: &pb::Cover) -> cpb
                 ))),
                 command_id: Some(uuid_of(9)),
                 correlation_id: Some(uuid_of(INSTANCE)),
+                expected_sequence: None,
             }),
         }),
         ..Default::default()
@@ -161,16 +162,17 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
         })
     );
 
-    // 4. Back to the policy: ReactToRefusal, handed the whole trigger book, finds
+    // 4. Back to the policy: HandleRefusal, handed the whole trigger book, finds
     //    the event the command names and answers the domestic fact's
     //    payload; the runtime addresses it to the trigger's exact stream.
     let command = delivery.command.clone().expect("the command");
     let fact = policy
-        .react_to_refusal(&crate::pb::RefusedCommand {
+        .handle_refusal(&crate::pb::RefusedCommand {
             trigger: Some(trigger),
             command: Some(command.clone()),
             refusal: Some(refusal),
             instance: None,
+            moved: None,
         })
         .expect("translated")
         .outputs

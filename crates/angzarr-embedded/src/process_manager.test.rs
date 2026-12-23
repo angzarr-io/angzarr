@@ -198,6 +198,7 @@ impl Answer {
                 events: self.events,
                 state: self.state,
                 outputs: self.outputs,
+                causes: Vec::new(),
             }),
             rules_version: rules_version.to_string(),
         }
@@ -242,9 +243,13 @@ impl Onboarding {
             if opened && self.answers.pays {
                 let payment = AccountFact::PaymentReceived(self.answers.cents);
                 response.outputs.push(cpb::Output {
-                    root: Some(crate::toys::root(2)),
+                    cover: Some(crate::v1::Cover {
+                        root: Some(crate::toys::root(2)),
+                        ..Default::default()
+                    }),
                     body: Some(cpb::output::Body::Fact(payment.to_any())),
                     cause,
+                    expected_sequence: None,
                 });
             } else if opened {
                 let record = ledger::Record {
@@ -256,13 +261,20 @@ impl Onboarding {
                     false => cpb::output::Body::Command(crate::pack(&record)),
                 };
                 let output = cpb::Output {
-                    root: Some(ledger_root()),
+                    cover: Some(crate::v1::Cover {
+                        root: Some(ledger_root()),
+                        ..Default::default()
+                    }),
                     body: Some(body),
                     cause,
+                    expected_sequence: None,
                 };
                 if self.answers.twice {
                     let first = cpb::Output {
-                        root: Some(crate::toys::two_ledgers_root(0)),
+                        cover: Some(crate::v1::Cover {
+                            root: Some(crate::toys::two_ledgers_root(0)),
+                            ..Default::default()
+                        }),
                         ..output.clone()
                     };
                     response.outputs.push(first);
@@ -313,6 +325,7 @@ fn descriptor(name: &str, starting: &str) -> ComponentDescriptor {
                 starting_types: vec![starting.to_string()],
                 sends: vec![RECORD.to_string(), PAYMENT.to_string()],
                 events: vec![RECORDED.to_string()],
+                per_call: 0,
             },
         )),
     }
@@ -1355,9 +1368,13 @@ fn a_refusal_callbacks_malformed_output_is_lettered_rejected_refusal() {
     let answers = Answers {
         cents: crate::toys::LEDGER_LIMIT + 1,
         refusal_output: Some(cpb::Output {
-            root: Some(crate::toys::root(2)),
+            cover: Some(crate::v1::Cover {
+                root: Some(crate::toys::root(2)),
+                ..Default::default()
+            }),
             body: Some(cpb::output::Body::Command(payment)),
             cause: None,
+            expected_sequence: None,
         }),
         ..Answers::default()
     };

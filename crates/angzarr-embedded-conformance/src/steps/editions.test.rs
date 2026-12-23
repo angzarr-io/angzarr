@@ -314,7 +314,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r"^the policy's ReactToRefusal is never called$", |w, _| {
+    then(r"^the policy's HandleRefusal is never called$", |w, _| {
         translate_never_called(w);
         done()
     }),

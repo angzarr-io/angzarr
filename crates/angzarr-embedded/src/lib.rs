@@ -275,9 +275,7 @@ pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
-pub use policy::{
-    no_refusal_handler, target_cover, CommandTarget, EventSource, Order, Policy, Refused,
-};
+pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, Refused};
 pub use projector::{CatchUp, Caught, HeldRecord};
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
@@ -370,6 +368,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
     samples.push(Box::new(policy::OutputNoBody));
+    samples.push(Box::new(policy::FactExpectsSequence {
+        output_type: "app.v1.Seated".into(),
+    }));
     samples.push(Box::new(kept::PositionsUnlisted {
         code: "balances-db-closed".to_string(),
     }));
@@ -684,9 +685,6 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
         Misconfigured::NoInputAggregate {
             component: "balances".to_string(),
             kind: kind(v1::ComponentKind::Projector),
-        },
-        Misconfigured::PolicyNoOutputAggregate {
-            component: "bookkeeping".to_string(),
         },
         Misconfigured::RemoteSource {
             aggregate: component(),

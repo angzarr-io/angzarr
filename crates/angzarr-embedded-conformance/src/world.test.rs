@@ -785,8 +785,9 @@ impl Coordinator {
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: def.inputs.clone(),
-                output_aggregate: def.output.clone(),
+
                 sends: sends.clone(),
+                per_call: 0,
             })),
         };
         let policy = Policy {
@@ -976,6 +977,7 @@ impl Coordinator {
                     input_aggregates: projected.aggregates.clone(),
                     accepts_resequenced: false,
                     keeps_position: false,
+                    per_call: 0,
                 })),
             };
             registry

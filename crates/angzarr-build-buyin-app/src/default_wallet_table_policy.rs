@@ -27,7 +27,7 @@ impl WalletTablePolicy for DefaultWalletTablePolicy {
         command: WalletTablePolicyCommand,
         _refusal: WalletTablePolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<WalletTablePolicyRefusalSends>, Bug> {
+    ) -> Result<Outputs<WalletTablePolicySends>, Bug> {
         let WalletTablePolicyCommand::SeatPlayer(SeatPlayer { cents }) = command;
         let wallet = WalletRoot::of(ctx.source_root());
         Ok(Outputs::new().send_to(wallet, RefundCaptured { cents }))

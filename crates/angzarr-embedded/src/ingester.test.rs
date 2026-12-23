@@ -122,7 +122,10 @@ impl Payments {
         let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
         let facts: Vec<cpb::IngestedFact> = left
             .map(|(id, n)| cpb::IngestedFact {
-                root: payments().root,
+                cover: Some(crate::v1::Cover {
+                    root: payments().root,
+                    ..Default::default()
+                }),
                 fact: Some(crate::pack(&account::fact::PaymentReceived {
                     cents: n as i64 * 100,
                 })),
@@ -170,7 +173,10 @@ impl IngesterComponent for Payments {
         let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
         let facts: Vec<cpb::IngestedFact> = left
             .map(|(id, n)| cpb::IngestedFact {
-                root: payments().root.filter(|_| rootless != Some(n)),
+                cover: Some(crate::v1::Cover {
+                    root: payments().root.filter(|_| rootless != Some(n)),
+                    ..Default::default()
+                }),
                 fact: Some(crate::pack(&account::fact::PaymentReceived {
                     cents: n as i64 * 100,
                 })),

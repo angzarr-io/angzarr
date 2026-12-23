@@ -12,7 +12,7 @@ use coded_diagnostic::{code, Diagnostic};
 use super::*;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages};
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, SOCKETS, TARGET_ENV,
+    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, SOCKETS,
 };
 
 fn any(type_url: &str) -> Any {
@@ -204,11 +204,7 @@ fn the_probe_waits_on_its_callers_time() {
 fn a_conforming_policy_and_projector_pass_every_step() {
     let mut policy = with(
         aggregate("table-wallet", "TableWalletPolicy", mode::SERVE),
-        &[
-            (KIND_ENV, kind::POLICY),
-            (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
-        ],
+        &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
     policy.kind = ComponentKindConfig::Policy;
     let probed_policy = probed(policy, events("table", any("/test.table.v1.Seated")));
@@ -321,11 +317,7 @@ fn a_child_not_serving_fails_the_serving_step() {
 fn a_child_of_another_kind_fails_the_describe_step() {
     let player = with(
         aggregate("player", "player", mode::SERVE),
-        &[
-            (KIND_ENV, kind::POLICY),
-            (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
-        ],
+        &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
     let probed = probed(
         player,

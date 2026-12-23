@@ -66,10 +66,9 @@ pub fn policies(
     })
 }
 
-/// `policy`'s target and each of its sources owned by an aggregate or a
-/// process manager of `pool`: refused, naming the first that is not.
+/// Each of `policy`'s sources owned by an aggregate or a process manager
+/// of `pool`: refused, naming the first that is not.
 fn owned_ends(policy: &Component, pool: &[Component]) -> Result<(), MarkupError> {
-    policy.target(pool)?;
     match (policy.sources.iter()).find(|source| model::owner(pool, source).is_none()) {
         Some(aggregate) => Err(MarkupError::UnownedAggregate {
             policy: policy.anchor.full_name().to_string(),

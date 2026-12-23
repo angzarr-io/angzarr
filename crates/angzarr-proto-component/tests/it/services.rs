@@ -42,7 +42,8 @@ fn every_component_service_has_a_generated_client_and_server() {
             describe => "Describe",
         }
         PolicyService, policy_service_server::PolicyServiceServer, policy_service_client::PolicyServiceClient {
-            react => "React", react_to_refusal => "ReactToRefusal",
+            react => "React", handle_refusal => "HandleRefusal",
+            react_to_refusal => "ReactToRefusal",
         }
         ProjectorService, projector_service_server::ProjectorServiceServer, projector_service_client::ProjectorServiceClient {
             project => "Project", positions => "Positions",
@@ -50,19 +51,14 @@ fn every_component_service_has_a_generated_client_and_server() {
             advance => "Advance",
         }
         ReactorService, reactor_service_server::ReactorServiceServer, reactor_service_client::ReactorServiceClient {
-            verdict => "Verdict", react => "React", react_to_refusal => "ReactToRefusal",
+            verdict => "Verdict", react => "React", handle_refusal => "HandleRefusal",
+            react_to_refusal => "ReactToRefusal",
         }
         IngesterService, ingester_service_server::IngesterServiceServer, ingester_service_client::IngesterServiceClient {
             read => "Read", positions => "Positions", advance => "Advance",
         }
         UpcasterService, upcaster_service_server::UpcasterServiceServer, upcaster_service_client::UpcasterServiceClient {
             upcast => "Upcast",
-        }
-        ReactorService, reactor_service_server::ReactorServiceServer, reactor_service_client::ReactorServiceClient {
-            verdict => "Verdict", react => "React", react_to_refusal => "ReactToRefusal",
-        }
-        IngesterService, ingester_service_server::IngesterServiceServer, ingester_service_client::IngesterServiceClient {
-            read => "Read", positions => "Positions", advance => "Advance",
         }
     };
 
@@ -104,10 +100,8 @@ fn describe_takes_the_packages_empty_request_and_core_answers() {
     assert!(v1::DescribeRequest::default().encode_to_vec().is_empty());
 }
 
-#[test]
-fn the_rpcs_take_and_answer_the_packages_own_messages() {
-    // Decision 14.78: the handler layer's messages live beside the services
-    // that carry them; Describe alone answers core's descriptor.
+/// Each RPC of the package's services, with what it takes and answers.
+fn rpcs() -> BTreeMap<String, (String, String)> {
     let set = prost_types::FileDescriptorSet::decode(angzarr_proto_component::FILE_DESCRIPTOR_SET)
         .unwrap();
     let mut found = BTreeMap::new();
@@ -125,87 +119,104 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             }
         }
     }
-    let h = |m: &str| format!(".io.angzarr.component.v1.{m}");
-    let expected = BTreeMap::from([
+    found
+}
+
+#[test]
+fn the_rpcs_take_and_answer_the_packages_own_messages() {
+    // Decision 14.78: the handler layer's messages live beside the services
+    // that carry them; Describe alone answers core's descriptor.
+    // The package's own messages by their names alone; core's in full.
+    let expected = [
         (
-            "CommandHandlerService.Handle".to_string(),
-            (h("HandleRequest"), h("HandleResponse")),
+            "CommandHandlerService.Handle",
+            "HandleRequest",
+            "HandleResponse",
         ),
         (
-            "CommandHandlerService.Record".to_string(),
-            (h("RecordRequest"), h("RecordResponse")),
+            "CommandHandlerService.Record",
+            "RecordRequest",
+            "RecordResponse",
         ),
         (
-            "ComponentService.Describe".to_string(),
-            (
-                ".io.angzarr.component.v1.DescribeRequest".to_string(),
-                ".io.angzarr.v1.ComponentDescriptor".to_string(),
-            ),
+            "ComponentService.Describe",
+            "DescribeRequest",
+            ".io.angzarr.v1.ComponentDescriptor",
+        ),
+        ("PolicyService.React", "ReactRequest", "ReactResponse"),
+        (
+            "PolicyService.HandleRefusal",
+            ".io.angzarr.v1.RefusedCommand",
+            "HandleRefusalResponse",
+        ),
+        // Deprecated, never called: HandleRefusal takes its place.
+        (
+            "PolicyService.ReactToRefusal",
+            ".io.angzarr.v1.RefusedCommand",
+            "ReactResponse",
         ),
         (
-            "PolicyService.React".to_string(),
-            (h("ReactRequest"), h("ReactResponse")),
+            "ProjectorService.Project",
+            "ProjectRequest",
+            "ProjectResponse",
         ),
         (
-            "PolicyService.ReactToRefusal".to_string(),
-            (
-                ".io.angzarr.v1.RefusedCommand".to_string(),
-                h("ReactResponse"),
-            ),
+            "ProjectorService.Positions",
+            "PositionsRequest",
+            "PositionsResponse",
         ),
         (
-            "ProjectorService.Project".to_string(),
-            (h("ProjectRequest"), h("ProjectResponse")),
+            "ProjectorService.ListPositions",
+            "ListPositionsRequest",
+            "ListPositionsResponse",
         ),
+        ("ProjectorService.Clear", "ClearRequest", "ClearResponse"),
         (
-            "ProjectorService.Positions".to_string(),
-            (h("PositionsRequest"), h("PositionsResponse")),
+            "ProjectorService.Advance",
+            "AdvanceRequest",
+            "AdvanceResponse",
         ),
+        ("UpcasterService.Upcast", "UpcastRequest", "UpcastResponse"),
+        // Decisions 14.173 and 14.181: a reactor's verdicts and effects,
+        // each answer with the state it keeps.
         (
-            "ProjectorService.ListPositions".to_string(),
-            (h("ListPositionsRequest"), h("ListPositionsResponse")),
+            "ReactorService.Verdict",
+            "VerdictRequest",
+            "VerdictResponse",
         ),
+        ("ReactorService.React", "ReactorTrigger", "ReactorResponse"),
         (
-            "ProjectorService.Clear".to_string(),
-            (h("ClearRequest"), h("ClearResponse")),
+            "ReactorService.HandleRefusal",
+            "ReactorRefusal",
+            "HandleRefusalResponse",
         ),
+        // Deprecated, never called: HandleRefusal takes its place.
         (
-            "ProjectorService.Advance".to_string(),
-            (h("AdvanceRequest"), h("AdvanceResponse")),
-        ),
-        (
-            "UpcasterService.Upcast".to_string(),
-            (h("UpcastRequest"), h("UpcastResponse")),
-        ),
-        // Decision 14.173: a reactor's verdict and effects; React and
-        // ReactToRefusal answer a policy's ReactResponse.
-        (
-            "ReactorService.Verdict".to_string(),
-            (h("VerdictRequest"), h("VerdictResponse")),
-        ),
-        (
-            "ReactorService.React".to_string(),
-            (h("ReactorTrigger"), h("ReactResponse")),
-        ),
-        (
-            "ReactorService.ReactToRefusal".to_string(),
-            (h("ReactorRefusal"), h("ReactResponse")),
+            "ReactorService.ReactToRefusal",
+            "ReactorRefusal",
+            "ReactorResponse",
         ),
         // Decision 14.173: the ingester's pull and its position asks.
+        ("IngesterService.Read", "ReadRequest", "ReadResponse"),
         (
-            "IngesterService.Read".to_string(),
-            (h("ReadRequest"), h("ReadResponse")),
+            "IngesterService.Positions",
+            "FeedPositionsRequest",
+            "FeedPositionsResponse",
         ),
         (
-            "IngesterService.Positions".to_string(),
-            (h("FeedPositionsRequest"), h("FeedPositionsResponse")),
+            "IngesterService.Advance",
+            "FeedAdvanceRequest",
+            "FeedAdvanceResponse",
         ),
-        (
-            "IngesterService.Advance".to_string(),
-            (h("FeedAdvanceRequest"), h("FeedAdvanceResponse")),
-        ),
-    ]);
-    assert_eq!(found, expected);
+    ];
+    let full = |name: &str| match name.starts_with('.') {
+        true => name.to_string(),
+        false => format!(".io.angzarr.component.v1.{name}"),
+    };
+    let expected: BTreeMap<_, _> = (expected.into_iter())
+        .map(|(rpc, takes, answers)| (rpc.to_string(), (full(takes), full(answers))))
+        .collect();
+    assert_eq!(rpcs(), expected);
 }
 
 #[test]

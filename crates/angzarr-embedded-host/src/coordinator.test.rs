@@ -140,7 +140,7 @@ async fn a_retry_of_the_same_command_answers_duplicate_with_the_streams_events()
 }
 
 /// WHY: the kernel treats a remote aggregate's refusal as it treats a local
-/// handler's, and a refused policy's ReactToRefusal needs the typed object. So
+/// handler's, and a refused policy's HandleRefusal needs the typed object. So
 /// the answer that comes back must be the refused answer carrying the
 /// typed object whole, as the handler answered it on the other side
 /// (decision 14.124: OK, never a status); and nothing is written there.
@@ -244,6 +244,7 @@ async fn a_policys_produced_command_is_handled_by_handle() {
             })),
             command_id: Some(id),
             correlation_id: Some(Uuid::from_bytes([0x17; 16])),
+            expected_sequence: None,
         }),
     };
 

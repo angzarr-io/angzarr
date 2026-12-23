@@ -126,7 +126,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
 }
 
 /// A policy step its target refuses with a typed refusal reaches the
-/// policy's ONE ReactToRefusal callback (decision 14.89); a policy that does not
+/// policy's ONE HandleRefusal callback (decision 14.89); a policy that does not
 /// translate answers a bug, ANGZARR_REASON_NO_REFUSAL_HANDLER: the call
 /// fails with the path to the step, but rolls nothing back, the command's
 /// commit stands. What the callback was handed is dead-lettered whole, as
@@ -245,13 +245,11 @@ const DEEP: i64 = 12;
 
 impl crate::Policy for Deeper {
     type Sources = Ledger;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let event = event.any();
         let Ok(recorded) = <ledger::Recorded as crate::Payload>::from_any(event) else {
             return Ok(None);
@@ -265,7 +263,11 @@ impl crate::Policy for Deeper {
             cents,
         };
         let root = ids::compute_root("ledger", &cents.to_string()).unwrap();
-        Ok(Some(crate::markup::Commands::none().send(root, &record)))
+        Ok(Some(
+            crate::markup::Commands::<Ledger>::none()
+                .send(root, &record)
+                .into_outputs(),
+        ))
     }
 }
 
@@ -489,7 +491,7 @@ fn an_editions_policy_starts_at_its_fork_not_at_mains_earlier_events() {
     opened(&store, &plain, 1, 10);
     let account = cover_in("account", 1, "what-if");
     crate::toys::fork(&store, &account);
-    let ledger = crate::target_cover::<Bookkeeping>(&account, &ledger_root());
+    let ledger = crate::policy::cover_in("ledger", &account, &ledger_root());
     crate::toys::fork(&store, &ledger);
     let log = MemoryDeadLetters::new();
     crate::Driven::new(Kernel::new(&registry).log_with(&log))
@@ -561,7 +563,7 @@ fn an_editions_settle_upcasts_only_the_events_a_policy_is_handed() {
     store.write(write).ready().unwrap();
     let account = cover_in("account", 1, "what-if");
     crate::toys::fork(&store, &account);
-    let ledger = crate::target_cover::<Bookkeeping>(&account, &ledger_root());
+    let ledger = crate::policy::cover_in("ledger", &account, &ledger_root());
     crate::toys::fork(&store, &ledger);
     let deposit = command(account, AccountCmd::Deposit(5).to_any());
     crate::toys::handle::<Account>(&store, &plain, deposit, &at(30)).expect("decided");
@@ -594,7 +596,7 @@ fn an_editions_settle_upcasts_only_the_events_a_policy_is_handed() {
 #[test]
 fn a_policys_target_is_in_its_sources_edition() {
     let target =
-        crate::target_cover::<Bookkeeping>(&cover_in("account", 1, "what-if"), &ledger_root());
+        crate::policy::cover_in("ledger", &cover_in("account", 1, "what-if"), &ledger_root());
     assert_eq!(
         target.edition.as_deref(),
         Some("what-if"),
@@ -1050,13 +1052,11 @@ struct DepositsOnly;
 
 impl crate::Policy for DepositsOnly {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
@@ -1068,7 +1068,9 @@ impl crate::Policy for DepositsOnly {
             cents,
         };
         Ok(Some(
-            crate::markup::Commands::none().send(ledger_root(), &record),
+            crate::markup::Commands::<Ledger>::none()
+                .send(ledger_root(), &record)
+                .into_outputs(),
         ))
     }
 }
@@ -2272,16 +2274,16 @@ struct SweepNine;
 
 impl crate::Policy for SweepNine {
     type Sources = Account;
-    type Target = Account;
-
     fn on_event(
         &self,
         _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let root = cover("account", 9).root.unwrap();
         Ok(Some(
-            crate::markup::Commands::none().send(root, &AccountCmd::Sweep),
+            crate::markup::Commands::<Account>::none()
+                .send(root, &AccountCmd::Sweep)
+                .into_outputs(),
         ))
     }
 }
@@ -2349,7 +2351,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     assert_eq!(store.writes().len(), 2, "and nothing run again");
 }
 
-/// The refusals a policy was handed, each as its ReactToRefusal callback reads
+/// The refusals a policy was handed, each as its HandleRefusal callback reads
 /// it.
 type Answered = std::sync::Arc<std::sync::Mutex<Vec<crate::Refused>>>;
 
@@ -2360,13 +2362,11 @@ struct AnsweringBookkeeping(Answered);
 
 impl crate::Policy for AnsweringBookkeeping {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
     }
 
@@ -2396,13 +2396,11 @@ struct UnansweringBookkeeping;
 
 impl crate::Policy for UnansweringBookkeeping {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
     }
 
@@ -2426,7 +2424,7 @@ impl crate::toys::DeclaredPolicy for UnansweringBookkeeping {
     ];
 }
 
-/// A policy's ReactToRefusal callback reads the refused command whole, as it
+/// A policy's HandleRefusal callback reads the refused command whole, as it
 /// was delivered (its target's stream, its derived id, the trigger's
 /// correlation, its produced provenance: the trigger as its causation, the
 /// policy as its component), its target's typed refusal (which carries no
@@ -2490,7 +2488,7 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
     assert_eq!(refused.meta(), &stored, "the trigger's metadata, whole");
 }
 
-/// The fact a ReactToRefusal callback answers goes to the trigger's exact stream
+/// The fact a HandleRefusal callback answers goes to the trigger's exact stream
 /// as a step of its own (decision 14.89), its id derived from the refused
 /// command's (decision 14.145), its provenance produced by the policy for
 /// the trigger; the step is done and the call succeeds.
@@ -3112,7 +3110,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
-/// What an [`Unchecked`] policy's ReactToRefusal answers.
+/// What an [`Unchecked`] policy's HandleRefusal answers.
 type Translated = fn(&angzarr_router::pb::RefusedCommand) -> Result<cpb::ReactResponse, CodedError>;
 
 /// A policy of the account's events, behind a router that checks nothing:
@@ -3161,13 +3159,14 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
             outputs: caused_by_first(&trigger, (self.answer)(&trigger)),
         })
     }
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         request: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let trigger = request.trigger.clone().unwrap_or_default();
         let answer = (self.translated)(request)?;
-        Ok(cpb::ReactResponse {
+        Ok(cpb::HandleRefusalResponse {
+            state: None,
             outputs: caused_by_first(&trigger, answer.outputs),
         })
     }
@@ -3197,15 +3196,12 @@ fn record_at(root: crate::v1::Uuid) -> cpb::Output {
     )
 }
 
-/// What the kernel refuses `answer`'s outputs with, as a policy into
-/// `output_aggregate` of the account's opening, nothing delivered: the
+/// What the kernel refuses `answer`'s outputs with, as a policy of the
+/// account's opening, nothing delivered: the
 /// trigger dead-lettered under the refusal's key and args, as reported,
 /// and the position past the trigger, as the default bug setting says.
-fn unchecked_refusal(
-    output_aggregate: &str,
-    answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
-) -> Refusal {
-    unchecked_refusal_under(OnHandlerFailure::Skip, output_aggregate, answer)
+fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> Refusal {
+    unchecked_refusal_under(OnHandlerFailure::Skip, answer)
 }
 
 /// A refusal of a policy's answer, as its letter keeps it: its key and its
@@ -3226,12 +3222,11 @@ struct Refusal {
 /// INTERNAL, and its letter keeps its key and args.
 fn unchecked_refusal_under(
     setting: OnHandlerFailure,
-    output_aggregate: &str,
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
 ) -> Refusal {
     let mut registry = registry();
     registry
-        .component_policy(Unchecked::answering(answer), output_aggregate)
+        .component_policy(Unchecked::answering(answer))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let reports = crate::toys::Reports::new();
@@ -3294,7 +3289,7 @@ fn unchecked_refusal_under(
 /// and the position following the bug setting.
 #[test]
 fn a_policys_output_caused_by_no_page_of_its_book_refuses_its_whole_answer() {
-    let refused = unchecked_refusal("ledger", |_| {
+    let refused = unchecked_refusal(|_| {
         vec![
             record_at(ledger_root()),
             cpb::Output {
@@ -3323,32 +3318,29 @@ fn a_policys_output_caused_by_no_page_of_its_book_refuses_its_whole_answer() {
 fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug() {
     let mut registry = registry();
     registry
-        .component_policy(
-            Unchecked {
-                answer: |_| {
-                    vec![crate::angzarr_router::policy::command(
-                        Some(ledger_root()),
-                        crate::pack(&ledger::Record {
-                            source_sequence: 0,
-                            cents: LEDGER_LIMIT + 1,
-                        }),
-                    )]
-                },
-                translated: |_| {
-                    let fact = crate::angzarr_router::policy::fact(
-                        cover("account", 1).root,
-                        crate::toys::AccountFact::PaymentReceived(0).to_any(),
-                    );
-                    Ok(cpb::ReactResponse {
-                        outputs: crate::angzarr_router::policy::caused_by(
-                            vec![fact],
-                            crate::v1::Sequence::at(9),
-                        ),
-                    })
-                },
+        .component_policy(Unchecked {
+            answer: |_| {
+                vec![crate::angzarr_router::policy::command(
+                    Some(ledger_root()),
+                    crate::pack(&ledger::Record {
+                        source_sequence: 0,
+                        cents: LEDGER_LIMIT + 1,
+                    }),
+                )]
             },
-            "ledger",
-        )
+            translated: |_| {
+                let fact = crate::angzarr_router::policy::fact(
+                    cover("account", 1).root,
+                    crate::toys::AccountFact::PaymentReceived(0).to_any(),
+                );
+                Ok(cpb::ReactResponse {
+                    outputs: crate::angzarr_router::policy::caused_by(
+                        vec![fact],
+                        crate::v1::Sequence::at(9),
+                    ),
+                })
+            },
+        })
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -3397,19 +3389,25 @@ fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug()
 #[test]
 fn a_policys_output_with_no_root_refuses_its_whole_answer() {
     for refused in [
-        unchecked_refusal("ledger", |_| {
+        unchecked_refusal(|_| {
             vec![
                 record_at(ledger_root()),
                 cpb::Output {
-                    root: None,
+                    cover: Some(crate::v1::Cover {
+                        root: None,
+                        ..Default::default()
+                    }),
                     ..record_at(ledger_root())
                 },
             ]
         }),
-        unchecked_refusal("ledger", |_| {
+        unchecked_refusal(|_| {
             vec![cpb::Output {
-                root: Some(crate::v1::Uuid {
-                    value: Vec::new().into(),
+                cover: Some(crate::v1::Cover {
+                    root: Some(crate::v1::Uuid {
+                        value: Vec::new().into(),
+                    }),
+                    ..Default::default()
                 }),
                 ..record_at(ledger_root())
             }]
@@ -3438,7 +3436,7 @@ fn a_policys_output_with_no_root_refuses_its_whole_answer() {
 /// the trigger is dead-lettered.
 #[test]
 fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
-    let refused = unchecked_refusal("ledger", |_| {
+    let refused = unchecked_refusal(|_| {
         let recorded = crate::pack(&ledger::Recorded {
             source_sequence: 0,
             cents: 1,
@@ -3474,7 +3472,7 @@ fn an_undeclared_outputs_position_follows_the_bug_setting() {
         OnHandlerFailure::Park,
         OnHandlerFailure::Halt,
     ] {
-        let refused = unchecked_refusal_under(setting, "ledger", |_| {
+        let refused = unchecked_refusal_under(setting, |_| {
             let recorded = crate::pack(&ledger::Recorded {
                 source_sequence: 0,
                 cents: 1,
@@ -3499,7 +3497,7 @@ fn an_undeclared_outputs_position_follows_the_bug_setting() {
 #[test]
 fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
     use coded_diagnostic::{Arg, Diagnostic as _};
-    let refused = unchecked_refusal("account", |source| {
+    let refused = unchecked_refusal(|source| {
         vec![crate::angzarr_router::policy::fact(
             source.cover.as_ref().and_then(|c| c.root.clone()),
             crate::toys::AccountFact::PaymentReceived(1).to_any(),
@@ -3533,15 +3531,12 @@ fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
 fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
     let mut registry = registry();
     registry
-        .component_policy(
-            Unchecked::answering(|_| {
-                vec![
-                    record_at(two_ledgers_root(0)),
-                    record_at(two_ledgers_root(1)),
-                ]
-            }),
-            "ledger",
-        )
+        .component_policy(Unchecked::answering(|_| {
+            vec![
+                record_at(two_ledgers_root(0)),
+                record_at(two_ledgers_root(1)),
+            ]
+        }))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -3579,19 +3574,18 @@ fn a_fact_of_no_handlers_type(
 ) -> (angzarr_bus::Failed, MemoryStore, MemoryDeadLetters) {
     let mut registry = registry();
     registry
-        .component_policy(
-            Unchecked::answering(|source| {
-                let fact = crate::angzarr_router::policy::fact(
-                    cover("account", 2).root,
-                    crate::toys::AccountEvent::Opened.to_any(),
-                );
-                match source.cover.as_ref() == Some(&cover("account", 1)) {
-                    true => vec![fact],
-                    false => Vec::new(),
-                }
-            }),
-            "account",
-        )
+        .component_policy(Unchecked::answering(|source| {
+            let fact = crate::outputs::output(
+                "account",
+                crate::toys::root(2),
+                crate::toys::AccountEvent::Opened.to_any(),
+                true,
+            );
+            match source.cover.as_ref() == Some(&cover("account", 1)) {
+                true => vec![fact],
+                false => Vec::new(),
+            }
+        }))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let reports = crate::toys::Reports::new();
@@ -3692,23 +3686,22 @@ fn under_park_a_policys_fact_of_no_handlers_type_parks_its_stream() {
 fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
     let mut registry = registry();
     registry
-        .component_policy(
-            Unchecked::answering(|source| {
-                let bad = crate::angzarr_router::policy::fact(
-                    cover("account", 2).root,
-                    crate::toys::AccountEvent::Opened.to_any(),
-                );
-                let open = crate::angzarr_router::policy::command(
-                    cover("account", 3).root,
-                    AccountCmd::Open.to_any(),
-                );
-                match source.cover.as_ref() == Some(&cover("account", 1)) {
-                    true => vec![bad, open],
-                    false => Vec::new(),
-                }
-            }),
-            "account",
-        )
+        .component_policy(Unchecked::answering(|source| {
+            let bad = crate::outputs::output(
+                "account",
+                crate::toys::root(2),
+                crate::toys::AccountEvent::Opened.to_any(),
+                true,
+            );
+            let open = crate::angzarr_router::policy::command(
+                cover("account", 3).root,
+                AccountCmd::Open.to_any(),
+            );
+            match source.cover.as_ref() == Some(&cover("account", 1)) {
+                true => vec![bad, open],
+                false => Vec::new(),
+            }
+        }))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -3815,10 +3808,9 @@ fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
             )
             .unwrap();
         registry
-            .component_policy(
-                Unchecked::answering(|_| vec![record_at(two_ledgers_root(0))]),
-                "ledger",
-            )
+            .component_policy(Unchecked::answering(|_| {
+                vec![record_at(two_ledgers_root(0))]
+            }))
             .unwrap();
         let log = MemoryDeadLetters::new();
         let reports = crate::toys::Reports::new();
@@ -3912,18 +3904,15 @@ fn a_fact_rejected(
         )
         .unwrap();
     registry
-        .component_policy(
-            Unchecked::answering(|_| {
-                vec![crate::angzarr_router::policy::fact(
-                    Some(ledger_root()),
-                    crate::pack(&ledger::Record {
-                        source_sequence: 0,
-                        cents: 1,
-                    }),
-                )]
-            }),
-            "ledger",
-        )
+        .component_policy(Unchecked::answering(|_| {
+            vec![crate::angzarr_router::policy::fact(
+                Some(ledger_root()),
+                crate::pack(&ledger::Record {
+                    source_sequence: 0,
+                    cents: 1,
+                }),
+            )]
+        }))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let reports = crate::toys::Reports::new();
@@ -4005,23 +3994,20 @@ fn refusing_ledger() -> crate::Registry {
 /// business status, which a fact never is refused with (decision 14.72):
 /// its process's bug, never dead-lettered (decision 14.120; C-0977), so
 /// the policy's step fails and its output stays owed in the outbox, to
-/// send it again. Not the refusal path: no ReactToRefusal, no refusal fact.
+/// send it again. Not the refusal path: no HandleRefusal, no refusal fact.
 #[test]
 fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_lettered() {
     let mut registry = refusing_ledger();
     registry
-        .component_policy(
-            Unchecked::answering(|_| {
-                vec![crate::angzarr_router::policy::fact(
-                    Some(ledger_root()),
-                    crate::pack(&ledger::Record {
-                        source_sequence: 0,
-                        cents: 1,
-                    }),
-                )]
-            }),
-            "ledger",
-        )
+        .component_policy(Unchecked::answering(|_| {
+            vec![crate::angzarr_router::policy::fact(
+                Some(ledger_root()),
+                crate::pack(&ledger::Record {
+                    source_sequence: 0,
+                    cents: 1,
+                }),
+            )]
+        }))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -4114,6 +4100,7 @@ impl crate::angzarr_router::router::CommandHandler for FailsFacts {
                 events: vec![crate::toys::AccountEvent::Opened.to_any()],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "v2".to_string(),
         })
@@ -4132,33 +4119,30 @@ impl crate::angzarr_router::router::CommandHandler for FailsFacts {
 fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
     let mut registry = registry();
     registry
-        .component_policy(
-            Unchecked {
-                answer: |_| {
-                    vec![crate::angzarr_router::policy::command(
-                        Some(ledger_root()),
-                        crate::pack(&ledger::Record {
-                            source_sequence: 0,
-                            cents: LEDGER_LIMIT + 1,
-                        }),
-                    )]
-                },
-                translated: |_| {
-                    // A ledger event: no command or fact the policy sends.
-                    let undeclared = crate::pack(&ledger::Recorded {
+        .component_policy(Unchecked {
+            answer: |_| {
+                vec![crate::angzarr_router::policy::command(
+                    Some(ledger_root()),
+                    crate::pack(&ledger::Record {
                         source_sequence: 0,
-                        cents: 1,
-                    });
-                    Ok(cpb::ReactResponse {
-                        outputs: vec![crate::angzarr_router::policy::fact(
-                            cover("account", 1).root,
-                            undeclared,
-                        )],
-                    })
-                },
+                        cents: LEDGER_LIMIT + 1,
+                    }),
+                )]
             },
-            "ledger",
-        )
+            translated: |_| {
+                // A ledger event: no command or fact the policy sends.
+                let undeclared = crate::pack(&ledger::Recorded {
+                    source_sequence: 0,
+                    cents: 1,
+                });
+                Ok(cpb::ReactResponse {
+                    outputs: vec![crate::angzarr_router::policy::fact(
+                        cover("account", 1).root,
+                        undeclared,
+                    )],
+                })
+            },
+        })
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -4220,28 +4204,25 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     )
     .unwrap();
     registry
-        .component_policy(
-            Unchecked {
-                answer: |_| {
-                    vec![crate::angzarr_router::policy::command(
-                        Some(ledger_root()),
-                        crate::pack(&ledger::Record {
-                            source_sequence: 0,
-                            cents: LEDGER_LIMIT + 1,
-                        }),
-                    )]
-                },
-                translated: |_| {
-                    Ok(cpb::ReactResponse {
-                        outputs: vec![crate::angzarr_router::policy::fact(
-                            cover("account", 1).root,
-                            crate::toys::AccountFact::PaymentReceived(0).to_any(),
-                        )],
-                    })
-                },
+        .component_policy(Unchecked {
+            answer: |_| {
+                vec![crate::angzarr_router::policy::command(
+                    Some(ledger_root()),
+                    crate::pack(&ledger::Record {
+                        source_sequence: 0,
+                        cents: LEDGER_LIMIT + 1,
+                    }),
+                )]
             },
-            "ledger",
-        )
+            translated: |_| {
+                Ok(cpb::ReactResponse {
+                    outputs: vec![crate::angzarr_router::policy::fact(
+                        cover("account", 1).root,
+                        crate::toys::AccountFact::PaymentReceived(0).to_any(),
+                    )],
+                })
+            },
+        })
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -4600,6 +4581,7 @@ impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
                 events: vec![recorded.to_any()],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "v2".to_string(),
         })
@@ -4629,15 +4611,12 @@ fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, Memory
         )
         .unwrap();
     registry
-        .component_policy(
-            Unchecked::answering(|_| {
-                vec![
-                    record_at(two_ledgers_root(0)),
-                    record_at(two_ledgers_root(1)),
-                ]
-            }),
-            "ledger",
-        )
+        .component_policy(Unchecked::answering(|_| {
+            vec![
+                record_at(two_ledgers_root(0)),
+                record_at(two_ledgers_root(1)),
+            ]
+        }))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let reports = crate::toys::Reports::new();
@@ -4964,10 +4943,10 @@ impl crate::angzarr_router::router::PolicyComponent for PaymentToTwo {
         })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
@@ -4994,7 +4973,7 @@ fn owed_in_what_if(store: &MemoryStore) -> u64 {
 /// operator triggers it.
 fn resume_paying(store: &MemoryStore) {
     let mut registry = registry();
-    registry.component_policy(PaymentToTwo, "account").unwrap();
+    registry.component_policy(PaymentToTwo).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = crate::Driven::new(
         Kernel::new(&registry)
@@ -5044,7 +5023,7 @@ fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
     crate::toys::fork(store.inner(), &one);
     crate::toys::fork(store.inner(), &two);
     let mut registry = registry();
-    registry.component_policy(PaymentToTwo, "account").unwrap();
+    registry.component_policy(PaymentToTwo).unwrap();
     let ended = angzarr_ports::StoreError::EditionEnded {
         stream: Box::new(two.clone()),
     };

@@ -1,9 +1,10 @@
 //! A reactor as a runtime holds it (decision 14.173): the event handler
 //! that may do I/O. Its business process serves `ReactorService`: the
-//! effect for one trigger ([`ReactorComponent::react`]) or one refusal of a
-//! command it sent ([`ReactorComponent::react_to_refusal`]), each answering
-//! the commands and facts it feeds back; and, for a reactor not declared
-//! idempotent, the verdict taken before every effect
+//! effect for one trigger, a book of events ([`ReactorComponent::react`]),
+//! or for one command it sent come back refused or its target moved
+//! ([`ReactorComponent::handle_refusal`]), each answering the commands and
+//! facts it feeds back with the state it keeps; and, for a reactor not
+//! declared idempotent, the verdicts taken before every effect
 //! ([`ReactorVerdict::verdict`]), a capability of its own. A reactor
 //! declared idempotent implements no verdict: its runtime answers DELIVER
 //! in the verdict's place.
@@ -19,28 +20,30 @@ use crate::cpb;
 use crate::error::{AngzarrReason, CodedError};
 use crate::send::{BoxFuture, MaybeSend, MaybeSync};
 
-/// A reactor's effects (`ReactorService.React` and `ReactToRefusal`). Its
+/// A reactor's effects (`ReactorService.React` and `HandleRefusal`). Its
 /// name, sources and `sends` are its descriptor's; the runtime addresses,
 /// stamps and checks its outputs as a policy's, and takes a verdict before
 /// each call.
 pub trait ReactorComponent: MaybeSend + MaybeSync {
-    /// `ReactorService.React`: run the effect for one trigger (one stored
-    /// event, every part of it), answering the outputs it feeds back, each
-    /// naming the trigger as its cause.
+    /// `ReactorService.React`: run the effect for one trigger, the book's
+    /// events its verdicts DELIVER, answering the outputs it feeds back,
+    /// each naming its cause in the book, and its new state when it
+    /// declares one.
     fn react(
         &self,
         req: &cpb::ReactorTrigger,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
+    ) -> impl Future<Output = Result<cpb::ReactorResponse, CodedError>> + MaybeSend;
 
-    /// `ReactorService.ReactToRefusal`: run the effect for one refusal of a
-    /// command it sent. By default it has none: a reactor that sends no
-    /// command that can be refused is never called on it, and one that does
+    /// `ReactorService.HandleRefusal`: run the effect for one refusal of a
+    /// command it sent, or for its target having moved past the sequence
+    /// it stated (decision 14.196). By default it has none: a reactor that sends no
+    /// command is never called on it, and one that does
     /// answers ANGZARR_REASON_NO_REFUSAL_HANDLER, as a policy with no
     /// refusal callback does.
-    fn react_to_refusal(
+    fn handle_refusal(
         &self,
         req: &cpb::ReactorRefusal,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
+    ) -> impl Future<Output = Result<cpb::HandleRefusalResponse, CodedError>> + MaybeSend {
         let _ = req;
         std::future::ready(Err(CodedError::spec(AngzarrReason::NoRefusalHandler, [])))
     }
@@ -52,32 +55,33 @@ pub trait DynReactorComponent: MaybeSend + MaybeSync {
     fn react<'a>(
         &'a self,
         req: &'a cpb::ReactorTrigger,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
-    /// [`ReactorComponent::react_to_refusal`], boxed.
-    fn react_to_refusal<'a>(
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>>;
+    /// [`ReactorComponent::handle_refusal`], boxed.
+    fn handle_refusal<'a>(
         &'a self,
         req: &'a cpb::ReactorRefusal,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>;
 }
 
 impl<T: ReactorComponent> DynReactorComponent for T {
     fn react<'a>(
         &'a self,
         req: &'a cpb::ReactorTrigger,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
         Box::pin(ReactorComponent::react(self, req))
     }
-    fn react_to_refusal<'a>(
+    fn handle_refusal<'a>(
         &'a self,
         req: &'a cpb::ReactorRefusal,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        Box::pin(ReactorComponent::react_to_refusal(self, req))
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(ReactorComponent::handle_refusal(self, req))
     }
 }
 
-/// A reactor's verdict (`ReactorService.Verdict`): whether the effect for
-/// a trigger or a refusal is to run, DELIVER, or is applied already, SKIP,
-/// with the outputs the applied effect fed back. Only a reactor not
+/// A reactor's verdicts (`ReactorService.Verdict`), one per event of the
+/// trigger's book, or one for a refusal: whether the effect for it is to
+/// run, DELIVER, or is applied already, SKIP, with the outputs the applied
+/// effect fed back. The SKIPs come first. Only a reactor not
 /// declared idempotent has one.
 pub trait ReactorVerdict: MaybeSend + MaybeSync {
     /// `ReactorService.Verdict` on the trigger or refusal whose effect is

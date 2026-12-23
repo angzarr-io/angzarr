@@ -104,7 +104,7 @@ impl Rejected {
         &self.report
     }
 
-    /// The typed refusal object, packed: what a refused policy's ReactToRefusal
+    /// The typed refusal object, packed: what a refused policy's HandleRefusal
     /// is handed.
     pub fn refusal_object(&self) -> &Any {
         &self.refusal

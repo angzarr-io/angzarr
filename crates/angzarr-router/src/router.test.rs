@@ -143,7 +143,7 @@ fn an_empty_configuration_fails_to_build() {
 fn with_one(builder: RouterBuilder, kind: &str, name: &'static str) -> RouterBuilder {
     match kind {
         "aggregate" => builder.aggregate(aggregate(name, "order", &["test.Create"])),
-        "policy" => builder.policy(PolicyDispatch::new(name, "inventory")),
+        "policy" => builder.policy(PolicyDispatch::new(name)),
         "process manager" => builder.process_manager(pm(name)),
         _ => builder.projector(ProjectorDispatch::new(name, || ())),
     }
@@ -227,8 +227,7 @@ fn reserve() -> cpb::Output {
 fn a_router_runs_its_policy() {
     let router = RouterBuilder::new()
         .policy(
-            PolicyDispatch::new("s", "inventory")
-                .on_event("order", "test.Created", |_, _| Ok(vec![reserve()])),
+            PolicyDispatch::new("s").on_event("order", "test.Created", |_, _| Ok(vec![reserve()])),
         )
         .build()
         .expect("build");
@@ -319,7 +318,7 @@ fn a_router_refuses_dispatch_of_another_kind() {
             ),
             (
                 &["policy"],
-                now(router.dispatch_react_to_refusal(&crate::pb::RefusedCommand::default())).err(),
+                now(router.dispatch_handle_refusal(&crate::pb::RefusedCommand::default())).err(),
             ),
             (
                 &["aggregate", "process manager"],
@@ -610,7 +609,7 @@ fn describe_answers_the_descriptor_it_was_given_unchanged() {
         rules_version: String::new(),
         kind: Some(pb::component_descriptor::Kind::Policy(
             pb::PolicyDescriptor {
-                output_aggregate: "inventory".to_string(),
+                sends: vec!["inventory.v1.Reserve".to_string()],
                 ..Default::default()
             },
         )),
@@ -652,10 +651,10 @@ impl PolicyComponent for Relay {
             outputs: vec![reserve()],
         })
     }
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let refused = req
             .command
             .as_ref()
@@ -663,7 +662,8 @@ impl PolicyComponent for Relay {
             .and_then(|page| page.payload.as_ref())
             .map(|payload| payload.type_url.clone())
             .unwrap_or_default();
-        Ok(cpb::ReactResponse {
+        Ok(cpb::HandleRefusalResponse {
+            state: None,
             outputs: vec![policy::fact(
                 None,
                 any_of_type(&format!("relayed{refused}")),
@@ -682,6 +682,7 @@ fn reserve_refused() -> crate::pb::RefusedCommand {
         }),
         refusal: Some(any_of_type("test.Short")),
         instance: None,
+        moved: None,
     }
 }
 
@@ -701,11 +702,7 @@ fn a_hand_written_policy_answers_through_policy_component() {
     );
     assert_eq!(
         facts_of(
-            now(PolicyComponent::react_to_refusal(
-                &boxed,
-                &reserve_refused()
-            ))
-            .expect("answered")
+            now(PolicyComponent::handle_refusal(&boxed, &reserve_refused())).expect("answered")
         ),
         [any_of_type("relayed/test.Reserve")]
     );
@@ -715,7 +712,7 @@ fn a_hand_written_policy_answers_through_policy_component() {
 // callback's payload.
 #[test]
 fn a_policy_dispatch_answers_through_policy_component() {
-    let dispatch = PolicyDispatch::new("s", "inventory")
+    let dispatch = PolicyDispatch::new("s")
         .sending(["test.Reserve"])
         .on_event("order", "test.Created", |_, _| Ok(vec![reserve()]))
         .on_refused(|_, _, _| {
@@ -738,22 +735,14 @@ fn a_policy_dispatch_answers_through_policy_component() {
     );
     assert_eq!(
         facts_of(
-            now(PolicyComponent::react_to_refusal(
-                policy,
-                &reserve_refused()
-            ))
-            .expect("translated")
+            now(PolicyComponent::handle_refusal(policy, &reserve_refused())).expect("translated")
         ),
         [any_of_type("test.ReserveFailed")]
     );
     let boxed: Box<dyn DynPolicyComponent> = Box::new(dispatch);
     assert_eq!(
         facts_of(
-            now(PolicyComponent::react_to_refusal(
-                &boxed,
-                &reserve_refused()
-            ))
-            .expect("translated")
+            now(PolicyComponent::handle_refusal(&boxed, &reserve_refused())).expect("translated")
         ),
         [any_of_type("test.ReserveFailed")]
     );

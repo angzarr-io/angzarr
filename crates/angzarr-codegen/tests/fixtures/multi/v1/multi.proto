@@ -28,7 +28,7 @@ message InventoryState {
 message ToInventory {
   option (io.angzarr.v1.component) = {
     component_name: "policy-to-inventory"
-    policy: {output_aggregate: "inventory" sends: "multi.v1.ReserveStock"}
+    policy: {sends: "multi.v1.ReserveStock"}
   };
 }
 

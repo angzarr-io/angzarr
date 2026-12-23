@@ -112,6 +112,7 @@ impl CommandHandler for Table {
                 events: vec![any(&format!("/{SEATED}"))],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: "table-1".to_string(),
         })
@@ -208,7 +209,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     host.register(&mut registry).unwrap();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("table-player", "player")
+            PolicyDispatch::new("table-player")
                 .sending(["test.player.v1.SitDown"])
                 .on_event("table", SEATED, |_, page| {
                     Ok(vec![angzarr_embedded::angzarr_router::policy::command(

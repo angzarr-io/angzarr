@@ -4,7 +4,7 @@
 //! `RecordRequest` ([`fact_context`]); and the context an event handler's
 //! (a policy's or a process manager's) one refusal callback is handed
 //! beside the refused command and its refusal ([`RefusalContext`]), from a
-//! ReactToRefusal request's trigger book and command. Each is the full
+//! HandleRefusal request's trigger book and command. Each is the full
 //! angzarr context, read-only (decision 46, Q1), withholding nothing but
 //! what is truly internal. Kernel: the component dispatchers read them, and
 //! a coordinator stamps a decision's events with its
@@ -219,7 +219,7 @@ pub(crate) fn trigger_page<'a>(
         .or_else(|| trigger.pages.first())
 }
 
-/// The [`RefusalContext`] of a ReactToRefusal request's trigger book and
+/// The [`RefusalContext`] of a HandleRefusal request's trigger book and
 /// command (either may be absent: the router guards no envelope).
 pub(crate) fn refusal_context<'a>(
     trigger: Option<&'a pb::EventBook>,

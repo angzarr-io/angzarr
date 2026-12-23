@@ -57,6 +57,7 @@ impl CommandHandler for &'static Inventory {
                 events: vec![event(STOCK_RESERVED)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: VERSION.to_string(),
         })
@@ -69,6 +70,7 @@ impl CommandHandler for &'static Inventory {
                 events: vec![event(STOCK_RECORDED)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             }),
             rules_version: VERSION.to_string(),
         })

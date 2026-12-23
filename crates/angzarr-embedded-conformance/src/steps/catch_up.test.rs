@@ -1275,7 +1275,7 @@ fn reports_conditions(w: &mut Coordinator, name: String, said: String) {
         other => panic!("no conditions {other}"),
     };
     assert_eq!(conditions, expected, "{read:?}");
-    assert_eq!(!read.held_streams.is_empty(), held, "{read:?}");
+    assert_eq!(!read.held.is_empty(), held, "{read:?}");
 }
 
 fn refused(w: &mut Coordinator, status: String, reason: String) {

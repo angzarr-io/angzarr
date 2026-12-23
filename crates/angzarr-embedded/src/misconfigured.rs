@@ -42,16 +42,13 @@ pub enum Misconfigured {
     DescriptorNoAggregate { component: String, kind: String },
     /// A component (`component`, as it is registered; `kind`, its kind)
     /// given the descriptor of another component of its kind: one naming
-    /// another aggregate, output aggregate or sources than its code reads
+    /// another aggregate, other sources or other outputs than its code reads
     /// or sends to (decision 14.157):
     /// `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`.
     DescriptorNotItsComponent { component: String, kind: String },
     /// A policy or a projector that names no aggregate it reads: there is no
     /// wildcard aggregate (decision 14.53). `ANGZARR_REASON_NO_INPUT_AGGREGATE`.
     NoInputAggregate { component: String, kind: String },
-    /// A policy with no output aggregate:
-    /// `ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE`.
-    PolicyNoOutputAggregate { component: String },
     /// A policy or projector here, `component`, handles the events of
     /// `aggregate`, a remote aggregate ([`Registry::remote`](super::Registry::remote)):
     /// a remote aggregate's events are its coordinator's, never written or
@@ -143,7 +140,6 @@ impl Diagnostic for Misconfigured {
             M::DescriptorNoAggregate { .. } => AngzarrReason::DescriptorNoAggregate,
             M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
             M::NoInputAggregate { .. } => AngzarrReason::NoInputAggregate,
-            M::PolicyNoOutputAggregate { .. } => AngzarrReason::PolicyNoOutputAggregate,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
             M::EphemeralPolicy { .. } => AngzarrReason::PositionsNotAtomic,
             M::UnknownComponent { .. } => AngzarrReason::ComponentNotDeclared,
@@ -178,9 +174,9 @@ impl Diagnostic for Misconfigured {
                     text(args::UPCASTER, upcaster),
                 ]
             }
-            M::MissingRulesVersion { component }
-            | M::DescriptorNoKind { component }
-            | M::PolicyNoOutputAggregate { component } => vec![text(args::COMPONENT, component)],
+            M::MissingRulesVersion { component } | M::DescriptorNoKind { component } => {
+                vec![text(args::COMPONENT, component)]
+            }
             M::DescriptorNoAggregate { component, kind }
             | M::DescriptorNotItsComponent { component, kind }
             | M::NoInputAggregate { component, kind } => vec![
@@ -269,8 +265,8 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
 /// (docs/design/component-descriptors.md §4), in order: a rules version; a
 /// kind of component dispatched to, so neither none nor the upcaster arm,
 /// a sidecar's (decision 14.155); an aggregate's or a process manager's
-/// aggregate; a policy's input and output aggregates; a projector's and a
-/// reactor's input aggregates (decision 14.173). A state is never required: one declaring none is never
+/// aggregate; a policy's, a projector's and a reactor's
+/// input aggregates (decision 14.173). A state is never required: one declaring none is never
 /// snapshotted (decision 14.170). The one
 /// check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
@@ -296,11 +292,6 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
                 return Err(Misconfigured::NoInputAggregate {
                     component: component(),
                     kind: kind_name(),
-                });
-            }
-            if policy.output_aggregate.is_empty() {
-                return Err(Misconfigured::PolicyNoOutputAggregate {
-                    component: component(),
                 });
             }
             return Ok(());

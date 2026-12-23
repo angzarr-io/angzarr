@@ -3,8 +3,7 @@
 //! application (decision 14.87), the build's version as its rules version,
 //! and, in the arm of its kind (decision 14.78), what that kind has: an
 //! aggregate's name and state, a process manager's aggregate, state and
-//! starting types, a policy's derived input aggregate and its output aggregate,
-//! a projector's derived input aggregates. Types are named by their
+//! starting types, a policy's and a projector's derived input aggregates. Types are named by their
 //! fully-qualified name, never a type URL (decision 14.101). The business
 //! process answers `ComponentService.Describe` with it unchanged; the
 //! coordinator validates it.
@@ -96,11 +95,12 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             events: (component.events.iter())
                 .map(|event| event.full_name().to_string())
                 .collect(),
+            per_call: component.per_call.into(),
         }),
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
             input_aggregates: component.sources.clone(),
-            output_aggregate: component.output_aggregate.clone(),
             sends: component.sends.clone(),
+            per_call: component.per_call.into(),
         }),
         // A generated projector keeps no position of its own: a projector
         // that does (decision 14.172) is hand-written, answering its keeper.
@@ -108,6 +108,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             input_aggregates: component.sources.clone(),
             accepts_resequenced: component.accepts_resequenced,
             keeps_position: false,
+            per_call: component.per_call.into(),
         }),
     };
     ComponentDescriptor {

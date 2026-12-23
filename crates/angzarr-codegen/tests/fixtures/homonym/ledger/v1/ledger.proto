@@ -18,6 +18,6 @@ message LedgerView {
 message CreatedPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-created-orders"
-    policy: {output_aggregate: "orders", sends: ["homonym.orders.v1.Create"]}
+    policy: {sends: ["homonym.orders.v1.Create"]}
   };
 }

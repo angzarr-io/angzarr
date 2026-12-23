@@ -5,6 +5,7 @@
 //! its work owed and its readiness degraded, naming the stream, until the
 //! stream's next event or the next start hands it again.
 
+use angzarr_ports::HeldCovers as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -71,6 +72,7 @@ fn view_descriptor() -> ComponentDescriptor {
             input_aggregates: vec!["table".to_string(), "player".to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     }
 }
@@ -127,7 +129,7 @@ async fn a_reactions_failure_is_owed_degraded_and_handed_at_the_next_event() {
     let ready = app.readiness(VIEW).await.unwrap().expect("a component");
     let conditions: Vec<_> = ready.conditions().collect();
     assert_eq!(conditions, [ReadinessCondition::Degraded], "{ready:?}");
-    assert!(ready.held_streams.contains(&cover("table")), "{ready:?}");
+    assert!(ready.held_covers().contains(&cover("table")), "{ready:?}");
     view.failing.store(false, Ordering::SeqCst);
     view.seen.lock().unwrap().clear();
     let at = sampled(2);
@@ -139,7 +141,7 @@ async fn a_reactions_failure_is_owed_degraded_and_handed_at_the_next_event() {
     let ready = app.readiness(VIEW).await.unwrap().expect("a component");
     // The work done, no stream is held; its letters stay for a replay,
     // which the position answers once (14.171 Q1).
-    assert!(ready.held_streams.is_empty(), "{ready:?}");
+    assert!(ready.held.is_empty(), "{ready:?}");
     assert!(ready.unreplayed_letters > 0, "{ready:?}");
     drop(app.shutdown().await);
 }
@@ -163,7 +165,7 @@ async fn owed_work_is_handed_at_the_next_start() {
     let ready = app.readiness(VIEW).await.unwrap().expect("a component");
     // The work done, no stream is held; its letters stay for a replay,
     // which the position answers once (14.171 Q1).
-    assert!(ready.held_streams.is_empty(), "{ready:?}");
+    assert!(ready.held.is_empty(), "{ready:?}");
     assert!(ready.unreplayed_letters > 0, "{ready:?}");
     drop(app.shutdown().await);
 }
@@ -205,7 +207,7 @@ async fn a_simple_calls_drive_never_hands_a_named_projector_its_events_again() {
 /// The seating policy, its first `failing` steps answering UNAVAILABLE
 /// (retryable), each step counted.
 fn flaky_seating(failing: Arc<Mutex<u32>>, steps: Arc<Mutex<u32>>) -> PolicyDispatch {
-    PolicyDispatch::new(seating_descriptor().name, "player")
+    PolicyDispatch::new(seating_descriptor().name)
         .sending(["test.player.v1.SitDown"])
         .on_event("table", SEATED, move |_, page| {
             *steps.lock().unwrap() += 1;
@@ -282,7 +284,7 @@ async fn a_driven_policys_transient_failure_is_told_to_the_host_and_stays_owed()
     let held = (policy.clone(), "table".to_string(), Outcome::Held);
     assert_eq!(told.all(), std::slice::from_ref(&held), "the host is told");
     let ready = app.readiness(&policy).await.unwrap().expect("a component");
-    assert!(ready.held_streams.contains(&cover("table")), "{ready:?}");
+    assert!(ready.held_covers().contains(&cover("table")), "{ready:?}");
     assert_eq!(ready.unreplayed_letters, 0, "owed, never lettered");
 
     let other = sampled(2);

@@ -236,7 +236,7 @@ fn test_a_policys_interface_requires_its_one_refusal_callback() {
     let wallet_table = policy_trait(&source, "WalletTablePolicy");
     assert!(
         flat(wallet_table).contains(&flat(
-            "fn refused(&self, command: WalletTablePolicyCommand, refusal: WalletTablePolicyRefusal, ctx: &Refused) -> Result<Outputs<WalletTablePolicyRefusalSends>, Bug>;"
+            "fn refused(&self, command: WalletTablePolicyCommand, refusal: WalletTablePolicyRefusal, ctx: &Refused) -> Result<Outputs<WalletTablePolicySends>, Bug>;"
         )),
         "{wallet_table}"
     );
@@ -280,7 +280,9 @@ fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_sent_commands(
     assert_eq!(arms("WalletTablePolicyRefusal"), ["TableFull"]);
     // The buy-in sends Hold, refusing InsufficientFunds, never Deposit.
     assert_eq!(arms("BuyInCommand"), ["Hold"]);
-    assert_eq!(arms("BuyInRefusal"), ["InsufficientFunds"]);
+    // A process manager may state the sequence it expects, so a command of
+    // its may come back moved (decision 14.196).
+    assert_eq!(arms("BuyInRefusal"), ["InsufficientFunds", "TargetMoved"]);
     // No choice of a target's refusals, nor of a policy sending only facts.
     for absent in [
         "WalletStateRefusal",
@@ -320,7 +322,7 @@ fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
     let source = &implementation.source;
     assert!(
         flat(source).contains(&flat(
-            "fn refused(&self, _command: WalletTablePolicyCommand, _refusal: WalletTablePolicyRefusal, _ctx: &Refused) -> Result<Outputs<WalletTablePolicyRefusalSends>, Bug> { todo!() }"
+            "fn refused(&self, _command: WalletTablePolicyCommand, _refusal: WalletTablePolicyRefusal, _ctx: &Refused) -> Result<Outputs<WalletTablePolicySends>, Bug> { todo!() }"
         )),
         "{source}"
     );
@@ -417,16 +419,16 @@ fn test_adapters_match_the_golden_file() {
     golden("buyin.adapters.rs", &source);
 }
 
-/// Each policy's adapter is its kernel `Policy` over its source's and its
-/// target's domain types (`<Source>Event`, `<Target>Output`); its name, aggregates and what it sends (decision 14.126), by full
+/// Each policy's adapter is its kernel `Policy` over its source's
+/// domain type (`<Source>Event`); its name, aggregates and what it sends (decision 14.126), by full
 /// name, are its generated descriptor's (ruling R9).
 #[test]
 fn test_adapters_name_each_policy_by_its_aggregates() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let flat = squash(&source);
     for name in [
-        "Policy for BuyInWalletPolicy<I> { type Sources = BuyInEvent; type Target = WalletOutput;",
-        "Policy for WalletTablePolicy<I> { type Sources = WalletEvent; type Target = TableOutput;",
+        "Policy for BuyInWalletPolicy<I> { type Sources = BuyInEvent;",
+        "Policy for WalletTablePolicy<I> { type Sources = WalletEvent;",
     ] {
         let name = squash(name);
         assert!(flat.contains(&name), "{name}:\n{source}");
@@ -437,11 +439,9 @@ fn test_adapters_name_each_policy_by_its_aggregates() {
     };
     let buyin_wallet = policy("policy-buyin-wallet");
     assert_eq!(buyin_wallet.input_aggregates, ["buyin"]);
-    assert_eq!(buyin_wallet.output_aggregate, "wallet");
     assert_eq!(buyin_wallet.sends, ["buyin.v1.CaptureHeld"]);
     let wallet_table = policy("policy-wallet-table");
     assert_eq!(wallet_table.input_aggregates, ["wallet"]);
-    assert_eq!(wallet_table.output_aggregate, "table");
     assert_eq!(
         wallet_table.sends,
         ["buyin.v1.SeatPlayer", "buyin.v1.RefundCaptured"]
@@ -497,7 +497,7 @@ fn test_a_policys_adapter_names_each_of_its_sources() {
     const MULTI: &[&str] = &["multi/v1/multi.proto"];
     let source = adapters(&descriptors(MULTI), MULTI, &[]).unwrap();
     let flat = squash(&source);
-    let declaration = "typeSources=(OrderEvent,ReturnsEvent);typeTarget=InventoryOutput;";
+    let declaration = "typeSources=(OrderEvent,ReturnsEvent);";
     assert!(flat.contains(declaration), "{source}");
 }
 
@@ -536,7 +536,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     );
     assert_eq!(
         text(&callback.sig.output),
-        "->::core::result::Result<Outputs<WalletTablePolicyRefusalSends>,Bug>"
+        "->::core::result::Result<Outputs<WalletTablePolicySends>,Bug>"
     );
     assert_eq!(
         text(&callback.block),
@@ -558,7 +558,7 @@ fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
     let source = layer(KINDS, "kinds.v1");
     assert!(
         flat(&source).contains(&flat(
-            "fn refused(&self, command: LedgerAuditPolicyCommand, refusal: LedgerAuditPolicyRefusal, ctx: &Refused) -> Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug>;"
+            "fn refused(&self, command: LedgerAuditPolicyCommand, refusal: LedgerAuditPolicyRefusal, ctx: &Refused) -> Result<Outputs<LedgerAuditPolicySends>, Bug>;"
         )),
         "{source}"
     );
@@ -702,14 +702,13 @@ fn test_adapters_forward_each_handlers_context() {
     let reaction = methods(policy)[0];
     assert_eq!(
         text(&reaction.sig.output),
-        "->::core::result::Result<Commands<WalletOutput>,::angzarr_embedded::markup::Bug,>"
+        "->::core::result::Result<Outputs<BuyInWalletPolicySends>,Bug>"
     );
-    // Its outputs become the kernel's commands; its bug the router's,
-    // retryable as it is marked; a root its outputs could not derive, a
-    // bug of its report.
+    // Its outputs and its bug are the interface's own; the kernel trait's
+    // answer makes them the router's.
     assert_eq!(
         text(&reaction.block),
-        "{crate::domain::BuyInWalletPolicy::buy_in_held(&self.0,event,ctx).map_err(::angzarr_embedded::markup::Bug::from)?.into_commands().map_err(|underived|Report::of(&underived).into_bug())}"
+        "{crate::domain::BuyInWalletPolicy::buy_in_held(&self.0,event,ctx)}"
     );
 }
 

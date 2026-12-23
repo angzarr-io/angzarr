@@ -65,7 +65,7 @@
 //!   rejected_fact at the destination, and the position moves on
 //!   (decision 14.147).
 //! - **A command refused with a typed refusal** reaches its policy's ONE
-//!   ReactToRefusal callback (decision 14.89), which answers as React does
+//!   HandleRefusal callback (decision 14.89), which answers as React does
 //!   (decision 14.140): its outputs, to any aggregate its sends lists,
 //!   checked, addressed and stamped as React's but with ids derived from
 //!   the refused command's (decision 14.145), each a step of its own. A
@@ -120,7 +120,7 @@ use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
 use super::failures::{FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory};
 use super::log;
 use super::policy::{
-    answered, by_cause, cause_not_in_book, check_refusal_outputs, page_of, refusal_answered, Order,
+    addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, Order,
 };
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
 use super::route::{self, Handed, Rejected};
@@ -2613,7 +2613,7 @@ impl<'k> Run<'k> {
         let sender = (policy.component(), event);
         let (error, moves) = match self.sent(port, sender, checked, positions).await {
             Ok(None) => return Ok(()),
-            // A typed refusal goes to the policy's ReactToRefusal.
+            // A typed refusal goes to the policy's HandleRefusal.
             Err((rejected, delivered)) => {
                 let refused = (&rejected, &delivered);
                 return self
@@ -2632,7 +2632,7 @@ impl<'k> Run<'k> {
 
     /// `policy`'s answer to `event` (one stored event: its one page, or a
     /// split's parts): its outputs, addressed and checked
-    /// ([`check_outputs`]) and each stamped under the page its cause names
+    /// ([`addressed`]) and each stamped under the page its cause names
     /// ([`by_cause`]), its trigger. Its own failure, and a malformed answer
     /// (decision 14.141 among them, and an output the kernel would refuse
     /// as any input, [`Order::check_logged`]: one for an aggregate it cannot
@@ -3009,12 +3009,12 @@ impl<'k> Run<'k> {
     }
 
     /// `delivered`'s refusal (decision 46 #5, the one refusal path): the
-    /// policy's ReactToRefusal, handed the trigger, the refused command as
+    /// policy's HandleRefusal, handed the trigger, the refused command as
     /// it was delivered and its target's typed refusal (`rejected`),
     /// answers as React does (decision 14.140), its outputs checked,
-    /// addressed and stamped ([`Run::react_to_refusal`]) and delivered as
+    /// addressed and stamped ([`Run::handle_refusal`]) and delivered as
     /// React's are ([`Run::deliver`]), `positions` written with the last.
-    /// ReactToRefusal's failure, a policy with no callback's
+    /// HandleRefusal's failure, a policy with no callback's
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER` and an answer failing its checks
     /// included, is the policy's bug: the request it was handed
     /// dead-lettered (rejected_refusal), and `positions` written as the
@@ -3029,7 +3029,7 @@ impl<'k> Run<'k> {
         path: &[Step],
     ) -> Result<(), (StepError, Moves)> {
         let refused = (rejected.refusal_object(), delivered);
-        let orders = match self.react_to_refusal(policy, event, refused).await {
+        let orders = match self.handle_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {
                 self.past_bug(port, positions)
@@ -3044,9 +3044,9 @@ impl<'k> Run<'k> {
             .map_err(|((_, error), moves)| (error, moves))
     }
 
-    /// `policy`'s ReactToRefusal of `delivered`, refused with `refusal`
+    /// `policy`'s HandleRefusal of `delivered`, refused with `refusal`
     /// (the target's typed refusal, packed) for `event`: its outputs, checked and addressed
-    /// ([`check_refusal_outputs`]) and stamped as React's, their ids the
+    /// ([`addressed`]) and stamped as React's, their ids the
     /// refused command's (decision 14.145; [`refusal_answered`]); or the
     /// policy's bug (its own ABORTED included, [`route::from_handler`]; an
     /// answer its checks refuse, its cause not in the handed book among
@@ -3056,7 +3056,7 @@ impl<'k> Run<'k> {
     /// ([`Run::retrying`]), as React's is, and dead-lettered at the cap
     /// with its retries. Inline ([`Run::refusal_step`]) and relayed from
     /// the outbox alike.
-    pub(super) async fn react_to_refusal(
+    pub(super) async fn handle_refusal(
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
@@ -3068,8 +3068,9 @@ impl<'k> Run<'k> {
             refusal: Some(refusal.clone()),
             // A policy's: no process manager instance.
             instance: None,
+            moved: None,
         };
-        let call = || policy.dispatch.react_to_refusal(&request);
+        let call = || policy.dispatch.handle_refusal(&request);
         let (answered, retries) = self.retrying(call).await;
         let error = match answered {
             Ok(answer) => match self.refusal_orders(policy, event, delivered, answer) {
@@ -3127,9 +3128,9 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// `answer`, `policy`'s ReactToRefusal of `delivered` for `event`, as
+    /// `answer`, `policy`'s HandleRefusal of `delivered` for `event`, as
     /// orders: each output checked and addressed
-    /// ([`check_refusal_outputs`]), its trigger the page of `event` that
+    /// ([`addressed`]), its trigger the page of `event` that
     /// caused the refused command, stamped with ids from the refused
     /// command ([`refusal_answered`]).
     fn refusal_orders(
@@ -3137,7 +3138,7 @@ impl<'k> Run<'k> {
         policy: &PolicyEntry,
         event: &EventBook,
         delivered: &Identified,
-        answer: cpb::ReactResponse,
+        answer: cpb::HandleRefusalResponse,
     ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
         let trigger = delivered.causation().cloned().unwrap_or_default();
         let source = trigger.stream.clone().unwrap_or_default();
@@ -3153,7 +3154,7 @@ impl<'k> Run<'k> {
                 ));
             }
         }
-        let addressed = check_refusal_outputs(policy.declared(), catalog, &source, answer.outputs)?;
+        let addressed = addressed(policy.declared(true), catalog, &source, answer.outputs)?;
         let meta = (event.pages.iter())
             .find(|page| page.sequence == trigger.sequence)
             .and_then(|page| page.meta.clone())
@@ -3537,7 +3538,7 @@ mod process_manager;
 mod end_edition_tests;
 
 /// `policy`'s React `outputs` for `event`, grouped under the page each
-/// names ([`by_cause`]), checked ([`check_outputs`]) and stamped
+/// names ([`by_cause`]), checked ([`addressed`]) and stamped
 /// ([`answered`]) with that page as its trigger.
 fn checked_orders(
     policy: &PolicyEntry,
@@ -3548,7 +3549,7 @@ fn checked_orders(
     let source = event.cover.clone().unwrap_or_default();
     let mut orders = Vec::new();
     for (page, outputs) in by_cause(policy.name(), event, outputs)? {
-        let addressed = policy.addressed(catalog, &source, outputs)?;
+        let addressed = addressed(policy.declared(false), catalog, &source, outputs)?;
         let trigger = EventRef {
             stream: Some(source.clone()),
             sequence: page.sequence,

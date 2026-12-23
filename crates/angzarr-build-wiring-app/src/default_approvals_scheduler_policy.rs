@@ -28,7 +28,7 @@ impl ApprovalsSchedulerPolicy for DefaultApprovalsSchedulerPolicy {
         _command: ApprovalsSchedulerPolicyCommand,
         refusal: ApprovalsSchedulerPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<ApprovalsSchedulerPolicyRefusalSends>, Bug> {
+    ) -> Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
         let ApprovalsSchedulerPolicyRefusal::ScheduleRefused(refused) = refusal;
         let approval = ApprovalsRoot::of(ctx.source_root());
         Ok(Outputs::new().send_to(

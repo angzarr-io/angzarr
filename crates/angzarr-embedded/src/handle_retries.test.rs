@@ -276,10 +276,10 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
         })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         self.translates.fetch_add(1, SeqCst);
         Err(CodedError::bug("toy-translates-nothing", []))
     }
@@ -296,14 +296,11 @@ fn through_policy(
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
-        .component_policy(
-            FlakyPolicy {
-                fail_first,
-                calls: calls.clone(),
-                translates: Arc::default(),
-            },
-            "ledger",
-        )
+        .component_policy(FlakyPolicy {
+            fail_first,
+            calls: calls.clone(),
+            translates: Arc::default(),
+        })
         .unwrap();
     let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
     let kernel = served(&registry, (&log, &waits), retry, &reports);
@@ -522,10 +519,10 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
         })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
@@ -540,9 +537,7 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
 fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_policy_moves_on() {
     let plain = registry();
     let mut registry = registry();
-    registry
-        .component_policy(NegativePayment, "account")
-        .unwrap();
+    registry.component_policy(NegativePayment).unwrap();
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -614,23 +609,24 @@ impl angzarr_router::router::PolicyComponent for FactToLedger {
         crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
-        crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
+        crate::toys::sends!(crate::toys::ledger::Recorded)
     }
 
     async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let fact = crate::angzarr_router::policy::fact(
-            Some(ledger_root()),
-            crate::toys::AccountFact::PaymentReceived(1).to_any(),
-        );
+        let recorded = crate::pack(&crate::toys::ledger::Recorded {
+            source_sequence: 0,
+            cents: 1,
+        });
+        let fact = crate::outputs::output("ledger", ledger_root(), recorded, true);
         Ok(cpb::ReactResponse {
             outputs: crate::angzarr_router::policy::caused_by(vec![fact], first_page(request)),
         })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
@@ -655,7 +651,7 @@ fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
             crate::toys::descriptor_of::<crate::toys::Ledger>("v2"),
         )
         .unwrap();
-    registry.component_policy(FactToLedger, "ledger").unwrap();
+    registry.component_policy(FactToLedger).unwrap();
     let store = MemoryStore::new();
     let account = cover("account", 1);
     let (waits, reports) = (Waits::default(), Reports::new());
@@ -733,14 +729,11 @@ fn against_ledger_answering(
         .unwrap();
     let translates = Arc::new(AtomicUsize::new(0));
     registry
-        .component_policy(
-            FlakyPolicy {
-                fail_first: 0,
-                calls: Arc::default(),
-                translates: translates.clone(),
-            },
-            "ledger",
-        )
+        .component_policy(FlakyPolicy {
+            fail_first: 0,
+            calls: Arc::default(),
+            translates: translates.clone(),
+        })
         .unwrap();
     let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
     let kernel = served(&registry, (&log, &waits), retry, &reports);
@@ -812,7 +805,7 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         };
         let (reported, translates, letters, position, _) = against_ledger_answering(answer, retry);
         assert_eq!(reported.len(), 1, "{reported:?}");
-        assert_eq!(translates, 0, "an ABORTED answer reaches no ReactToRefusal");
+        assert_eq!(translates, 0, "an ABORTED answer reaches no HandleRefusal");
         let letter = crate::toys::one_letter(letters);
         assert_eq!(
             letter.source_component_kind(),
@@ -845,13 +838,11 @@ pub(crate) struct FlakyAnswering {
 
 impl crate::Policy for FlakyAnswering {
     type Sources = Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
@@ -1006,14 +997,11 @@ async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
     let plain = registry();
     let mut registry = registry();
     registry
-        .component_policy(
-            FlakyPolicy {
-                fail_first: 0,
-                calls: Arc::default(),
-                translates: Arc::default(),
-            },
-            "ledger",
-        )
+        .component_policy(FlakyPolicy {
+            fail_first: 0,
+            calls: Arc::default(),
+            translates: Arc::default(),
+        })
         .unwrap();
     let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
     let kernel = served(&registry, (&log, &waits), two_retries(), &reports);
@@ -1111,13 +1099,11 @@ struct AwayPolicy {
 
 impl crate::Policy for AwayPolicy {
     type Sources = Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         self.handed.fetch_add(1, SeqCst);
         Err(crate::markup::Bug::retryable(
             RetryableStatus::Unavailable,

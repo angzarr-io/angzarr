@@ -168,6 +168,7 @@ fn accepted(type_url: &str) -> Accepted {
         events: vec![any(type_url)],
         state: None,
         outputs: Vec::new(),
+        causes: Vec::new(),
     }
 }
 
@@ -183,10 +184,13 @@ fn descriptor(name: &str, aggregate: &str, rules_version: &str) -> ComponentDesc
             state: Some(StateDescriptor {
                 type_name: format!("toy.{aggregate}.v1.State"),
             }),
-            commands: vec![
-                crate::toys::emitting("toy.order.v1.AddItem", &["toy.order.v1.ItemAdded"]),
-                crate::toys::emitting("toy.bell.v1.Ring", &[RUNG]),
-            ],
+            commands: match aggregate {
+                "bell" => vec![crate::toys::emitting("toy.bell.v1.Ring", &[RUNG])],
+                _ => vec![crate::toys::emitting(
+                    "toy.order.v1.AddItem",
+                    &["toy.order.v1.ItemAdded"],
+                )],
+            },
             facts: vec![crate::toys::recording(
                 "toy.order.v1.ShipmentDispatched",
                 &["toy.order.v1.ShipmentDispatched"],
@@ -614,13 +618,11 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         .unwrap();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("bell-order", "order")
+            PolicyDispatch::new("bell-order")
                 .sending(["toy.order.v1.AddItem"])
                 .on_event("bell", RUNG, |_, _| {
-                    Ok(vec![angzarr_router::policy::command(
-                        order().root,
-                        any("/toy.order.v1.AddItem"),
-                    )])
+                    let (root, item) = (order().root.unwrap(), any("/toy.order.v1.AddItem"));
+                    Ok(vec![crate::outputs::output("order", root, item, false)])
                 }),
         )
         .unwrap();

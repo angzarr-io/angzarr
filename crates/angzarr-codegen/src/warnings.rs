@@ -18,9 +18,6 @@ pub enum Warning {
     /// ANZ100: a command's `emits` lists an event no `(event)` entry for
     /// its component names: nothing folds it (C-0514).
     UnappliedEmit { command: String, event: String },
-    /// ANZ101: a policy's output aggregate no aggregate or process manager of
-    /// the protos owns (C-0515).
-    UnownedTarget { policy: String, aggregate: String },
     /// ANZ102: a policy's input aggregate no aggregate or process manager of
     /// the protos produces (C-0516).
     UnproducedSource { policy: String, aggregate: String },
@@ -41,8 +38,8 @@ pub enum Warning {
     /// handler, sent input, event, back to the first (C-1045; a warning,
     /// since a game loop is a legitimate cycle).
     Cycle { cycle: String },
-    /// A policy whose input or output aggregate (`aggregate`) no aggregate
-    /// or process manager of this generation owns: it is left out of the
+    /// A policy a source of which, or the taker of one of whose `sends`,
+    /// (`aggregate`) no component of this generation owns: it is left out of the
     /// generated layer, a reference to protos generated elsewhere
     /// (component-options.md §8, decision 14.50), and the build warns of it
     /// ([`skipped`]).
@@ -67,7 +64,6 @@ impl Diagnostic for Warning {
     fn code(&self) -> &'static str {
         match self {
             Warning::UnappliedEmit { .. } => code!("unapplied-emit"),
-            Warning::UnownedTarget { .. } => code!("unowned-target"),
             Warning::UnproducedSource { .. } => code!("unproduced-source"),
             Warning::Idle { .. } => code!("idle-component"),
             Warning::NoStartingInput { .. } => code!("no-starting-input"),
@@ -82,8 +78,7 @@ impl Diagnostic for Warning {
     fn args(&self) -> Vec<(&'static str, Arg)> {
         match self {
             Warning::UnappliedEmit { command, event } => texts![command, event],
-            Warning::UnownedTarget { policy, aggregate }
-            | Warning::UnproducedSource { policy, aggregate }
+            Warning::UnproducedSource { policy, aggregate }
             | Warning::PolicySkipped { policy, aggregate } => texts![policy, aggregate],
             Warning::Idle { component } | Warning::NoStartingInput { component } => {
                 texts![component]
@@ -125,13 +120,14 @@ pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, Co
             let ends = crate::scaffold::ends(c, &components, &pool);
             let unowned = |aggregate: &&String| model::owner(ends, aggregate).is_none();
             let name = c.anchor.full_name().to_string();
-            let missing: Vec<&String> = match c.kind {
-                ComponentKind::Policy => (c.sources.iter())
-                    .chain([&c.output_aggregate])
-                    .filter(unowned)
-                    .collect(),
-                _ => c.sources.iter().filter(unowned).collect(),
-            };
+            let mut missing: Vec<&String> = c.sources.iter().filter(unowned).collect();
+            if c.kind == ComponentKind::Policy {
+                for (target, _) in crate::common::sent(c, &pool) {
+                    if unowned(&&target.aggregate) && !missing.contains(&&target.aggregate) {
+                        missing.push(&target.aggregate);
+                    }
+                }
+            }
             missing.into_iter().map(move |aggregate| match c.kind {
                 ComponentKind::Policy => Warning::PolicySkipped {
                     policy: name.clone(),
@@ -161,12 +157,6 @@ fn of(component: &Component, components: &[Component]) -> Vec<Warning> {
     let name = || component.anchor.full_name().to_string();
     let mut found = Vec::new();
     if component.kind == ComponentKind::Policy {
-        if model::owner(components, &component.output_aggregate).is_none() {
-            found.push(Warning::UnownedTarget {
-                policy: name(),
-                aggregate: component.output_aggregate.clone(),
-            });
-        }
         for source in &component.sources {
             if model::owner(components, source).is_none() {
                 found.push(Warning::UnproducedSource {
@@ -302,10 +292,6 @@ pub(crate) fn samples() -> Vec<Warning> {
         Warning::UnappliedEmit {
             command: text("command"),
             event: text("event"),
-        },
-        Warning::UnownedTarget {
-            policy: text("policy"),
-            aggregate: text("aggregate"),
         },
         Warning::UnproducedSource {
             policy: text("policy"),

@@ -424,7 +424,7 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(
         4,
         "dispatch = _az.PolicyDispatch",
-        &format!("\"{}\", \"{}\"", unit.name, component.output_aggregate),
+        &format!("\"{}\", \"{}\"", unit.name, unit.first_target),
     ));
     let sends: Vec<String> = component.sends.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.sending", &sends.join(", ")));

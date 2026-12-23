@@ -156,11 +156,11 @@ pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
         ("React: a policy that refuses", refusing_policy),
         ("upcast: a split into no parts", empty_split),
         (
-            "ReactToRefusal: a policy with no callback",
+            "HandleRefusal: a policy with no callback",
             policy_without_callback,
         ),
         (
-            "ReactToRefusal: a process manager with no callback",
+            "HandleRefusal: a process manager with no callback",
             manager_without_callback,
         ),
         ("build: no component", no_component),
@@ -305,7 +305,7 @@ fn retryable() -> CodedError {
 }
 
 fn refusing_policy() -> CodedError {
-    let policy = PolicyDispatch::new("toy-policy", "ledger").on_event("toy", TAKEN, |_, _| {
+    let policy = PolicyDispatch::new("toy-policy").on_event("toy", TAKEN, |_, _| {
         Err(Refusal::new(any("toy.v1.NotEnough")).into())
     });
     let delivered = cpb::ReactRequest {
@@ -322,8 +322,8 @@ fn empty_split() -> CodedError {
 }
 
 fn policy_without_callback() -> CodedError {
-    let policy = PolicyDispatch::new("toy-policy", "ledger");
-    raised("react_to_refusal", policy.react_to_refusal(&refused_take()))
+    let policy = PolicyDispatch::new("toy-policy");
+    raised("handle_refusal", policy.handle_refusal(&refused_take()))
 }
 
 fn manager_without_callback() -> CodedError {

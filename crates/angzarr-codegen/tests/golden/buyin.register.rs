@@ -143,7 +143,7 @@ const REGISTER_DESCRIPTORS: &[(&str, &[u8])] = &[
     ),
     (
         "pmg-buyin",
-        b"\n\tpmg-buyin\x12\x051.0.0\"\x9B\x01\n\x05buyin\x1A\x06wallet\x1A\x05table\"\x16buyin.v1.SeatRequested*\rbuyin.v1.Hold*\x1Bbuyin.v1.RecordBuyInRefused2\x15buyin.v1.BuyInStarted2\x12buyin.v1.BuyInHeld2\x14buyin.v1.BuyInFailed",
+        b"\n\tpmg-buyin\x12\x051.0.0\"\x9D\x01\n\x05buyin\x1A\x06wallet\x1A\x05table\"\x16buyin.v1.SeatRequested*\rbuyin.v1.Hold*\x1Bbuyin.v1.RecordBuyInRefused2\x15buyin.v1.BuyInStarted2\x12buyin.v1.BuyInHeld2\x14buyin.v1.BuyInFailed8\x01",
     ),
     (
         "table",
@@ -151,10 +151,10 @@ const REGISTER_DESCRIPTORS: &[(&str, &[u8])] = &[
     ),
     (
         "policy-buyin-wallet",
-        b"\n\x13policy-buyin-wallet\x12\x051.0.0*%\n\x05buyin\x12\x06wallet\x1A\x14buyin.v1.CaptureHeld",
+        b"\n\x13policy-buyin-wallet\x12\x051.0.0*\x1F\n\x05buyin\x1A\x14buyin.v1.CaptureHeld \x01",
     ),
     (
         "policy-wallet-table",
-        b"\n\x13policy-wallet-table\x12\x051.0.0*=\n\x06wallet\x12\x05table\x1A\x13buyin.v1.SeatPlayer\x1A\x17buyin.v1.RefundCaptured",
+        b"\n\x13policy-wallet-table\x12\x051.0.0*8\n\x06wallet\x1A\x13buyin.v1.SeatPlayer\x1A\x17buyin.v1.RefundCaptured \x01",
     ),
 ];

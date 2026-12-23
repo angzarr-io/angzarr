@@ -793,7 +793,7 @@ pub trait Policy: Send + Sync + 'static {
     type Target: CommandTarget;          // an Aggregate, or a remote aggregate's name and commands
     fn on_event(&self, event: &Any, ctx: &PolicyContext)
         -> Result<Option<Commands<Self::Target>>, Bug>;   // a bug, or a retryable one (Bug::retryable)
-    fn on_refused(&self, refused: &Refused) -> Result<Any, Bug>      // its ONE ReactToRefusal callback
+    fn on_refused(&self, refused: &Refused) -> Result<Any, Bug>      // its ONE HandleRefusal callback
         { /* ANGZARR_REASON_NO_REFUSAL_HANDLER: a bug */ }
 }
 registry.policy(descriptor, ListToDrawSystems)?;             // ONE list, in registration order;
@@ -865,7 +865,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   the policy's own reads and writes (its position, its source, its mark),
   the position stays and `resume` runs the step again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
-  target refuses with a typed refusal reaches its policy's ONE ReactToRefusal
+  target refuses with a typed refusal reaches its policy's ONE HandleRefusal
   callback (`Policy::on_refused`, handed core's `RefusedCommand`: the
   trigger, the refused `CommandBook` as sent and the typed refusal;
   `Refused` in Rust). The fact it answers (`ReactResponse.fact`, a
@@ -908,7 +908,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 - **A policy's error is a bug.** Policies should not fail for business
   reasons: they react to events the application's own aggregates created, so
   an `Err` is a bug. `on_event`'s error (a generated policy's handler's, or
-  a marked event that does not decode) and `on_refused`'s (its ReactToRefusal
+  a marked event that does not decode) and `on_refused`'s (its HandleRefusal
   callback's) fail the step as `StepError::PolicyFailed`, a defect
   (`Recovery::Bug`), never a business `Rejected`: the step is dead-lettered
   as a handler's bug, the error's code and args its `cause`, never English.
@@ -1091,7 +1091,7 @@ reads the predecessors from the store and hands them first.
   (`Kernel::react_served`): the kernel reacts, routes and stamps the
   outputs, writes them to the outbox with the position in one write,
   relays each as a step in its target and clears it (a refused command's
-  entry replaced by its ReactToRefusal fact's in one write), and settles the
+  entry replaced by its HandleRefusal fact's in one write), and settles the
   inline chain and projectors after it; an entry left pending (a crash, a
   failure run again) is relayed when the policy is next served
   (`Kernel::relay_served`), as a served process manager's owed output
@@ -1390,7 +1390,7 @@ refusal; decision 14.151). Its why (`AngzarrDeadLetter.why`, decision 14.101) is
 exactly one of:
 
 - `refusal`: a policy's command its destination refused with a typed
-  refusal that did not reach a ReactToRefusal answer, the refusal object
+  refusal that did not reach a HandleRefusal answer, the refusal object
   whole, keyed by its type;
 - `reason`: every other failure, the key the spec spells and its args as
   they were answered (decisions 14.37 and 14.48), never angzarr-embedded's

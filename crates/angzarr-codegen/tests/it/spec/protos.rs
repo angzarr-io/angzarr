@@ -17,7 +17,6 @@ pub struct Component {
     /// `component_name`; none declares none.
     pub component_name: Option<String>,
     pub aggregate: Option<String>,
-    pub output_aggregate: Option<String>,
     pub starting_types: Vec<String>,
     /// A policy's or process manager's `sends`.
     pub sends: Vec<String>,
@@ -114,11 +113,7 @@ fn component_option(c: &Component) -> String {
         let _ = writeln!(out, "    component_name: \"{name}\"");
     }
     let mut arm = String::new();
-    for (key, value) in [
-        ("aggregate", &c.aggregate),
-        ("output_aggregate", &c.output_aggregate),
-        ("state", &c.state),
-    ] {
+    for (key, value) in [("aggregate", &c.aggregate), ("state", &c.state)] {
         if let Some(value) = value {
             let _ = write!(arm, " {key}: \"{value}\"");
         }

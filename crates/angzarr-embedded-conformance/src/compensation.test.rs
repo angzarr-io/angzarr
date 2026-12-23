@@ -5,7 +5,7 @@
 //! declares them, its destinations as their stand-ins declare them (the
 //! inventory takes ReleaseStock as a fact and RestockItems as a command;
 //! the payment aggregate RefundPayment as a fact). The shipment's React and
-//! ReactToRefusal are written here as an author writes them, each answering
+//! HandleRefusal are written here as an author writes them, each answering
 //! what the tooling builds.
 
 use std::fmt;
@@ -165,7 +165,7 @@ type Shipped = Compensation<ShipmentState, Event, Sent>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Call {
     React,
-    ReactToRefusal,
+    HandleRefusal,
 }
 
 /// One scenario: the shipment's state, which undo "reserve stock" sends,
@@ -285,16 +285,16 @@ impl Shipment {
         self.answered = Some((Call::React, answer));
     }
 
-    /// The shipment's ReactToRefusal, as its author writes it: a refused step
+    /// The shipment's HandleRefusal, as its author writes it: a refused step
     /// rolls the shipment back.
-    fn react_to_refusal(&mut self, refusal: Refusal) {
+    fn handle_refusal(&mut self, refusal: Refusal) {
         let reason = match refusal {
             Refusal::OutOfStock(_) => "out of stock",
             Refusal::PaymentDeclined(_) => "payment declined",
         };
         let state = self.state.clone();
         let answer = self.compensation().rollback(&state, reason.to_string());
-        self.answered = Some((Call::ReactToRefusal, answer));
+        self.answered = Some((Call::HandleRefusal, answer));
     }
 
     /// The answer of `call`.
@@ -500,11 +500,11 @@ fn undeliverable(w: &mut Shipment) {
 }
 
 fn declined(w: &mut Shipment) {
-    w.react_to_refusal(Refusal::PaymentDeclined(PaymentDeclined {}));
+    w.handle_refusal(Refusal::PaymentDeclined(PaymentDeclined {}));
 }
 
 fn out_of_stock(w: &mut Shipment) {
-    w.react_to_refusal(Refusal::OutOfStock(OutOfStock {}));
+    w.handle_refusal(Refusal::OutOfStock(OutOfStock {}));
 }
 
 fn starts(w: &mut Shipment) {
@@ -535,7 +535,7 @@ fn react_sends(w: &mut Shipment, listed: String) {
 }
 
 fn translate_records_failed(w: &mut Shipment, reason: String, alone: String) {
-    let answer = w.answer(Call::ReactToRefusal);
+    let answer = w.answer(Call::HandleRefusal);
     assert_eq!(answer.events, [Event::ShipmentFailed(reason)]);
     if !alone.is_empty() {
         assert!(answer.outputs.is_empty(), "{:?}", answer.outputs);

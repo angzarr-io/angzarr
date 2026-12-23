@@ -73,12 +73,11 @@ fn projector(d: ComponentDescriptor) -> angzarr_proto::v1::ProjectorDescriptor {
 
 // C-0715
 #[test]
-fn a_policy_descriptor_names_its_derived_input_aggregate_and_its_output_aggregate() {
+fn a_policy_descriptor_names_its_derived_input_aggregate() {
     let d = descriptor("policy-order-inventory");
     assert_eq!(d.rules_version, VERSION);
     let policy = policy(d);
     assert_eq!(policy.input_aggregates, ["order"]);
-    assert_eq!(policy.output_aggregate, "inventory");
 }
 
 // C-0535
@@ -173,7 +172,6 @@ fn shipped(name: &str) -> ComponentDescriptor {
 fn a_policys_source_is_derived_from_an_owner_in_another_file() {
     let policy = policy(shipped("policy-order-shipping"));
     assert_eq!(policy.input_aggregates, ["order"]);
-    assert_eq!(policy.output_aggregate, "shipping");
 }
 
 /// A process manager owns the events it folds as an aggregate does.

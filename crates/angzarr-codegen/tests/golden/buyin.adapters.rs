@@ -290,8 +290,9 @@ pub mod adapters {
         fn refused(
             &self,
             refused: &Refused,
+            by: &::angzarr_embedded::markup::RefusedBy,
         ) -> ::core::result::Result<Managed<BuyInEvent, BuyInSends>, Bug> {
-            let (command, refusal) = BuyInRefusal::read(refused)?;
+            let (command, refusal) = BuyInRefusal::read(refused, by)?;
             crate::domain::BuyIn::refused(&self.0, command, refusal, refused)
         }
     }
@@ -379,12 +380,13 @@ pub mod adapters {
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
+            by: &::angzarr_embedded::markup::RefusedBy,
         ) -> ::core::result::Result<
             ::angzarr_embedded::markup::Reaction,
             ::angzarr_embedded::markup::Bug,
         > {
             ::angzarr_embedded::markup::managed_refusal_answer(
-                Self::refused(self, refused)
+                Self::refused(self, refused, by)
                     .map_err(::angzarr_embedded::markup::Bug::from),
             )
         }
@@ -561,38 +563,27 @@ pub mod adapters {
             &self,
             event: &BuyInHeld,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<
-            Commands<WalletOutput>,
-            ::angzarr_embedded::markup::Bug,
-        > {
+        ) -> ::core::result::Result<Outputs<BuyInWalletPolicySends>, Bug> {
             crate::domain::BuyInWalletPolicy::buy_in_held(&self.0, event, ctx)
-                .map_err(::angzarr_embedded::markup::Bug::from)?
-                .into_commands()
-                .map_err(|underived| Report::of(&underived).into_bug())
         }
     }
     impl<I: crate::domain::BuyInWalletPolicy> ::angzarr_embedded::markup::Policy
     for BuyInWalletPolicy<I> {
         type Sources = BuyInEvent;
-        type Target = WalletOutput;
         fn on_event(
             &self,
             event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
-            ::core::option::Option<
-                ::angzarr_embedded::markup::Commands<
-                    <Self as ::angzarr_embedded::markup::Policy>::Target,
-                >,
-            >,
+            ::core::option::Option<::std::vec::Vec<::angzarr_embedded::markup::Output>>,
             ::angzarr_embedded::markup::Bug,
         > {
             match event.read::<BuyInHeld>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return ::angzarr_embedded::markup::policy_answer::<
-                        <Self as ::angzarr_embedded::markup::Policy>::Target,
-                        _,
-                    >(Self::buy_in_held(self, &event, ctx));
+                    return ::angzarr_embedded::markup::policy_answer(
+                        Self::buy_in_held(self, &event, ctx)
+                            .map_err(::angzarr_embedded::markup::Bug::from),
+                    );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
@@ -621,19 +612,13 @@ pub mod adapters {
             &self,
             event: &Captured,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<
-            Commands<TableOutput>,
-            ::angzarr_embedded::markup::Bug,
-        > {
+        ) -> ::core::result::Result<Outputs<WalletTablePolicySends>, Bug> {
             crate::domain::WalletTablePolicy::captured(&self.0, event, ctx)
-                .map_err(::angzarr_embedded::markup::Bug::from)?
-                .into_commands()
-                .map_err(|underived| Report::of(&underived).into_bug())
         }
         fn refused(
             &self,
             refused: &Refused,
-        ) -> ::core::result::Result<Outputs<WalletTablePolicyRefusalSends>, Bug> {
+        ) -> ::core::result::Result<Outputs<WalletTablePolicySends>, Bug> {
             let (command, refusal) = WalletTablePolicyRefusal::read(refused)?;
             crate::domain::WalletTablePolicy::refused(&self.0, command, refusal, refused)
         }
@@ -641,7 +626,6 @@ pub mod adapters {
     impl<I: crate::domain::WalletTablePolicy> ::angzarr_embedded::markup::Policy
     for WalletTablePolicy<I> {
         type Sources = WalletEvent;
-        type Target = TableOutput;
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
@@ -659,19 +643,15 @@ pub mod adapters {
             event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
-            ::core::option::Option<
-                ::angzarr_embedded::markup::Commands<
-                    <Self as ::angzarr_embedded::markup::Policy>::Target,
-                >,
-            >,
+            ::core::option::Option<::std::vec::Vec<::angzarr_embedded::markup::Output>>,
             ::angzarr_embedded::markup::Bug,
         > {
             match event.read::<Captured>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return ::angzarr_embedded::markup::policy_answer::<
-                        <Self as ::angzarr_embedded::markup::Policy>::Target,
-                        _,
-                    >(Self::captured(self, &event, ctx));
+                    return ::angzarr_embedded::markup::policy_answer(
+                        Self::captured(self, &event, ctx)
+                            .map_err(::angzarr_embedded::markup::Bug::from),
+                    );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {

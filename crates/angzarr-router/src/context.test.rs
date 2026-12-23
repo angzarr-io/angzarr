@@ -57,6 +57,7 @@ fn request(provenance: Option<pb::command_page::Provenance>) -> cpb::HandleReque
                 provenance,
                 command_id: Some(uuid(1)),
                 correlation_id: Some(uuid(2)),
+                expected_sequence: None,
             }),
         }),
         ..Default::default()

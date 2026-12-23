@@ -246,7 +246,7 @@ fn test_a_policys_logic_reacts_to_each_event_with_its_sends() {
         &[
             "class WalletTablePolicy(ABC):",
             "def captured(self, event: Captured, source: bytes, ctx: PageContext) \
-             -> list[tuple[bytes, SeatPlayer]]: ...",
+             -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: ...",
         ],
     );
     for import in ["    SeatPlayer,\n", "    PageContext,\n", "    Captured,\n"] {
@@ -1065,7 +1065,8 @@ fn test_a_projectors_descriptor_lists_its_sources_in_order() {
             .iter()
             .map(|d| format!("0a{:02x}{}", d.len(), hex_of(d)))
             .collect();
-        format!("32{:02x}{inner}", inner.len() / 2)
+        // And, after them, that a call hands it one event (`per_call`).
+        format!("32{:02x}{inner}2001", inner.len() / 2 + 2)
     };
     assert!(hex.contains(&sources(&["ledger", "audit"])), "{hex}");
 }
@@ -1210,7 +1211,7 @@ fn test_a_policys_refusal_callback_answers_anything_it_sends() {
     assert_has(
         logic,
         &[
-            "ctx: PageContext) -> list[tuple[bytes, SeatPlayer]]: ...",
+            "ctx: PageContext) -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: ...",
             "ctx: RefusalContext) -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: ...",
         ],
     );

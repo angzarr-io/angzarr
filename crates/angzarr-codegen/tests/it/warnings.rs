@@ -44,8 +44,8 @@ fn skipped(files: &[&str]) -> Vec<Warning> {
     angzarr_codegen::skipped(&common::descriptors(files), files).unwrap()
 }
 
-/// A policy whose input or output aggregate no component of this generation
-/// owns is left out of it (component-options.md §8, decision 14.50: a
+/// A policy whose source, or the taker of what it sends, no component of
+/// this generation owns is left out of it (component-options.md §8, decision 14.50: a
 /// reference, not an error, so one aggregate's protos generate alone), but
 /// never silently: `skipped` names each such policy and each aggregate it
 /// is missing, for the build to warn of. With every end generated, nothing
@@ -56,7 +56,7 @@ fn a_policy_missing_an_end_of_its_generation_is_named_as_skipped() {
         skipped(&[NAMING, NOWHERE]),
         [Warning::PolicySkipped {
             policy: "naming.v1.BooksNowherePolicy".to_string(),
-            aggregate: "nowhere".to_string(),
+            aggregate: "shelves".to_string(),
         }]
     );
     assert_eq!(skipped(&[WALLET, BUY_IN, POLICIES]), Vec::<Warning>::new());

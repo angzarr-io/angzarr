@@ -295,7 +295,7 @@ pub(crate) async fn deduplicate<S: Store>(
 /// naming the stream and the edition, and nothing is written. The caller
 /// forks the stream; nothing propagates. It is the framework's key, never a
 /// typed refusal, so a policy's reaction so refused is dead-lettered and
-/// never reaches its ReactToRefusal.
+/// never reaches its HandleRefusal.
 fn not_forked(command: &Identified) -> Failure<Rejected> {
     edition_refused(command, AngzarrReason::EditionNotForked)
 }

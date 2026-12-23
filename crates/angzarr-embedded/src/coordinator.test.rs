@@ -1732,6 +1732,7 @@ mod rules_version {
                         value: Default::default(),
                     }),
                     outputs: Vec::new(),
+                    causes: Vec::new(),
                 })),
                 rules_version: self.reported.to_string(),
             })

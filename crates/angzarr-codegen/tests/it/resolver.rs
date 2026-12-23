@@ -19,11 +19,10 @@ fn aggregate(aggregate: &str) -> Component {
     }
 }
 
-fn policy(name: &str, output: &str) -> Component {
+fn policy(name: &str) -> Component {
     Component {
         kind: "POLICY".to_string(),
         component_name: Some(name.to_string()),
-        output_aggregate: Some(output.to_string()),
         ..Default::default()
     }
 }
@@ -69,7 +68,7 @@ fn orders() -> Protos {
 #[test]
 fn a_policy_naming_no_event_is_refused_by_the_descriptors_as_by_the_lint() {
     let mut p = orders();
-    p.message("policies.Idle").component = Some(policy("idle", "order"));
+    p.message("policies.Idle").component = Some(policy("idle"));
     let refused = CodegenError::Markup(MarkupError::NoEvent {
         component: "policies.Idle".to_string(),
         kind: "COMPONENT_KIND_POLICY".to_string(),
@@ -81,7 +80,7 @@ fn a_policy_naming_no_event_is_refused_by_the_descriptors_as_by_the_lint() {
 #[test]
 fn a_policy_naming_an_event_is_not_refused() {
     let mut p = orders();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
+    p.message("policies.Ship").component = Some(policy("ship"));
     p.message("order.OrderPlaced")
         .events
         .push(("policies.Ship".to_string(), None));
@@ -92,7 +91,7 @@ fn a_policy_naming_an_event_is_not_refused() {
 #[test]
 fn an_event_naming_a_policy_with_no_owner_and_no_aggregate_has_no_source() {
     let mut p = Protos::default();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
+    p.message("policies.Ship").component = Some(policy("ship"));
     p.message("order.OrderPlaced")
         .events
         .push(("policies.Ship".to_string(), None));
@@ -105,7 +104,7 @@ fn an_event_naming_a_policy_with_no_owner_and_no_aggregate_has_no_source() {
     );
     // With the entry's aggregate, the event needs no owner in the set.
     let mut p = Protos::default();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
+    p.message("policies.Ship").component = Some(policy("ship"));
     p.message("order.OrderPlaced")
         .events
         .push(("policies.Ship".to_string(), Some("order".to_string())));
@@ -262,7 +261,7 @@ fn an_override_is_refused_on_the_folding_entry_too() {
 #[test]
 fn a_policy_of_two_events_of_one_aggregate_has_one_source() {
     let mut p = orders();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
+    p.message("policies.Ship").component = Some(policy("ship"));
     for event in ["order.OrderPlaced", "order.OrderShipped"] {
         p.message(event)
             .events
@@ -282,7 +281,7 @@ fn a_policy_of_three_aggregates_has_each_as_a_source() {
             .events
             .push((format!("{name}.State"), None));
     }
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
+    p.message("policies.Ship").component = Some(policy("ship"));
     for event in ["order.OrderPlaced", "pay.Paid", "stock.Held"] {
         p.message(event)
             .events
@@ -347,7 +346,7 @@ fn a_policy_sending_a_command_to_a_process_manager_is_refused() {
     p.message("pm.Nudge").input = Some(input("pm.PmState"));
     p.message("policies.Nudge").component = Some(Component {
         sends: vec!["pm.Nudge".to_string()],
-        ..policy("nudge", "pm")
+        ..policy("nudge")
     });
     p.message("order.OrderPlaced")
         .events
@@ -384,7 +383,7 @@ fn translating(facts: &[&str], refuses: bool) -> Protos {
     }
     p.message("policies.ToWallet").component = Some(Component {
         sends: vec!["wallet.Hold".to_string()],
-        ..policy("to-wallet", "wallet")
+        ..policy("to-wallet")
     });
     p.message("order.OrderPlaced")
         .events

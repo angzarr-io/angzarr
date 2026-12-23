@@ -17,6 +17,7 @@
 //! the bus's serve still running after the read, ended only by the
 //! shutdown, and well.
 
+use angzarr_embedded::angzarr_ports::HeldCovers as _;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -231,6 +232,7 @@ impl Readied {
                     input_aggregates: vec![projector.source.clone()],
                     accepts_resequenced: false,
                     keeps_position: false,
+                    per_call: 0,
                 })),
             };
             registry
@@ -248,7 +250,7 @@ impl Readied {
     /// Whether `readiness` shows what the Givens set up.
     fn come_to(&self, readiness: &ComponentReadiness) -> bool {
         let letters = readiness.unreplayed_letters + readiness.undelivered_outputs;
-        let held = (self.held.iter()).all(|s| readiness.held_streams.contains(s));
+        let held = (self.held.iter()).all(|s| readiness.held_covers().contains(s));
         letters >= self.letters && held
     }
 }
@@ -744,7 +746,7 @@ fn reports_parked(w: &mut Coordinator, name: String, order: String) {
     let expected = [ReadinessCondition::Degraded];
     assert_eq!(conditions(read), expected, "{read:?}");
     assert!(
-        read.held_streams.contains(&w.cover("order", &order)),
+        read.held_covers().contains(&w.cover("order", &order)),
         "{read:?}"
     );
 }
@@ -894,7 +896,7 @@ fn reports_nothing(w: &mut Coordinator, name: String) {
     assert_eq!(read.component, name);
     assert_eq!(conditions(read), [], "{read:?}");
     assert_eq!(read.unreplayed_letters, 0, "{read:?}");
-    assert_eq!(read.held_streams, [], "{read:?}");
+    assert_eq!(read.held, [], "{read:?}");
 }
 
 /// Run inline under PARK, `OnHandlerFailure::Park`: its position kept at the trigger it dead-lettered, the stream
@@ -1377,7 +1379,7 @@ fn reports(
     }
     if !held.is_empty() {
         assert!(
-            read.held_streams.contains(&w.cover("order", &held)),
+            read.held_covers().contains(&w.cover("order", &held)),
             "{read:?}"
         );
     }

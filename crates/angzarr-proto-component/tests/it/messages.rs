@@ -6,13 +6,13 @@
 
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
-    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Uuid,
+    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, TargetMoved, Uuid,
 };
 use angzarr_proto_component::v1::{
-    handle_response, output, upcast_request, upcasted, Accepted, HandleRequest, HandleResponse,
-    NoSequence, Output, ProjectRequest, ProjectResponse, ReactRequest, ReactResponse,
-    RecordRefusal, RecordRequest, RecordResponse, RecordTrigger, UpcastPages, UpcastRequest,
-    UpcastResponse, Upcasted,
+    handle_response, output, upcast_request, upcasted, Accepted, HandleRefusalResponse,
+    HandleRequest, HandleResponse, NoSequence, Output, ProjectRequest, ProjectResponse,
+    ReactRequest, ReactResponse, RecordRefusal, RecordRequest, RecordResponse, RecordTrigger,
+    UpcastPages, UpcastRequest, UpcastResponse, Upcasted,
 };
 use prost::{Message, Name};
 
@@ -82,6 +82,7 @@ fn accepted() -> Accepted {
         events: vec![any("/table.v1.BetPlaced")],
         state: Some(any("/table.v1.TableState")),
         outputs: Vec::new(),
+        causes: Vec::new(),
     }
 }
 
@@ -154,44 +155,62 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
     });
     let cause = Some(Sequence::at(4));
     let command = Output {
-        root: Some(root()),
+        cover: Some(cover()),
+        expected_sequence: Some(Sequence::at(6)),
         body: Some(output::Body::Command(any("/table.v1.SitDown"))),
         cause,
     };
     let fact = Output {
-        root: Some(root()),
+        cover: Some(cover()),
         body: Some(output::Body::Fact(any("/table.v1.Seated"))),
         cause,
+        expected_sequence: None,
     };
-    // root 1, command 2, fact 3, cause 4.
-    assert_eq!(tags(&command), [ld(1), ld(2), ld(4)]);
-    assert_eq!(tags(&fact), [ld(1), ld(3), ld(4)]);
+    // command 2, fact 3, cause 4, cover 5, expected_sequence 6 (a
+    // command's alone).
+    assert_eq!(tags(&command), [ld(2), ld(4), ld(5), ld(6)]);
+    assert_eq!(tags(&fact), [ld(3), ld(4), ld(5)]);
     round_trip(&ReactResponse {
         outputs: vec![command, fact],
     });
 }
 
-/// Decisions 14.140 and 14.151: a policy's ReactToRefusal is handed core's
-/// RefusedCommand, the trigger, the refused command and the refusal (its
-/// instance, a process manager's stream, unset), and answers React's
-/// shape, outputs.
+/// Decisions 14.140, 14.151 and 14.196: HandleRefusal is handed core's
+/// RefusedCommand, the trigger, the command and one of what came back (the
+/// refusal, or that its target moved past the sequence it stated), its
+/// instance, a process manager's stream, unset, and answers its outputs
+/// with the state a reactor keeps.
 #[test]
-fn react_to_refusal_takes_the_trigger_the_refused_command_and_the_refusal() {
-    let request = RefusedCommand {
+fn handle_refusal_takes_a_refusal_or_a_moved_target_and_answers_outputs_and_state() {
+    let refused = RefusedCommand {
         trigger: Some(events()),
         command: Some(command()),
         refusal: Some(any("/table.v1.AlreadyBet")),
         instance: Some(Cover::default()),
+        moved: None,
     };
-    round_trip(&request);
-    assert_eq!(tags(&request), [ld(1), ld(2), ld(3), ld(4)]);
-    round_trip(&ReactResponse {
+    round_trip(&refused);
+    assert_eq!(tags(&refused), [ld(1), ld(2), ld(3), ld(4)]);
+    let moved = RefusedCommand {
+        refusal: None,
+        moved: Some(TargetMoved {
+            expected: Some(Sequence::at(4)),
+            actual: Some(Sequence::at(6)),
+        }),
+        ..refused
+    };
+    round_trip(&moved);
+    assert_eq!(tags(&moved), [ld(1), ld(2), ld(4), ld(5)]);
+    let answer = HandleRefusalResponse {
         outputs: vec![Output {
             body: Some(output::Body::Fact(any("/player.v1.MoveRefused"))),
             cause: Some(Sequence::at(3)),
             ..Output::default()
         }],
-    });
+        state: Some(any("/player.v1.Kept")),
+    };
+    round_trip(&answer);
+    assert_eq!(tags(&answer), [ld(1), ld(2)]);
 }
 
 /// Decision 14.168: a process manager is called on Record only, each event
@@ -214,9 +233,11 @@ fn a_process_managers_wrapped_facts_and_its_answer() {
         events: vec![any("/fulfillment.v1.FulfillmentStarted")],
         state: Some(any("/fulfillment.v1.FulfillmentState")),
         outputs: vec![Output::default()],
+        // The event of the trigger's book each own event came of.
+        causes: vec![Sequence::at(4)],
     };
     round_trip(&accepted);
-    assert_eq!(tags(&accepted), [ld(1), ld(2), ld(3)]);
+    assert_eq!(tags(&accepted), [ld(1), ld(2), ld(3), ld(4)]);
 }
 
 #[test]

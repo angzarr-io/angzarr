@@ -20,15 +20,13 @@ struct PolicyWorld {
     result: Option<Result<cpb::ReactResponse, CodedError>>,
     /// The trigger sequences the policy handler saw.
     seen: conf::SequenceSink,
-    /// The aggregate the policy delivers to.
-    target: String,
 }
 
 impl PolicyWorld {
     /// Reacts through the kernel-facing [`PolicyComponent`], awaiting its
     /// answer.
     async fn react(&mut self, req: cpb::ReactRequest) {
-        let policy = conf::order_policy(&self.target, self.seen.clone());
+        let policy = conf::order_policy(self.seen.clone());
         self.result = Some(PolicyComponent::react(&policy, &req).await);
     }
 
@@ -44,9 +42,9 @@ impl PolicyWorld {
 }
 
 #[given(regex = r#"^an order policy delivering to "([^"]*)"$"#)]
-async fn an_order_policy(w: &mut PolicyWorld, target: String) {
-    // Each dispatch builds a fresh policy, delivering to it.
-    w.target = target;
+async fn an_order_policy(_w: &mut PolicyWorld, _target: String) {
+    // Each dispatch builds a fresh policy; where its outputs go is their
+    // types', never the policy's to say (decision 14.180).
 }
 
 #[when(
@@ -71,7 +69,9 @@ async fn emits_one_reserve(w: &mut PolicyWorld, cause: u64) {
     assert_eq!(outputs.len(), 1, "exactly one output");
     let output = &outputs[0];
     assert_eq!(
-        output.root.as_ref().map(|r| r.value.to_vec()),
+        (output.cover.as_ref())
+            .and_then(|cover| cover.root.as_ref())
+            .map(|r| r.value.to_vec()),
         Some(conf::root_of(conf::RESERVE_ROOT)),
         "the root business code named"
     );
@@ -91,13 +91,23 @@ async fn emits_one_reserve(w: &mut PolicyWorld, cause: u64) {
 
 #[then("the output carries no aggregate, no edition, no command id and no correlation")]
 async fn no_coordinator_fields(w: &mut PolicyWorld) {
-    // An Output is a root, a payload in its arm and its cause, and nothing
-    // else (decision 14.78): there is no field to carry them in.
+    // An Output is a Cover, a payload in its arm, its cause and a
+    // command's expected sequence (decisions 14.78, 14.179 and 14.196);
+    // the router leaves all of the Cover but its root to the coordinator.
     let cpb::Output {
-        root: _,
+        cover,
         body: _,
         cause: _,
+        expected_sequence: _,
     } = &w.outputs()[0];
+    let cover = cover.as_ref().expect("a cover");
+    assert_eq!(
+        cover,
+        &angzarr_router::pb::Cover {
+            root: cover.root.clone(),
+            ..angzarr_router::pb::Cover::default()
+        }
+    );
 }
 
 #[then(regex = r"^the policy handler saw source sequence (\d+)$")]

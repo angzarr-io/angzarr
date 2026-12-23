@@ -229,7 +229,7 @@ fn parameters(f: &syn::TraitItemFn) -> Vec<(String, String)> {
 }
 
 #[then(
-    regex = r#"^"([\w-]+)" must implement one refusal callback taking the refused command and the refusal$"#
+    regex = r#"^"([\w-]+)" must implement one refusal callback taking the refused command and what came back$"#
 )]
 fn one_callback(w: &mut Generator, policy: String) {
     let found = callbacks(w, &policy);
@@ -240,7 +240,7 @@ fn one_callback(w: &mut Generator, policy: String) {
     assert_eq!(&names[..2], ["command", "refusal"], "{names:?}");
 }
 
-#[then(regex = r#"^the refusal is a choice of exactly "([^"]+)" and "([^"]+)"$"#)]
+#[then(regex = r#"^what came back is a choice of exactly "([^"]+)" and "([^"]+)"$"#)]
 fn refusal_choice(w: &mut Generator, first: String, second: String) {
     let policy = w.last_component.clone().expect("a policy");
     let callback = callbacks(w, &policy).remove(0);
@@ -258,78 +258,6 @@ fn refused_command_choice(w: &mut Generator, command: String) {
     let callback = callbacks(w, &policy).remove(0);
     let (_, choice) = parameters(&callback)[0].clone();
     assert_eq!(variants(&domain(w), &choice), [short(&command)]);
-}
-
-/// The callback answers its `Outputs` over the policy's refusal marker
-/// (decision 14.140): a list of a choice of exactly what its sends lists,
-/// to any aggregate, or a Bug; never an `Option`, so it cannot decline.
-#[then(
-    regex = r#"^the callback answers a list of a choice of exactly its sends types, or a Bug, and cannot decline the refusal$"#
-)]
-fn answers_its_sends(w: &mut Generator) {
-    let policy = w.last_component.clone().expect("a policy");
-    let anchor = w.named(&policy);
-    let callback = callbacks(w, &policy).remove(0);
-    assert_eq!(
-        text(&callback.sig.output),
-        format!(
-            "->Result<Outputs<{}RefusalSends>,Bug>",
-            stem(short(&anchor))
-        )
-    );
-    let mut declared: Vec<String> = w
-        .protos
-        .message(&anchor)
-        .component
-        .as_ref()
-        .map(|c| c.sends.iter().map(|s| short(s).to_string()).collect())
-        .unwrap_or_default();
-    declared.sort();
-    assert_eq!(refusal_sends(w, short(&anchor)), declared);
-    cannot_decline(w);
-}
-
-/// C-1078: the refusal callback answers any of the policy's sends, its
-/// source's fact included, which its reaction cannot.
-#[then(
-    regex = r#"^its refusal callback returns a list of a choice of exactly "([^"]+)" and "([^"]+)"$"#
-)]
-fn refusal_returns_exactly(w: &mut Generator, first: String, second: String) {
-    let policy = w.last_component.clone().expect("a policy");
-    let anchor = w.named(&policy);
-    let mut wanted = vec![short(&first).to_string(), short(&second).to_string()];
-    wanted.sort();
-    assert_eq!(refusal_sends(w, short(&anchor)), wanted);
-}
-
-#[then("the callback cannot decline the refusal")]
-fn cannot_decline(w: &mut Generator) {
-    let policy = w.last_component.clone().expect("a policy");
-    let callback = callbacks(w, &policy).remove(0);
-    assert!(
-        !text(&callback.sig.output).contains("Option"),
-        "{}",
-        text(&callback.sig.output)
-    );
-    // The adapter has the one callback, answering what the interface's
-    // does, never an Option of it.
-    let imp = adapter(w, short(&w.named(&policy)));
-    let refused: Vec<&syn::ImplItemFn> = imp
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            syn::ImplItem::Fn(f) if f.sig.ident == "refused" => Some(f),
-            _ => None,
-        })
-        .collect();
-    let [one] = refused.as_slice() else {
-        panic!("{} refusal callbacks, not one", refused.len());
-    };
-    assert!(
-        !text(&one.sig.output).contains("Option"),
-        "{}",
-        text(&one.sig.output)
-    );
 }
 
 /// A process manager's interface: a handler for another aggregate's event
@@ -429,13 +357,6 @@ pub(crate) fn sends(w: &mut Generator, name: &str) -> Vec<String> {
     marked(w, &marker)
 }
 
-/// What the policy anchored on `name`'s refusal callback may answer: each
-/// `C` of `impl Sends<C> for <Policy>RefusalSends`, by short name.
-fn refusal_sends(w: &mut Generator, name: &str) -> Vec<String> {
-    let marker = format!("{}RefusalSends", stem(name));
-    marked(w, &marker)
-}
-
 /// Each `C` of the domain layer's `impl Sends<C> for <marker>`, by its last
 /// path segment, but `Unsendable`.
 fn marked(w: &mut Generator, marker: &str) -> Vec<String> {
@@ -518,7 +439,9 @@ fn sends_in_arm(w: &mut Generator, policy: String, output: String, arm: String) 
                         .as_ref()
                         .is_some_and(|(p, _)| text(p).ends_with("Sendable")) =>
             {
-                Some(text(&i.items[0]))
+                (i.items.iter())
+                    .map(text)
+                    .find(|item| item.starts_with("constFACT"))
             }
             _ => None,
         })

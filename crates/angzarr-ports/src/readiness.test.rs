@@ -5,7 +5,7 @@ use angzarr_proto::v1::{
     ReferenceBook, UndecodablePayload,
 };
 
-use super::{Against, CountsAgainst, Holds, LetterCount, LetterCounts};
+use super::{Against, CountsAgainst, HeldCovers, Holds, LetterCount, LetterCounts};
 
 /// A letter holding `payload`, kept by `source`.
 fn letter(source: &str, payload: Payload) -> AngzarrDeadLetter {
@@ -151,7 +151,7 @@ fn a_held_stream_is_degraded_and_no_condition_is_none() {
         Holds::streams(vec![stream()]),
     );
     assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
-    assert_eq!(held.held_streams, [stream()]);
+    assert_eq!(held.held_covers(), [stream()]);
     assert_eq!(held.unreplayed_letters, 0, "a held stream is no letter");
     let lettered = LetterCount {
         unreplayed_letters: 1,
@@ -188,7 +188,7 @@ fn every_condition_that_holds_is_reported_with_the_counts_and_held_streams() {
         (readiness.unreplayed_letters, readiness.undelivered_outputs),
         (2, 1)
     );
-    assert_eq!(readiness.held_streams, [stream()]);
+    assert_eq!(readiness.held_covers(), [stream()]);
 }
 
 /// Why: a halted handler is told from one with a parked stream by HALTED
@@ -207,7 +207,7 @@ fn a_halted_handler_reports_halted_beside_degraded() {
     use ReadinessCondition::{Degraded, Halted};
     let stopped = lettered.readiness("summary", ComponentKind::Projector, halted.clone());
     assert_eq!(conditions(&stopped), [Degraded, Halted]);
-    assert_eq!(stopped.held_streams, [stream()]);
+    assert_eq!(stopped.held_covers(), [stream()]);
     let unlettered = Holds {
         streams: Vec::new(),
         halted: true,
@@ -255,7 +255,7 @@ fn an_aggregate_reports_no_condition_and_no_count() {
         (readiness.unreplayed_letters, readiness.undelivered_outputs),
         (0, 0)
     );
-    assert_eq!(readiness.held_streams, []);
+    assert_eq!(readiness.held_covers(), []);
 }
 
 /// Why: PARK is state (decision 14.168): a stream is held exactly where a

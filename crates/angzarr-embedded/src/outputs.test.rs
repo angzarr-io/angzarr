@@ -6,12 +6,13 @@
 //! angzarr-codegen generates of a policy and its target's protos.
 
 use angzarr_proto::ids::{compute_root, UuidError};
-use angzarr_proto::v1::Uuid;
+use angzarr_proto::v1::{Cover, Uuid};
+use angzarr_router::cpb::output::Body;
 
 use super::{
     AggregateRoot, Continuation, Managed, Outputs, Rooted, Sendable, Sends, Unrooted, Unsendable,
 };
-use crate::markup::{CommandTarget, DomainMessage};
+use crate::markup::DomainMessage;
 use crate::wire::WireError;
 
 mod wire {
@@ -87,6 +88,7 @@ impl AggregateRoot for InventoryRoot {
 }
 
 impl Sendable for ReserveStock {
+    const AGGREGATE: &'static str = "inventory";
     const FACT: bool = false;
 }
 
@@ -97,6 +99,7 @@ impl Rooted for ReserveStock {
 }
 
 impl Sendable for StockCounted {
+    const AGGREGATE: &'static str = "inventory";
     const FACT: bool = true;
 }
 
@@ -111,14 +114,14 @@ impl Sends<ReserveStock> for Restocking {}
 impl Sends<StockCounted> for Restocking {}
 impl Sends<Unsendable> for Restocking {}
 
-/// The target, as the kernel names it.
-struct Inventory;
-
-impl CommandTarget for Inventory {
-    const AGGREGATE: &'static str = "inventory";
-
-    fn command_types() -> Vec<String> {
-        vec!["toy.inventory.v1.ReserveStock".to_string()]
+/// The Cover of the inventory's stream at `root`: its type's aggregate
+/// named, so a kernel with no declaration of the type can still route it
+/// (decision 14.187), and no edition, which is the kernel's.
+fn inventory(root: Uuid) -> Cover {
+    Cover {
+        aggregate: "inventory".to_string(),
+        root: Some(root),
+        edition: None,
     }
 }
 
@@ -132,18 +135,19 @@ fn each_output_goes_to_the_root_its_type_allows_in_order() {
             sku: "SKU-42".to_string(),
         })
         .send_to(bin, StockCounted)
-        .into_commands::<Inventory>()
+        .into_outputs()
         .expect("every root derived");
-    let orders = commands.orders();
-    assert_eq!(orders.len(), 2);
-    assert_eq!(orders[0].0, compute_root("inventory", "SKU-42").unwrap());
-    assert!(orders[0]
-        .1
-        .type_url
-        .ends_with("toy.inventory.v1.ReserveStock"));
-    assert!(!commands.is_fact(0));
-    assert_eq!(orders[1].0, Uuid::from_bytes([7; 16]));
-    assert!(commands.is_fact(1));
+    let [reserve, counted] = commands.as_slice() else {
+        panic!("two outputs: {commands:?}");
+    };
+    let sku = compute_root("inventory", "SKU-42").unwrap();
+    assert_eq!(reserve.cover, Some(inventory(sku)));
+    assert!(matches!(
+        &reserve.body,
+        Some(Body::Command(any)) if any.type_url.ends_with("toy.inventory.v1.ReserveStock")
+    ));
+    assert_eq!(counted.cover, Some(inventory(Uuid::from_bytes([7; 16]))));
+    assert!(matches!(counted.body, Some(Body::Fact(_))));
 }
 
 /// A typed root is built from a natural key under its own aggregate.
@@ -158,8 +162,7 @@ fn a_natural_root_is_its_aggregates_compute_root() {
 fn nothing_sent_is_no_commands() {
     let outputs = Outputs::<Restocking>::new();
     assert!(outputs.is_empty());
-    let commands = outputs.into_commands::<Inventory>().unwrap();
-    assert!(commands.orders().is_empty());
+    assert!(outputs.into_outputs().unwrap().is_empty());
 }
 
 /// A continuation runs on the state it is handed, once, and debugs as
@@ -198,7 +201,10 @@ fn a_managed_answer_packs_its_events_in_order_beside_its_outputs() {
         .collect();
     assert_eq!(events, vec![1, 2]);
     assert_eq!(reaction.outputs.len(), 1);
-    assert_eq!(reaction.outputs[0].root, Some(Uuid::from_bytes([7; 16])));
+    assert_eq!(
+        reaction.outputs[0].cover,
+        Some(inventory(Uuid::from_bytes([7; 16])))
+    );
     assert!(matches!(
         reaction.outputs[0].body,
         Some(angzarr_router::cpb::output::Body::Fact(_))

@@ -106,27 +106,28 @@ impl Booker {
 }
 
 impl ReactorComponent for Booker {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactResponse, CodedError> {
+    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
         let book = req.trigger.clone().unwrap_or_default();
         let at = sequence_of(&book).unwrap_or_default();
         self.seen
             .lock()
             .unwrap()
-            .push(Seen::Booked(at, req.key.clone()));
-        Ok(cpb::ReactResponse {
+            .push(Seen::Booked(at, req.keys.first().cloned()));
+        Ok(cpb::ReactorResponse {
+            state: None,
             outputs: self.outputs(&book),
         })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         req: &cpb::ReactorRefusal,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         self.seen
             .lock()
             .unwrap()
             .push(Seen::Compensated(req.key.clone()));
-        Ok(cpb::ReactResponse::default())
+        Ok(cpb::HandleRefusalResponse::default())
     }
 }
 
@@ -136,7 +137,11 @@ impl ReactorVerdict for Booker {
         let (at, key, outputs) = match &req.cause {
             Some(Cause::Trigger(trigger)) => {
                 let book = trigger.trigger.clone().unwrap_or_default();
-                (sequence_of(&book), trigger.key.clone(), self.outputs(&book))
+                (
+                    sequence_of(&book),
+                    trigger.keys.first().cloned(),
+                    self.outputs(&book),
+                )
             }
             Some(Cause::Refusal(refusal)) => (None, refusal.key.clone(), Vec::new()),
             None => (None, None, Vec::new()),
@@ -187,7 +192,7 @@ impl crate::CoordinatorPort for Elsewhere {
 struct Mailer(Booker);
 
 impl ReactorComponent for Mailer {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactResponse, CodedError> {
+    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
         self.0.react(req).await
     }
 }
@@ -195,8 +200,9 @@ impl ReactorComponent for Mailer {
 /// The verdict `verdict`, carrying `outputs`.
 fn verdict(verdict: cpb::ReactorVerdict, outputs: Vec<cpb::Output>) -> cpb::VerdictResponse {
     cpb::VerdictResponse {
-        verdict: verdict.into(),
+        verdicts: vec![verdict.into()],
         outputs,
+        state: None,
     }
 }
 
@@ -217,6 +223,8 @@ fn descriptor(name: &str, idempotent: bool) -> crate::v1::ComponentDescriptor {
                 input_aggregates: vec!["account".to_string()],
                 sends: vec![<ledger::Record as prost::Name>::full_name()],
                 idempotent,
+                per_call: 0,
+                state: None,
             },
         )),
     }
@@ -428,7 +436,7 @@ fn a_reactor_is_registered_by_its_descriptor_and_refused_as_a_reader_is() {
     );
 
     let mut other = registry();
-    let policy = crate::toys::policy_descriptor(BOOKER, &["account"], "ledger", &[] as &[&str]);
+    let policy = crate::toys::policy_descriptor(BOOKER, &["account"], &[] as &[&str]);
     assert!(matches!(
         other.reactor(policy, booker).err(),
         Some(Misconfigured::DescriptorNoKind { .. })
@@ -805,7 +813,7 @@ async fn an_idempotent_reactor_is_never_asked_and_runs_on_every_delivery() {
     assert_eq!(ledger_records(inner), [(0, reaction(0))], "recorded once");
 }
 
-/// Decision 14.173: ReactToRefusal is an effect, so the verdict is asked
+/// Decision 14.173: HandleRefusal is an effect, so the verdict is asked
 /// before it too, handed the refusal and its key (the refused command's
 /// id, with the reactor's name): a refused command's compensation runs
 /// only on DELIVER.

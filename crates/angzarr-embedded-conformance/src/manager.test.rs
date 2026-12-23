@@ -137,6 +137,7 @@ impl ManagerDef {
                         .collect(),
                     sends,
                     events,
+                    per_call: 0,
                 },
             )),
         }

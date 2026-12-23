@@ -75,7 +75,6 @@ fn warns_of(warning: &Warning, name: &str) -> bool {
 fn coded(label: &str) -> fn(&Warning) -> bool {
     match label {
         "ANZ100" => |w| matches!(w, Warning::UnappliedEmit { .. }),
-        "ANZ101" => |w| matches!(w, Warning::UnownedTarget { .. }),
         "ANZ102" => |w| matches!(w, Warning::UnproducedSource { .. }),
         "ANZ103" => |w| matches!(w, Warning::Idle { .. }),
         other => panic!("no cli code for the tier's {other}"),
@@ -381,18 +380,11 @@ fn policy_arm(w: &Generator) -> angzarr_proto::v1::PolicyDescriptor {
 }
 
 #[then(
-    regex = r#"^the descriptor's policy arm carries input_aggregates "([\w-]+)" and "([\w-]+)", output_aggregate "([\w-]+)" and sends "([^"]+)"$"#
+    regex = r#"^the descriptor's policy arm carries input_aggregates "([\w-]+)" and "([\w-]+)" and sends "([^"]+)"$"#
 )]
-fn policy_arm_carries(
-    w: &mut Generator,
-    first: String,
-    second: String,
-    output: String,
-    sends: String,
-) {
+fn policy_arm_carries(w: &mut Generator, first: String, second: String, sends: String) {
     let policy = policy_arm(w);
     assert_eq!(policy.input_aggregates, [first, second]);
-    assert_eq!(policy.output_aggregate, output);
     assert_eq!(policy.sends, [full(&sends)]);
 }
 

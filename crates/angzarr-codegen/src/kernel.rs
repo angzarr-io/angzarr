@@ -203,8 +203,8 @@ pub(crate) fn process_manager(
     });
     let callback = refused.then(|| {
         quote! {
-            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<#m::Reaction, #m::Bug> {
-                #m::managed_refusal_answer(Self::refused(self, refused).map_err(#m::Bug::from))
+            fn on_refused(&self, refused: &#m::Refused, by: &#m::RefusedBy) -> ::core::result::Result<#m::Reaction, #m::Bug> {
+                #m::managed_refusal_answer(Self::refused(self, refused, by).map_err(#m::Bug::from))
             }
         }
     });
@@ -293,15 +293,14 @@ fn route(input: &Input) -> TokenStream {
     }
 }
 
-/// A policy adapter's (`head`'s) `markup::Policy`: its sources and target,
-/// each the domain layer's type naming its end (a source's
-/// `<Aggregate>Event`, the target's `<Aggregate>Output`), each event it reacts to decoded as its type in `events` (as its layer
+/// A policy adapter's (`head`'s) `markup::Policy`: its sources, each the
+/// domain layer's type naming it (`<Aggregate>Event`), each event it reacts to decoded as its type in `events` (as its layer
 /// names it) and handed to its inherent reaction, and its one refusal
 /// callback, when it has one.
 pub(crate) fn policy(
     component: &Component,
     head: &Head,
-    (sources, target): (&[TokenStream], &TokenStream),
+    sources: &[TokenStream],
     events: &[TokenStream],
     refused: bool,
 ) -> TokenStream {
@@ -315,8 +314,8 @@ pub(crate) fn policy(
         quote! {
             match event.read::<#ty>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return #m::policy_answer::<<Self as #m::Policy>::Target, _>(
-                        Self::#method(self, &event, ctx),
+                    return #m::policy_answer(
+                        Self::#method(self, &event, ctx).map_err(#m::Bug::from),
                     );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
@@ -335,7 +334,6 @@ pub(crate) fn policy(
     });
     head.implement(quote!(#m::Policy), quote! {
             type Sources = #sources;
-            type Target = #target;
 
             #callback
 
@@ -343,7 +341,7 @@ pub(crate) fn policy(
                 &self,
                 event: &#m::Received<'_>,
                 ctx: &#m::PolicyContext,
-            ) -> ::core::result::Result<::core::option::Option<#m::Commands<<Self as #m::Policy>::Target>>, #m::Bug> {
+            ) -> ::core::result::Result<::core::option::Option<::std::vec::Vec<#m::Output>>, #m::Bug> {
                 #(#reactions)*
                 let _ = (event, ctx);
                 ::core::result::Result::Ok(::core::option::Option::None)

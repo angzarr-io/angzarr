@@ -386,6 +386,7 @@ impl<S> AggregateDispatch<S> {
                 events,
                 state: self.rebuilder.encode_state(&state),
                 outputs: Vec::new(),
+                causes: Vec::new(),
             }),
             (Err(refusal), _) => cpb::handle_response::Answer::Refused(refusal.into_packed()),
         };
@@ -417,6 +418,7 @@ impl<S> AggregateDispatch<S> {
                 events,
                 state: self.rebuilder.encode_state(&state),
                 outputs: Vec::new(),
+                causes: Vec::new(),
             }),
             rules_version: self.rules_version.clone(),
         })

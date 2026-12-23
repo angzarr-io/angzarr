@@ -128,7 +128,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
             continue;
         }
         // A process manager takes no input: its own events alone. What it
-        // sends and is refused is its choices' ([`process_manager_choices`]).
+        // sends and is refused is its choices' ([`sender_choices`]).
         if component.kind == crate::model::ComponentKind::ProcessManager {
             items.extend(plain_enum(
                 &format_ident!("{}Event", component.name),
@@ -932,66 +932,39 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
     }
 }
 
-/// The choices `policy`'s one refusal callback is handed, when a command
-/// it sends `target` can refuse (decision 14.126), as source for the
-/// target's layer: `<Policy>Command`, exactly the sent commands that can
-/// refuse, and `<Policy>Refusal`, exactly their refusal messages, each
-/// once, with `read`, which reads both from the refused answer. Matching
-/// either is exhaustive, so an arm missing from the callback does not
-/// compile. What its reactions send is held by `markup::Sends` over
-/// `<Policy>Sends`, what its callback answers over `<Policy>RefusalSends`
-/// ([`refusal_sends_marker`]); they are declared in the layer `home`
-/// ([`crate::scaffold::home`]), and a type it does not hold is named at its
-/// package's layer's path in `paths`.
-pub(crate) fn policy_choices(
-    policy: &crate::model::Component,
-    (target, home): (&crate::model::Component, Home),
-    pool: &[crate::model::Component],
-    paths: &crate::Paths,
-) -> Result<String, crate::CodegenError> {
-    let marker = sends_marker(policy, target, home, paths)?;
-    let refusal_marker = crate::scaffold::refusal_choice(policy, target)
-        .map(|_| refusal_sends_marker(policy, home, pool, paths))
-        .transpose()?;
-    let choices = sent_refusal_choices(policy, target, home, paths)?;
-    let items = quote! {
-        #marker
-
-        #refusal_marker
-
-        #choices
-    };
-    if items.is_empty() {
-        return Ok(String::new());
-    }
-    let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
-    Ok(prettyplease::unparse(&file))
-}
-
-/// The name of `policy`'s refusal marker, `<Policy>RefusalSends`: the
-/// type its refusal callback's `Outputs` carry.
-pub(crate) fn refusal_sends_marker_name(policy: &crate::model::Component) -> String {
-    format!("{}RefusalSends", policy.name)
-}
-
-/// What `policy`'s refusal callback answers (decision 14.140), the marker
-/// its `Outputs` carry: `Sends<C>` for each command or fact its `sends`
-/// lists, of any aggregate in `pool`, its source's facts (a compensation)
-/// among them, and for `Unsendable`. A type `home`, the layer this is, does
-/// not hold is named at its package's domain path, which `paths` must give.
-fn refusal_sends_marker(
-    policy: &crate::model::Component,
+/// The choices of `sender`, a policy or a process manager, as source for
+/// the layer `home` ([`crate::scaffold::home`]; decisions 14.118, 14.126,
+/// 14.140): `<Sender>Sends`, the marker its answers' `Outputs` (a process
+/// manager's `Managed`) carry, `Sends<C>` for each command or fact its
+/// `sends` lists, of any aggregate in `pool`; and, when a command it sends
+/// can come back, `<Sender>Command`, exactly those commands, and
+/// `<Sender>Refusal`, exactly the ways they come back
+/// ([`refusal_choices`]). A type of another package's layer is named at
+/// that layer's path in `paths`.
+pub(crate) fn sender_choices(
+    sender: &crate::model::Component,
     home: Home,
     pool: &[crate::model::Component],
     paths: &crate::Paths,
-) -> Result<TokenStream, crate::CodegenError> {
+) -> Result<String, crate::CodegenError> {
+    let answers = match sender.kind {
+        crate::model::ComponentKind::ProcessManager => "its `Managed` answers carry",
+        _ => "its `Outputs` carry",
+    };
     let doc = format!(
-        " What {}'s refusal callback answers, as its `sends` in the proto declares: \
-         the marker its `Outputs` carry.",
-        policy.name
+        " What {} sends, as its `sends` in the proto declares: the marker {answers}.",
+        sender.name
     );
-    let marker = format_ident!("{}", refusal_sends_marker_name(policy));
-    all_sends_marker(&marker, policy, home, pool, paths, &doc)
+    let marker = format_ident!("{}", sends_marker_name(sender));
+    let marker = all_sends_marker(&marker, sender, home, pool, paths, &doc)?;
+    let choices = refusal_choices(sender, home, pool, paths)?;
+    let file: syn::File = syn::parse2(quote! {
+        #marker
+
+        #choices
+    })
+    .expect("the emitter writes valid Rust");
+    Ok(prettyplease::unparse(&file))
 }
 
 /// The marker `marker`, documented `doc`: `Sends<C>` for each command or
@@ -1007,17 +980,9 @@ fn all_sends_marker(
     doc: &str,
 ) -> Result<TokenStream, crate::CodegenError> {
     let root = root();
-    let mut sent: Vec<TokenStream> = Vec::new();
-    for sends in &sender.sends {
-        let Some(input) = (pool.iter())
-            .filter(|c| c.kind == crate::model::ComponentKind::Aggregate)
-            .flat_map(|c| &c.inputs)
-            .find(|i| i.message.full_name() == sends)
-        else {
-            continue;
-        };
-        sent.push(at_home(&input.message, home, paths)?);
-    }
+    let sent = (crate::common::sent(sender, pool))
+        .map(|(_, input)| at_home(&input.message, home, paths))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(quote! {
         #[doc = #doc]
         pub enum #marker {}
@@ -1071,175 +1036,71 @@ pub(crate) fn at_home_text(
     Ok(at_home(message, home, paths)?.to_string().replace(' ', ""))
 }
 
-/// A process manager's choices, as source for its own layer (decisions
-/// 14.118, 14.140): `<ProcessManager>Sends`, the marker its `Managed`
-/// answers carry, `Sends<C>` for each command or fact its `sends` lists,
-/// of any aggregate in `pool`; and, when a command it sends can refuse,
-/// `<ProcessManager>Command`, exactly those commands, and
-/// `<ProcessManager>Refusal`, exactly their refusal messages, each once,
-/// with `read`, which reads both from the refused answer. A type of
-/// another package's layer is named at that layer's path in `paths`.
-pub(crate) fn process_manager_choices(
-    manager: &crate::model::Component,
-    pool: &[crate::model::Component],
-    paths: &crate::Paths,
-) -> Result<String, crate::CodegenError> {
-    let home = Home::Package(manager.anchor.package_name());
-    let doc = format!(
-        " What {} sends, as its `sends` in the proto declares: the marker its \
-         `Managed` answers carry.",
-        manager.name
-    );
-    let marker = format_ident!("{}", sends_marker_name(manager));
-    let marker = all_sends_marker(&marker, manager, home, pool, paths, &doc)?;
-    let choices = managed_refusal_choices(manager, pool, paths)?;
-    let file: syn::File = syn::parse2(quote! {
-        #marker
-
-        #choices
-    })
-    .expect("the emitter writes valid Rust");
-    Ok(prettyplease::unparse(&file))
-}
-
-/// `<ProcessManager>Command` and `<ProcessManager>Refusal` of
-/// [`process_manager_choices`], when a command `manager` sends can refuse.
-fn managed_refusal_choices(
-    manager: &crate::model::Component,
+/// `<Sender>Command` and `<Sender>Refusal` of [`sender_choices`], when a
+/// command `sender` sends can come back. The refusal is a choice of exactly
+/// the refusal messages those commands name, each once, and, for a process
+/// manager, of its target having moved past the sequence a command expected
+/// (decision 14.196). `read` reads both from what came back. Matching
+/// either is exhaustive, so an arm missing from the callback does not
+/// compile.
+fn refusal_choices(
+    sender: &crate::model::Component,
+    home: Home,
     pool: &[crate::model::Component],
     paths: &crate::Paths,
 ) -> Result<TokenStream, crate::CodegenError> {
-    let Some(name) = crate::scaffold::managed_refusal_choice(manager, pool) else {
+    let Some(name) = crate::scaffold::refusal_choice(sender, pool) else {
         return Ok(quote!());
     };
-    let home = Home::Package(manager.anchor.package_name());
+    let name = format_ident!("{name}");
+    let command = format_ident!("{}", crate::scaffold::sent_command_name(sender));
     let typed =
         |message: &MessageDescriptor| -> Result<(syn::Ident, TokenStream), crate::CodegenError> {
             Ok((ident(message.name()), at_home(message, home, paths)?))
         };
-    let mut commands = Vec::new();
-    let mut refusals: Vec<MessageDescriptor> = Vec::new();
-    for input in crate::common::managed_refusals(manager, pool) {
-        commands.push(typed(&input.message)?);
-        for refusal in &input.refuses {
-            if !refusals.contains(refusal) {
-                refusals.push(refusal.clone());
-            }
-        }
-    }
-    let refusals = refusals.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
-    let name = format_ident!("{name}");
-    let command = format_ident!("{}", crate::scaffold::sent_command_name(manager));
-    let command_doc = format!(
-        " A command {} sends that can refuse: what its refusal callback is handed refused.",
-        manager.name
-    );
-    let refusal_doc = format!(
-        " A typed refusal of a command {} sends: what its one refusal callback is handed.",
-        manager.name
-    );
-    let commands = typed_enum(&command, &commands, &command_doc);
-    let choice = typed_enum(&name, &refusals, &refusal_doc);
-    let root = root();
-    Ok(quote! {
-        #commands
-
-        #choice
-
-        impl #name {
-            /// The command refused and the refusal it was refused with,
-            /// read from the answer the process manager's refusal callback
-            /// is handed. A bug when the answer holds neither as the
-            /// manager's: the kernel hands the callback only a typed
-            /// refusal of a command the manager sent.
-            pub fn read(refused: &Refused) -> Result<(#command, #name), Bug> {
-                use #root::Payload as _;
-                let command = #command::from_any(refused.command_payload())
-                    .map_err(|_| Bug::new("refused-command-unknown"))?;
-                let refusal = #name::from_any(refused.refusal_object())
-                    .map_err(|_| Bug::new("refusal-unknown"))?;
-                Ok((command, refusal))
-            }
-        }
-    })
-}
-
-/// The name of `policy`'s sends marker, `<Policy>Sends`: the type its
-/// reactions' `Outputs` carry; a process manager's, the type its `Managed`
-/// answers carry.
-pub(crate) fn sends_marker_name(policy: &crate::model::Component) -> String {
-    format!("{}Sends", policy.name)
-}
-
-/// What `policy` sends (`markup::Sends`), the marker its reactions'
-/// `Outputs` carry: an uninhabited type implementing `Sends<C>` for each
-/// input of `target` its `sends` lists, and for `Unsendable`, so even one
-/// output is held by the bound. It is the domain layer's, not any
-/// implementation's: every implementation of the policy sends exactly what
-/// the proto declares, and no Rust code beside the proto adds a send. Each
-/// input is named as the layer `home` names it.
-fn sends_marker(
-    policy: &crate::model::Component,
-    target: &crate::model::Component,
-    home: Home,
-    paths: &crate::Paths,
-) -> Result<TokenStream, crate::CodegenError> {
-    let marker = format_ident!("{}", sends_marker_name(policy));
-    let root = root();
-    let sent = crate::common::sent(policy, target)
-        .map(|i| at_home(&i.message, home, paths))
-        .collect::<Result<Vec<_>, _>>()?;
-    let doc = format!(
-        " What {} sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.",
-        policy.name
-    );
-    Ok(quote! {
-        #[doc = #doc]
-        pub enum #marker {}
-
-        #(impl #root::markup::Sends<#sent> for #marker {})*
-        impl #root::markup::Sends<#root::markup::Unsendable> for #marker {}
-    })
-}
-
-/// `<Policy>Command` and `<Policy>Refusal` of [`policy_choices`], when a
-/// command `policy` sends can refuse, each type as the layer `home` names
-/// it.
-fn sent_refusal_choices(
-    policy: &crate::model::Component,
-    target: &crate::model::Component,
-    home: Home,
-    paths: &crate::Paths,
-) -> Result<TokenStream, crate::CodegenError> {
-    let Some(name) = crate::scaffold::refusal_choice(policy, target) else {
-        return Ok(quote!());
-    };
-    let name = format_ident!("{name}");
-    let command = format_ident!("{}", crate::scaffold::sent_command_name(policy));
-    let typed =
-        |message: &MessageDescriptor| -> Result<(syn::Ident, TokenStream), crate::CodegenError> {
-            Ok((ident(message.name()), at_home(message, home, paths)?))
-        };
-    let commands = crate::common::sent_refusals(policy, target)
+    let commands = crate::common::returnable(sender, pool)
         .map(|i| typed(&i.message))
         .collect::<Result<Vec<_>, _>>()?;
-    let refusals = (crate::common::sent_refusal_messages(policy, target).iter())
+    let refusals = (crate::common::sent_refusal_messages(sender, pool).iter())
         .map(typed)
         .collect::<Result<Vec<_>, _>>()?;
-    let command_doc = format!(
-        " A command {} sends that can refuse: what its refusal callback is handed refused.",
-        policy.name
-    );
-    let refusal_doc = format!(
-        " A typed refusal of a command {} sends: what its one refusal callback is handed.",
-        policy.name
-    );
+    let moves = sender.kind == crate::model::ComponentKind::ProcessManager;
+    let command_doc = match moves {
+        true => format!(
+            " A command {} sends: what its refusal callback is handed back.",
+            sender.name
+        ),
+        false => format!(
+            " A command {} sends that can refuse: what its refusal callback is handed refused.",
+            sender.name
+        ),
+    };
     let commands = typed_enum(&command, &commands, &command_doc);
-    let choice = typed_enum(&name, &refusals, &refusal_doc);
-    let root = root();
+    let refusal = match moves {
+        true => returned_choice(&name, &command, &refusals, sender),
+        false => refused_choice(&name, &command, &refusals, sender),
+    };
     Ok(quote! {
         #commands
 
+        #refusal
+    })
+}
+
+/// A policy's `<Policy>Refusal`, `name`, over `refusals`, and its `read`.
+fn refused_choice(
+    name: &syn::Ident,
+    command: &syn::Ident,
+    refusals: &[(syn::Ident, TokenStream)],
+    policy: &crate::model::Component,
+) -> TokenStream {
+    let doc = format!(
+        " A typed refusal of a command {} sends: what its one refusal callback is handed.",
+        policy.name
+    );
+    let choice = typed_enum(name, refusals, &doc);
+    let root = root();
+    quote! {
         #choice
 
         impl #name {
@@ -1258,7 +1119,84 @@ fn sent_refusal_choices(
                 Ok((command, refusal))
             }
         }
-    })
+    }
+}
+
+/// A process manager's `<ProcessManager>Refusal`, `name`: an arm of each of
+/// `refusals` and one of the target having moved, and its `read`.
+fn returned_choice(
+    name: &syn::Ident,
+    command: &syn::Ident,
+    refusals: &[(syn::Ident, TokenStream)],
+    manager: &crate::model::Component,
+) -> TokenStream {
+    let doc = format!(
+        " How a command {} sends came back: what its one refusal callback is handed.",
+        manager.name
+    );
+    let root = root();
+    let m = quote!(#root::markup);
+    let arms = refusals.iter().map(|(v, ty)| quote!(#v(#ty)));
+    let read = refusals.iter().map(|(v, ty)| {
+        quote! {
+            if let Some(value) = #m::decode_message::<#ty>(refusal)
+                .map_err(|_| Bug::new("refusal-unknown"))?
+            {
+                return Ok((command, #name::#v(value)));
+            }
+        }
+    });
+    let refusal = match refusals.is_empty() {
+        true => quote!(_),
+        false => quote!(refusal),
+    };
+    quote! {
+        #[doc = #doc]
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum #name {
+            #(#arms,)*
+            /// Its target's stream has moved past the sequence the command
+            /// expected (`Managed::send_expecting`): nothing was decided.
+            TargetMoved {
+                /// The sequence the command expected.
+                expected: #root::v1::Sequence,
+                /// The stream's next sequence, as its coordinator found it.
+                actual: #root::v1::Sequence,
+            },
+        }
+
+        impl #name {
+            /// The command that came back and how, read from what the
+            /// process manager's refusal callback is handed. A bug when it
+            /// holds neither as the manager's: the kernel hands the callback
+            /// only what came back of a command the manager sent.
+            pub fn read(
+                refused: &Refused,
+                by: &#m::RefusedBy,
+            ) -> Result<(#command, #name), Bug> {
+                use #root::Payload as _;
+                let command = #command::from_any(refused.command_payload())
+                    .map_err(|_| Bug::new("refused-command-unknown"))?;
+                match by {
+                    #m::RefusedBy::Moved { expected, actual } => Ok((
+                        command,
+                        #name::TargetMoved { expected: *expected, actual: *actual },
+                    )),
+                    #m::RefusedBy::ByBusiness(#refusal) => {
+                        #(#read)*
+                        Err(Bug::new("refusal-unknown"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The name of `policy`'s sends marker, `<Policy>Sends`: the type its
+/// reactions' `Outputs` carry; a process manager's, the type its `Managed`
+/// answers carry.
+pub(crate) fn sends_marker_name(policy: &crate::model::Component) -> String {
+    format!("{}Sends", policy.name)
 }
 
 /// The `Payload` of the enum `name` of `variants`: each variant packed as

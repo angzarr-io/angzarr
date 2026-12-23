@@ -164,7 +164,12 @@ fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
         .map(|(_, ty)| ty)
         .collect();
     payloads.sort();
-    let mut expected = enums.clone();
+    // A process manager's refusal choice is no payload: its target having
+    // moved is no message (decision 14.196). Its `read` tells the arms.
+    let mut expected: Vec<String> = (enums.iter())
+        .filter(|name| *name != "BuyInRefusal")
+        .cloned()
+        .collect();
     expected.sort();
     assert!(!expected.is_empty(), "the buy-in names its enums");
     assert_eq!(payloads, expected);

@@ -4,14 +4,16 @@
 //! its definition stands in for. It answers each
 //! trigger with the outputs its reactions name, as business code returns
 //! them (a root and a payload in the arm of its kind, decision 14.78), and
-//! answers a refusal with the outputs its ReactToRefusal callback makes, as
+//! answers a refusal with the outputs its HandleRefusal callback makes, as
 //! React answers (decisions 14.89 and 14.140), or, with no callback,
 //! ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_embedded::angzarr_router::cpb::{self, ReactRequest, ReactResponse};
+use angzarr_embedded::angzarr_router::cpb::{
+    self, HandleRefusalResponse, ReactRequest, ReactResponse,
+};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy;
@@ -56,7 +58,7 @@ pub(crate) struct Reaction {
     pub(crate) root: Root,
 }
 
-/// What the policy's ReactToRefusal callback answers, each output caused
+/// What the policy's HandleRefusal callback answers, each output caused
 /// by the trigger event.
 #[derive(Clone, Debug)]
 pub(crate) enum Translation {
@@ -75,7 +77,7 @@ pub(crate) enum Translation {
 #[derive(Default)]
 pub(crate) struct Script {
     pub(crate) reactions: Vec<Reaction>,
-    /// Its ReactToRefusal callback; none: a policy with no callback.
+    /// Its HandleRefusal callback; none: a policy with no callback.
     pub(crate) translation: Option<Translation>,
     /// Every handled source failing so.
     pub(crate) fails: Option<CodedError>,
@@ -198,12 +200,17 @@ impl Reaction {
         };
         let payload = payload(&self.aggregate, &self.command);
         cpb::Output {
-            root,
+            cover: Some(angzarr_embedded::v1::Cover {
+                aggregate: self.aggregate.clone(),
+                root,
+                edition: None,
+            }),
             cause: page.sequence,
             body: Some(match self.arm {
                 Arm::Fact => cpb::output::Body::Fact(payload),
                 Arm::Command => cpb::output::Body::Command(payload),
             }),
+            expected_sequence: None,
         }
     }
 }
@@ -253,10 +260,10 @@ impl PolicyComponent for Policy {
         Ok(ReactResponse { outputs })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         request: &RefusedCommand,
-    ) -> Result<ReactResponse, CodedError> {
+    ) -> Result<HandleRefusalResponse, CodedError> {
         let mut script = locked(&self.script);
         script.refusals.push(request.clone());
         // The trigger: the page the refused command's provenance names.
@@ -285,7 +292,8 @@ impl PolicyComponent for Policy {
                 let output = |cover: &angzarr_embedded::v1::Cover| {
                     policy::fact(cover.root.clone(), payload(&cover.aggregate, name))
                 };
-                Ok(ReactResponse {
+                Ok(HandleRefusalResponse {
+                    state: None,
                     outputs: policy::caused_by(trigger.map(output).into_iter().collect(), cause),
                 })
             }
@@ -296,7 +304,8 @@ impl PolicyComponent for Policy {
                     .zip(std::iter::repeat(page.cloned().unwrap_or_default()))
                     .map(|(reaction, page)| reaction.output(&source, &page))
                     .collect();
-                Ok(ReactResponse {
+                Ok(HandleRefusalResponse {
+                    state: None,
                     outputs: policy::caused_by(outputs, cause),
                 })
             }
@@ -305,7 +314,8 @@ impl PolicyComponent for Policy {
                 let root = (request.trigger.as_ref())
                     .and_then(|book| book.cover.as_ref())
                     .and_then(|cover| cover.root.clone());
-                Ok(ReactResponse {
+                Ok(HandleRefusalResponse {
+                    state: None,
                     outputs: policy::caused_by(vec![policy::fact(root, Any::default())], cause),
                 })
             }

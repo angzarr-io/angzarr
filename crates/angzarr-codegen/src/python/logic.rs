@@ -176,7 +176,7 @@ fn process_manager_methods(unit: &Unit) -> Vec<Method> {
 
 /// A policy's methods (see [`methods`]).
 fn policy_methods(unit: &Unit) -> Vec<Method> {
-    let sent = union(&unit.reacts_with);
+    let sent = union(&unit.answers_with);
     let reactions = unit.component.events.iter().map(|event| {
         let ty = event.name();
         Method {

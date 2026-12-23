@@ -1,3 +1,4 @@
+use angzarr_ports::HeldCovers as _;
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
@@ -427,14 +428,21 @@ pub(crate) mod fixtures {
             _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
                 aggregate,
                 state,
-                commands: vec![angzarr_embedded::v1::CommandDescriptor {
-                    type_name: "test.meet.v1.Meet".to_string(),
+                // The tests' own command, and one of its aggregate's alone,
+                // which a policy's output names it by.
+                commands: [
+                    "test.meet.v1.Meet".to_string(),
+                    format!("test.{name}.v1.Meet"),
+                ]
+                .map(|type_name| angzarr_embedded::v1::CommandDescriptor {
+                    type_name,
                     emits: [MET, ALONE]
                         .iter()
                         .map(|e| e.trim_start_matches('/').to_string())
                         .collect(),
                     ..Default::default()
-                }],
+                })
+                .to_vec(),
                 ..AggregateDescriptor::default()
             }),
         };
@@ -452,6 +460,7 @@ pub(crate) mod fixtures {
                 events: vec![any(type_url)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: rules_version.to_string(),
         }
@@ -702,12 +711,12 @@ mod resume {
     /// `left-right`: every [`MET`] of `left` sends a Meet to `right`'s
     /// stream of the same root.
     fn left_right() -> PolicyDispatch {
-        PolicyDispatch::new("left-right", "right")
-            .sending(["test.meet.v1.Meet"])
+        PolicyDispatch::new("left-right")
+            .sending(["test.right.v1.Meet"])
             .on_event("left", MET.trim_start_matches('/'), |_, source| {
                 Ok(vec![angzarr_embedded::angzarr_router::policy::command(
                     source.cover.and_then(|c| c.root.clone()),
-                    any("/test.meet.v1.Meet"),
+                    any("/test.right.v1.Meet"),
                 )])
             })
     }
@@ -921,6 +930,7 @@ mod parts {
                     events: vec![any(MET)],
                     state: Some(any("/test.stated.v1.State")),
                     outputs: Vec::new(),
+                    causes: Vec::new(),
                 })),
                 rules_version: VERSION.to_string(),
             })
@@ -1047,11 +1057,9 @@ mod parts {
 
     /// `left-right`, a policy of `left` whose every answer is a bug.
     fn buggy() -> PolicyDispatch {
-        PolicyDispatch::new("left-right", "right").on_event(
-            "left",
-            MET.trim_start_matches('/'),
-            |_, _| Err(CodedError::bug("toy-left-right-broken", []).into()),
-        )
+        PolicyDispatch::new("left-right").on_event("left", MET.trim_start_matches('/'), |_, _| {
+            Err(CodedError::bug("toy-left-right-broken", []).into())
+        })
     }
 
     /// The store keeps a policy's dead letter (it is a DeadLetterStore),
@@ -1138,7 +1146,7 @@ mod parts {
             (conditions(&cleared), cleared.unreplayed_letters),
             (vec![ReadinessCondition::Degraded], 0)
         );
-        assert_eq!(cleared.held_streams, [cover("left", 1)], "still owed");
+        assert_eq!(cleared.held_covers(), [cover("left", 1)], "still owed");
     }
 
     /// Why: a handler run sync inline that holds a stream at a failure
@@ -1166,7 +1174,7 @@ mod parts {
             .unwrap()
             .expect("a policy");
         assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
-        assert_eq!(held.held_streams, [cover("left", 1)]);
+        assert_eq!(held.held_covers(), [cover("left", 1)]);
         assert_eq!(held.unreplayed_letters, 1, "the letter alone");
     }
 
@@ -1246,7 +1254,7 @@ mod parts {
             .unwrap()
             .expect("a projector");
         assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
-        assert_eq!(held.held_streams, [cover("left", 1)]);
+        assert_eq!(held.held_covers(), [cover("left", 1)]);
         assert_eq!(held.unreplayed_letters, 1, "given up at the budget");
     }
 
@@ -1266,7 +1274,7 @@ mod parts {
     ) -> angzarr_embedded::v1::ComponentReadiness {
         let held = async {
             let mut now = app.readiness(name).await.unwrap().expect("a component");
-            while now.held_streams.is_empty() {
+            while now.held.is_empty() {
                 let changed = app.readiness_change(name, &now).await.unwrap();
                 now = changed.expect("a component");
             }
@@ -1311,7 +1319,7 @@ mod parts {
             let mut found = conditions(&ready);
             found.sort_by_key(|c| *c as i32);
             assert_eq!(found, expected, "{setting:?}");
-            assert_eq!(ready.held_streams, [cover("left", 1)], "{setting:?}");
+            assert_eq!(ready.held_covers(), [cover("left", 1)], "{setting:?}");
         }
     }
 
@@ -1366,7 +1374,7 @@ mod parts {
         let (ready, ()) = tokio::join!(reading, failing);
         let ready = ready.unwrap().expect("a component");
         let halted = conditions(&ready).contains(&ReadinessCondition::Halted);
-        let holds = !ready.held_streams.is_empty();
+        let holds = !ready.held.is_empty();
         assert_eq!((holds, halted), (true, true), "{ready:?}");
     }
 
@@ -1544,8 +1552,8 @@ mod parts {
         // Root 2's step is a bug; root 1's sends right a Meet.
         registry
             .dispatch_policy(
-                PolicyDispatch::new("left-right", "right")
-                    .sending(["test.meet.v1.Meet"])
+                PolicyDispatch::new("left-right")
+                    .sending(["test.right.v1.Meet"])
                     .on_event("left", MET.trim_start_matches('/'), |_, source| {
                         let root = source.cover.and_then(|c| c.root.clone());
                         if root == cover("left", 2).root {
@@ -1553,7 +1561,7 @@ mod parts {
                         }
                         Ok(vec![angzarr_embedded::angzarr_router::policy::command(
                             cover("right", 1).root,
-                            any("/test.meet.v1.Meet"),
+                            any("/test.right.v1.Meet"),
                         )])
                     }),
             )

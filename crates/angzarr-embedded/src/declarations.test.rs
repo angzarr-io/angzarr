@@ -70,9 +70,13 @@ impl Order {
             Scripted::Sends(sent) => (
                 vec![any(ITEM_ADDED)],
                 vec![cpb::Output {
-                    root: Some(crate::toys::root(2)),
+                    cover: Some(crate::v1::Cover {
+                        root: Some(crate::toys::root(2)),
+                        ..Default::default()
+                    }),
                     body: Some(cpb::output::Body::Command(any(sent))),
                     cause: None,
+                    expected_sequence: None,
                 }],
             ),
             Scripted::Refusal(_) => (Vec::new(), Vec::new()),
@@ -81,6 +85,7 @@ impl Order {
             events,
             state: None,
             outputs,
+            causes: Vec::new(),
         }
     }
 }

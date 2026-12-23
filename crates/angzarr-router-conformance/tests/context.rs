@@ -103,7 +103,7 @@ fn metadata(text: &str) -> pb::EventMeta {
     regex = r#"^an Increased event of counter root "([^"]*)" at sequence (\d+) is dispatched, (recorded by .*)$"#
 )]
 async fn policy_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: String) {
-    let policy = conf::metadata_policy(&w.target, w.read.clone());
+    let policy = conf::metadata_policy(w.read.clone());
     let trigger = cpb::ReactRequest {
         events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
     };

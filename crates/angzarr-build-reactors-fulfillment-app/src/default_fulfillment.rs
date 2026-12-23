@@ -64,7 +64,10 @@ impl Fulfillment for DefaultFulfillment {
         _ctx: &Refused,
     ) -> Result<Managed<FulfillmentEvent, FulfillmentSends>, Bug> {
         let FulfillmentCommand::TakePayment(_) = command;
-        let FulfillmentRefusal::PaymentDeclined(PaymentDeclined { reason }) = refusal;
+        let FulfillmentRefusal::PaymentDeclined(PaymentDeclined { reason }) = refusal else {
+            // It sends no command expecting a sequence, so none moves.
+            return Err(Bug::new("target-moved-unexpected"));
+        };
         Ok(Managed::new()
             .record(FulfillmentFailed {
                 reason: reason.clone(),

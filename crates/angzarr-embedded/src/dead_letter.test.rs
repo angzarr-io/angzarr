@@ -575,6 +575,7 @@ fn a_refusal_letters_line_names_the_refused_command_and_its_triggers_stream() {
                 command: Some(deposit_book()),
                 refusal: Some(pack(&account::cmd::Deposit { cents: 2 })),
                 instance: None,
+                moved: None,
             },
         ))),
         why: Some(reason("ANGZARR_REASON_NO_REFUSAL_HANDLER", &[])),

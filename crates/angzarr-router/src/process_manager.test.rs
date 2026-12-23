@@ -3,7 +3,7 @@
 //! each declared page of the trigger on the state with the earlier pages'
 //! events folded in; Record of a RecordRefusal runs the one refusal callback
 //! the same way. Both answer accepted: the PM's events, its state with them
-//! folded in, and its outputs, each output naming its cause.
+//! folded in, and its outputs, each event and output naming its cause.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +14,7 @@ use crate::cpb;
 use crate::error::{AngzarrReason, HandlerError, Refusal};
 use crate::pb;
 use crate::policy;
-use crate::process_manager::{ProcessManagerDispatch, Reaction};
+use crate::process_manager::{ProcessManagerDispatch, Reaction, Refused};
 use crate::rebuild::Rebuilder;
 use crate::test_support::*;
 
@@ -109,13 +109,16 @@ fn trigger(
     )
 }
 
-/// Its accepted answer: `events`, `state` and `outputs`, at rules version 7.
-fn accepted(events: &[&str], state: &str, outputs: Vec<cpb::Output>) -> cpb::RecordResponse {
+/// Its accepted answer: `events`, each with its cause's sequence, `state` and `outputs`, at rules version 7.
+fn accepted(events: &[(&str, u64)], state: &str, outputs: Vec<cpb::Output>) -> cpb::RecordResponse {
     cpb::RecordResponse {
         accepted: Some(cpb::Accepted {
-            events: events.iter().map(|label| cover_any(label)).collect(),
+            events: events.iter().map(|(label, _)| cover_any(label)).collect(),
             state: Some(cover_any(state)),
             outputs,
+            causes: (events.iter())
+                .map(|(_, cause)| pb::Sequence::at(*cause))
+                .collect(),
         }),
         rules_version: "7".to_string(),
     }
@@ -131,7 +134,8 @@ fn caused(label: &str, sequence: u64) -> cpb::Output {
 // Each declared page runs on the state rebuilt from the instance's
 // stream with every earlier page's events folded in, so a later event sees
 // what an earlier one decided; the answer is every page's events, the
-// state with all of them folded in, and the outputs, each naming its page.
+// state with all of them folded in, and the outputs, each event (decision
+// 14.174) and output naming its page.
 // An undeclared page answers nothing.
 #[test]
 fn a_trigger_runs_each_page_on_the_state_with_earlier_events_folded_in() {
@@ -141,7 +145,7 @@ fn a_trigger_runs_each_page_on_the_state_with_earlier_events_folded_in() {
     assert_eq!(
         answer,
         accepted(
-            &["a/h", "b/h+a/h"],
+            &[("a/h", 3), ("b/h+a/h", 5)],
             "h,a/h,b/h+a/h",
             vec![caused("a/h", 3), caused("b/h+a/h", 5)],
         )
@@ -341,6 +345,7 @@ fn refused(cause: u64) -> cpb::RecordRequest {
             })),
             // The process manager instance's own stream (decision 14.151).
             instance: Some(stream("buyin", None, 3)),
+            moved: None,
         }),
     };
     wrapped(any_of(&refused), Some(history()), None)
@@ -354,7 +359,7 @@ fn a_refusal_answers_as_a_trigger_does_caused_by_the_trigger_event() {
     let answer = buyin().record(&refused(5)).expect("translated");
     assert_eq!(
         answer,
-        accepted(&["hold/h"], "h,hold/h", vec![caused("hold/h", 5)])
+        accepted(&[("hold/h", 5)], "h,hold/h", vec![caused("hold/h", 5)])
     );
 }
 
@@ -365,10 +370,10 @@ fn translate_hands_the_callback_the_command_refusal_and_trigger() {
     let handed = Arc::new(Mutex::new(Vec::new()));
     let captured = handed.clone();
     let pm = ProcessManagerDispatch::new("buyin", "buyin", folding()).on_refused(
-        move |command, refusal, _state, ctx| {
+        move |command, came_back, _state, ctx| {
             captured.lock().unwrap().push((
                 command.clone(),
-                refusal.clone(),
+                came_back.clone(),
                 ctx.trigger.sequence.sequence,
             ));
             Ok(Reaction::default())
@@ -379,12 +384,43 @@ fn translate_hands_the_callback_the_command_refusal_and_trigger() {
         *handed.lock().unwrap(),
         vec![(
             cover_any("hold"),
-            any_of(&InsufficientFunds {
+            Refused::ByBusiness(any_of(&InsufficientFunds {
                 available: 1,
                 requested: 2
-            }),
+            })),
             3
         )]
+    );
+}
+
+// Decision 14.196: a command whose stated sequence no longer holds comes
+// back to the one callback as that, with both sequences, never as an
+// empty refusal the business code would misread.
+#[test]
+fn the_callback_is_told_a_target_moved_with_both_sequences() {
+    let handed = Arc::new(Mutex::new(Vec::new()));
+    let captured = handed.clone();
+    let pm = ProcessManagerDispatch::new("buyin", "buyin", folding()).on_refused(
+        move |_command, came_back, _state, _ctx| {
+            captured.lock().unwrap().push(came_back.clone());
+            Ok(Reaction::default())
+        },
+    );
+    let fact = cpb::RecordRefusal {
+        refused: Some(pb::RefusedCommand {
+            moved: Some(pb::TargetMoved {
+                expected: Some(pb::Sequence::at(4)),
+                actual: Some(pb::Sequence::at(6)),
+            }),
+            ..pb::RefusedCommand::default()
+        }),
+    };
+    pm.record(&wrapped(any_of(&fact), Some(history()), None))
+        .expect("answered");
+    let (expected, actual) = (pb::Sequence::at(4), pb::Sequence::at(6));
+    assert_eq!(
+        *handed.lock().unwrap(),
+        [Refused::Moved { expected, actual }]
     );
 }
 

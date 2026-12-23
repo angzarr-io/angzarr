@@ -655,8 +655,10 @@ impl<S> PlaceOrderEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for PlaceOrder {
+    const AGGREGATE: &'static str = "orders";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for PlaceOrder {}
 impl ::angzarr_embedded::markup::Unrooted for PlaceOrder {
     type Root = OrderRoot;
 }

@@ -98,11 +98,6 @@ pub(crate) struct IngesterEntry {
 #[derive(Clone)]
 pub struct PolicyEntry {
     pub(crate) dispatch: Arc<dyn DynPolicyComponent>,
-    /// The one aggregate a policy's commands may go to
-    /// (`PolicyDescriptor.output_aggregate`): what the kernel addresses
-    /// them to (decision 14.42). Empty for a reactor, whose each output
-    /// goes to the aggregate whose declaration takes its type.
-    pub(crate) output_aggregate: String,
     /// `COMPONENT_KIND_POLICY` or `COMPONENT_KIND_REACTOR`: what its dead
     /// letters and its readiness name it.
     pub(crate) kind: ComponentKind,
@@ -119,17 +114,14 @@ impl PolicyEntry {
         self.dispatch.input_aggregates()
     }
 
-    /// What its outputs are held to: its name, output aggregate and `sends`.
-    pub(crate) fn declared(&self) -> super::policy::Declared<'_> {
-        self.declared_to(&self.output_aggregate)
-    }
-
-    /// Its declaration, its outputs' aggregate `output_aggregate`.
-    fn declared_to<'a>(&'a self, output_aggregate: &'a str) -> super::policy::Declared<'a> {
+    /// What its outputs are held to: its name, its `sends`, and whether
+    /// this answer may go to its trigger's own stream: a refusal
+    /// callback's (`refusal`) may.
+    pub(crate) fn declared(&self, refusal: bool) -> super::policy::Declared<'_> {
         super::policy::Declared {
             name: self.dispatch.name(),
-            output_aggregate,
             sends: self.dispatch.sends(),
+            own_stream: refusal,
         }
     }
 
@@ -140,45 +132,6 @@ impl PolicyEntry {
             kind: self.kind,
         }
     }
-
-    /// `outputs` of its React for `trigger`'s stream, checked and addressed
-    /// ([`check_outputs`](super::policy::check_outputs)): a policy's each
-    /// to its one output aggregate; a reactor's each to the aggregate
-    /// `catalog` says takes its type, as a process manager's (none when no
-    /// aggregate here does, so the order is refused as malformed at its
-    /// step).
-    pub(crate) fn addressed(
-        &self,
-        catalog: &Catalog,
-        trigger: &angzarr_proto::v1::Cover,
-        outputs: Vec<angzarr_router::cpb::Output>,
-    ) -> Result<
-        Vec<(angzarr_proto::v1::Cover, super::policy::OutputBody)>,
-        angzarr_router::error::CodedError,
-    > {
-        use super::policy::check_outputs;
-        if self.kind != ComponentKind::Reactor {
-            return check_outputs(self.declared(), trigger, outputs);
-        }
-        let mut addressed = Vec::with_capacity(outputs.len());
-        for output in outputs {
-            let destination = taker(catalog, &output);
-            let checked = check_outputs(self.declared_to(&destination), trigger, vec![output]);
-            addressed.extend(checked?);
-        }
-        Ok(addressed)
-    }
-}
-
-/// The aggregate whose declaration `catalog` holds takes `output`'s type,
-/// as a command or a fact; empty when none does.
-fn taker(catalog: &Catalog, output: &angzarr_router::cpb::Output) -> String {
-    use angzarr_router::cpb::output::Body;
-    let Some(Body::Command(payload) | Body::Fact(payload)) = &output.body else {
-        return String::new();
-    };
-    let name = super::payload::type_name(&payload.type_url);
-    catalog.taker(name).unwrap_or_default()
 }
 
 /// A registered process manager (decision 14.136), as its descriptor
@@ -209,13 +162,12 @@ pub struct ProcessManagerEntry {
 }
 
 impl ProcessManagerEntry {
-    /// Its declaration, as a policy's output checks read it, its outputs'
-    /// aggregate `output_aggregate`.
-    pub(crate) fn declared<'a>(&'a self, output_aggregate: &'a str) -> crate::policy::Declared<'a> {
+    /// What its outputs are held to, as [`PolicyEntry::declared`].
+    pub(crate) fn declared(&self, refusal: bool) -> crate::policy::Declared<'_> {
         crate::policy::Declared {
             name: &self.name,
-            output_aggregate,
             sends: &self.sends,
+            own_stream: refusal,
         }
     }
 
@@ -595,8 +547,7 @@ impl Registry {
         descriptor: ComponentDescriptor,
         policy: P,
     ) -> Result<&mut Self, Misconfigured> {
-        let (described, output_aggregate) = super::policy::described(descriptor, policy)?;
-        self.push_policy(Box::new(described), output_aggregate)
+        self.push_policy(Box::new(super::policy::described(descriptor, policy)?))
     }
 
     /// Register `policy`, a policy written by hand as angzarr-router's
@@ -615,14 +566,12 @@ impl Registry {
         descriptor: ComponentDescriptor,
         policy: impl router::PolicyComponent + 'static,
     ) -> Result<&mut Self, Misconfigured> {
-        let (described, output_aggregate) = DescribedPolicy::new(descriptor, policy)?;
-        self.push_policy(Box::new(described), output_aggregate)
+        self.push_policy(Box::new(DescribedPolicy::new(descriptor, policy)?))
     }
 
     fn push_policy(
         &mut self,
         dispatch: Box<dyn DynPolicyComponent>,
-        output_aggregate: String,
     ) -> Result<&mut Self, Misconfigured> {
         let name = dispatch.name();
         self.reader_free(name)?;
@@ -630,7 +579,6 @@ impl Registry {
         (self.catalog).list_reader(name, ComponentKind::Policy, sources)?;
         self.policies.push(PolicyEntry {
             dispatch: Arc::from(dispatch),
-            output_aggregate,
             kind: ComponentKind::Policy,
         });
         Ok(self)
@@ -691,7 +639,6 @@ impl Registry {
         (self.catalog).list_reader(&name, ComponentKind::Reactor, sources)?;
         self.policies.push(PolicyEntry {
             dispatch: Arc::new(reacting),
-            output_aggregate: String::new(),
             kind: ComponentKind::Reactor,
         });
         Ok(self)

@@ -1135,13 +1135,14 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
         }),
         pb::ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
             input_aggregates: vec!["order".to_string()],
-            output_aggregate: "inventory".to_string(),
             sends: Vec::new(),
+            per_call: 0,
         }),
         pb::ComponentKind::Projector => Kind::Projector(pb::ProjectorDescriptor {
             input_aggregates: vec!["order".to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         }),
         _ => Kind::Aggregate(pb::AggregateDescriptor {
             aggregate: "order".to_string(),
@@ -1162,26 +1163,6 @@ fn policy_of(descriptor: &mut pb::ComponentDescriptor) -> &mut pb::PolicyDescrip
         Some(pb::component_descriptor::Kind::Policy(policy)) => policy,
         _ => panic!("a policy's descriptor"),
     }
-}
-
-/// C-0687: the host refuses a policy's descriptor with no output aggregate,
-/// naming the component, under ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE.
-#[test]
-fn a_policy_descriptor_without_an_output_aggregate_is_refused() {
-    use coded_diagnostic::Diagnostic;
-    let mut descriptor = described(pb::ComponentKind::Policy);
-    assert_eq!(angzarr_embedded::validate_descriptor(&descriptor), Ok(()));
-    policy_of(&mut descriptor).output_aggregate = String::new();
-    let refused = angzarr_embedded::validate_descriptor(&descriptor)
-        .err()
-        .unwrap();
-    assert_eq!(refused.code(), "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE");
-    assert_eq!(
-        refused,
-        angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
-            component: "order".to_string()
-        }
-    );
 }
 
 /// C-0687, every row: each fault refused under its own reason, a valid
@@ -1211,7 +1192,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             .map(|r| coded_diagnostic::Diagnostic::code(&r).to_string())
     };
     type Fault = fn(&mut pb::ComponentDescriptor);
-    let cases: [(pb::ComponentKind, Fault, &str); 8] = [
+    let cases: [(pb::ComponentKind, Fault, &str); 7] = [
         (
             Aggregate,
             |d| d.rules_version.clear(),
@@ -1247,11 +1228,6 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
                 }
             },
             "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
-        ),
-        (
-            Policy,
-            |d| policy_of(d).output_aggregate.clear(),
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
         ),
         (
             Policy,
@@ -1292,7 +1268,7 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
 
 /// A restarted child is registered by its new descriptor only if it is
 /// the same component: its name and kind, and for a policy or projector
-/// its inputs and output aggregate, which its registration routes by. An
+/// its inputs, which its registration routes by. An
 /// aggregate may change anything else (its rules version, its state, its
 /// starting types).
 #[test]
@@ -1327,9 +1303,6 @@ fn a_restarted_child_must_describe_the_same_component() {
         ..policy.clone()
     };
     assert!(same_component(PolicyKind, &policy, &rebuilt));
-    let mut rerouted = policy.clone();
-    policy_of(&mut rerouted).output_aggregate = "billing".to_string();
-    assert!(!same_component(PolicyKind, &policy, &rerouted));
     let mut resourced = policy.clone();
     policy_of(&mut resourced).input_aggregates = vec!["cart".to_string()];
     assert!(!same_component(PolicyKind, &policy, &resourced));
@@ -1340,6 +1313,7 @@ fn a_restarted_child_must_describe_the_same_component() {
             input_aggregates: vec!["order".to_string(), "cart".to_string()],
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
         ..projector.clone()
     };
@@ -2366,14 +2340,13 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
 #[test]
 fn a_child_describing_another_kind_than_configured_fails_its_start() {
     use coded_diagnostic::Diagnostic;
-    use fake_child::{kind, INPUT_ENV, KIND_ENV, TARGET_ENV};
+    use fake_child::{kind, INPUT_ENV, KIND_ENV};
     let tag = format!("another-kind-{}", std::process::id());
     let child = with(
         player(mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
             (TAG_ENV, &tag),
         ],
     );
@@ -2401,14 +2374,13 @@ fn a_child_describing_another_kind_than_configured_fails_its_start() {
 /// its own socket.
 #[test]
 fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
-    use fake_child::{kind, EOF_MARK_ENV, INPUT_ENV, KIND_ENV, TARGET_ENV};
+    use fake_child::{kind, EOF_MARK_ENV, INPUT_ENV, KIND_ENV};
     let mark = TestFile::new("angzarr-host-refused", "eof");
     let child = with(
         player(mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
             (EOF_MARK_ENV, mark.to_str().unwrap()),
         ],
     );

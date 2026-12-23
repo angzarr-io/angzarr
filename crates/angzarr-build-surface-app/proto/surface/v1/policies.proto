@@ -10,6 +10,6 @@ import "io/angzarr/v1/options.proto";
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
-    policy: {output_aggregate: "wallet" sends: ["surface.v1.Hold", "surface.v1.HoldLost"]}
+    policy: {sends: ["surface.v1.Hold", "surface.v1.HoldLost"]}
   };
 }

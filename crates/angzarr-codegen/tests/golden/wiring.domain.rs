@@ -143,20 +143,14 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     }
 }
 
-/// What ApprovalsSchedulerPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What ApprovalsSchedulerPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum ApprovalsSchedulerPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::ws::domain::Schedule>
 for ApprovalsSchedulerPolicySends {}
+impl ::angzarr_embedded::markup::Sends<::wa::domain::RecordScheduleRefused>
+for ApprovalsSchedulerPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for ApprovalsSchedulerPolicySends {}
-/// What ApprovalsSchedulerPolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
-pub enum ApprovalsSchedulerPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::ws::domain::Schedule>
-for ApprovalsSchedulerPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::wa::domain::RecordScheduleRefused>
-for ApprovalsSchedulerPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-for ApprovalsSchedulerPolicyRefusalSends {}
 /// A command ApprovalsSchedulerPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApprovalsSchedulerPolicyCommand {
@@ -299,10 +293,10 @@ pub trait ApprovalsSchedulerPolicy: Sized + ::core::marker::Send + ::core::marke
         command: ApprovalsSchedulerPolicyCommand,
         refusal: ApprovalsSchedulerPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<ApprovalsSchedulerPolicyRefusalSends>, Bug>;
+    ) -> Result<Outputs<ApprovalsSchedulerPolicySends>, Bug>;
 }
 
-/// What SchedulerApprovalsPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What SchedulerApprovalsPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum SchedulerApprovalsPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::wa::domain::RecordFired>
 for SchedulerApprovalsPolicySends {}

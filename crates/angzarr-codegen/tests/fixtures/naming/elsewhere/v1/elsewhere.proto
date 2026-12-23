@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+// The aggregate policy.proto's policy sends to: another generation's, its
+// file never among those a test generates.
+package naming.elsewhere.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message ShelfState {
+  option (io.angzarr.v1.component) = {
+    component_name: "shelves"
+    aggregate: {aggregate: "shelves"}
+  };
+}
+
+message ShelveBook {
+  option (io.angzarr.v1.command) = {component: "naming.elsewhere.v1.ShelfState"};
+}

@@ -28,8 +28,7 @@ use super::*;
 use crate::error::cover_text;
 use crate::payload::type_name;
 use crate::policy::{
-    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, cover_in, page_of,
-    refusal_answered, Order, OutputBody,
+    addressed, answered, by_cause, cause_not_in_book, cover_in, page_of, refusal_answered, Order,
 };
 use crate::registry::ProcessManagerEntry;
 use crate::store::Stepped;
@@ -392,13 +391,18 @@ impl Run<'_> {
                 sequence: Some(Sequence::at(sequence)),
             });
         }
+        let catalog = self.registry.catalog();
         let mut orders = Vec::new();
         for (page, outputs) in
             by_cause(&manager.name, book, accepted.outputs).map_err(KernelError::Router)?
         {
-            let addressed = self
-                .addressed(manager, &source, outputs, refused.is_some())
-                .map_err(KernelError::Router)?;
+            let addressed = addressed(
+                manager.declared(refused.is_some()),
+                catalog,
+                &source,
+                outputs,
+            )
+            .map_err(KernelError::Router)?;
             let trigger = EventRef {
                 stream: Some(source.clone()),
                 sequence: page.sequence,
@@ -424,44 +428,6 @@ impl Run<'_> {
             orders,
             snapshot,
         })
-    }
-
-    /// `outputs`, `manager`'s for one page of `source`, checked and
-    /// addressed: a trigger's as a policy's React outputs are, each to the
-    /// aggregate whose declaration takes its type ([`check_outputs`]); its
-    /// refusal callback's (`refusal`) as a policy's refusal callback's, a
-    /// compensation to the trigger's own stream allowed
-    /// ([`check_refusal_outputs`]; decision 14.140).
-    fn addressed(
-        &self,
-        manager: &ProcessManagerEntry,
-        source: &Cover,
-        outputs: Vec<cpb::Output>,
-        refusal: bool,
-    ) -> Result<Vec<(Cover, OutputBody)>, angzarr_router::error::CodedError> {
-        if refusal {
-            let catalog = self.registry.catalog();
-            return check_refusal_outputs(manager.declared(""), catalog, source, outputs);
-        }
-        let mut addressed = Vec::with_capacity(outputs.len());
-        for output in outputs {
-            let destination = self.destination(&output);
-            let checked = check_outputs(manager.declared(&destination), source, vec![output]);
-            addressed.extend(checked?);
-        }
-        Ok(addressed)
-    }
-
-    /// The aggregate whose declaration takes `output`'s type, as a command
-    /// or a fact; none when no aggregate here declares it (the order is
-    /// then refused as malformed at the step, [`Run::routable`]).
-    fn destination(&self, output: &cpb::Output) -> String {
-        let payload = match &output.body {
-            Some(cpb::output::Body::Command(any) | cpb::output::Body::Fact(any)) => any,
-            None => return String::new(),
-        };
-        let name = super::super::payload::type_name(&payload.type_url);
-        self.registry.catalog().taker(name).unwrap_or_default()
     }
 
     /// `managed`, when each of its orders is one the kernel would take as
@@ -695,6 +661,7 @@ impl Run<'_> {
             command: delivered.to_command(),
             refusal: Some(refusal.clone()),
             instance: Some(instance.clone()),
+            moved: None,
         };
         let mut races = 1;
         loop {

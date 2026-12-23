@@ -29,7 +29,7 @@ use angzarr_proto::v1::ConflictMode;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::common::{refusal_choice_name, sent_refusals, snake};
+use crate::common::{refusal_choice_name, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input, owner};
 use crate::rust::{ident, root};
@@ -122,7 +122,8 @@ pub struct PinDrift {
 /// so each is stubbed.
 ///
 /// A policy is scaffolded when an aggregate or a process manager of the
-/// descriptor set owns each of its sources and its `output_aggregate`.
+/// descriptor set owns each of its sources and an aggregate of it takes
+/// each of its `sends`.
 pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFile>, CodegenError> {
     scaffold_with(descriptor_set, files, &[], &[])
 }
@@ -148,7 +149,7 @@ pub fn scaffold_with(
     for component in scaffolded {
         let obsolete = snake(component.anchor.name());
         let anchor = component.anchor.full_name().to_string();
-        let home = home(component, &pool, Generation::Ordinary)?;
+        let home = home(component, &pool, Generation::Ordinary);
         let methods = interface_methods(component, &pool, home, &paths)?;
         let stubs: Vec<&Method> = methods.iter().filter(|m| m.default.is_none()).collect();
         out.push(ScaffoldFile::new(
@@ -332,7 +333,6 @@ fn policy_methods(
     home: Home,
     paths: &crate::Paths,
 ) -> Result<Vec<Method>, CodegenError> {
-    let target = component.target(pool)?;
     let mut reactions = Vec::with_capacity(component.events.len());
     for event in &component.events {
         let ty = crate::rust::at_home_text(event, home, paths)?;
@@ -353,7 +353,7 @@ fn policy_methods(
             default: None,
         });
     }
-    let callback = refusal_choice(component, target).map(|refusal| Method {
+    let callback = refusal_choice(component, pool).map(|refusal| Method {
         name: "refused".to_string(),
         receiver: "&self",
         params: vec![
@@ -363,7 +363,7 @@ fn policy_methods(
         ],
         returns: Some(format!(
             "Result<Outputs<{}>, Bug>",
-            crate::rust::refusal_sends_marker_name(component)
+            crate::rust::sends_marker_name(component)
         )),
         asynchronous: false,
         refused: true,
@@ -412,7 +412,7 @@ fn process_manager_methods(
             default: None,
         });
     }
-    let callback = managed_refusal_choice(component, pool).map(|refusal| Method {
+    let callback = refusal_choice(component, pool).map(|refusal| Method {
         name: "refused".to_string(),
         receiver: "&self",
         params: vec![
@@ -455,16 +455,6 @@ fn fold_params(event: &prost_reflect::MessageDescriptor) -> Vec<(String, String)
     ]
 }
 
-/// The domain layer's choice of the typed refusals a process manager is
-/// handed (`<ProcessManager>Refusal`), when a command it sends, of any
-/// aggregate of `pool`, can refuse: what its one refusal callback is handed.
-pub(crate) fn managed_refusal_choice(manager: &Component, pool: &[Component]) -> Option<String> {
-    (crate::common::managed_refusals(manager, pool)
-        .next()
-        .is_some())
-    .then(|| format!("{}Refusal", manager.name))
-}
-
 /// The domain layer's choice of an aggregate's facts (`<Aggregate>Fact`), when it
 /// takes any: the facts the kernel decodes for it.
 pub(crate) fn fact_choice(aggregate: &Component) -> Option<String> {
@@ -472,11 +462,13 @@ pub(crate) fn fact_choice(aggregate: &Component) -> Option<String> {
         .then(|| format!("{}Fact", aggregate.name))
 }
 
-/// The domain layer's choice of the typed refusals `policy` is handed
-/// (`<Policy>Refusal`), when a command it sends of `target`'s can refuse:
-/// what its one refusal callback is handed.
-pub(crate) fn refusal_choice(policy: &Component, target: &Component) -> Option<String> {
-    (sent_refusals(policy, target).next().is_some()).then(|| format!("{}Refusal", policy.name))
+/// The domain layer's choice of how a command `sender`, a policy or a
+/// process manager, sends an aggregate of `pool` comes back
+/// (`<Sender>Refusal`), when one can: what its one refusal callback is
+/// handed.
+pub(crate) fn refusal_choice(sender: &Component, pool: &[Component]) -> Option<String> {
+    (crate::common::returnable(sender, pool).next().is_some())
+        .then(|| format!("{}Refusal", sender.name))
 }
 
 /// The domain layer's choice of the commands `policy` sends that can
@@ -1232,7 +1224,7 @@ pub fn adapters_with(
             }
             ComponentKind::Policy => {
                 markup.extend(["Commands", "IntoBug", "PolicyContext", "Report"]);
-                let home = home(component, &components, Generation::Ordinary)?;
+                let home = home(component, &components, Generation::Ordinary);
                 let methods = policy_methods(component, &components, home, &paths)?;
                 let refused = methods.iter().any(|m| m.refused);
                 if refused {
@@ -1242,7 +1234,7 @@ pub fn adapters_with(
             }
             ComponentKind::ProcessManager if !is_remote => {
                 markup.push("Managed");
-                if managed_refusal_choice(component, &pool).is_some() {
+                if refusal_choice(component, &pool).is_some() {
                     markup.push("Refused");
                 }
                 process_manager_adapter(component, &pool, &paths, domain)?
@@ -1262,7 +1254,7 @@ pub fn adapters_with(
                 aggregate_adapter(component, domain)
             }
         };
-        let package = home(component, &components, Generation::Ordinary)?
+        let package = home(component, &components, Generation::Ordinary)
             .package()
             .unwrap_or_default();
         match packages.iter_mut().find(|(p, _)| p == package) {
@@ -1319,14 +1311,9 @@ pub(crate) fn wiring_layer(
 ) -> Result<String, CodegenError> {
     let mut items = Vec::with_capacity(policies.len() * 2);
     for policy in policies {
-        let target = policy.target(pool)?;
         let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
-        items.push(crate::rust::policy_choices(
-            policy,
-            (target, Home::Wiring),
-            pool,
-            paths,
-        )?);
+        let choices = crate::rust::sender_choices(policy, Home::Wiring, pool, paths)?;
+        items.push(choices);
         items.push(interface_source(policy, &methods));
     }
     Ok(crate::headed(".rs", crate::rust::wiring_layer(&items)))
@@ -1341,7 +1328,7 @@ pub(crate) fn wiring_adapters(
     paths: &crate::Paths,
     files: &[&str],
 ) -> Result<String, CodegenError> {
-    let mut markup = vec!["Commands", "IntoBug", "PolicyContext", "Report"];
+    let mut markup = vec!["PolicyContext"];
     let mut adapters = TokenStream::new();
     for policy in policies {
         let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
@@ -1428,21 +1415,28 @@ impl<'a> Home<'a> {
 
 /// The layer that declares `component`'s interface, what every emitter
 /// asks: in a generation of policies alone, a policy's is the wiring
-/// layer; else a policy's is its target's package's (beside the outputs it
-/// names, whatever package declares the policy), and any other component's
-/// its own. A policy whose target none of `components` owns is refused.
+/// layer; else a policy's is the package of the aggregate the first of its
+/// `sends` goes to (beside the outputs it names, whatever package declares
+/// the policy; its own when it sends nothing), and any other component's
+/// its own.
 pub(crate) fn home<'a>(
     component: &'a Component,
     components: &'a [Component],
     generation: Generation,
-) -> Result<Home<'a>, crate::error::MarkupError> {
-    Ok(match (component.kind, generation) {
+) -> Home<'a> {
+    match (component.kind, generation) {
         (ComponentKind::Policy, Generation::PoliciesAlone) => Home::Wiring,
         (ComponentKind::Policy, Generation::Ordinary) => {
-            Home::Package(component.target(components)?.anchor.package_name())
+            let first = crate::common::sent(component, components).next();
+            Home::Package(
+                first
+                    .map_or(component, |(target, _)| target)
+                    .anchor
+                    .package_name(),
+            )
         }
         _ => Home::Package(component.anchor.package_name()),
-    })
+    }
 }
 
 /// The adapters of each package, reading its domain layer: over one layer,
@@ -1702,7 +1696,8 @@ fn process_manager_adapter(
     let handled = (component.handles.iter())
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
-    let callback = managed_refusal_choice(component, components).map(|refusal| {
+    let root = root();
+    let callback = refusal_choice(component, components).map(|refusal| {
         let refusal = format_ident!("{refusal}");
         let event = format_ident!("{}Event", component.name);
         let marker = format_ident!("{}", crate::rust::sends_marker_name(component));
@@ -1710,8 +1705,9 @@ fn process_manager_adapter(
             fn refused(
                 &self,
                 refused: &Refused,
+                by: &#root::markup::RefusedBy,
             ) -> ::core::result::Result<Managed<#event, #marker>, Bug> {
-                let (command, refusal) = #refusal::read(refused)?;
+                let (command, refusal) = #refusal::read(refused, by)?;
                 #interface::refused(&self.0, command, refusal, refused)
             }
         }
@@ -1978,27 +1974,22 @@ pub(crate) fn policy_adapter(
     let sources: Option<Vec<&Component>> = (component.sources.iter())
         .map(|aggregate| owner(components, aggregate))
         .collect();
-    let (Some(sources), Some(target)) = (sources, owner(components, &component.output_aggregate))
-    else {
+    let Some(sources) = sources else {
         return Ok(quote!());
     };
-    // Its ends, by their domain layers: each source's events and its
-    // target's outputs (decision 14.153), never their adapters.
+    // Its sources, by their domain layers' events (decision 14.153), never
+    // their adapters.
     let source_tys = (sources.iter())
         .map(|source| {
             let events = format!("{}Event", source.name);
             crate::rust::layer_item(&source.anchor, &events, home, paths)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let outputs = crate::common::output_name(target);
-    let target_ty = crate::rust::layer_item(&target.anchor, &outputs, home, paths)?;
     // Its events, each named from its interface's layer.
     let events = (component.events.iter())
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
-    // Its interface's `Bug` as the router's: fatal, or retryable under the
-    // status its handler marked it with; a root it cannot derive, fatal.
-    let root = root();
+    let marker = format_ident!("{}", crate::rust::sends_marker_name(component));
     let methods = component.events.iter().zip(&events).map(|(event, ty)| {
         let m = format_ident!("{}", method(event.name()));
         quote! {
@@ -2006,11 +1997,8 @@ pub(crate) fn policy_adapter(
                 &self,
                 event: &#ty,
                 ctx: &PolicyContext,
-            ) -> ::core::result::Result<Commands<#target_ty>, #root::markup::Bug> {
+            ) -> ::core::result::Result<Outputs<#marker>, Bug> {
                 #interface::#m(&self.0, event, ctx)
-                    .map_err(#root::markup::Bug::from)?
-                    .into_commands()
-                    .map_err(|underived| Report::of(&underived).into_bug())
             }
         }
     });
@@ -2019,8 +2007,7 @@ pub(crate) fn policy_adapter(
     // the interface; it answers `Outputs` over the policy's sends.
     let callback = refused
         .then(|| {
-            let refusal = format_ident!("{}", refusal_choice(component, target)?);
-            let marker = format_ident!("{}", crate::rust::refusal_sends_marker_name(component));
+            let refusal = format_ident!("{}", refusal_choice(component, components)?);
             Some(quote! {
                 fn refused(&self, refused: &Refused) -> ::core::result::Result<Outputs<#marker>, Bug> {
                     let (command, refusal) = #refusal::read(refused)?;
@@ -2029,13 +2016,7 @@ pub(crate) fn policy_adapter(
             })
         })
         .flatten();
-    let kernel = crate::kernel::policy(
-        component,
-        head,
-        (&source_tys, &target_ty),
-        &events,
-        callback.is_some(),
-    );
+    let kernel = crate::kernel::policy(component, head, &source_tys, &events, callback.is_some());
     let inherent = head.inherent(quote! {
         #(#methods)*
         #callback
@@ -2143,7 +2124,7 @@ pub fn markup_domain_with(
     one_policy_of_each_name(&generated)?;
     for component in generated {
         let ends = ends(component, &components, &pool);
-        let home = home(component, &components, Generation::Ordinary)?;
+        let home = home(component, &components, Generation::Ordinary);
         let methods = interface_methods(component, ends, home, &paths)?;
         let layer = packages
             .entry(home.package().unwrap_or_default().to_string())
@@ -2164,23 +2145,10 @@ pub fn markup_domain_with(
         let mut names = vec![component.name.clone()];
         names.extend(fact_choice(component));
         let choices = match component.kind {
-            ComponentKind::Policy => {
-                let target = component.target(&components)?;
+            ComponentKind::Policy | ComponentKind::ProcessManager => {
                 names.push(sent_command_name(component));
-                names.extend(refusal_choice(component, target));
-                Some(crate::rust::policy_choices(
-                    component,
-                    (target, home),
-                    &components,
-                    &paths,
-                )?)
-            }
-            ComponentKind::ProcessManager => {
-                names.push(sent_command_name(component));
-                names.extend(managed_refusal_choice(component, ends));
-                Some(crate::rust::process_manager_choices(
-                    component, ends, &paths,
-                )?)
+                names.extend(refusal_choice(component, ends));
+                Some(crate::rust::sender_choices(component, home, ends, &paths)?)
             }
             _ => None,
         };

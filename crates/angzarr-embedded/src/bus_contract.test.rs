@@ -94,19 +94,23 @@ impl PolicyComponent for Reacting {
             cents: 0,
         });
         let outputs = roots.into_iter().map(|root| cpb::Output {
-            root: Some(root),
+            cover: Some(crate::v1::Cover {
+                root: Some(root),
+                ..Default::default()
+            }),
             body: Some(cpb::output::Body::Command(record.clone())),
             cause,
+            expected_sequence: None,
         });
         Ok(cpb::ReactResponse {
             outputs: outputs.collect(),
         })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         Err(CodedError::bug("toy-relay-translates-nothing", []))
     }
 }
@@ -275,7 +279,7 @@ impl Harness for Embedded {
             sources: vec![source.to_string()],
             react,
         };
-        let served = crate::toys::serving_component(policy, "ledger");
+        let served = crate::toys::serving_component(policy);
         let entry = served.all_policies().next().expect("the policy");
         crate::handle::Subscribed::Policy(entry.clone())
     }

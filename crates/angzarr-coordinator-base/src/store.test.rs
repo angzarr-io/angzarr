@@ -266,7 +266,7 @@ fn runtime_rows() -> Vec<Row> {
         [
             ("component", "projector-account-ledger"),
             ("aggregate", "account"),
-            ("root", ""),
+            ("stream", ""),
         ],
     )]
 }

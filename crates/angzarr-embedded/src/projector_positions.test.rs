@@ -662,13 +662,11 @@ struct Twice;
 
 impl crate::Policy for Twice {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let event = event.any();
         let Ok(AccountEvent::Deposited(cents)) = AccountEvent::from_any(event) else {
             return Ok(None);
@@ -677,8 +675,8 @@ impl crate::Policy for Twice {
             source_sequence: crate::toys::trigger_sequence(ctx),
             cents,
         };
-        let commands = crate::markup::Commands::none().send(ledger_root(), &record);
-        Ok(Some(commands.send(ledger_root(), &record)))
+        let commands = crate::markup::Commands::<Ledger>::none().send(ledger_root(), &record);
+        Ok(Some(commands.send(ledger_root(), &record).into_outputs()))
     }
 }
 

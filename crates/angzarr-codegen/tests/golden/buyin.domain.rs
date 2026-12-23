@@ -751,8 +751,10 @@ impl<S> DepositEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Deposit {
+    const AGGREGATE: &'static str = "wallet";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Deposit {}
 impl ::angzarr_embedded::markup::Unrooted for Deposit {
     type Root = WalletRoot;
 }
@@ -796,8 +798,10 @@ impl<S> HoldEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Hold {
+    const AGGREGATE: &'static str = "wallet";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Hold {}
 impl ::angzarr_embedded::markup::Unrooted for Hold {
     type Root = WalletRoot;
 }
@@ -823,6 +827,7 @@ impl RecordBuyInRefusedEmits {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for RecordBuyInRefused {
+    const AGGREGATE: &'static str = "wallet";
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for RecordBuyInRefused {
@@ -850,6 +855,7 @@ impl CaptureHeldEmits {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for CaptureHeld {
+    const AGGREGATE: &'static str = "wallet";
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for CaptureHeld {
@@ -877,6 +883,7 @@ impl RefundCapturedEmits {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for RefundCaptured {
+    const AGGREGATE: &'static str = "wallet";
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for RefundCaptured {
@@ -1301,8 +1308,10 @@ impl<S> JoinTableEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for JoinTable {
+    const AGGREGATE: &'static str = "table";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for JoinTable {}
 impl ::angzarr_embedded::markup::Unrooted for JoinTable {
     type Root = TableRoot;
 }
@@ -1346,8 +1355,10 @@ impl<S> SeatPlayerEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for SeatPlayer {
+    const AGGREGATE: &'static str = "table";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for SeatPlayer {}
 impl ::angzarr_embedded::markup::Unrooted for SeatPlayer {
     type Root = TableRoot;
 }
@@ -1898,7 +1909,7 @@ impl ::angzarr_embedded::markup::Sends<Hold> for BuyInSends {}
 impl ::angzarr_embedded::markup::Sends<RecordBuyInRefused> for BuyInSends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for BuyInSends {}
-/// A command BuyIn sends that can refuse: what its refusal callback is handed refused.
+/// A command BuyIn sends: what its refusal callback is handed back.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInCommand {
     Hold(Hold),
@@ -1933,60 +1944,52 @@ impl ::angzarr_embedded::Payload for BuyInCommand {
         [::angzarr_embedded::markup::type_url_of::<Hold>()].to_vec()
     }
 }
-/// A typed refusal of a command BuyIn sends: what its one refusal callback is handed.
+/// How a command BuyIn sends came back: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInRefusal {
     InsufficientFunds(InsufficientFunds),
-}
-impl From<InsufficientFunds> for BuyInRefusal {
-    fn from(value: InsufficientFunds) -> Self {
-        BuyInRefusal::InsufficientFunds(value)
-    }
-}
-impl ::angzarr_embedded::Payload for BuyInRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            BuyInRefusal::InsufficientFunds(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            BuyInRefusal::InsufficientFunds(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            InsufficientFunds,
-        >(any)? {
-            return Ok(BuyInRefusal::InsufficientFunds(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [::angzarr_embedded::markup::type_url_of::<InsufficientFunds>()].to_vec()
-    }
+    /// Its target's stream has moved past the sequence the command
+    /// expected (`Managed::send_expecting`): nothing was decided.
+    TargetMoved {
+        /// The sequence the command expected.
+        expected: ::angzarr_embedded::v1::Sequence,
+        /// The stream's next sequence, as its coordinator found it.
+        actual: ::angzarr_embedded::v1::Sequence,
+    },
 }
 impl BuyInRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer the process manager's refusal callback
-    /// is handed. A bug when the answer holds neither as the
-    /// manager's: the kernel hands the callback only a typed
-    /// refusal of a command the manager sent.
-    pub fn read(refused: &Refused) -> Result<(BuyInCommand, BuyInRefusal), Bug> {
+    /// The command that came back and how, read from what the
+    /// process manager's refusal callback is handed. A bug when it
+    /// holds neither as the manager's: the kernel hands the callback
+    /// only what came back of a command the manager sent.
+    pub fn read(
+        refused: &Refused,
+        by: &::angzarr_embedded::markup::RefusedBy,
+    ) -> Result<(BuyInCommand, BuyInRefusal), Bug> {
         use ::angzarr_embedded::Payload as _;
         let command = BuyInCommand::from_any(refused.command_payload())
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let refusal = BuyInRefusal::from_any(refused.refusal_object())
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
+        match by {
+            ::angzarr_embedded::markup::RefusedBy::Moved { expected, actual } => {
+                Ok((
+                    command,
+                    BuyInRefusal::TargetMoved {
+                        expected: *expected,
+                        actual: *actual,
+                    },
+                ))
+            }
+            ::angzarr_embedded::markup::RefusedBy::ByBusiness(refusal) => {
+                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+                    InsufficientFunds,
+                >(refusal)
+                    .map_err(|_| Bug::new("refusal-unknown"))?
+                {
+                    return Ok((command, BuyInRefusal::InsufficientFunds(value)));
+                }
+                Err(Bug::new("refusal-unknown"))
+            }
+        }
     }
 }
 
@@ -2068,7 +2071,7 @@ pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     fn apply_seated(state: &mut Self, event: &Seated, page: &PageContext<'_>);
 }
 
-/// What BuyInWalletPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What BuyInWalletPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum BuyInWalletPolicySends {}
 impl ::angzarr_embedded::markup::Sends<CaptureHeld> for BuyInWalletPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
@@ -2104,18 +2107,12 @@ pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug>;
 }
 
-/// What WalletTablePolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What WalletTablePolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum WalletTablePolicySends {}
 impl ::angzarr_embedded::markup::Sends<SeatPlayer> for WalletTablePolicySends {}
+impl ::angzarr_embedded::markup::Sends<RefundCaptured> for WalletTablePolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for WalletTablePolicySends {}
-/// What WalletTablePolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
-pub enum WalletTablePolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<SeatPlayer> for WalletTablePolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<RefundCaptured>
-for WalletTablePolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-for WalletTablePolicyRefusalSends {}
 /// A command WalletTablePolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletTablePolicyCommand {
@@ -2251,5 +2248,5 @@ pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: WalletTablePolicyCommand,
         refusal: WalletTablePolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<WalletTablePolicyRefusalSends>, Bug>;
+    ) -> Result<Outputs<WalletTablePolicySends>, Bug>;
 }

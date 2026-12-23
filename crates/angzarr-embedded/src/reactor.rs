@@ -12,7 +12,7 @@
 //! before the effect. The step is handed one stored event at a time (every
 //! part of a split one), so a verdict and an effect are each one
 //! trigger's. What differs is [`Reacting`], what the step calls in place of
-//! a policy's React and ReactToRefusal:
+//! a policy's React and HandleRefusal:
 //!
 //! - **The verdict step.** Before every effect, the trigger's or the
 //!   refusal's, ONE step takes a verdict, handed the trigger or the
@@ -29,8 +29,7 @@
 //!   stub answering DELIVER with no call. The delivery path does not ask
 //!   which.
 //! - **Its outputs go to any aggregate**: each to the aggregate whose
-//!   declaration takes its type, as a process manager's do; there is no
-//!   one output aggregate.
+//!   declaration takes its type, as every event handler's do.
 //!
 //! A reactor's private state is its own: the runtime hands it none and
 //! writes none, though the store has a place for one, apart from every
@@ -76,8 +75,9 @@ impl ReactorVerdict for Delivers {
         _: &cpb::VerdictRequest,
     ) -> impl Future<Output = Result<cpb::VerdictResponse, CodedError>> + MaybeSend {
         std::future::ready(Ok(cpb::VerdictResponse {
-            verdict: cpb::ReactorVerdict::Deliver.into(),
+            verdicts: vec![cpb::ReactorVerdict::Deliver.into()],
             outputs: Vec::new(),
+            state: None,
         }))
     }
 }
@@ -135,7 +135,8 @@ impl Reacting {
     async fn judged(&self, cause: cpb::verdict_request::Cause) -> Result<Judged, CodedError> {
         let request = cpb::VerdictRequest { cause: Some(cause) };
         let answer = self.verdict.verdict(&request).await?;
-        match (answer.verdict(), answer.outputs.is_empty()) {
+        let verdict = answer.verdicts().next().unwrap_or_default();
+        match (verdict, answer.outputs.is_empty()) {
             (cpb::ReactorVerdict::Deliver, true) => Ok(Judged::Deliver),
             (cpb::ReactorVerdict::Skip, _) => Ok(Judged::Skip(answer.outputs)),
             (verdict, _) => Err(verdict_invalid(&self.name, verdict)),
@@ -162,31 +163,38 @@ impl PolicyComponent for Reacting {
     async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let book = req.events.clone().unwrap_or_default();
         let trigger = cpb::ReactorTrigger {
-            key: trigger_key(&book, &self.name),
+            keys: trigger_key(&book, &self.name).into_iter().collect(),
             trigger: Some(book),
+            state: None,
         };
         let cause = cpb::verdict_request::Cause::Trigger(trigger.clone());
         match self.judged(cause).await? {
-            Judged::Deliver => self.effects.react(&trigger).await,
+            Judged::Deliver => Ok(cpb::ReactResponse {
+                outputs: self.effects.react(&trigger).await?.outputs,
+            }),
             Judged::Skip(outputs) => Ok(cpb::ReactResponse { outputs }),
         }
     }
 
     /// The verdict on the refusal `req`, then its effect
-    /// (`ReactorService.ReactToRefusal`) on DELIVER, or the verdict's
+    /// (`ReactorService.HandleRefusal`) on DELIVER, or the verdict's
     /// outputs on SKIP.
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         req: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let refusal = cpb::ReactorRefusal {
             key: refusal_key(req, &self.name),
             refusal: Some(req.clone()),
+            state: None,
         };
         let cause = cpb::verdict_request::Cause::Refusal(refusal.clone());
         match self.judged(cause).await? {
-            Judged::Deliver => self.effects.react_to_refusal(&refusal).await,
-            Judged::Skip(outputs) => Ok(cpb::ReactResponse { outputs }),
+            Judged::Deliver => self.effects.handle_refusal(&refusal).await,
+            Judged::Skip(outputs) => Ok(cpb::HandleRefusalResponse {
+                outputs,
+                state: None,
+            }),
         }
     }
 }

@@ -267,11 +267,11 @@ pub fn projected_count(answer: &cpb::ProjectResponse) -> u32 {
 pub const RESERVE_ROOT: &str = "inv-7";
 
 /// Build the OrderPolicy dispatch table: it answers each Increased trigger
-/// with one Reserve command for `target`, rooted at [`RESERVE_ROOT`]
+/// with one Reserve command rooted at [`RESERVE_ROOT`]
 /// (passed through unstamped), recording each trigger's sequence in `seen`.
 /// Undeclared events are skipped.
-pub fn order_policy(target: &str, seen: SequenceSink) -> PolicyDispatch {
-    PolicyDispatch::new("order-policy", target).on_event(
+pub fn order_policy(seen: SequenceSink) -> PolicyDispatch {
+    PolicyDispatch::new("order-policy").on_event(
         "counter",
         "test.counter.Increased",
         move |_any, source| {
@@ -523,10 +523,10 @@ fn read_back(ctx: &angzarr_router::PageContext<'_>) -> (Vec<u8>, u64, Option<pb:
     (root, ctx.sequence.sequence, ctx.meta.cloned())
 }
 
-/// The order policy, delivering to `target`, reading back each Increased
+/// The order policy, reading back each Increased
 /// event's whole context.
-pub fn metadata_policy(target: &str, seen: MetaSink) -> PolicyDispatch {
-    PolicyDispatch::new("order-policy", target).on_event(
+pub fn metadata_policy(seen: MetaSink) -> PolicyDispatch {
+    PolicyDispatch::new("order-policy").on_event(
         "counter",
         "test.counter.Increased",
         move |_any, ctx| {

@@ -123,8 +123,6 @@ pub(crate) const KIND_ENV: &str = "ANGZARR_FAKE_KIND";
 pub(crate) const STARTING_ENV: &str = "ANGZARR_FAKE_STARTING";
 /// A policy's or projector's input aggregate.
 pub(crate) const INPUT_ENV: &str = "ANGZARR_FAKE_INPUT";
-/// A policy's target aggregate.
-pub(crate) const TARGET_ENV: &str = "ANGZARR_FAKE_TARGET";
 /// The file a policy or projector logs its calls to.
 pub(crate) const LOG_ENV: &str = "ANGZARR_FAKE_LOG";
 /// A file the fake writes its environment's names to, one a line, as it
@@ -872,12 +870,12 @@ impl ComponentService for Fake {
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
-                output_aggregate: env(TARGET_ENV),
                 // What its React and its refusal callback answer
                 // (decisions 14.126 and 14.140).
                 sends: [HOLD, HOLD_TOO_MUCH, SEAT_RELEASED]
                     .map(|url| url.trim_start_matches('/').to_string())
                     .to_vec(),
+                per_call: 0,
             }),
             kind::UPCASTER => Kind::Upcaster(pb::UpcasterDescriptor {
                 aggregate: aggregate.clone(),
@@ -895,6 +893,7 @@ impl ComponentService for Fake {
                     .collect(),
                 accepts_resequenced: false,
                 keeps_position: false,
+                per_call: 0,
             }),
             kind::PROCESS_MANAGER => Kind::ProcessManager(pb::ProcessManagerDescriptor {
                 aggregate: aggregate.clone(),
@@ -971,6 +970,7 @@ impl CommandHandlerService for Fake {
                 events: vec![noted(next)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })),
             rules_version: rules_version(),
         }))
@@ -993,6 +993,7 @@ impl CommandHandlerService for Fake {
                 events: vec![noted(next)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             }),
             rules_version: rules_version(),
         }))
@@ -1051,10 +1052,18 @@ impl PolicyService for Fake {
         Ok(Response::new(cpb::ReactResponse { outputs }))
     }
 
+    // Never called: `HandleRefusal` is the refusal callback.
     async fn react_to_refusal(
         &self,
-        request: Request<angzarr_router::pb::RefusedCommand>,
+        _: Request<angzarr_router::pb::RefusedCommand>,
     ) -> Result<Response<cpb::ReactResponse>, Status> {
+        Err(Status::unimplemented("HandleRefusal is the callback"))
+    }
+
+    async fn handle_refusal(
+        &self,
+        request: Request<angzarr_router::pb::RefusedCommand>,
+    ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
         let request = request.into_inner();
         let typed = (request.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
         log(&format!("refused {typed}"));
@@ -1066,7 +1075,8 @@ impl PolicyService for Fake {
             .map_or(String::new(), |any| any.type_url);
         let released =
             angzarr_router::policy::fact(root, packed(SEAT_RELEASED, refused.into_bytes()));
-        Ok(Response::new(cpb::ReactResponse {
+        Ok(Response::new(cpb::HandleRefusalResponse {
+            state: None,
             outputs: angzarr_router::policy::caused_by(vec![released], cause.unwrap_or_default()),
         }))
     }

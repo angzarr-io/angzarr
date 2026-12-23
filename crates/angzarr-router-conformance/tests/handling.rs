@@ -79,7 +79,7 @@ struct HandlingWorld {
             )>,
         >,
     >,
-    translate_result: Option<Result<cpb::ReactResponse, CodedError>>,
+    translate_result: Option<Result<cpb::HandleRefusalResponse, CodedError>>,
     registered: Option<Registered>,
     second_refusal: Option<CodedError>,
     /// When the delivery says its input was accepted (C-0671).
@@ -218,7 +218,7 @@ impl HandlingWorld {
     }
 
     /// The error the scenario's call failed with: one of C-0670's
-    /// conditions, a ReactToRefusal's, or the handled input's.
+    /// conditions, a HandleRefusal's, or the handled input's.
     fn the_error(&self) -> &CodedError {
         if let Some(outcome) = &self.outcome {
             return outcome
@@ -228,7 +228,7 @@ impl HandlingWorld {
         if let Some(translated) = &self.translate_result {
             return translated
                 .as_ref()
-                .expect_err("expected ReactToRefusal to fail");
+                .expect_err("expected HandleRefusal to fail");
         }
         self.refusal()
     }
@@ -478,7 +478,7 @@ async fn second_registered(w: &mut HandlingWorld, kind: String, name: String) {
             name,
             angzarr_router::rebuild::Rebuilder::new(|| ()),
         )),
-        "policy" => builder.policy(PolicyDispatch::new(name, "inventory")),
+        "policy" => builder.policy(PolicyDispatch::new(name)),
         "process manager" => builder.process_manager(
             angzarr_router::process_manager::ProcessManagerDispatch::new(
                 name.clone(),
@@ -760,8 +760,11 @@ async fn no_coordinator_fields(w: &mut HandlingWorld) {
         events: _,
         state: _,
         outputs,
+        causes,
     } = w.accepted();
-    // An aggregate sends nothing (decision 14.168).
+    // An aggregate sends nothing and names no cause (decisions 14.168 and
+    // 14.174).
+    assert!(causes.is_empty());
     assert!(outputs.is_empty());
 }
 
@@ -998,13 +1001,14 @@ fn sent_reserve_stock() -> pb::CommandBook {
             })),
             command_id: Some(conf::uuid_of("reserve-1")),
             correlation_id: Some(conf::uuid_of("order-1")),
+            expected_sequence: None,
         }),
     }
 }
 
-/// ReactToRefusal's request: the trigger book, the ReserveStock as sent, and the
+/// HandleRefusal's request: the trigger book, the ReserveStock as sent, and the
 /// typed refusal `refusal`.
-fn react_to_refusal_request(
+fn handle_refusal_request(
     refusal: angzarr_router::angzarr_proto::Any,
 ) -> angzarr_router::pb::RefusedCommand {
     angzarr_router::pb::RefusedCommand {
@@ -1012,6 +1016,7 @@ fn react_to_refusal_request(
         command: Some(sent_reserve_stock()),
         refusal: Some(refusal),
         instance: None,
+        moved: None,
     }
 }
 
@@ -1027,11 +1032,11 @@ fn stock_short(item: &str, on_hand: u32) -> angzarr_router::angzarr_proto::Any {
 )]
 async fn no_refusal_callback(w: &mut HandlingWorld) {
     let router = RouterBuilder::new()
-        .policy(PolicyDispatch::new("order-fulfillment", "inventory"))
+        .policy(PolicyDispatch::new("order-fulfillment"))
         .build()
         .expect("one policy");
     let outcome = router
-        .dispatch_react_to_refusal(&react_to_refusal_request(stock_short("apple", 0)))
+        .dispatch_handle_refusal(&handle_refusal_request(stock_short("apple", 0)))
         .await
         .map(|_| ());
     condition(w, outcome);
@@ -1298,9 +1303,11 @@ async fn saw_items(w: &mut HandlingWorld, list: String) {
     assert_eq!(w.observed().items, expected);
 }
 
-// --- policies: React and ReactToRefusal (decisions 14.69, 14.89, 14.118) -----------
+// --- policies: React and HandleRefusal (decisions 14.69, 14.89, 14.118) -----------
 
-#[given(regex = r#"^an? "([^"]*)" policy translating "([^"]*)" events into "([^"]*)" inputs$"#)]
+#[given(
+    regex = r#"^an? "([^"]*)" policy translating "([^"]*)" events into "([^"]*)" inputs(?:, that declares a book per call)?$"#
+)]
 async fn policy_translating(w: &mut HandlingWorld, name: String, input: String, output: String) {
     w.policy = Some((name, input, output));
 }
@@ -1346,13 +1353,12 @@ async fn answers_command_then_fact(w: &mut HandlingWorld) {
 }
 
 async fn react(w: &mut HandlingWorld, trigger: pb::EventBook) {
-    let (name, input, output) = w.policy.clone().expect("a policy");
+    let (name, input, _) = w.policy.clone().expect("a policy");
     let outputs = w.policy_outputs.clone();
-    let policy = PolicyDispatch::new(name, output).on_event(
-        &input,
-        "orders.v1.OrderPlaced",
-        move |_e, _c| Ok(outputs.clone()),
-    );
+    let policy =
+        PolicyDispatch::new(name).on_event(&input, "orders.v1.OrderPlaced", move |_e, _c| {
+            Ok(outputs.clone())
+        });
     let router = RouterBuilder::new()
         .policy(policy)
         .build()
@@ -1434,13 +1440,17 @@ async fn rootless_output(w: &mut HandlingWorld) {
 
 #[then("the output carries no aggregate, no edition, no command id and no correlation")]
 async fn output_carries_nothing_else(w: &mut HandlingWorld) {
-    // An Output is a root, a payload in its arm and its cause (decision
-    // 14.78): there is no field to carry anything else in.
+    // An Output is a Cover, a payload in its arm, its cause and a
+    // command's expected sequence (decisions 14.78, 14.179 and 14.196);
+    // the router leaves all of the Cover but its root to the coordinator.
     let cpb::Output {
-        root: _,
+        cover,
         body: _,
         cause: _,
+        expected_sequence,
     } = &reacted(w)[0];
+    assert_eq!(cover, &Some(pb::Cover::default()));
+    assert_eq!(expected_sequence, &None);
 }
 
 #[then(
@@ -1475,13 +1485,13 @@ async fn callback_bugs(w: &mut HandlingWorld, name: String) {
     w.callback = Callback::StockShortToRecordStockUnavailable;
 }
 
-async fn react_to_refusal(w: &mut HandlingWorld, typed: angzarr_router::angzarr_proto::Any) {
-    let (name, _, output) = w.policy.clone().expect("a policy");
+async fn handle_refusal(w: &mut HandlingWorld, typed: angzarr_router::angzarr_proto::Any) {
+    let (name, _, _) = w.policy.clone().expect("a policy");
     let translated = w.translated.clone();
     let policy = match w.callback {
-        Callback::None => PolicyDispatch::new(name, output),
+        Callback::None => PolicyDispatch::new(name),
         Callback::StockShortToRecordStockUnavailable => {
-            PolicyDispatch::new(name, output).on_refused(move |command, refusal, ctx| {
+            PolicyDispatch::new(name).on_refused(move |command, refusal, ctx| {
                 translated
                     .lock()
                     .unwrap()
@@ -1505,21 +1515,21 @@ async fn react_to_refusal(w: &mut HandlingWorld, typed: angzarr_router::angzarr_
         .expect("one policy");
     w.translate_result = Some(
         router
-            .dispatch_react_to_refusal(&react_to_refusal_request(typed))
+            .dispatch_handle_refusal(&handle_refusal_request(typed))
             .await,
     );
 }
 
 #[when(
-    regex = r#"^ReactToRefusal is handed the refusal StockShort with item "([^"]*)" and on_hand (\d+) of a ReserveStock it sent$"#
+    regex = r#"^HandleRefusal is handed the refusal StockShort with item "([^"]*)" and on_hand (\d+) of a ReserveStock it sent$"#
 )]
 async fn translate_stock_short(w: &mut HandlingWorld, item: String, on_hand: u32) {
-    react_to_refusal(w, stock_short(&item, on_hand)).await;
+    handle_refusal(w, stock_short(&item, on_hand)).await;
 }
 
-#[when("ReactToRefusal is handed a refusal of another type of a ReserveStock it sent")]
+#[when("HandleRefusal is handed a refusal of another type of a ReserveStock it sent")]
 async fn translate_other(w: &mut HandlingWorld) {
-    react_to_refusal(
+    handle_refusal(
         w,
         conf::any_of(&conf::orders::v1::ItemOutOfStock {
             item: "apple".to_string(),
@@ -1562,14 +1572,27 @@ async fn answer_is_stock_unavailable(w: &mut HandlingWorld) {
 
 #[then("the answer sets no cover, no provenance and no identity")]
 async fn answer_sets_nothing_else(w: &mut HandlingWorld) {
-    // ReactResponse is outputs alone: a root, a payload and a cause
-    // (decision 14.140), no cover, provenance or identity.
-    let cpb::ReactResponse { outputs: _ } = w
+    // HandleRefusalResponse is outputs, each a Cover naming a root, a
+    // payload and a cause (decision 14.140), and a reactor's state, which a
+    // policy has none of: no provenance or identity.
+    let answer = w
         .translate_result
         .as_ref()
         .expect("translated")
         .as_ref()
         .expect("answered");
+    assert_eq!(answer.state, None);
+    for output in &answer.outputs {
+        let cover = output.cover.as_ref().expect("a cover naming the root");
+        let root = cover.root.clone();
+        assert_eq!(
+            cover,
+            &pb::Cover {
+                root,
+                ..pb::Cover::default()
+            }
+        );
+    }
 }
 
 #[then("no output is answered")]
@@ -1621,11 +1644,27 @@ async fn read_no_clock(w: &mut HandlingWorld) {
     }
 }
 
+/// The scenarios this harness does not run, each with why.
+const HELD_OUT: &[(&str, &str)] = &[(
+    "C-1509",
+    "the router dispatches no reactor: a host implements `ReactorComponent` \
+     itself and is handed the request as it came. The router's own dispatch \
+     of a moved target is a process manager's \
+     (`angzarr_router::process_manager`'s tests)",
+)];
+
 #[tokio::main]
 async fn main() {
+    for (id, why) in HELD_OUT {
+        println!("handling: {id} is not run: {why}");
+    }
     let tier = HandlingWorld::cucumber()
         .fail_on_skipped()
-        .run(common::tier("handling.feature"))
+        .filter_run(common::tier("handling.feature"), |_, _, scenario| {
+            !HELD_OUT
+                .iter()
+                .any(|(id, _)| scenario.tags.iter().any(|tag| tag == id))
+        })
         .await;
     common::exit(tier.execution_has_failed());
 }

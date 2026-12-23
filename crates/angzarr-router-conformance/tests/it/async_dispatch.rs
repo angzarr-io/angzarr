@@ -3,7 +3,7 @@
 //!
 //! The coordinator awaits [`CommandHandler::handle`] and
 //! [`CommandHandler::record`], [`PolicyComponent::react`] and
-//! [`PolicyComponent::react_to_refusal`], [`ProcessManagerHandler::record`],
+//! [`PolicyComponent::handle_refusal`], [`ProcessManagerHandler::record`],
 //! and [`ProjectorHandler::dispatch`].
 //! The router's own components ([`AggregateDispatch`], [`PolicyDispatch`],
 //! [`ProcessManagerDispatch`], [`ProjectorDispatch`]) wrap the
@@ -85,7 +85,7 @@ struct AwaitedPolicy {
     /// The aggregates it reads, as its remote descriptor would list them.
     sources: Vec<String>,
     reactions: Pending<cpb::ReactResponse>,
-    translation: Pending<cpb::ReactResponse>,
+    translation: Pending<cpb::HandleRefusalResponse>,
 }
 
 impl PolicyComponent for AwaitedPolicy {
@@ -101,10 +101,10 @@ impl PolicyComponent for AwaitedPolicy {
     async fn react(&self, _req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         Ok(answer_of(&self.reactions).await)
     }
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _req: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         Ok(answer_of(&self.translation).await)
     }
 }
@@ -293,10 +293,11 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     assert_eq!(poll!(handled.as_mut()), Poll::Ready(Ok(reacted())));
 
     let req = angzarr_router::pb::RefusedCommand::default();
-    let mut translated = pin!(PolicyComponent::react_to_refusal(&policy, &req));
+    let mut translated = pin!(PolicyComponent::handle_refusal(&policy, &req));
     assert!(poll!(translated.as_mut()).is_pending());
-    let fact = cpb::ReactResponse {
+    let fact = cpb::HandleRefusalResponse {
         outputs: vec![angzarr_router::policy::fact(None, stock_unreserved())],
+        state: None,
     };
     translation.send(fact.clone()).unwrap();
     assert_eq!(poll!(translated.as_mut()), Poll::Ready(Ok(fact)));
@@ -385,7 +386,7 @@ async fn first_poll<F: Future>(future: F) -> F::Output {
 
 /// A policy whose one refusal callback answers StockUnreserved.
 fn translating() -> PolicyDispatch {
-    PolicyDispatch::new("p", "inventory").on_refused(|_command, _refusal, _ctx| {
+    PolicyDispatch::new("p").on_refused(|_command, _refusal, _ctx| {
         Ok(vec![angzarr_router::policy::fact(None, stock_unreserved())])
     })
 }
@@ -411,7 +412,7 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
         counter.record(&unheard)
     );
 
-    let policy: PolicyDispatch = conf::order_policy("inventory", Default::default());
+    let policy: PolicyDispatch = conf::order_policy(Default::default());
     let source = conf::policy_event_source("test.counter.Increased", 3);
     assert_eq!(
         first_poll(PolicyComponent::react(&policy, &source)).await,
@@ -420,11 +421,11 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
     let refusal = angzarr_router::pb::RefusedCommand::default();
     let translating = translating();
     assert_eq!(
-        first_poll(PolicyComponent::react_to_refusal(&translating, &refusal)).await,
-        translating.react_to_refusal(&refusal)
+        first_poll(PolicyComponent::handle_refusal(&translating, &refusal)).await,
+        translating.handle_refusal(&refusal)
     );
     assert_eq!(
-        translating.react_to_refusal(&refusal).map(|t| t
+        translating.handle_refusal(&refusal).map(|t| t
             .outputs
             .into_iter()
             .filter_map(|o| o.body)
@@ -483,8 +484,8 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
     );
     let refusal = angzarr_router::pb::RefusedCommand::default();
     assert_eq!(
-        first_poll(router.dispatch_react_to_refusal(&refusal)).await,
-        translating().react_to_refusal(&refusal)
+        first_poll(router.dispatch_handle_refusal(&refusal)).await,
+        translating().handle_refusal(&refusal)
     );
 
     let router = RouterBuilder::new()
@@ -531,8 +532,7 @@ async fn dispatch_spawns_on_a_multi_threaded_runtime() {
     answer.send(answered_with("spawned")).unwrap();
     assert_eq!(task.await.unwrap(), Ok(answered_with("spawned")));
 
-    let policy: Arc<dyn DynPolicyComponent> =
-        Arc::new(conf::order_policy("inventory", Default::default()));
+    let policy: Arc<dyn DynPolicyComponent> = Arc::new(conf::order_policy(Default::default()));
     let task = tokio::spawn(async move {
         let source = conf::policy_event_source("test.counter.Increased", 1);
         sent(PolicyComponent::react(&*policy, &source)).await

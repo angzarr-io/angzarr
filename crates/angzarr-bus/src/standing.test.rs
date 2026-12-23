@@ -1,3 +1,4 @@
+use angzarr_ports::HeldCovers as _;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -115,7 +116,7 @@ fn a_held_stream_is_degraded_named_until_released() {
     assert!(!caught.is("projector"), "a held stream is not current");
     let none = LetterCount::default();
     let readiness = caught.readiness("projector", ComponentKind::Projector, none, false);
-    assert_eq!(readiness.held_streams, [stream(1)], "named, once");
+    assert_eq!(readiness.held_covers(), [stream(1)], "named, once");
     assert_eq!(
         conditions(&caught, "projector", none),
         [ReadinessCondition::Degraded]

@@ -11,7 +11,7 @@ import "orders/v1/orders.proto";
 message OrderToShippingPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-shipping"
-    policy: {output_aggregate: "shipping"}
+    policy: {}
   };
 }
 
@@ -39,7 +39,7 @@ message OrderPacked {
 message FulfillmentToShippingPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-fulfillment-shipping"
-    policy: {output_aggregate: "shipping"}
+    policy: {}
   };
 }
 

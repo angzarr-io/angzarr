@@ -916,8 +916,10 @@ impl<S> PostEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Post {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Post {}
 impl ::angzarr_embedded::markup::Unrooted for Post {
     type Root = LedgerRoot;
 }
@@ -967,8 +969,10 @@ impl<S> OpenEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Open {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Open {}
 impl ::angzarr_embedded::markup::Unrooted for Open {
     type Root = LedgerRoot;
 }
@@ -1030,8 +1034,10 @@ impl<S> FourEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Four {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Four {}
 impl ::angzarr_embedded::markup::Unrooted for Four {
     type Root = LedgerRoot;
 }
@@ -1075,8 +1081,10 @@ impl<S> MaybeEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Maybe {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Maybe {}
 impl ::angzarr_embedded::markup::Unrooted for Maybe {
     type Root = LedgerRoot;
 }
@@ -1126,8 +1134,10 @@ impl<S> MaybeBothEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for MaybeBoth {}
 impl ::angzarr_embedded::markup::Unrooted for MaybeBoth {
     type Root = LedgerRoot;
 }
@@ -1177,8 +1187,10 @@ impl<S> BatchEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Batch {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Batch {}
 impl ::angzarr_embedded::markup::Unrooted for Batch {
     type Root = LedgerRoot;
 }
@@ -1216,8 +1228,10 @@ impl<S> RawEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Raw {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for Raw {}
 impl ::angzarr_embedded::markup::Unrooted for Raw {
     type Root = LedgerRoot;
 }
@@ -1249,6 +1263,7 @@ impl ArrivedEmits {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Arrived {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for Arrived {
@@ -1282,6 +1297,7 @@ impl SweptEmits {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Swept {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for Swept {
@@ -1535,8 +1551,10 @@ impl<S> RunAuditEmits<S> {
     }
 }
 impl ::angzarr_embedded::markup::Sendable for RunAudit {
+    const AGGREGATE: &'static str = "audit";
     const FACT: bool = false;
 }
+impl ::angzarr_embedded::markup::SentCommand for RunAudit {}
 impl ::angzarr_embedded::markup::Unrooted for RunAudit {
     type Root = AuditRoot;
 }
@@ -2446,17 +2464,12 @@ pub trait Tally: ::core::marker::Send + 'static {
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
 }
 
-/// What LedgerAuditPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What LedgerAuditPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicySends {}
+impl ::angzarr_embedded::markup::Sends<Arrived> for LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for LedgerAuditPolicySends {}
-/// What LedgerAuditPolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
-pub enum LedgerAuditPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<Arrived> for LedgerAuditPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-for LedgerAuditPolicyRefusalSends {}
 /// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
@@ -2613,5 +2626,5 @@ pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: LedgerAuditPolicyCommand,
         refusal: LedgerAuditPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug>;
+    ) -> Result<Outputs<LedgerAuditPolicySends>, Bug>;
 }

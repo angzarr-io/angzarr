@@ -66,6 +66,7 @@ impl CommandHandler for Table {
                 events,
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             })
         };
         let answer = match sent {
@@ -85,6 +86,7 @@ impl CommandHandler for Table {
                 events: vec![any(ARRIVED)],
                 state: None,
                 outputs: Vec::new(),
+                causes: Vec::new(),
             }),
             rules_version: "table-1".to_string(),
         })
@@ -159,6 +161,7 @@ fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
             input_aggregates: aggregates.iter().map(|a| a.to_string()).collect(),
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     }
 }

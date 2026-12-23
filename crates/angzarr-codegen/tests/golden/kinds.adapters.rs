@@ -713,19 +713,13 @@ pub mod adapters {
             &self,
             event: &Noted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<
-            Commands<AuditOutput>,
-            ::angzarr_embedded::markup::Bug,
-        > {
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
             crate::domain::LedgerAuditPolicy::noted(&self.0, event, ctx)
-                .map_err(::angzarr_embedded::markup::Bug::from)?
-                .into_commands()
-                .map_err(|underived| Report::of(&underived).into_bug())
         }
         fn refused(
             &self,
             refused: &Refused,
-        ) -> ::core::result::Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug> {
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
             let (command, refusal) = LedgerAuditPolicyRefusal::read(refused)?;
             crate::domain::LedgerAuditPolicy::refused(&self.0, command, refusal, refused)
         }
@@ -733,7 +727,6 @@ pub mod adapters {
     impl<I: crate::domain::LedgerAuditPolicy> ::angzarr_embedded::markup::Policy
     for LedgerAuditPolicy<I> {
         type Sources = LedgerEvent;
-        type Target = AuditOutput;
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
@@ -751,19 +744,15 @@ pub mod adapters {
             event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
-            ::core::option::Option<
-                ::angzarr_embedded::markup::Commands<
-                    <Self as ::angzarr_embedded::markup::Policy>::Target,
-                >,
-            >,
+            ::core::option::Option<::std::vec::Vec<::angzarr_embedded::markup::Output>>,
             ::angzarr_embedded::markup::Bug,
         > {
             match event.read::<Noted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return ::angzarr_embedded::markup::policy_answer::<
-                        <Self as ::angzarr_embedded::markup::Policy>::Target,
-                        _,
-                    >(Self::noted(self, &event, ctx));
+                    return ::angzarr_embedded::markup::policy_answer(
+                        Self::noted(self, &event, ctx)
+                            .map_err(::angzarr_embedded::markup::Bug::from),
+                    );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {

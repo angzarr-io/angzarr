@@ -84,23 +84,21 @@ pub(crate) struct DescribedPolicy<P> {
 }
 
 impl<P> DescribedPolicy<P> {
-    /// `policy` as `descriptor`, a policy's, declares it, with its output
-    /// aggregate.
+    /// `policy` as `descriptor`, a policy's, declares it.
     pub(crate) fn new(
         descriptor: ComponentDescriptor,
         policy: P,
-    ) -> Result<(DescribedPolicy<P>, String), Misconfigured> {
+    ) -> Result<DescribedPolicy<P>, Misconfigured> {
         of_kind(&descriptor, ComponentKind::Policy)?;
         let Some(component_descriptor::Kind::Policy(declared)) = descriptor.kind else {
             unreachable!("of_kind passed a policy's descriptor");
         };
-        let described = DescribedPolicy {
+        Ok(DescribedPolicy {
             name: descriptor.name,
             input_aggregates: declared.input_aggregates,
             sends: declared.sends,
             policy,
-        };
-        Ok((described, declared.output_aggregate))
+        })
     }
 }
 
@@ -124,11 +122,11 @@ impl<P: PolicyComponent> PolicyComponent for DescribedPolicy<P> {
         self.policy.react(req)
     }
 
-    fn react_to_refusal(
+    fn handle_refusal(
         &self,
         req: &angzarr_router::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        self.policy.react_to_refusal(req)
+    ) -> impl Future<Output = Result<cpb::HandleRefusalResponse, CodedError>> + MaybeSend {
+        self.policy.handle_refusal(req)
     }
 }
 

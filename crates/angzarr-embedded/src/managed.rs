@@ -22,7 +22,7 @@ use angzarr_router::error::Bug;
 use angzarr_router::process_manager::{ProcessManagerDispatch, Reaction};
 
 use super::aggregate::State;
-use super::markup::{PolicyContext, Received};
+use super::markup::{PolicyContext, Received, RefusedBy};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
 use super::policy::{no_refusal_handler, EventSources, Refused};
@@ -85,8 +85,9 @@ pub trait ProcessManager: State + Sync {
 
     /// Its ONE refusal callback (angzarr's `RecordRefusal`, recorded
     /// through `CommandHandlerService.Record`, decision 14.168), for the
-    /// refusal of a command it sent, on its state as
-    /// folded so far: answered as [`ProcessManager::on_event`] answers an
+    /// refusal of a command it sent, or its target having moved past the
+    /// sequence the command expected (`by` says which; decision 14.196), on
+    /// its state as folded so far: answered as [`ProcessManager::on_event`] answers an
     /// event (the owner's ruling Q3), its outputs' ids derived from the
     /// refused command's (decision 14.145). By default it answers nothing
     /// but a bug ([`no_refusal_handler`], `ANGZARR_REASON_NO_REFUSAL_HANDLER`);
@@ -95,7 +96,7 @@ pub trait ProcessManager: State + Sync {
     /// again with capped backoff first ([`OnRetryable`](super::OnRetryable)),
     /// as `on_event`'s is, and at the cap dead-lettered under its status
     /// with its retries.
-    fn on_refused(&self, refused: &Refused) -> Result<Reaction, Bug> {
+    fn on_refused(&self, refused: &Refused, _by: &RefusedBy) -> Result<Reaction, Bug> {
         Err(no_refusal_handler(refused))
     }
 }
@@ -143,10 +144,14 @@ pub(crate) fn described<P: ProcessManager>(
                 .map_err(angzarr_router::error::HandlerError::from)
         });
     }
-    Ok(table.on_refused(|_command, refusal, state: &P, ctx| {
-        let refused = Refused::of(refusal, ctx);
+    Ok(table.on_refused(|_command, by, state: &P, ctx| {
+        let none = angzarr_proto::Any::default();
+        let refusal = match by {
+            RefusedBy::ByBusiness(refusal) => refusal,
+            RefusedBy::Moved { .. } => &none,
+        };
         state
-            .on_refused(&refused)
+            .on_refused(&Refused::of(refusal, ctx), by)
             .map_err(angzarr_router::error::HandlerError::from)
     }))
 }

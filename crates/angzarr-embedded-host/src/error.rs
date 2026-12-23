@@ -123,7 +123,7 @@ pub enum HostError {
     },
     /// A restarted child described another component than its first
     /// child did: another name or kind, or a policy or projector of other
-    /// inputs or another output aggregate. It is not published; the host
+    /// inputs. It is not published; the host
     /// takes such a change only when it starts (decision 14.157). The kinds
     /// are `ComponentKind` names: the one `registered` (the first child's)
     /// and the one `described`. Another kind is
@@ -473,7 +473,7 @@ fn component_samples() -> Vec<HostError> {
         },
         HostError::Descriptor {
             aggregate: d(),
-            cause: angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
+            cause: angzarr_embedded::Misconfigured::MissingRulesVersion {
                 component: "TableWalletPolicy".to_string(),
             },
         },

@@ -86,7 +86,7 @@ fn policy_descriptor(name: &str, sends: &[&str]) -> ComponentDescriptor {
         rules_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: names(["account"]),
-            output_aggregate: "ledger".to_string(),
+            per_call: 0,
             sends: names(sends.iter().copied()),
         })),
     }
@@ -101,6 +101,7 @@ fn projector_descriptor(name: &str, sources: &[&str]) -> ComponentDescriptor {
             input_aggregates: names(sources.iter().copied()),
             accepts_resequenced: false,
             keeps_position: false,
+            per_call: 0,
         })),
     }
 }
@@ -274,7 +275,7 @@ fn a_descriptor_of_another_aggregate_is_refused() {
 /// name, target and `sends` are wrong on purpose, so only its descriptor's
 /// can make it run.
 fn hand_built_bookkeeping() -> PolicyDispatch {
-    PolicyDispatch::new("not-its-name", "nowhere")
+    PolicyDispatch::new("not-its-name")
         .sending([record()])
         .on_event(
             "elsewhere",

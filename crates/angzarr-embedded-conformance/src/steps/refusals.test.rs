@@ -1,9 +1,9 @@
-//! A refused policy command answered by the policy's one ReactToRefusal
+//! A refused policy command answered by the policy's one HandleRefusal
 //! callback (policy_refusal.feature; decisions 46 #5, 14.89, 14.140): the
 //! target's typed refusal, and the callback's outputs, to any aggregate the
 //! policy's sends lists, which the coordinator checks, addresses and stamps
 //! as React's, their ids derived from the refused command's (decision
-//! 14.145). A failure of any other class never reaches ReactToRefusal.
+//! 14.145). A failure of any other class never reaches HandleRefusal.
 
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
@@ -119,7 +119,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"(\w+)"'s ReactToRefusal answers a fact output with no payload for "[\w-]+"$"#,
+        r#"^"(\w+)"'s HandleRefusal answers a fact output with no payload for "[\w-]+"$"#,
         |w, c| {
             empty_translation(w, c.arg(0));
             done()
@@ -169,7 +169,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)"'s ReactToRefusal is called once, with a book holding the (\w+) event, the (\w+) CommandBook as it was sent, and that (\w+)$"#,
+        r#"^"(\w+)"'s HandleRefusal is called once, with a book holding the (\w+) event, the (\w+) CommandBook as it was sent, and that (\w+)$"#,
         |w, c| {
             translate_called_once(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
@@ -185,7 +185,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^ReactToRefusal answers one output: the (\w+) fact for the trigger's root, its cause the \w+ event$",
+        r"^HandleRefusal answers one output: the (\w+) fact for the trigger's root, its cause the \w+ event$",
         |w, c| {
             answers_one_output(w, c.arg(0));
             done()
@@ -199,7 +199,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^exactly one fact is recorded on "([\w-]+)" for the refusal, and it is the output ReactToRefusal answered$"#,
+        r#"^exactly one fact is recorded on "([\w-]+)" for the refusal, and it is the output HandleRefusal answered$"#,
         |w, c| {
             exactly_one_fact(w, c.arg(0));
             done()
@@ -255,7 +255,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^ReactToRefusal answers one output, (\w+) for wallet "([\w-]+)", its cause the \w+ event$"#,
+        r#"^HandleRefusal answers one output, (\w+) for wallet "([\w-]+)", its cause the \w+ event$"#,
         |w, c| {
             answers_release(w, c.arg(0), c.arg(1));
             done()
@@ -295,7 +295,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)"'s ReactToRefusal (is not called|is called with the refusal|is called with the (\w+) refusal)$"#,
+        r#"^"(\w+)"'s HandleRefusal (is not called|is called with the refusal|is called with the (\w+) refusal)$"#,
         |w, c| {
             translate_called(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -330,7 +330,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)"'s ReactToRefusal fails INTERNAL with reason (\w+), naming command_type (\w+)$"#,
+        r#"^"(\w+)"'s HandleRefusal fails INTERNAL with reason (\w+), naming command_type (\w+)$"#,
         |w, c| {
             translate_refused(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -372,7 +372,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)"'s ReactToRefusal receives a refusal that unpacks to (\w+) with available (\d+) and requested (\d+)$"#,
+        r#"^"(\w+)"'s HandleRefusal receives a refusal that unpacks to (\w+) with available (\d+) and requested (\d+)$"#,
         |w, c| {
             receives_refusal(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
@@ -560,7 +560,7 @@ async fn records_buy_in(
     w.record(&cover, &event, Some(&correlation)).await;
 }
 
-/// The one ReactToRefusal request the policy (or process manager) was
+/// The one HandleRefusal request the policy (or process manager) was
 /// handed: the refused command.
 fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     if let Some(def) = w.managers.iter().find(|def| def.name == name) {

@@ -248,7 +248,7 @@ fn reaction_name(cause: &v1::EventRef, component: &str) -> Result<Vec<u8>, UuidE
 }
 
 /// The id of the `index`-th output (0-based, commands and facts counted
-/// together) a refusal callback (a policy's ReactToRefusal, or a process
+/// together) a refusal callback (a policy's HandleRefusal, or a process
 /// manager's RecordRefusal) of the component named `component` answers for
 /// the refusal of the command `refused` (decision 14.145;
 /// identity-and-streams.md §3.3): UUIDv5([`COMMAND_NAMESPACE`], name),

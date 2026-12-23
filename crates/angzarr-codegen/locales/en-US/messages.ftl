@@ -16,7 +16,6 @@ app-domain-path = the domain crate's { $path } is no Rust path: name it as Rust 
 app-unknown-language = { $name } is in { $language }, which has no default launch; give it a launch
 app-empty-launch = { $name }'s launch names no program
 unapplied-emit = { $command } emits { $event }, which no (event) entry for its component names: nothing folds it
-unowned-target = { $policy } sends to the aggregate { $aggregate }, which no aggregate or process manager of the protos owns
 unproduced-source = { $policy } reacts to the aggregate { $aggregate }, which no aggregate or process manager of the protos produces
 idle-component = { $component } is named by no (command), (fact) or (event) entry: it handles nothing
 no-starting-input = { $component } is a process manager listing no starting_types: it can never start an instance

@@ -54,7 +54,7 @@ fn caused(output: cpb::Output, sequence: u64) -> cpb::Output {
 }
 
 fn order_policy() -> PolicyDispatch {
-    PolicyDispatch::new("order-inventory", "inventory").on_event(
+    PolicyDispatch::new("order-inventory").on_event(
         "order",
         "test.order.OrderPlaced",
         |_event, _ctx| Ok(vec![reserve(7), hold(8)]),
@@ -69,17 +69,25 @@ fn output_builders_put_the_payload_in_their_arm() {
     assert_eq!(
         policy::command(Some(uuid_of(1)), payload.clone()),
         cpb::Output {
-            root: Some(uuid_of(1)),
+            cover: Some(pb::Cover {
+                root: Some(uuid_of(1)),
+                ..Default::default()
+            }),
             body: Some(cpb::output::Body::Command(payload.clone())),
             cause: None,
+            expected_sequence: None,
         }
     );
     assert_eq!(
         policy::fact(None, payload.clone()),
         cpb::Output {
-            root: None,
+            cover: Some(pb::Cover {
+                root: None,
+                ..Default::default()
+            }),
             body: Some(cpb::output::Body::Fact(payload)),
             cause: None,
+            expected_sequence: None,
         }
     );
 }
@@ -190,14 +198,11 @@ fn an_undeclared_event_a_meta_event_or_no_book_answers_nothing() {
 fn react_hands_every_page_of_the_book_in_order() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
-    let policy = PolicyDispatch::new("p", "inventory").on_event(
-        "order",
-        "test.order.OrderPlaced",
-        move |_event, ctx| {
+    let policy =
+        PolicyDispatch::new("p").on_event("order", "test.order.OrderPlaced", move |_event, ctx| {
             captured.lock().unwrap().push(ctx.sequence.sequence);
             Ok(vec![])
-        },
-    );
+        });
     let req = book(
         "order",
         vec![
@@ -213,18 +218,15 @@ fn react_hands_every_page_of_the_book_in_order() {
 fn a_reaction_sees_its_triggers_cover_sequence_and_metadata() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
-    let policy = PolicyDispatch::new("p", "inventory").on_event(
-        "order",
-        "test.order.OrderPlaced",
-        move |_event, ctx| {
+    let policy =
+        PolicyDispatch::new("p").on_event("order", "test.order.OrderPlaced", move |_event, ctx| {
             captured.lock().unwrap().push((
                 ctx.cover.cloned(),
                 ctx.sequence.sequence,
                 ctx.meta.and_then(|m| m.correlation_id.clone()),
             ));
             Ok(vec![])
-        },
-    );
+        });
     let mut page = sequenced_event_page(9, typed("test.order.OrderPlaced"));
     page.meta = Some(pb::EventMeta {
         correlation_id: Some(uuid_of(5)),
@@ -239,11 +241,10 @@ fn a_reaction_sees_its_triggers_cover_sequence_and_metadata() {
 
 #[test]
 fn a_failing_reaction_is_a_bug() {
-    let policy = PolicyDispatch::new("p", "inventory").on_event(
-        "order",
-        "test.order.OrderPlaced",
-        |_event, _ctx| Err(HandlerError::Other("boom".to_string())),
-    );
+    let policy =
+        PolicyDispatch::new("p").on_event("order", "test.order.OrderPlaced", |_event, _ctx| {
+            Err(HandlerError::Other("boom".to_string()))
+        });
     let err = policy
         .react(&trigger(
             "order",
@@ -257,11 +258,10 @@ fn a_failing_reaction_is_a_bug() {
 // is the refusal's key (C-0875's rule).
 #[test]
 fn a_refusal_from_a_reaction_is_a_bug_caused_by_its_key() {
-    let policy = PolicyDispatch::new("p", "inventory").on_event(
-        "order",
-        "test.order.OrderPlaced",
-        |_event, _ctx| Err(Refusal::new(typed("test.order.Nope")).into()),
-    );
+    let policy =
+        PolicyDispatch::new("p").on_event("order", "test.order.OrderPlaced", |_event, _ctx| {
+            Err(Refusal::new(typed("test.order.Nope")).into())
+        });
     let err = policy
         .react(&trigger(
             "order",
@@ -280,7 +280,6 @@ fn accessors_report_name_aggregates_and_types() {
     let policy = order_policy();
     assert_eq!(policy.name(), "order-inventory");
     assert_eq!(policy.input_aggregates(), ["order"]);
-    assert_eq!(policy.output_aggregate(), "inventory");
     assert_eq!(policy.event_types(), vec!["test.order.OrderPlaced"]);
 }
 
@@ -289,7 +288,7 @@ fn accessors_report_name_aggregates_and_types() {
 /// aggregates is run for the events of both.
 #[test]
 fn a_policys_sources_are_the_aggregates_of_the_events_it_names() {
-    let policy = PolicyDispatch::new("to-inventory", "inventory")
+    let policy = PolicyDispatch::new("to-inventory")
         .on_event("order", "test.order.OrderPlaced", |_, _| Ok(vec![]))
         .on_event("returns", "test.returns.ReturnReceived", |_, _| Ok(vec![]))
         .on_event("order", "test.order.OrderAmended", |_, _| Ok(vec![]));
@@ -304,9 +303,7 @@ fn a_policys_sources_are_the_aggregates_of_the_events_it_names() {
             "test.returns.ReturnReceived"
         ]
     );
-    assert!(PolicyDispatch::new("idle", "inventory")
-        .input_aggregates()
-        .is_empty());
+    assert!(PolicyDispatch::new("idle").input_aggregates().is_empty());
 }
 
 /// A policy lists what it sends (decision 14.126): the coordinator holds

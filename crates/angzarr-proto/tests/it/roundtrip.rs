@@ -9,13 +9,13 @@ use std::hash::Hash;
 use angzarr_proto::ids::{external_fact_id, reaction_id};
 use angzarr_proto::v1::{
     angzarr_dead_letter, command_cause, command_page, component_descriptor, event_meta, event_page,
-    fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, ClientCause,
-    ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions, CommandPage,
-    ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeliveryOutcome, Diagnostic,
-    EditionCreated, EditionEnded, EventDescriptor, EventMeta, EventPage, EventRef, FactCause,
-    FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
-    ProcessManagerDescriptor, Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
-    StateDescriptor, Uuid,
+    fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, CallShape,
+    ClientCause, ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions,
+    CommandPage, ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeliveryOutcome,
+    Diagnostic, EditionCreated, EditionEnded, EventDescriptor, EventMeta, EventPage, EventRef,
+    FactCause, FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent,
+    PolicyDescriptor, ProcessManagerDescriptor, Produced, ProjectorDescriptor, ReferenceBook,
+    Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use prost::{Message, Name};
 
@@ -100,11 +100,15 @@ fn client_command() -> CommandPage {
         })),
         command_id: Some(uuid(0x5e)),
         correlation_id: Some(uuid(0xc0)),
+        expected_sequence: None,
     }
 }
 
+/// A produced command states its expected sequence on its page: it has no
+/// client's Handling to state it in (decision 14.196).
 fn produced_command() -> CommandPage {
     CommandPage {
+        expected_sequence: Some(Sequence::at(4)),
         provenance: Some(command_page::Provenance::Produced(produced())),
         command_id: Some(reaction_id(&trigger(), "list-to-draw", 2).unwrap()),
         ..client_command()
@@ -181,9 +185,12 @@ fn a_command_and_a_fact_each_travel_in_their_own_book_with_their_provenance() {
 #[test]
 fn page_fields_are_numbered_from_one_in_declaration_order() {
     // CommandPage: payload 1; provenance client 2, produced 3; command_id
-    // 4, correlation_id 5.
+    // 4, correlation_id 5, expected_sequence 6 (a produced command's).
     assert_eq!(tags(&client_command()), [ld(1), ld(2), ld(4), ld(5)]);
-    assert_eq!(tags(&produced_command()), [ld(1), ld(3), ld(4), ld(5)]);
+    assert_eq!(
+        tags(&produced_command()),
+        [ld(1), ld(3), ld(4), ld(5), ld(6)]
+    );
     // FactPage: payload 1; provenance external 2, produced 3; fact_id 4,
     // correlation_id 5.
     assert_eq!(tags(&external_fact()), [ld(1), ld(2), ld(4), ld(5)]);
@@ -454,13 +461,14 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         }),
         component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["order".into()],
-            output_aggregate: "inventory".into(),
             sends: vec!["inventory.v1.ReserveStock".into()],
+            per_call: CallShape::Book as i32,
         }),
         component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["wallet".into()],
             accepts_resequenced: true,
             keeps_position: false,
+            per_call: CallShape::Event as i32,
         }),
     ];
     for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5), ld(6)]) {

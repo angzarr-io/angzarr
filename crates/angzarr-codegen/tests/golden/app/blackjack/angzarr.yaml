@@ -16,6 +16,9 @@ component:
     language: python
     dir: player
     entry: [angzarr-player]
+  - name: policy-table-wallet
+    kind: policy
+    language: rust
   - name: policy-table-player
     kind: policy
     language: rust

@@ -1,14 +1,15 @@
 syntax = "proto3";
 
-// A policy from naming.proto's aggregate to an aggregate nothing owns.
+// A policy from naming.proto's aggregate to one of another generation.
 package naming.v1;
 
 import "io/angzarr/v1/options.proto";
+import "naming/elsewhere/v1/elsewhere.proto";
 
-// Its target aggregate is owned by no aggregate or process manager.
+// What it sends is taken by an aggregate generated elsewhere.
 message BooksNowherePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-books-nowhere"
-    policy: {output_aggregate: "nowhere"}
+    policy: {sends: "naming.elsewhere.v1.ShelveBook"}
   };
 }

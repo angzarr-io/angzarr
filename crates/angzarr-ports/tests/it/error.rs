@@ -442,10 +442,10 @@ fn args_carry_the_data_by_name() {
 }
 
 /// The spec's NOT_FOUND `ANGZARR_REASON_SUSPENSION_NOT_FOUND` names the
-/// suspension by `component`, `aggregate` and `root`, each empty where the
+/// suspension by `component`, `aggregate` and `stream`, each empty where the
 /// suspension names none: a runtime forwards these args as the reason's.
 #[test]
-fn a_suspension_not_found_names_its_component_aggregate_and_root() {
+fn a_suspension_not_found_names_its_component_aggregate_and_stream() {
     let root = Uuid::from_bytes([7; 16]);
     let named = Suspension::of_stream("order", root).for_component("summary");
     assert_eq!(
@@ -453,7 +453,7 @@ fn a_suspension_not_found_names_its_component_aggregate_and_root() {
         vec![
             ("component", Arg::Str("summary".to_string())),
             ("aggregate", Arg::Str("order".to_string())),
-            ("root", Arg::Str(root.to_string())),
+            ("stream", Arg::Str(format!("order/{root}"))),
         ]
     );
     assert_eq!(
@@ -461,7 +461,7 @@ fn a_suspension_not_found_names_its_component_aggregate_and_root() {
         vec![
             ("component", Arg::Str(String::new())),
             ("aggregate", Arg::Str("order".to_string())),
-            ("root", Arg::Str(String::new())),
+            ("stream", Arg::Str(String::new())),
         ],
         "every handler, the whole aggregate"
     );

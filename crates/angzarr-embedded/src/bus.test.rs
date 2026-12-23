@@ -861,7 +861,7 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     let mut held = registry();
     held.declared_policy(crate::toys::Bookkeeping).unwrap();
     let kernel = Kernel::new(&held);
-    let banking = crate::toys::serving_component(Banking, "ledger");
+    let banking = crate::toys::serving_component(Banking);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.registered().unwrap();
     assert_eq!(
@@ -1056,8 +1056,7 @@ async fn a_served_policy_and_projector_start_at_an_editions_fork() {
     let edition = crate::toys::cover_in("account", 1, "what-if");
     crate::toys::fork(&store, &edition);
     let fork = slice(&store, &edition).next_sequence - 1;
-    let ledger =
-        crate::target_cover::<crate::toys::Bookkeeping>(&edition, &crate::toys::ledger_root());
+    let ledger = crate::policy::cover_in("ledger", &edition, &crate::toys::ledger_root());
     crate::toys::fork(&store, &ledger);
     crate::toys::handle::<Account>(
         &store,
@@ -1164,10 +1163,10 @@ impl angzarr_router::router::PolicyComponent for Routed {
         Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
+    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
         Ok(Default::default())
     }
 }
@@ -1214,13 +1213,10 @@ async fn a_served_policys_source_stream_goes_on_while_an_output_is_owed() {
     let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(4);
     store.fail(std::iter::once(Fault::Sound).chain(unavailable));
     let host = Host::new(&store, &kernel, &Soon, EVERY, FULL).pushed_by(store.inner());
-    let routed = crate::toys::serving_component(
-        Routed(|at| match at {
-            0 => vec![2],
-            _ => vec![],
-        }),
-        "account",
-    );
+    let routed = crate::toys::serving_component(Routed(|at| match at {
+        0 => vec![2],
+        _ => vec![],
+    }));
     let mut bus = Bus::new(host);
     bus.subscribe(owned(&routed)).unwrap();
     owed(&bus).await;
@@ -1253,13 +1249,10 @@ async fn a_later_output_to_an_owed_target_waits_behind_it_while_another_target_l
     let registry = registry();
     opened(store.inner(), &registry, 1, 5);
     let kernel = retrying_once(&registry);
-    let routed = crate::toys::serving_component(
-        Routed(|at| match at {
-            0 => vec![2],
-            _ => vec![2, 3],
-        }),
-        "account",
-    );
+    let routed = crate::toys::serving_component(Routed(|at| match at {
+        0 => vec![2],
+        _ => vec![2, 3],
+    }));
     // The opening's outbox write lands; its fact to account 2 fails, and
     // its retry, and both again when it is next tried; every later write
     // lands.
@@ -1301,13 +1294,10 @@ async fn an_owed_output_is_logged_as_owed_until_it_is_resent() {
     let registry = registry();
     opened(store.inner(), &registry, 1, 5);
     let kernel = retrying_once(&registry);
-    let routed = crate::toys::serving_component(
-        Routed(|at| match at {
-            0 => vec![2, 2],
-            _ => vec![],
-        }),
-        "account",
-    );
+    let routed = crate::toys::serving_component(Routed(|at| match at {
+        0 => vec![2, 2],
+        _ => vec![],
+    }));
     // The outbox write lands; the first fact to account 2 fails, and its
     // retry.
     let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(2);
@@ -1387,13 +1377,10 @@ async fn a_quiet_owners_owed_output_is_sent_when_the_host_resends() {
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
     let registry = registry();
     opened(store.inner(), &registry, 1, 5);
-    let routed = crate::toys::serving_component(
-        Routed(|at| match at {
-            0 => vec![2],
-            _ => vec![],
-        }),
-        "account",
-    );
+    let routed = crate::toys::serving_component(Routed(|at| match at {
+        0 => vec![2],
+        _ => vec![],
+    }));
     let kernel = retrying_once(&routed);
     routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
     let inner = store.inner();
@@ -1433,13 +1420,12 @@ async fn two_resends_at_once_record_an_owed_output_once() {
     let memory = Arc::new(crate::RuntimeMemory::new());
     // Leaked, for the test's life: the second resend runs inside the
     // store's interleaving, which outlives this frame's borrows.
-    let routed: &'static Registry = Box::leak(Box::new(crate::toys::serving_component(
-        Routed(|at| match at {
+    let routed: &'static Registry = Box::leak(Box::new(crate::toys::serving_component(Routed(
+        |at| match at {
             0 => vec![2],
             _ => vec![],
-        }),
-        "account",
-    )));
+        },
+    ))));
     let kernel = retrying_once(routed).remember_in(Arc::clone(&memory));
     routed_owing(&kernel, &store, routed, (&[0], 2)).await;
     let inner = store.inner();
@@ -1476,13 +1462,10 @@ async fn a_host_driven_resend_keeps_each_targets_order() {
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
     let registry = registry();
     opened(store.inner(), &registry, 1, 5);
-    let routed = crate::toys::serving_component(
-        Routed(|at| match at {
-            0 => vec![2],
-            _ => vec![2, 3],
-        }),
-        "account",
-    );
+    let routed = crate::toys::serving_component(Routed(|at| match at {
+        0 => vec![2],
+        _ => vec![2, 3],
+    }));
     let kernel = retrying_once(&routed);
     // The first output fails at its step and its retry, and both again at
     // the next step's resend of it, first.
@@ -1523,13 +1506,10 @@ async fn a_resend_that_fails_again_stays_owed_and_is_logged() {
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
     let registry = registry();
     opened(store.inner(), &registry, 1, 5);
-    let routed = crate::toys::serving_component(
-        Routed(|at| match at {
-            0 => vec![2],
-            _ => vec![],
-        }),
-        "account",
-    );
+    let routed = crate::toys::serving_component(Routed(|at| match at {
+        0 => vec![2],
+        _ => vec![],
+    }));
     let kernel = retrying_once(&routed);
     routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
 
@@ -1569,7 +1549,7 @@ async fn a_resend_that_fails_again_stays_owed_and_is_logged() {
 /// Guards the resend's clear racing a step's new owed output.
 #[test]
 fn a_relay_finding_nothing_owed_never_forgets_one_left_owed_beside_it() {
-    let routed = crate::toys::serving_component(Routed(|_| Vec::new()), "account");
+    let routed = crate::toys::serving_component(Routed(|_| Vec::new()));
     let owner = OutboxOwner::Policy(entry_of(&routed));
     let memory = crate::RuntimeMemory::new();
     assert_eq!(memory.owed_mark("routed"), None);
@@ -1596,7 +1576,7 @@ fn a_relay_finding_nothing_owed_never_forgets_one_left_owed_beside_it() {
 /// output owed and none started for it.
 #[test]
 fn the_host_runs_one_resend_until_nothing_is_owed() {
-    let routed = crate::toys::serving_component(Routed(|_| Vec::new()), "account");
+    let routed = crate::toys::serving_component(Routed(|_| Vec::new()));
     let owner = OutboxOwner::Policy(entry_of(&routed));
     let memory = crate::RuntimeMemory::new();
     assert!(!memory.start_resend(), "nothing owed, nothing to start");
@@ -1618,13 +1598,11 @@ struct Answering;
 
 impl crate::Policy for Answering {
     type Sources = Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
@@ -2293,10 +2271,10 @@ impl angzarr_router::router::PolicyComponent for Watching {
         Ok(Default::default())
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
+    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
         Ok(Default::default())
     }
 }
@@ -2313,7 +2291,7 @@ async fn a_served_policy_moves_past_a_meta_event_or_tombstone_alone() {
         let (store, registry) = held_at("watching", 1);
         let kernel = kernel(&registry);
         let watching = Watching::default();
-        let served = crate::toys::serving_component(watching.clone(), "ledger");
+        let served = crate::toys::serving_component(watching.clone());
         let at = (&cover("account", 1), 1);
         let stepped = kernel
             .react_served(
@@ -2451,10 +2429,10 @@ impl angzarr_router::router::PolicyComponent for Banking {
         Ok(Default::default())
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
+    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
         Ok(Default::default())
     }
 }
@@ -2698,7 +2676,7 @@ mod refused {
     use super::*;
 
     /// The writes of the opening trigger's step, then the refused one's
-    /// ReactToRefusal swap failing.
+    /// HandleRefusal swap failing.
     pub const SWAP_FAILS: [Fault; 4] =
         [Fault::Sound, Fault::Sound, Fault::Sound, Fault::Unavailable];
 
@@ -2773,7 +2751,7 @@ mod refused {
     }
 }
 
-/// A refused command whose ReactToRefusal swap did not land stays pending as it
+/// A refused command whose HandleRefusal swap did not land stays pending as it
 /// was, and is translated when the policy is next served; the fact lands
 /// once, the outbox ends empty.
 #[tokio::test]
@@ -2797,19 +2775,17 @@ async fn a_pending_refused_command_is_translated_when_the_policy_is_next_served(
     assert!(refused::pending(store.inner()).is_empty());
 }
 
-/// `Answering`, but its ReactToRefusal needs the trigger it is handed: the
+/// `Answering`, but its HandleRefusal needs the trigger it is handed: the
 /// stream it came from and its metadata.
 struct Echoing;
 
 impl crate::Policy for Echoing {
     type Sources = Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
@@ -2854,18 +2830,16 @@ async fn a_pending_refused_command_is_translated_from_its_trigger() {
     assert!(refused::pending(store.inner()).is_empty());
 }
 
-/// `Answering`, but its ReactToRefusal fails: its bug.
+/// `Answering`, but its HandleRefusal fails: its bug.
 struct Unanswering;
 
 impl crate::Policy for Unanswering {
     type Sources = Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
@@ -2885,7 +2859,7 @@ impl crate::toys::DeclaredPolicy for Unanswering {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
-/// A served policy's ReactToRefusal failing on a relayed refused command
+/// A served policy's HandleRefusal failing on a relayed refused command
 /// is its bug (decision 14.151): the request it was handed is
 /// dead-lettered rejected_refusal in the store, on the trigger's stream at
 /// the refused command's id, and the command's entry is cleared. Its
@@ -2918,7 +2892,7 @@ async fn a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_a
     assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
 }
 
-/// `Answering`, its ReactToRefusal first clearing its pending entries in
+/// `Answering`, its HandleRefusal first clearing its pending entries in
 /// `store`, as another relay that handled the refusal first would, then
 /// answering, or failing when it `fails`.
 struct Raced {
@@ -2928,13 +2902,11 @@ struct Raced {
 
 impl crate::Policy for Raced {
     type Sources = Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
@@ -2961,7 +2933,7 @@ impl crate::toys::DeclaredPolicy for Raced {
 /// Decision 14.168 (event-receivers.md §4): a refusal is handled once,
 /// when the write that records it clears the refused command's outbox
 /// entry, on condition that it is still pending. A served policy's
-/// ReactToRefusal answered after another relay handled the refusal
+/// HandleRefusal answered after another relay handled the refusal
 /// (forced here: the callback clears the entry first) writes nothing: its
 /// refusal fact is not added or sent, and its failure keeps no letter and
 /// parks nothing. Guards a refusal recorded twice, once by each relay that
@@ -2998,7 +2970,7 @@ async fn a_policys_refusal_another_relay_handled_first_records_nothing() {
     }
 }
 
-/// Under PARK, a served policy's ReactToRefusal failing on a relayed
+/// Under PARK, a served policy's HandleRefusal failing on a relayed
 /// refused command parks the trigger's stream, its position already past
 /// the trigger in the write that stored the command (decision 14.168,
 /// event-receivers.md §5: a failure found after the outbox write parks the
@@ -3559,9 +3531,11 @@ impl angzarr_router::router::PolicyComponent for BadFact {
     ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
         let source = request.events.clone().unwrap_or_default();
         let outputs = match source.cover == Some(cover("account", 1)) {
-            true => vec![crate::angzarr_router::policy::fact(
-                cover("account", 2).root,
+            true => vec![crate::outputs::output(
+                "account",
+                crate::toys::root(2),
                 crate::toys::AccountEvent::Opened.to_any(),
+                true,
             )],
             false => Vec::new(),
         };
@@ -3570,10 +3544,10 @@ impl angzarr_router::router::PolicyComponent for BadFact {
         Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
+    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
         Ok(Default::default())
     }
 }
@@ -3586,7 +3560,7 @@ async fn served_bad_fact(on_bug: crate::OnHandlerFailure) -> (MemoryStore, usize
     opened(&store, &registry, 1, 0);
     {
         let kernel = kernel(&registry).on_handler_failure(on_bug);
-        let bad = crate::toys::serving_component(BadFact, "account");
+        let bad = crate::toys::serving_component(BadFact);
         let mut bus = bus_on(&store, &kernel, &Never);
         bus.subscribe(owned(&bad)).unwrap();
         drain(&mut bus).await;
@@ -3628,7 +3602,7 @@ async fn under_park_a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream()
     let registry = registry();
     opened(&store, &registry, 1, 0);
     let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
-    let bad = crate::toys::serving_component(BadFact, "account");
+    let bad = crate::toys::serving_component(BadFact);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&bad)).unwrap();
     // Parked at its first trigger, the stream never reaches its head: the
@@ -3745,9 +3719,13 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
                 (true, first) => crate::toys::two_ledgers_root(u8::from(!first)),
             };
             accepted.outputs.push(cpb::Output {
-                root: Some(root),
+                cover: Some(crate::v1::Cover {
+                    root: Some(root),
+                    ..Default::default()
+                }),
                 body: Some(body),
                 cause: Some(at),
+                expected_sequence: None,
             });
         }
         Ok(cpb::RecordResponse {
@@ -3800,6 +3778,7 @@ fn onboarding_descriptor(aggregate: &str) -> crate::v1::ComponentDescriptor {
                 starting_types: vec!["toy.account.v1.Opened".to_string()],
                 sends: vec!["toy.ledger.cmd.v1.Record".to_string()],
                 events: vec!["toy.ledger.v1.Recorded".to_string()],
+                per_call: 0,
             },
         )),
     }
@@ -4471,20 +4450,22 @@ struct LedgerPerTrigger;
 
 impl crate::Policy for LedgerPerTrigger {
     type Sources = Account;
-    type Target = crate::toys::Ledger;
-
     fn on_event(
         &self,
         _: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let at = crate::toys::trigger_sequence(ctx);
         let record = crate::toys::ledger::Record {
             source_sequence: at,
             cents: 0,
         };
         let root = crate::toys::two_ledgers_root(at as u8);
-        Ok(Some(crate::markup::Commands::none().send(root, &record)))
+        Ok(Some(
+            crate::markup::Commands::<crate::toys::Ledger>::none()
+                .send(root, &record)
+                .into_outputs(),
+        ))
     }
 }
 
@@ -4604,7 +4585,7 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
     let registry = registry();
     opened(store.inner(), &registry, 1, 0);
     let kernel = kernel(&registry);
-    let bad = crate::toys::serving_component(BadFact, "account");
+    let bad = crate::toys::serving_component(BadFact);
     let page = account_page(store.inner(), 0);
     // The step's write lands; its letter's, with the clear, fails: pending,
     // its letter unkept.
@@ -4680,16 +4661,15 @@ struct Rerouting;
 
 impl crate::Policy for Rerouting {
     type Sources = Account;
-    type Target = Account;
-
     fn on_event(
         &self,
         _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let deposit = AccountCmd::Deposit(1);
-        let commands = crate::markup::Commands::none().send(crate::toys::root(2), &deposit);
-        Ok(Some(commands))
+        let commands =
+            crate::markup::Commands::<Account>::none().send(crate::toys::root(2), &deposit);
+        Ok(Some(commands.into_outputs()))
     }
 
     fn on_refused(

@@ -27,6 +27,6 @@ message Noted {
 message TwinPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-right-right"
-    policy: {output_aggregate: "right", sends: ["twin.right.v1.Note"]}
+    policy: {sends: ["twin.right.v1.Note"]}
   };
 }

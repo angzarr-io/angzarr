@@ -144,10 +144,8 @@ fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), M
 }
 
 /// Each `sends` entry of a policy or a process manager is a command or
-/// fact of an aggregate, the one kind taking inputs (decision 14.118): a
-/// policy's reaction sends those of its output aggregate, its refusal
-/// callback any of them, a compensation to its source among them (decision
-/// 14.140; component-options.md section 10).
+/// fact of an aggregate, the one kind taking inputs (decision 14.118;
+/// component-options.md section 10).
 fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for sends in &c.sends {

@@ -10,7 +10,7 @@ import "io/angzarr/v1/options.proto";
 message ElsewherePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-elsewhere-approvals"
-    policy: {output_aggregate: "approvals", sends: ["wiring.approvals.v1.RecordFired"]}
+    policy: {sends: ["wiring.approvals.v1.RecordFired"]}
   };
 }
 

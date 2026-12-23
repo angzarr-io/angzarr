@@ -13,7 +13,7 @@ import "io/angzarr/v1/options.proto";
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
-    policy: {output_aggregate: "wallet", sends: ["buyin.v1.CaptureHeld"]}
+    policy: {sends: ["buyin.v1.CaptureHeld"]}
   };
 }
 
@@ -23,7 +23,6 @@ message WalletTablePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-wallet-table"
     policy: {
-      output_aggregate: "table"
       sends: ["buyin.v1.SeatPlayer", "buyin.v1.RefundCaptured"]
     }
   };

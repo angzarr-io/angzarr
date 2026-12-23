@@ -40,7 +40,7 @@ message OrderPlaced {
 message OrderToInventoryPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-inventory"
-    policy: {output_aggregate: "inventory"}
+    policy: {}
   };
 }
 

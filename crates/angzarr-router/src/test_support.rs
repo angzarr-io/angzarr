@@ -257,9 +257,9 @@ pub fn fq<M: prost::Name>() -> String {
 }
 
 /// A stream's cover: `aggregate`, `edition` (None for main), root `root`.
-/// The facts of a policy's ReactToRefusal answer, its outputs' fact arms in
+/// The facts of a policy's HandleRefusal answer, its outputs' fact arms in
 /// order (decision 14.140).
-pub fn facts_of(answer: cpb::ReactResponse) -> Vec<Any> {
+pub fn facts_of(answer: cpb::HandleRefusalResponse) -> Vec<Any> {
     (answer.outputs.into_iter())
         .filter_map(|output| match output.body {
             Some(cpb::output::Body::Fact(fact)) => Some(fact),

@@ -521,6 +521,7 @@ pub fn command_of(n: u8, type_url: &str, id: u8) -> CommandBook {
                 value: vec![id; 16].into(),
             }),
             correlation_id: None,
+            expected_sequence: None,
         }),
     }
 }

@@ -389,6 +389,7 @@ fn command_body(page: CommandPage) -> Result<(Body, Option<Uuid>, Option<Uuid>),
         provenance,
         command_id,
         correlation_id,
+        expected_sequence: _,
     } = page;
     let from = match provenance.ok_or(Malformed::NoProvenance)? {
         command_page::Provenance::Client(client) => CommandFrom::Client {
@@ -702,6 +703,7 @@ impl Identified {
                     }),
                     command_id,
                     correlation_id,
+                    expected_sequence: None,
                 }),
             }),
             Body::Fact { from, .. } => Input::Fact(ReferenceBook {

@@ -93,7 +93,7 @@ pub enum StepError {
     /// not the caller's: it is also written to the dead-letter log.
     Kernel(KernelError),
     /// The policy itself failed: its `on_event` or its `on_refused` (its
-    /// ReactToRefusal callback) answered an error, or a marked event did not decode. A defect, never a business refusal: policies react to
+    /// HandleRefusal callback) answered an error, or a marked event did not decode. A defect, never a business refusal: policies react to
     /// events the application's own aggregates recorded, so an error is a
     /// bug. Its report (code and args) is the `cause` of the dead letter's
     /// reason, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, and the
@@ -228,7 +228,7 @@ pub enum KernelError {
     /// `ANGZARR_REASON_EDITION_NOT_FORKED`). A typed refusal is
     /// never this ([`Failure::Rejected`]); under a business status it is
     /// the framework's refusal, answered to a client and never a policy's
-    /// ReactToRefusal; under INTERNAL a bug; under ABORTED the coordinator's
+    /// HandleRefusal; under INTERNAL a bug; under ABORTED the coordinator's
     /// own (a handler's own ABORTED is taken as its bug).
     Router(angzarr_router::error::CodedError),
     /// The aggregate's handler could not be reached (a remote handler whose
