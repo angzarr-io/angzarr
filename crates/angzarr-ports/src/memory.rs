@@ -52,7 +52,7 @@ use crate::store::{
     DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import,
     ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
     Position, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
-    Replay, ReplayOutcome, SnapshotStore, Watch, Write, Written,
+    Replay, ReplayOutcome, SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -310,7 +310,7 @@ struct Data {
     /// its fork on. Only a stream holding a row has a log here.
     streams: Arc<BTreeMap<Key, Arc<Log>>>,
     snapshots: Arc<BTreeMap<Key, Snapshot>>,
-    positions: Arc<BTreeMap<PositionPlace, u64>>,
+    positions: Arc<BTreeMap<PositionPlace, Position>>,
     /// Each reactor's state on each stream it reacts to, keyed as its
     /// position there is, with its version ([`crate::ReactorState`]).
     reactor_states: Arc<BTreeMap<PositionPlace, (u64, Snapshot)>>,
@@ -405,8 +405,8 @@ impl Data {
         }
     }
 
-    /// `owner`'s positions moved by `marks`, one put to 0 taking its state
-    /// on the stream with it; then `reactor_state`, kept where it is keyed,
+    /// `owner`'s positions as `marks` say, one forgotten taking its state on
+    /// the stream with it; then `reactor_state`, kept where it is keyed,
     /// one version past the one there (1 where none is).
     fn land_marks(
         &mut self,
@@ -416,10 +416,14 @@ impl Data {
     ) {
         for mark in marks {
             let at = (key(mark.stream), owner.to_string());
-            if mark.next == 0 && self.reactor_states.contains_key(&at) {
+            if mark.forgets() && self.reactor_states.contains_key(&at) {
                 Arc::make_mut(&mut self.reactor_states).remove(&at);
             }
-            Arc::make_mut(&mut self.positions).insert(at, mark.next);
+            let position = Position {
+                next: mark.next,
+                waiting: (mark.waiting.as_ref()).map(|waiting| Waiting::of_code(waiting.code())),
+            };
+            Arc::make_mut(&mut self.positions).insert(at, position);
         }
         if let Some((at, kept)) = reactor_state {
             let version = self.state_version(&at) + 1;
@@ -465,6 +469,50 @@ impl Data {
             .iter()
             .filter(move |((stream, ..), _)| stream == k)
             .map(|(_, kept)| kept)
+    }
+
+    /// The letters in `owner`'s park mark on `stream`, by id.
+    fn parking(&self, owner: &str, stream: &Cover) -> Vec<LetterId> {
+        let mut letters: Vec<LetterId> = (self.dead_letters.values())
+            .filter(|kept| kept.letter.letter.source_component == owner)
+            .filter(|kept| kept.parks.as_ref() == Some(stream))
+            .map(|kept| kept.id)
+            .collect();
+        letters.sort();
+        letters
+    }
+
+    /// The letters `gone` picks removed, each stream left with none parking
+    /// it released ([`Data::release`]): how many went.
+    fn remove_letters(&mut self, gone: impl Fn(&LetterPlace, &KeptLetter) -> bool) -> usize {
+        let removed: Vec<LetterPlace> = (self.dead_letters.iter())
+            .filter(|(place, kept)| gone(place, kept))
+            .map(|(place, _)| place.clone())
+            .collect();
+        for place in &removed {
+            if let Some(kept) = Arc::make_mut(&mut self.dead_letters).remove(place) {
+                self.release(&kept);
+            }
+        }
+        removed.len()
+    }
+
+    /// After `let_go` left its park mark, its receiver's position on the
+    /// stream it parked left unfinished if it was the mark's last letter
+    /// ([`PositionStore`]).
+    fn release(&mut self, let_go: &KeptLetter) {
+        let owner = &let_go.letter.letter.source_component;
+        let Some(stream) = &let_go.parks else {
+            return;
+        };
+        if !self.parking(owner, stream).is_empty() {
+            return;
+        }
+        if let Ok(parked) = StreamRef::try_from(stream) {
+            let at = (key(parked), owner.clone());
+            let position = Arc::make_mut(&mut self.positions).entry(at).or_default();
+            position.waiting = Some(Waiting::Unfinished);
+        }
     }
 
     /// The kept letter of id `id`.
@@ -565,14 +613,11 @@ impl Data {
         rows.extend(
             self.positions
                 .iter()
-                .filter(|((on, _), next)| on == k && **next > 0)
-                .map(|((_, handler), next)| ExportRow::Position {
+                .filter(|((on, _), position)| on == k && position.says_anything())
+                .map(|((_, handler), position)| ExportRow::Position {
                     stream: stream.clone(),
                     handler: handler.clone(),
-                    position: Position {
-                        next: *next,
-                        waiting: None,
-                    },
+                    position: position.clone(),
                 }),
         );
         rows.extend(
@@ -598,7 +643,8 @@ impl Data {
 
     /// Remove every row of stream `k` a purge removes: its events (and
     /// so its command ids), its snapshot, the reactors' states on it and
-    /// the dead letters about it, never the positions on it (decision 14.68).
+    /// the dead letters about it, never the positions on it (decision 14.68),
+    /// each stream the letters alone parked left unfinished.
     ///
     /// Each collection is changed only if it holds a row of `k`, so a purge
     /// copies no collection it leaves as it was.
@@ -610,9 +656,7 @@ impl Data {
         if self.reactor_states.keys().any(|(on, _)| on == k) {
             Arc::make_mut(&mut self.reactor_states).retain(|(on, _), _| on != k);
         }
-        if self.letters_of(k).next().is_some() {
-            Arc::make_mut(&mut self.dead_letters).retain(|(stream, ..), _| stream != k);
-        }
+        self.remove_letters(|(stream, ..), _| stream == k);
         let Some(log) = self.streams.get(k) else {
             return 0;
         };
@@ -944,7 +988,7 @@ impl State {
         let data = &self.data;
         data.streams.values().any(|log| !log.is_empty())
             || !data.snapshots.is_empty()
-            || data.positions.values().any(|next| *next > 0)
+            || data.positions.values().any(Position::says_anything)
             || !data.reactor_states.is_empty()
             || !data.outbox.is_empty()
             || !data.dead_letters.is_empty()
@@ -995,8 +1039,8 @@ impl MemoryStore {
         }
         let place = place.clone();
         let data = Arc::make_mut(&mut state.data);
-        let letters = Arc::make_mut(&mut data.dead_letters);
-        if let Some(kept) = letters.get_mut(&place) {
+        let mut let_go = None;
+        if let Some(kept) = Arc::make_mut(&mut data.dead_letters).get_mut(&place) {
             let held = kept
                 .replays
                 .last()
@@ -1006,8 +1050,12 @@ impl MemoryStore {
             }
             kept.replays.push(replay.clone());
             if replay.outcome.landed() {
+                let_go = Some(kept.clone());
                 kept.parks = None;
             }
+        }
+        if let Some(let_go) = let_go {
+            data.release(&let_go);
         }
         if replay.outcome.landed() && data.feed_parks.contains_key(&id) {
             Arc::make_mut(&mut data.feed_parks).remove(&id);
@@ -1079,7 +1127,7 @@ impl EventStore for MemoryStore {
         for mark in write.marks {
             let k = key(mark.stream);
             let at = (k.clone(), write.owner.to_string());
-            let actual = state.data.positions.get(&at).copied().unwrap_or(0);
+            let actual = (state.data.positions.get(&at)).map_or(0, |position| position.next);
             if actual != mark.expected {
                 return Err(StoreError::position_moved(
                     write.owner,
@@ -1119,11 +1167,9 @@ impl EventStore for MemoryStore {
         if let Some((k, snapshot)) = snapshot {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
+        // Before the marks: a write's own mark is the last word on its stream.
+        data.remove_letters(|_, kept| removed_by(kept, write.owner, write.removed_letters));
         data.land_marks(write.owner, write.marks, reactor_state);
-        if data.removes_any(write.owner, write.removed_letters) {
-            let (owner, ids) = (write.owner, write.removed_letters);
-            Arc::make_mut(&mut data.dead_letters).retain(|_, kept| !removed_by(kept, owner, ids));
-        }
         // Keep-first (decision 14.162): a letter under a key already kept
         // leaves the kept one unchanged.
         let places: Vec<LetterPlace> = letters.iter().map(|(place, _)| place.clone()).collect();
@@ -1197,18 +1243,24 @@ impl PositionStore for MemoryStore {
             .data
             .positions
             .get(&place(key))
-            .map(|next| Position {
-                next: *next,
-                waiting: None,
-            })
+            .cloned()
             .unwrap_or_default())
     }
 
     async fn waiting(
         &self,
-        _handler: &str,
+        handler: &str,
     ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
-        Ok(Vec::new())
+        let state = self.lock();
+        let data = &state.data;
+        Ok((data.positions.iter())
+            .filter(|((_, of), position)| of == handler && position.waiting.is_some())
+            .map(|((k, _), position)| {
+                let stream = cover(k);
+                let letters = data.parking(handler, &stream);
+                (stream, position.clone(), letters)
+            })
+            .collect())
     }
 }
 
@@ -1567,8 +1619,8 @@ impl Processed for MemoryStore {
             .data
             .positions
             .iter()
-            .filter(|((_, of), next)| of == handler && **next > 0)
-            .map(|((k, _), next)| (cover(k), *next))
+            .filter(|((_, of), position)| of == handler && position.next > 0)
+            .map(|((k, _), position)| (cover(k), position.next))
             .collect())
     }
 }
@@ -1618,7 +1670,7 @@ impl DeadLetterStore for MemoryStore {
             return Ok(drained);
         }
         let data = Arc::make_mut(&mut state.data);
-        Arc::make_mut(&mut data.dead_letters).retain(|(s, ..), _| *s != k);
+        data.remove_letters(|(s, ..), _| *s == k);
         data.commits += 1;
         self.signal.notify();
         Ok(drained)
@@ -1627,21 +1679,17 @@ impl DeadLetterStore for MemoryStore {
     async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
         let places: BTreeSet<LetterPlace> = keys.iter().map(|k| letter_place(*k)).collect();
         let mut state = self.lock();
-        let held = places
+        if !places
             .iter()
-            .filter(|p| state.data.dead_letters.contains_key(*p))
-            .count();
-        if held == 0 {
+            .any(|p| state.data.dead_letters.contains_key(p))
+        {
             return Ok(0);
         }
         let data = Arc::make_mut(&mut state.data);
-        let letters = Arc::make_mut(&mut data.dead_letters);
-        for place in &places {
-            letters.remove(place);
-        }
+        let removed = data.remove_letters(|place, _| places.contains(place));
         data.commits += 1;
         self.signal.notify();
-        Ok(held as u64)
+        Ok(removed as u64)
     }
 
     /// One moment: the unreplayed letters counted under the lock.
@@ -1688,15 +1736,7 @@ impl DeadLetterStore for MemoryStore {
         owner: &str,
         stream: StreamRef<'_>,
     ) -> Result<Vec<LetterId>, StoreError> {
-        let cover = stream.to_cover();
-        let state = self.lock();
-        let mut letters: Vec<LetterId> = (state.data.dead_letters.values())
-            .filter(|kept| kept.letter.letter.source_component == owner)
-            .filter(|kept| kept.parks.as_ref() == Some(&cover))
-            .map(|kept| kept.id)
-            .collect();
-        letters.sort();
-        Ok(letters)
+        Ok(self.lock().data.parking(owner, &stream.to_cover()))
     }
 
     async fn park_marks(&self, owner: &str) -> Result<Vec<ParkMark>, StoreError> {
@@ -1806,7 +1846,7 @@ impl Import for MemoryStore {
         let positions = Arc::make_mut(&mut data.positions);
         for (stream, handler, position) in &plan.positions {
             let at = (key(StreamRef::try_from(stream)?), handler.clone());
-            positions.insert(at, position.next);
+            positions.insert(at, position.clone());
         }
         let states = Arc::make_mut(&mut data.reactor_states);
         for (stream, reactor, state) in &plan.reactor_states {

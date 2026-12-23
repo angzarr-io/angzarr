@@ -108,8 +108,10 @@ pub struct Write<'a> {
     /// the owner's park mark on the stream (the letter kept under its key
     /// when one is kept already, keep-first). PARK is state the
     /// coordinator writes at the failure, never read from a letter's key
-    /// or what it holds. A store that keeps no dead letters keeps no park
-    /// mark either, and drops these with the letters.
+    /// or what it holds. What the owner's position says of the stream is the
+    /// write's own mark's to say ([`Mark::waiting`]). A store that keeps no
+    /// dead letters keeps no park mark either, and drops these with the
+    /// letters.
     pub parks: &'a [Park<'a>],
     /// The feeds the step parks (decision 14.173: an ingester's PARK and
     /// HALT), each by one of its own `dead_letters`: the letter is added
@@ -577,6 +579,14 @@ pub struct Position {
     pub waiting: Option<Waiting>,
 }
 
+impl Position {
+    /// Whether it says anything a position never written does not: what a
+    /// store exports, imports and counts as a row it holds.
+    pub(crate) fn says_anything(&self) -> bool {
+        self.next > 0 || self.waiting.is_some()
+    }
+}
+
 /// Why a handler is not moving on a stream, saved beside its position so
 /// that a start finds it, whatever feeds the handler.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -666,7 +676,10 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 /// removed any (nothing after the tombstone is a no-op answering 0); the
 /// old tombstones are kept. Its own call. The positions on the stream stay
 /// ([`Processed`]): sequences do not restart, so they stay true, and the
-/// tombstone is the next event of a handler at its position. This
+/// tombstone is the next event of a handler at its position. What a
+/// position says of a wait ([`Position::waiting`]) stays with it, holding
+/// nothing of the event, but where the letters deleted were the last to
+/// park the stream: it is then [`Waiting::Unfinished`]. This
 /// supersedes decision 14.68, by which a purge deleted the stream whole
 /// and a driver found it gone by its listing.
 ///
@@ -946,7 +959,8 @@ pub trait ListStreams: MaybeSend + MaybeSync {
 /// sequences, so the record stays true and the handler is handed the
 /// stream's tombstone next. It answers every stream whose position for `handler` is
 /// above 0 (0 is no position: what an unwritten or forgotten one reads
-/// as), with that position, in [`ListStreams`]' order: by aggregate, then main
+/// as; a handler stopped at a stream's first event is at 0 too, and is found by
+/// [`PositionStore::waiting`]), with that position, in [`ListStreams`]' order: by aggregate, then main
 /// first, then by edition and root. A distributed coordinator keeps it
 /// durably; a driver may hold one of its own in memory.
 pub trait Processed: MaybeSend + MaybeSync {

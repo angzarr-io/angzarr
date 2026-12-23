@@ -25,7 +25,7 @@ pub struct PlannedStream {
 
 /// What an import lands, checked: each stream's pages, every parent
 /// edition's stream before the streams forked from it; each stream's
-/// snapshot; each handler's position above 0 on a stream; each reactor's
+/// snapshot; each handler's position on a stream, above 0 or waiting; each reactor's
 /// state on a stream; each dead letter; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
@@ -83,7 +83,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     }
     let order = parents_first(&pages)?;
     below_heads(&snapshots, &pages)?;
-    positions.retain(|_, position| position.next > 0);
+    positions.retain(|_, position| position.says_anything());
     for (k, _) in positions.keys().chain(reactor_states.keys()) {
         if let Some(name) = &k.1 {
             if !pages.keys().any(|p| p.1.as_ref() == Some(name)) {
