@@ -72,7 +72,7 @@ A **stream** is the events of one thing, such as one order, in order.
 
 A **page** is one command, event or fact. A **book** is just a group of pages, which can be regrouped into different books at any time without changing what they mean. A book keeps metadata together with its pages: the **cover**, which says which stream they belong to, and other related data, such as a snapshot to start from. The cover names the aggregate, the **root** (which order), and the **edition**, when it is a fork of the main history.
 
-An event is identified by its cover and its sequence in the stream. A command or fact has no sequence yet, so its cover also carries an **id**. angzarr recognises one that is sent again by that id, does not apply it twice, and logs what became of each.
+An event is identified by its cover and its sequence in the stream. A command or fact has no sequence yet, so its page also carries an **id**. angzarr recognises one that is sent again by that id, does not apply it twice, and logs what became of each.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
