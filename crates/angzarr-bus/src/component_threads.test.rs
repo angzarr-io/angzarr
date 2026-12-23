@@ -145,10 +145,7 @@ async fn caller(number: u32, client: LocalClient<u32, u32>, commits: CommitSigna
         let id = number * CALLS + made;
         let stream = ledger((id % STREAMS) as u8);
         let head = HEAD * u64::from(made + 1) / u64::from(CALLS);
-        commits.wrote(&[Touched {
-            stream: stream.clone(),
-            head,
-        }]);
+        commits.wrote(&[Touched::at(stream.clone(), head)]);
         let deadline = match id % 4 {
             0 => Deadline::within(Duration::from_micros(150)),
             _ => Deadline::NONE,
@@ -195,7 +192,7 @@ async fn under_threads_no_stream_is_run_twice_and_nobody_is_forgotten() {
         }
         for root in 0..STREAMS as u8 {
             let stream = ledger(root);
-            commits.wrote(&[Touched { stream, head: HEAD }]);
+            commits.wrote(&[Touched::at(stream, HEAD)]);
         }
 
         let done = tokio::time::timeout(HANGS, step.done()).await;

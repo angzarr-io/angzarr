@@ -33,14 +33,27 @@ use angzarr_proto::v1::Cover;
 
 use crate::send::{MaybeSend, MaybeSync};
 
-/// One stream a commit wrote, and its head after it: the sequence its next
-/// event gets, as [`Head::next_sequence`](crate::Head) says it. It says
-/// where to read, not what was written: a follower reads from its own place
-/// to the head.
+/// One stream a commit wrote: the sequence of the first event it wrote there,
+/// and the stream's head after it, the sequence its next event gets, as
+/// [`Head::next_sequence`](crate::Head) says it. What several commits wrote,
+/// taken as one, begins where the first of them did.
+///
+/// A follower with a place of its own on the stream reads from there to the
+/// head; one that keeps none reads what was written, `from` to `head`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Touched {
     pub stream: Cover,
+    pub from: u64,
     pub head: u64,
+}
+
+impl Touched {
+    /// `stream` told of again at `head`, no event written: it begins where it
+    /// ends.
+    pub fn at(stream: Cover, head: u64) -> Touched {
+        let from = head;
+        Touched { stream, from, head }
+    }
 }
 
 /// A store's commit signal: clones share one. See the module.
@@ -72,7 +85,7 @@ impl Following {
     /// `touched` added to what is behind: a commit told late, after a later
     /// one to its stream, lowers no head. The task to wake, if one waits.
     fn told(&mut self, touched: &[Touched]) -> Option<Waker> {
-        for Touched { stream, head } in touched {
+        for Touched { stream, head, .. } in touched {
             match self.behind.get_mut(stream) {
                 Some(at) => *at = (*at).max(*head),
                 None => {
@@ -237,7 +250,7 @@ impl Follower {
             return Poll::Pending;
         }
         let behind = std::mem::take(&mut following.behind);
-        let touched = |(stream, head)| Touched { stream, head };
+        let touched = |(stream, head)| Touched::at(stream, head);
         Poll::Ready(behind.into_iter().map(touched).collect())
     }
 }

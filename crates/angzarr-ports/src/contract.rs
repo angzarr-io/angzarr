@@ -116,6 +116,7 @@
 //! schema (`MemoryStore`) runs `migrations` and `backup` alone.
 
 use std::future::Future;
+use std::ops::Range;
 
 use angzarr_proto::ids::external_fact_id;
 use angzarr_proto::uuid::Uuid;
@@ -3659,9 +3660,9 @@ where
 // -------------------------------------------------------- follow (opt-in)
 
 /// Require `follower` to have exactly the streams of `want` to take now,
-/// each once at its head, in any order; none to take if `want` is empty.
-/// Polled once (no runtime needed): a call that answered has told it.
-fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, u64)], what: &str) {
+/// each once, from the first event written to its head, in any order; none to
+/// take if `want` is empty. Polled once (no runtime needed): a call that answered has told it.
+fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, Range<u64>)], what: &str) {
     use std::task::{Context, Poll, Waker};
     let mut next = std::pin::pin!(follower.next());
     let handed = match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
@@ -3672,9 +3673,10 @@ fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, u64)], what: &
         Poll::Pending => Vec::new(),
     };
     let want: Vec<Touched> = (want.iter())
-        .map(|(stream, head)| Touched {
+        .map(|(stream, written)| Touched {
             stream: stream.to_cover(),
-            head: *head,
+            from: written.start,
+            head: written.end,
         })
         .collect();
     let same = handed.len() == want.len() && want.iter().all(|t| handed.contains(t));
@@ -3695,9 +3697,9 @@ where
     append(&store, after, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    assert_handed(&mut follower, &[(after, 2)], "a commit before it waits");
+    assert_handed(&mut follower, &[(after, 0..2)], "a commit before it waits");
     append(&store, after, 2, &[page(2, 1)]).await.unwrap();
-    assert_handed(&mut follower, &[(after, 3)], "the next commit");
+    assert_handed(&mut follower, &[(after, 2..3)], "the next commit");
     assert_handed(&mut follower, &[], "nothing since");
 }
 
@@ -3705,7 +3707,9 @@ where
 /// waited for it, one slow handler would stop every command; if each commit
 /// were kept for it, its memory would grow with the events. It costs one
 /// entry for each stream behind, at the stream's latest head: an older one
-/// would leave the newest event unread.
+/// would leave the newest event unread. It begins where the first of those
+/// commits did: a later start would leave the earlier events unsent to one that
+/// is sent what was written and nothing older.
 pub async fn a_slow_follower_costs_one_entry_for_each_stream_behind<S>(store: S)
 where
     S: Store + CommitNotify,
@@ -3718,7 +3722,7 @@ where
     append(&store, quiet, 0, &[page(0, 1)]).await.unwrap();
     assert_handed(
         &mut follower,
-        &[(busy, 20), (quiet, 1)],
+        &[(busy, 0..20), (quiet, 0..1)],
         "21 commits, none taken",
     );
 }
@@ -3767,7 +3771,11 @@ where
     fork(&store, two).await;
     let mut follower = store.follow();
     store.end_edition("what-if", &ended_meta()).await.unwrap();
-    assert_handed(&mut follower, &[(one, 2), (two, 2)], "both streams ended");
+    assert_handed(
+        &mut follower,
+        &[(one, 1..2), (two, 1..2)],
+        "both streams ended",
+    );
     store.end_edition("what-if", &ended_meta()).await.unwrap();
     assert_handed(&mut follower, &[], "ended already: nothing written");
 }
@@ -3790,15 +3798,20 @@ where
     fork(&store, forked).await;
     let mut follower = store.follow();
     store.purge(main, 2).await.unwrap();
-    assert_handed(&mut follower, &[(main, 3)], "a purge, past its tombstone");
+    assert_handed(
+        &mut follower,
+        &[(main, 2..3)],
+        "a purge, past its tombstone",
+    );
     store.end_edition("what-if", &ended_meta()).await.unwrap();
-    assert_handed(&mut follower, &[(forked, 2)], "an edition ended");
+    assert_handed(&mut follower, &[(forked, 1..2)], "an edition ended");
 }
 
 /// Why: a parked stream's events wait for its letter, and no event need
 /// come after them: once the letter goes, nothing but this hand-over starts
 /// them. However it goes: removed by id or by key, drained, or replayed and
-/// landed. A replay that failed leaves it parked.
+/// landed. A replay that failed leaves it parked. No event was written, and
+/// the hand-over says so: a subscriber of what commits is sent nothing.
 pub async fn a_stream_no_longer_parked_is_handed_over<S>(store: S)
 where
     S: Store + CommitNotify + DeadLetterStore,
@@ -3815,19 +3828,19 @@ where
         ..Write::by("summary")
     };
     store.write(by_id).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4)], "removed by id");
+    assert_handed(&mut follower, &[(s, 4..4)], "removed by id");
     let by_key = [letters[1].key().unwrap()];
     store.remove_dead_letters(&by_key).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4)], "removed by key");
+    assert_handed(&mut follower, &[(s, 4..4)], "removed by key");
     let at = Timestamp::default();
     let failed = Replay::decided(at, ReplayOutcome::Failed);
     store.record_replay(ids[2], &failed).await.unwrap();
     assert_handed(&mut follower, &[], "a replay that failed");
     let applied = Replay::decided(at, ReplayOutcome::Applied);
     store.record_replay(ids[2], &applied).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4)], "a replay that landed");
+    assert_handed(&mut follower, &[(s, 4..4)], "a replay that landed");
     store.drain_dead_letters(s).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4)], "drained");
+    assert_handed(&mut follower, &[(s, 4..4)], "drained");
 }
 
 /// Why: a follower told of a stream reads where its handler stands to know
@@ -3855,7 +3868,7 @@ where
             .unwrap()[0];
         let mut follower = store.follow();
         leaves(&store, &kept_of(&store, id).await, way).await;
-        assert_handed(&mut follower, &[(parked.stream, 2)], way);
+        assert_handed(&mut follower, &[(parked.stream, 2..2)], way);
         let at = store.position(parked).await;
         assert_eq!(at, Ok(waits(1, Waiting::Unfinished)), "{way}");
     }
@@ -3899,7 +3912,7 @@ where
     rows.extend(page_rows(two, &[page(0, 1)]));
     let mut follower = store.follow();
     imported(&store, &rows, "two streams").await;
-    assert_handed(&mut follower, &[(one, 2), (two, 1)], "an import");
+    assert_handed(&mut follower, &[(one, 0..2), (two, 0..1)], "an import");
 }
 
 // ------------------------------------------------------ core's reads (opt-in)

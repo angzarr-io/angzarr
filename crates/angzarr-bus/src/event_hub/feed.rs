@@ -125,7 +125,7 @@ impl<H: Handler> Taker<H> {
             let stream = stream.cover().clone();
             // Given back once the hub stops: the message is among those the
             // stop marks.
-            let _ = self.notices.tell(Touched { stream, head });
+            let _ = self.notices.tell(Touched::at(stream, head));
             answered
         } else {
             due

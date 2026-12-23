@@ -1112,10 +1112,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         purged: bool,
         head: u64,
     ) -> Result<(), StoreError> {
-        self.touched.push(Touched {
-            stream: stream.to_cover(),
-            head,
-        });
+        self.touched.push(Touched::at(stream.to_cover(), head));
         self.execute(statements::touch(stream, purged)?).await?;
         self.execute(statements::trim()).await.map(drop)
     }
@@ -1135,10 +1132,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn released_stream(&mut self, stream: StreamRef<'_>) -> Result<(), StoreError> {
         let head = self.head(stream).await?;
         if head.next_sequence > 0 {
-            self.touched.push(Touched {
-                stream: stream.to_cover(),
-                head: head.next_sequence,
-            });
+            self.touched
+                .push(Touched::at(stream.to_cover(), head.next_sequence));
         }
         Ok(())
     }

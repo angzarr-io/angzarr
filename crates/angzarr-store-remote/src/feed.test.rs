@@ -2,11 +2,10 @@
 
 use angzarr_bus::event_hub::{Feed, StreamKey};
 use angzarr_ports::contract::page;
-use angzarr_proto::v1::{Cover, EventBook, Uuid};
+use angzarr_proto::v1::{Cover, EventBook, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
 
 use super::SubscribeFeed;
-use crate::remote::cursor;
 use crate::writer::{Asked, Then, Writer};
 
 fn session(root: u8) -> Cover {
@@ -26,13 +25,13 @@ fn book(stream: Cover, sequences: std::ops::Range<u64>) -> EventBook {
     }
 }
 
-/// A feed from no position at a writer that answers `books`, then goes on as
+/// A feed at a writer that answers `books`, then goes on as
 /// `then`.
 async fn fed(books: Vec<EventBook>, then: Then) -> SubscribeFeed {
     let writer = Writer::default();
     writer.answers(books, then);
     let store = writer.serve().await;
-    let opened = SubscribeFeed::open(&store, "session", &[]).await;
+    let opened = SubscribeFeed::open(&store, "session").await;
     opened.expect("subscribed")
 }
 
@@ -43,32 +42,22 @@ async fn soon<T>(waited: impl std::future::Future<Output = T>) -> T {
     came.expect("in time")
 }
 
-/// Why (decision 14.142): the handler's positions are all the writer is told
-/// of what it has. A handler reads several aggregates and its record holds
-/// them all; a cursor of another one is refused by the writer, so this
-/// aggregate's alone are sent, of every edition.
+/// Why (ruling 77): a handler that connects asks for no history, however much it
+/// has missed: a thousand handlers coming back at once would bring the writer
+/// down. It names its aggregate, in every edition (decision 14.142), and
+/// nothing it knows.
 #[tokio::test]
-async fn it_subscribes_to_every_edition_from_the_handlers_positions_of_that_aggregate() {
+async fn it_subscribes_to_every_edition_and_asks_for_no_history() {
     let writer = Writer::default();
     let store = writer.serve().await;
-    let forked = Cover {
-        edition: Some("what-if".to_string()),
-        ..session(1)
-    };
-    let other = Cover {
-        aggregate: "agent".to_string(),
-        ..session(3)
-    };
-    let positions = [(session(1), 7), (forked.clone(), 9), (other, 2)];
-    let _feed = SubscribeFeed::open(&store, "session", &positions)
+    let _feed = SubscribeFeed::open(&store, "session")
         .await
         .expect("subscribed");
     assert_eq!(
         writer.asked(),
         [Asked::Subscribe(AggregateFrom {
             aggregate: "session".to_string(),
-            seen: vec![cursor(&session(1), 7), cursor(&forked, 9)],
-            edition: None,
+            ..AggregateFrom::default()
         })]
     );
 }
@@ -94,6 +83,22 @@ async fn several_events_are_one_notice_of_their_head() {
     assert_eq!((notice.head, notice.page), (9, None));
 }
 
+/// Why (ruling 81): a book with no page says that the stream has an event the
+/// writer cannot translate. Passed over, the handler would miss it in silence;
+/// told of the stream and its head, the hub reads it, fails, and holds that
+/// stream alone.
+#[tokio::test]
+async fn a_book_without_pages_is_told_of_as_its_stream_and_head() {
+    let untranslatable = EventBook {
+        next_sequence: Some(Sequence::at(7)),
+        ..book(session(1), 0..0)
+    };
+    let feed = fed(vec![untranslatable, book(session(2), 0..1)], Then::Hold).await;
+    let notice = soon(feed.next()).await.expect("a notice");
+    assert_eq!(notice.stream, StreamKey::try_from(&session(1)).unwrap());
+    assert_eq!((notice.head, notice.page), (7, None));
+}
+
 /// Why: a subscription that ends in silence would leave the handler waiting
 /// for events that never come. However it ends, the attachment fails, and the
 /// host attaches again.
@@ -117,7 +122,7 @@ async fn a_subscription_refused_is_not_opened() {
     let writer = Writer::default();
     writer.answers(vec![], Then::Refuse);
     let store = writer.serve().await;
-    let refused = SubscribeFeed::open(&store, "session", &[]).await.err();
+    let refused = SubscribeFeed::open(&store, "session").await.err();
     let why = refused.expect("refused").to_string();
     assert!(why.contains("PermissionDenied"), "{why}");
 }

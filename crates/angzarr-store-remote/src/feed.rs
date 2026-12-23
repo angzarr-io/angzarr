@@ -5,12 +5,12 @@ use std::convert::Infallible;
 
 use angzarr_bus::event_hub::{Answer, Feed, Notice, StreamKey};
 use angzarr_ports::{Cause, StoreError};
-use angzarr_proto::v1::{Cover, EventBook};
+use angzarr_proto::v1::EventBook;
 use tokio::sync::Mutex;
 use tonic::service::Interceptor;
 use tonic::Streaming;
 
-use crate::remote::{cursor, unavailable};
+use crate::remote::unavailable;
 use crate::RemoteStore;
 
 /// One subscription to the events of one aggregate, in every edition
@@ -44,10 +44,8 @@ pub struct SubscribeFeed {
 }
 
 impl SubscribeFeed {
-    /// Subscribe to `aggregate` at `store`, from `positions`, the handler's
-    /// (`Processed::processed`): each stream from the next sequence it needs,
-    /// one that has no position from its first event. Those of other
-    /// aggregates are passed over.
+    /// Subscribe to `aggregate` at `store`: what commits there once this has
+    /// answered.
     ///
     /// # Errors
     ///
@@ -55,11 +53,8 @@ impl SubscribeFeed {
     pub async fn open<I: Interceptor + Clone>(
         store: &RemoteStore<I>,
         aggregate: &str,
-        positions: &[(Cover, u64)],
     ) -> Result<SubscribeFeed, StoreError> {
-        let here = (positions.iter()).filter(|(stream, _)| stream.aggregate == aggregate);
-        let seen = here.map(|(stream, next)| cursor(stream, *next)).collect();
-        let books = store.subscribe(aggregate, seen).await?;
+        let books = store.subscribe(aggregate, Vec::new()).await?;
         Ok(SubscribeFeed {
             books: Mutex::new(books),
         })

@@ -213,11 +213,12 @@ fn a_weak_signal_is_the_signal_while_it_is_held() {
 
 // ------------------------------------------------------------ the followers
 
-/// Stream `n`, written up to `head`.
+/// Stream `n`, its last event written, which leaves it at `head`.
 fn touched(n: u8, head: u64) -> Touched {
     let root = angzarr_proto::uuid::Uuid::from_bytes([n; 16]);
     Touched {
         stream: crate::StreamRef::main("tasks", root).to_cover(),
+        from: head - 1,
         head,
     }
 }
@@ -260,7 +261,30 @@ fn an_earlier_commit_told_late_does_not_lower_a_streams_head() {
     let mut follower = signal.follow();
     signal.wrote(&[touched(1, 2)]);
     signal.wrote(&[touched(1, 1)]);
-    assert_eq!(taken(&mut follower), Some(vec![touched(1, 2)]));
+    let both = Touched {
+        from: 0,
+        ..touched(1, 2)
+    };
+    assert_eq!(taken(&mut follower), Some(vec![both]));
+}
+
+/// Why: a stream is told of again when a letter leaves it, at the head it has,
+/// and may be written before the follower takes either. Merged, it says what
+/// was written, whichever came first: were it to begin where it was told of
+/// again, the event written would be sent to no subscriber.
+#[test]
+fn a_stream_told_of_again_hides_no_event_written() {
+    let signal = CommitSignal::new();
+    let mut follower = signal.follow();
+    let again = |head| Touched::at(touched(1, 1).stream, head);
+    signal.wrote(&[again(4), touched(1, 5), again(5)]);
+    assert_eq!(taken(&mut follower), Some(vec![touched(1, 5)]));
+    signal.wrote(&[again(5)]);
+    assert_eq!(
+        taken(&mut follower),
+        Some(vec![again(5)]),
+        "nothing written"
+    );
 }
 
 /// Why: each handler's follower needs every commit. Were they to share one

@@ -346,10 +346,10 @@ impl<H: Handler> Hub<H> {
             }
             // The head is not known, and need not be: a turn reads to the end.
             // Given back once the hub stops: the mark stands as it is.
-            let _ = notices.tell(Touched {
-                stream: waiting.stream.cover().clone(),
-                head: waiting.position.next,
-            });
+            let _ = notices.tell(Touched::at(
+                waiting.stream.cover().clone(),
+                waiting.position.next,
+            ));
         }
         Ok(())
     }
@@ -375,7 +375,7 @@ impl<H: Handler> Hub<H> {
             let stream = stream.cover().clone();
             // Given back once the component has ended: the caller hears of it
             // when the hub stops.
-            let _ = self.running.notices().tell(Touched { stream, head });
+            let _ = self.running.notices().tell(Touched::at(stream, head));
         } else {
             let _ = caller.send(Turned::Unread);
         }

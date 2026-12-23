@@ -346,7 +346,7 @@ impl Watched {
     /// besides by a commit to its root in another edition, which does not
     /// tell its head.
     fn written(&self, touched: Touched) -> Option<Touched> {
-        let Touched { stream, head } = touched;
+        let Touched { stream, head, .. } = touched;
         let edition = match &self.target {
             Target::Stream => {
                 let mut named = self.positions.keys();
@@ -360,24 +360,21 @@ impl Watched {
             Target::Aggregate {
                 timeline: Timeline::Every,
                 ..
-            } => return Some(Touched { stream, head }),
+            } => return Some(Touched::at(stream, head)),
             Target::Aggregate {
                 timeline: Timeline::One(edition),
                 ..
             } => edition,
         };
         if stream.edition == *edition {
-            return Some(Touched { stream, head });
+            return Some(Touched::at(stream, head));
         }
         let stream = Cover {
             edition: edition.clone(),
             ..stream
         };
         let unforked = edition.is_some() && self.positions.get(&stream).is_some_and(|p| !p.own);
-        unforked.then_some(Touched {
-            stream,
-            head: UNKNOWN,
-        })
+        unforked.then_some(Touched::at(stream, UNKNOWN))
     }
 
     /// Whether `stream`, which has no event of its own, is one the
@@ -491,7 +488,7 @@ impl Followed {
     fn told(&mut self, told: Vec<Touched>) {
         for touched in told {
             self.watched.has_its_own(&touched.stream);
-            let Some(Touched { stream, head }) = self.watched.written(touched) else {
+            let Some(Touched { stream, head, .. }) = self.watched.written(touched) else {
                 continue;
             };
             if self.watched.short_of(&stream, head) {

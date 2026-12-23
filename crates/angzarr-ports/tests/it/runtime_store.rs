@@ -176,10 +176,7 @@ impl Kept {
                 continue;
             }
             let head = self.events.head(stream).await?.next_sequence;
-            streams.push(Touched {
-                stream: cover,
-                head,
-            });
+            streams.push(Touched::at(cover, head));
         }
         Ok(streams)
     }

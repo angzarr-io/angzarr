@@ -967,9 +967,9 @@ impl MemoryStore {
         Arc::make_mut(&mut state.data).commits += 1;
         let streams = std::mem::take(&mut state.touched);
         let touched: Vec<Touched> = (streams.into_iter())
-            .map(|stream| Touched {
-                head: state.data.head_of(&stream),
-                stream,
+            .map(|stream| {
+                let head = state.data.head_of(&stream);
+                Touched::at(stream, head)
             })
             .filter(|touched| touched.head > 0)
             .collect();
