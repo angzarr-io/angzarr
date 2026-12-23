@@ -44,6 +44,15 @@
 //! `src/connection/worker.rs`, `Command::Begin`), so no lock it holds waits
 //! for the next caller. Its return waits for the statement, never for the
 //! caller.
+//!
+//! A `COMMIT` cut off so may still land, with no caller left to tell the
+//! store's followers. What it was to hand over goes with the connection
+//! ([`Taken::hand_over`]) and is told each time its return can go on: the
+//! first is when the connection's thread answers the return's first command,
+//! which it runs after the `COMMIT`. That is the thread's own wake, so the
+//! followers hear of it though no caller comes to drive the return.
+//! Whether the `COMMIT` landed is not known here: of one that failed they
+//! are told too, and find nothing new.
 
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
@@ -51,12 +60,63 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
+use angzarr_ports::{CommitSignal, Touched};
 use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnection, SqlitePool};
 use sqlx::Sqlite;
 
+/// What a commit hands to the store's followers once it has ended.
+pub(crate) struct HandOver {
+    pub(crate) signal: CommitSignal,
+    pub(crate) touched: Vec<Touched>,
+}
+
+impl HandOver {
+    pub(crate) fn tell(&self) {
+        self.signal.wrote(&self.touched);
+    }
+}
+
 /// A connection's way back to its pool.
-type Return = Pin<Box<dyn Future<Output = ()> + Send>>;
+struct Return {
+    back: Pin<Box<dyn Future<Output = ()> + Send>>,
+    goes_on: Arc<GoesOn>,
+}
+
+impl Return {
+    /// Polled once, by whichever caller: what wakes it is its own
+    /// ([`GoesOn`]), so no caller that drives it takes that away.
+    fn step(&mut self) -> Poll<()> {
+        let waker = Waker::from(Arc::clone(&self.goes_on));
+        self.back.as_mut().poll(&mut Context::from_waker(&waker))
+    }
+}
+
+/// A return that can go on: what a commit left to be told is told, and the
+/// callers waiting are woken to drive it.
+struct GoesOn {
+    waiting: Arc<Waiting>,
+    owed: Option<HandOver>,
+}
+
+impl GoesOn {
+    fn tell(&self) {
+        if let Some(owed) = &self.owed {
+            owed.tell();
+        }
+    }
+}
+
+impl Wake for GoesOn {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.tell();
+        self.waiting.wake_all();
+    }
+}
 
 /// The connections let go of and not yet back in their pools, and the
 /// callers to wake when one of them can go on.
@@ -90,16 +150,6 @@ impl Waiting {
     }
 }
 
-impl Wake for Waiting {
-    fn wake(self: Arc<Self>) {
-        self.wake_all();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.wake_all();
-    }
-}
-
 impl Returns {
     fn pending(&self) -> MutexGuard<'_, Vec<Return>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
@@ -108,28 +158,45 @@ impl Returns {
     /// `back` polled once, now, by no caller in particular: it goes as
     /// far as it can without waiting (a ping sent to the connection's
     /// thread), and wakes the callers waiting on the returns when it can go
-    /// on. Not done, it is queued and they are woken to drive it.
-    fn push(&self, back: impl Future<Output = ()> + Send + 'static) {
-        let mut back: Return = Box::pin(back);
-        if self.step(&mut back).is_ready() {
+    /// on. Not done, it is queued and they are woken to drive it. `owed` is
+    /// told as it goes on, and once it is done.
+    fn push(&self, back: impl Future<Output = ()> + Send + 'static, owed: Option<HandOver>) {
+        let goes_on = Arc::new(GoesOn {
+            waiting: Arc::clone(&self.waiting),
+            owed,
+        });
+        let mut back = Return {
+            back: Box::pin(back),
+            goes_on,
+        };
+        if back.step().is_ready() {
+            back.goes_on.tell();
             return;
         }
         self.pending().push(back);
         self.waiting.wake_all();
     }
 
-    /// `back` polled once, the callers waiting woken when it can go on.
-    fn step(&self, back: &mut Return) -> Poll<()> {
-        let any = Waker::from(Arc::clone(&self.waiting));
-        back.as_mut().poll(&mut Context::from_waker(&any))
-    }
-
     /// Every return queued polled once, the done ones dropped from the
-    /// queue, waiting on none: whether none is left.
+    /// queue, waiting on none: whether none is left. One done before its
+    /// wake came is told here, once the queue is let go: a follower woken
+    /// may take a connection.
     fn drive(&self) -> bool {
+        let mut done = Vec::new();
         let mut pending = self.pending();
-        pending.retain_mut(|back| self.step(back).is_pending());
-        pending.is_empty()
+        pending.retain_mut(|back| {
+            let going = back.step().is_pending();
+            if !going {
+                done.push(Arc::clone(&back.goes_on));
+            }
+            going
+        });
+        let none_left = pending.is_empty();
+        drop(pending);
+        for back in done {
+            back.tell();
+        }
+        none_left
     }
 
     /// Every return driven; ready once none is left. The caller is woken
@@ -179,6 +246,7 @@ impl Returns {
             #[cfg(feature = "purge")]
             patience: None,
             home: Arc::clone(self),
+            hand_over: None,
         })
     }
 }
@@ -194,6 +262,10 @@ pub(crate) struct Taken {
     #[cfg(feature = "purge")]
     patience: Option<i64>,
     home: Arc<Returns>,
+    /// What the commit running on it hands over: put there before the
+    /// `COMMIT` is sent and taken once it is answered, so it is there as the
+    /// connection is let go of only when the caller left in between.
+    hand_over: Option<HandOver>,
 }
 
 impl Taken {
@@ -218,6 +290,13 @@ impl Taken {
             .execute(&mut **self)
             .await?;
         Ok(&mut **self)
+    }
+
+    /// The connection, and apart from it where its commit's hand-over is
+    /// put while a transaction holds the connection.
+    pub(crate) fn committing(&mut self) -> (&mut SqliteConnection, &mut Option<HandOver>) {
+        let conn = self.conn.as_mut().unwrap_or_else(|| unreachable!("closed"));
+        (conn, &mut self.hand_over)
     }
 
     /// The connection closed, and lost to its pool, which never connects
@@ -258,12 +337,13 @@ impl Drop for Taken {
         #[cfg(feature = "purge")]
         if let Some(own) = self.patience {
             if let Some(conn) = self.conn.take() {
-                self.home.push(patient_again(conn, own));
+                self.home
+                    .push(patient_again(conn, own), self.hand_over.take());
             }
             return;
         }
         if let Some(conn) = self.conn.as_mut() {
-            self.home.push(conn.return_to_pool());
+            self.home.push(conn.return_to_pool(), self.hand_over.take());
         }
     }
 }

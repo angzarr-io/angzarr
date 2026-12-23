@@ -417,6 +417,32 @@ mod shared_handles_notify {
     );
 }
 
+mod follow {
+    use super::*;
+    angzarr_ports::store_contract!(follow, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+mod follow_editions {
+    use super::*;
+    angzarr_ports::store_contract!(follow_editions, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+#[cfg(feature = "purge")]
+mod follow_purge {
+    use super::*;
+    angzarr_ports::store_contract!(follow_purge, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+mod follow_letters {
+    use super::*;
+    angzarr_ports::store_contract!(follow_letters, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+mod follow_import {
+    use super::*;
+    angzarr_ports::store_contract!(follow_import, #[tokio::test], open_in_memory().await.unwrap());
+}
+
 /// Two stores over the same connections to one new file at `path`, as a
 /// host shares them between the stores it wants woken together.
 async fn sharing(path: &Path) -> (SqliteStore, SqliteStore) {

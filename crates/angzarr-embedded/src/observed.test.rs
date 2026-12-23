@@ -346,6 +346,10 @@ impl angzarr_ports::CommitNotify for Refusing {
     fn next_commit(&self) -> angzarr_ports::CommitWait {
         self.store.next_commit()
     }
+
+    fn follow(&self) -> angzarr_ports::Follower {
+        self.store.follow()
+    }
 }
 
 /// `Refusing`, shared as a bus holds its store, observed.

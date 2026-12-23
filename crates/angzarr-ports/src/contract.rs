@@ -42,6 +42,11 @@
 //! | `read_forks` | [`ReadStore`] | a store |
 //! | `watch` (one handle's token moves when it commits) | [`Watch`] | a store |
 //! | `notify` (a commit wakes a wait armed before it) | [`CommitNotify`] | a store |
+//! | `follow` (a commit is handed over as the streams it wrote) | [`CommitNotify`] | a store |
+//! | `follow_editions` | [`CommitNotify`], [`Editions`] | a store |
+//! | `follow_purge` | [`CommitNotify`], [`Editions`], [`Purge`] | a store |
+//! | `follow_letters` | [`CommitNotify`], [`DeadLetterStore`] | a store |
+//! | `follow_import` | [`CommitNotify`], [`Import`] | a store |
 //! | `until_time` | [`ReadUntilTime`] | a store |
 //! | `correlation` | [`ReadByCorrelation`] | a store |
 //! | `list_streams` | [`ListStreams`] | a store |
@@ -128,7 +133,7 @@ use prost_types::Timestamp;
 use crate::changes::{Changed, Changes};
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
-use crate::notify::CommitNotify;
+use crate::notify::{CommitNotify, Follower, Touched};
 use crate::readiness::{LetterCount, LetterCounts};
 use crate::runtime_store::Suspension;
 use crate::store::Purge;
@@ -3214,6 +3219,195 @@ where
     assert!(!resolved(&mut wait), "nothing committed yet");
     append(&writer, s, 0, &[page(0, 1)]).await.unwrap();
     assert!(resolved(&mut wait), "another handle's append");
+}
+
+// -------------------------------------------------------- follow (opt-in)
+
+/// Require `follower` to have exactly the streams of `want` to take now,
+/// each once at its head, in any order; none to take if `want` is empty.
+/// Polled once (no runtime needed): a call that answered has told it.
+fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, u64)], what: &str) {
+    use std::task::{Context, Poll, Waker};
+    let mut next = std::pin::pin!(follower.next());
+    let handed = match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(handed) => {
+            assert!(!handed.is_empty(), "{what}: woken with no stream");
+            handed
+        }
+        Poll::Pending => Vec::new(),
+    };
+    let want: Vec<Touched> = (want.iter())
+        .map(|(stream, head)| Touched {
+            stream: stream.to_cover(),
+            head: *head,
+        })
+        .collect();
+    let same = handed.len() == want.len() && want.iter().all(|t| handed.contains(t));
+    assert!(same, "{what}: handed {handed:?}, not {want:?}");
+}
+
+/// Why: a follower attaches, reads what is stored, then waits. A commit
+/// between the attaching and its first wait must be there when it waits, or
+/// that event is handled only when its stream is next written. What was
+/// committed before it attached is its own read's to find.
+pub async fn a_follower_misses_no_commit_after_it_attached<S>(store: S)
+where
+    S: Store + CommitNotify,
+{
+    let (before, after) = (main_stream("account", 1), main_stream("account", 2));
+    append(&store, before, 0, &[page(0, 1)]).await.unwrap();
+    let mut follower = store.follow();
+    append(&store, after, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
+    assert_handed(&mut follower, &[(after, 2)], "a commit before it waits");
+    append(&store, after, 2, &[page(2, 1)]).await.unwrap();
+    assert_handed(&mut follower, &[(after, 3)], "the next commit");
+    assert_handed(&mut follower, &[], "nothing since");
+}
+
+/// Why: a handler may be busy for minutes while others write. If a commit
+/// waited for it, one slow handler would stop every command; if each commit
+/// were kept for it, its memory would grow with the events. It costs one
+/// entry for each stream behind, at the stream's latest head: an older one
+/// would leave the newest event unread.
+pub async fn a_slow_follower_costs_one_entry_for_each_stream_behind<S>(store: S)
+where
+    S: Store + CommitNotify,
+{
+    let (busy, quiet) = (main_stream("account", 1), main_stream("account", 2));
+    let mut follower = store.follow();
+    for n in 0..20 {
+        append(&store, busy, n, &[page(n, 1)]).await.unwrap();
+    }
+    append(&store, quiet, 0, &[page(0, 1)]).await.unwrap();
+    assert_handed(
+        &mut follower,
+        &[(busy, 20), (quiet, 1)],
+        "21 commits, none taken",
+    );
+}
+
+/// Why: a refused write stored nothing. Told of it, a handler would look
+/// for an event that does not exist, on every lost race.
+pub async fn a_refused_write_is_handed_to_nobody<S>(store: S)
+where
+    S: Store + CommitNotify,
+{
+    let s = main_stream("account", 1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    let mut follower = store.follow();
+    let stale = append(&store, s, 0, &[page(0, 2)]).await;
+    assert_eq!(stale, Err(conflict(s, 0, 1)), "a stale append is refused");
+    assert_handed(&mut follower, &[], "a refused write");
+}
+
+/// Why: a handler saves its position after each event. Were that commit
+/// handed over, every event handled would wake every handler again, each
+/// saving again: the store would never be quiet.
+pub async fn a_position_saved_is_handed_to_nobody<S>(store: S)
+where
+    S: Store + CommitNotify,
+{
+    let s = main_stream("account", 1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    let mut follower = store.follow();
+    put(&store, key("h", s), 1).await.unwrap();
+    assert_handed(&mut follower, &[], "a position-only write");
+}
+
+/// Why: ending an edition writes one event to each of its streams, in one
+/// commit. A hand-over naming one of them, or none, leaves the handlers of
+/// the others following an edition that has ended: an ended stream gets no
+/// later event to put that right.
+pub async fn every_stream_an_ended_edition_wrote_is_handed_over<S>(store: S)
+where
+    S: Store + CommitNotify + Editions,
+{
+    let (one, two) = (
+        edition_stream("account", 1, "what-if"),
+        edition_stream("ledger", 1, "what-if"),
+    );
+    fork(&store, one).await;
+    fork(&store, two).await;
+    let mut follower = store.follow();
+    store.end_edition("what-if", &ended_meta()).await.unwrap();
+    assert_handed(&mut follower, &[(one, 2), (two, 2)], "both streams ended");
+    store.end_edition("what-if", &ended_meta()).await.unwrap();
+    assert_handed(&mut follower, &[], "ended already: nothing written");
+}
+
+/// Why: the store writes a purge's tombstone and an edition's end itself;
+/// no aggregate does. Were only commands' writes handed over, every handler
+/// of a purged stream would go on holding what it was told to forget: a
+/// purged stream may get no other event.
+pub async fn a_purge_and_an_edition_ended_are_handed_over<S>(store: S)
+where
+    S: Store + CommitNotify + Editions + Purge,
+{
+    let (main, forked) = (
+        main_stream("account", 1),
+        edition_stream("account", 2, "what-if"),
+    );
+    append(&store, main, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
+    fork(&store, forked).await;
+    let mut follower = store.follow();
+    store.purge(main, 2).await.unwrap();
+    assert_handed(&mut follower, &[(main, 3)], "a purge, past its tombstone");
+    store.end_edition("what-if", &ended_meta()).await.unwrap();
+    assert_handed(&mut follower, &[(forked, 2)], "an edition ended");
+}
+
+/// Why: a parked stream's events wait for its letter, and no event need
+/// come after them: once the letter goes, nothing but this hand-over starts
+/// them. However it goes: removed by id or by key, drained, or replayed and
+/// landed. A replay that failed leaves it parked.
+pub async fn a_stream_no_longer_parked_is_handed_over<S>(store: S)
+where
+    S: Store + CommitNotify + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let pages: Vec<_> = (0..4).map(|n| page(n, 1)).collect();
+    append(&store, s, 0, &pages).await.unwrap();
+    let letters = [0, 1, 2, 3].map(|n| dead_letter(s, DeadLetterAt::Sequence(n), "summary", 1));
+    park_by(&store, "summary", s, &letters).await;
+    let ids = ids_of(&every_kept(&store).await);
+    let mut follower = store.follow();
+    let by_id = Write {
+        removed_letters: &ids[..1],
+        ..Write::by("summary")
+    };
+    store.write(by_id).await.unwrap();
+    assert_handed(&mut follower, &[(s, 4)], "removed by id");
+    let by_key = [letters[1].key().unwrap()];
+    store.remove_dead_letters(&by_key).await.unwrap();
+    assert_handed(&mut follower, &[(s, 4)], "removed by key");
+    let at = Timestamp::default();
+    let failed = Replay::decided(at, ReplayOutcome::Failed);
+    store.record_replay(ids[2], &failed).await.unwrap();
+    assert_handed(&mut follower, &[], "a replay that failed");
+    let applied = Replay::decided(at, ReplayOutcome::Applied);
+    store.record_replay(ids[2], &applied).await.unwrap();
+    assert_handed(&mut follower, &[(s, 4)], "a replay that landed");
+    store.drain_dead_letters(s).await.unwrap();
+    assert_handed(&mut follower, &[(s, 4)], "drained");
+}
+
+/// Why: an import may land in a store that is already followed. Its streams
+/// are commits like any other; not handed over, none of its events reaches a
+/// handler until its stream is next written.
+pub async fn every_stream_imported_is_handed_over<S>(store: S)
+where
+    S: Store + CommitNotify + Import,
+{
+    let (one, two) = (main_stream("account", 1), main_stream("ledger", 1));
+    let mut rows = page_rows(one, &[page(0, 1), page(1, 1)]);
+    rows.extend(page_rows(two, &[page(0, 1)]));
+    let mut follower = store.follow();
+    imported(&store, &rows, "two streams").await;
+    assert_handed(&mut follower, &[(one, 2), (two, 1)], "an import");
 }
 
 // ------------------------------------------------------ core's reads (opt-in)
@@ -7090,6 +7284,34 @@ macro_rules! store_contract {
     (notify, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_commit_wakes_a_wait_armed_before_it,
+        );
+    };
+    (follow, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_follower_misses_no_commit_after_it_attached,
+            a_slow_follower_costs_one_entry_for_each_stream_behind,
+            a_refused_write_is_handed_to_nobody,
+            a_position_saved_is_handed_to_nobody,
+        );
+    };
+    (follow_editions, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            every_stream_an_ended_edition_wrote_is_handed_over,
+        );
+    };
+    (follow_purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_purge_and_an_edition_ended_are_handed_over,
+        );
+    };
+    (follow_letters, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_stream_no_longer_parked_is_handed_over,
+        );
+    };
+    (follow_import, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            every_stream_imported_is_handed_over,
         );
     };
     (until_time, $(#[$t:meta])+, $f:expr) => {

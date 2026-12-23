@@ -113,7 +113,8 @@ async fn a_replaced_snapshot_and_reactors_state_are_not_in_the_closed_file() {
     let s = main_stream("tasks", 1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let long = "x".repeat(10_000);
-    for (before, [kept, state]) in [(&*long, OLD), ("", ["new-snapshot", "new-state"])] {
+    let replaced = [(&*long, OLD), ("", ["new-snapshot", "new-state"])];
+    for (expected, (before, [kept, state])) in (0..).zip(replaced) {
         let rules = |marker: &str| format!("{before}{marker}");
         put_snapshot(&store, s, &snapshot(0, &rules(kept)))
             .await
@@ -121,7 +122,11 @@ async fn a_replaced_snapshot_and_reactors_state_are_not_in_the_closed_file() {
         let landed = [kept, state];
         let state = snapshot(0, &rules(state));
         let step = Write {
-            reactor_state: Some((s, &state)),
+            reactor_state: Some(angzarr_ports::StateWrite {
+                stream: s,
+                expected,
+                state: &state,
+            }),
             ..Write::by("mailer")
         };
         store.write(step).await.unwrap();

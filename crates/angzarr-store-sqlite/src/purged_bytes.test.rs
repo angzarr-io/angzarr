@@ -77,7 +77,11 @@ async fn filled(store: &SqliteStore) {
         .unwrap();
     let state = snapshot(1, STATE);
     let step = Write {
-        reactor_state: Some((stream(1), &state)),
+        reactor_state: Some(angzarr_ports::StateWrite {
+            stream: stream(1),
+            expected: 0,
+            state: &state,
+        }),
         ..Write::by("mailer")
     };
     store.write(step).await.unwrap();
