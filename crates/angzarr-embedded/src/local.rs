@@ -19,7 +19,7 @@
 
 use angzarr_bus::component::LocalClient;
 use angzarr_ports::{BoxFuture, MaybeSend};
-use angzarr_proto::v1::{CommandBook, EventBook, Projection, ReferenceBook};
+use angzarr_proto::v1::{CommandBook, Cover, EventBook, Projection, ReferenceBook};
 use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
     Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
@@ -64,11 +64,12 @@ impl<Svc: Called + ?Sized> Clone for Local<Svc> {
 }
 
 /// A service's calls as one request, their answers as one response, and
-/// [`Local`] as the service.
+/// [`Local`] as the service: each call goes to the lane of the stream
+/// `$stream` finds in its message.
 macro_rules! service {
     (
         $service:ident, $request:ident, $response:ident;
-        $($variant:ident $method:ident($input:ty) -> $output:ty;)+
+        $($variant:ident $method:ident($input:ty) -> $output:ty, on $stream:expr;)+
     ) => {
         #[doc = concat!("One call of `", stringify!($service), "`.")]
         #[derive(Clone, Debug, PartialEq)]
@@ -101,21 +102,56 @@ macro_rules! service {
             }
         }
 
-        impl $service for Local<dyn $service> {}
+        impl $service for Local<dyn $service> {
+            $(fn $method<'a>(
+                &'a self,
+                request: &'a $input,
+                deadline: Deadline,
+            ) -> BoxFuture<'a, Result<$output, CodedError>> {
+                let stream = $stream(request).cloned().unwrap_or_default();
+                let request = $request::$variant(request.clone());
+                let answer = self.client.call(stream, request, deadline);
+                Box::pin(async move {
+                    match answer.await? {
+                        $response::$variant(answer) => Ok(answer),
+                        // A step that answers one call as another: its bug.
+                        _ => Err(CodedError::unhandled()),
+                    }
+                })
+            })+
+        }
     };
 }
 
 service! {
     CommandHandlerCoordinatorService, CommandHandlerCall, CommandHandlerAnswer;
-    Handle handle(CommandBook) -> CommandResult;
-    HandleAsync handle_async(CommandBook) -> ();
-    HandleSync handle_sync(HandleSyncRequest) -> CommandSyncResult;
-    Record record(ReferenceBook) -> Accepted;
-    RecordSync record_sync(RecordSyncRequest) -> AcceptedSync;
+    Handle handle(CommandBook) -> CommandResult, on command_stream;
+    HandleAsync handle_async(CommandBook) -> (), on command_stream;
+    HandleSync handle_sync(HandleSyncRequest) -> CommandSyncResult,
+        on |sync: &'a HandleSyncRequest| sync.command.as_ref().and_then(command_stream);
+    Record record(ReferenceBook) -> Accepted, on fact_stream;
+    RecordSync record_sync(RecordSyncRequest) -> AcceptedSync,
+        on |sync: &'a RecordSyncRequest| sync.fact.as_ref().and_then(fact_stream);
 }
 
 service! {
     ProjectorCoordinatorService, ProjectorCall, ProjectorAnswer;
-    HandleSync handle_sync(EventBook) -> Projection;
-    HandleAsync handle_async(EventBook) -> ();
+    HandleSync handle_sync(EventBook) -> Projection, on event_stream;
+    HandleAsync handle_async(EventBook) -> (), on event_stream;
 }
+
+fn command_stream(book: &CommandBook) -> Option<&Cover> {
+    book.cover.as_ref()
+}
+
+fn fact_stream(book: &ReferenceBook) -> Option<&Cover> {
+    book.cover.as_ref()
+}
+
+fn event_stream(book: &EventBook) -> Option<&Cover> {
+    book.cover.as_ref()
+}
+
+#[cfg(test)]
+#[path = "local.test.rs"]
+mod tests;
