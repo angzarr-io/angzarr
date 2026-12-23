@@ -162,7 +162,7 @@ The reader itself never reads the event store; the projection does.
 A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
 
 ### Transient first, durable when it is needed
-A projector or a reactor may keep what it knows in memory (transient) or in a store (durable). Transient is the usual choice for prototyping and early development, and may stay the right one for some reactors and wherever traffic is low. It fails under high traffic, since each load reads a whole stream. Moving to durable is an easy swap that changes no business logic. Either way, a reactor's place in the stream is saved `[inferred]`, or it would act again on old events after a restart.
+A projector or a reactor may keep what it knows in memory (transient) or in a store (durable). Transient is the usual choice for prototyping and early development, and may stay the right one where traffic is low. It fails under high traffic, since each load reads a whole stream. Moving to durable is an easy swap that changes no business logic. For a reactor the long-term choice also depends on its actions: a transient one may act again on old events after a restart, so it may stay transient only if its actions are idempotent, meaning that doing them twice changes nothing more than doing them once.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
