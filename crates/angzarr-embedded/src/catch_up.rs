@@ -101,6 +101,10 @@ pub enum CatchUpError {
         component: String,
         cause: coded_diagnostic::Report,
     },
+    /// A projector declared to keep its own position has no such call: its
+    /// bug, INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the call
+    /// named in the `cause`. Nothing was handed, and no retry mends it.
+    PositionCallMissing { cause: coded_diagnostic::Report },
 }
 
 impl CatchUpError {
@@ -121,6 +125,7 @@ impl CatchUpError {
             CatchUpError::StoreUnavailable { .. }
             | CatchUpError::StoreLost { .. }
             | CatchUpError::PositionUnanswered { .. } => Code::Unavailable,
+            CatchUpError::PositionCallMissing { .. } => Code::Internal,
         }
     }
 }
@@ -147,6 +152,7 @@ impl Diagnostic for CatchUpError {
             },
             CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
             CatchUpError::PositionUnanswered { .. } => AngzarrReason::ProjectorPositionUnanswered,
+            CatchUpError::PositionCallMissing { .. } => AngzarrReason::UnhandledHandlerError,
         };
         reason.as_str_name()
     }
@@ -173,6 +179,7 @@ impl Diagnostic for CatchUpError {
             CatchUpError::RequestInvalid { field } => vec![(args::FIELD, (*field).into())],
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::StoreLost { cause } => vec![(args::CAUSE, Arg::nested(cause))],
+            CatchUpError::PositionCallMissing { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::PositionUnanswered { component, cause } => vec![
                 (args::COMPONENT, component.as_str().into()),
                 (args::CAUSE, Arg::nested(cause)),
@@ -220,12 +227,25 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
                 code: "order-summary-db-closed".to_string(),
             }),
         },
+        CatchUpError::PositionCallMissing {
+            cause: coded_diagnostic::Report::of(&crate::kept::PositionCallMissing {
+                call: angzarr_router::cpb::projector_service_calls::CLEAR.to_string(),
+            }),
+        },
     ]
 }
 
 /// A self-positioned projector's silence, as the call answers it: `error`
-/// is [`KernelError::PositionUnanswered`], its projector and cause kept.
+/// is [`KernelError::PositionUnanswered`], its projector and cause kept, or
+/// the bug of one without the call ([`crate::kept::silent`]).
 fn unanswered(error: KernelError) -> CatchUpError {
+    if let KernelError::Router(bug) = &error {
+        if let Some(cause) = crate::kept::call_missing(bug) {
+            return CatchUpError::PositionCallMissing {
+                cause: coded_diagnostic::Report::of(&cause),
+            };
+        }
+    }
     let component = match &error {
         KernelError::PositionUnanswered { projector, .. } => projector.clone(),
         _ => String::new(),
@@ -295,9 +315,9 @@ async fn kept_positions(
     let answered = keeper
         .positions(&request, angzarr_router::Deadline::NONE)
         .await
-        .map_err(|error| CatchUpError::PositionUnanswered {
-            component: component.to_string(),
-            cause: coded_diagnostic::Report::of(&KernelError::Router(error)),
+        .map_err(|error| {
+            let call = angzarr_router::cpb::projector_service_calls::POSITIONS;
+            unanswered(crate::kept::silent(component, error, call))
         })?;
     let held = (answered.positions.into_iter())
         .filter_map(|held| Some((key(&held.stream?), held.sequence?.sequence + 1)));
@@ -461,9 +481,9 @@ impl<'k> Kernel<'k> {
         keeper
             .clear(&clear, angzarr_router::Deadline::NONE)
             .await
-            .map_err(|error| CatchUpError::PositionUnanswered {
-                component: component.to_string(),
-                cause: coded_diagnostic::Report::of(&KernelError::Router(error)),
+            .map_err(|error| {
+                let call = angzarr_router::cpb::projector_service_calls::CLEAR;
+                unanswered(crate::kept::silent(component, error, call))
             })?;
         self.catch_up(store, component, scope, sampled).await
     }

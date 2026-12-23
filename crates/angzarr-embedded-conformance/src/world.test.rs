@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+    command_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult,
+    CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
@@ -300,6 +301,30 @@ impl CommandHandlerCoordinatorService for Remote {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
         Box::pin(std::future::ready(self.keep(book.clone().into())))
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        _: &'a HandleSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
+        unreachable!("the kernel forwards by Handle")
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        _: &'a RecordSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
+        unreachable!("the kernel forwards by Record")
+    }
+
+    fn handle_async<'a>(
+        &'a self,
+        _: &'a CommandBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<(), CodedError>> {
+        unreachable!("the kernel forwards by Handle")
     }
 }
 

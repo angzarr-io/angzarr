@@ -1,7 +1,7 @@
 //! [`RemoteCoordinator`] against a real coordinator: core's gRPC server in
 //! front of an `App` ([`crate::served`]), over loopback TCP.
 
-use angzarr_embedded::angzarr_router::error::Code;
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::ids;
 use angzarr_embedded::v1::{
     command_page, fact_page, AngzarrReason, ClientProvenance, CommandBook, CommandPage,
@@ -14,7 +14,11 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use angzarr_router::Deadline;
 
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::BearerInterceptor;
+use std::sync::Arc;
+use tonic::service::Interceptor;
+use tonic::transport::Channel;
 use tonic::{Request, Status};
 
 use super::RemoteCoordinator;
@@ -56,8 +60,18 @@ fn fact(n: u8, type_url: &str, origin: &str) -> ReferenceBook {
 }
 
 /// The port to `served`, presenting the gate's token as a bearer.
-async fn port(served: &Coordinated) -> RemoteCoordinator<BearerInterceptor> {
-    RemoteCoordinator::intercepted(served.channel().await, bearer())
+async fn port(served: &Coordinated) -> impl CommandHandlerCoordinatorService {
+    intercepted(served.channel().await, bearer())
+}
+
+/// The coordinator of [`AGGREGATE`] on `channel`, every call through
+/// `interceptor`.
+fn intercepted(
+    channel: Channel,
+    interceptor: impl Interceptor + Clone + Send + Sync + 'static,
+) -> impl CommandHandlerCoordinatorService {
+    let client = CommandHandlerCoordinatorServiceClient::with_interceptor(channel, interceptor);
+    RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()))
 }
 
 /// The gate's token, as a bearer interceptor.
@@ -183,11 +197,11 @@ async fn a_typed_refusal_comes_back_as_the_refused_answer() {
 }
 
 /// WHY: a coordinator that is down (restarting, not yet up) must read as a
-/// RETRYABLE failure naming the book's aggregate, so the kernel's retry and a
+/// RETRYABLE failure naming what the client was made for, so the kernel's retry and a
 /// runner's outage handling take it; never a bug or a refusal.
 #[tokio::test]
 async fn an_unreachable_coordinator_is_a_retryable_error() {
-    let port = RemoteCoordinator::intercepted(nowhere(), bearer());
+    let port = intercepted(nowhere(), bearer());
 
     let failed = port
         .handle(&command(5, SEAT, 5), Deadline::NONE)
@@ -209,7 +223,7 @@ async fn an_unreachable_coordinator_is_a_retryable_error() {
 #[tokio::test]
 async fn without_the_bearer_the_gate_refuses_and_nothing_is_written() {
     let served = serve().await;
-    let port = RemoteCoordinator::new(served.channel().await);
+    let port = intercepted(served.channel().await, Ok);
 
     let refused = port
         .handle(&command(6, SEAT, 6), Deadline::NONE)
@@ -235,7 +249,7 @@ async fn the_gate_identifies_the_credential_the_hosts_interceptor_adds() {
         request.metadata_mut().insert("authorization", value);
         Ok(request)
     };
-    let port = RemoteCoordinator::intercepted(served.channel().await, present);
+    let port = intercepted(served.channel().await, present);
 
     let (events, _) = accepted(
         port.handle(&command(20, SEAT, 20), Deadline::NONE)
@@ -306,8 +320,8 @@ async fn every_call_of_the_service_reaches_the_owner() {
             .await,
     ];
     for answer in answers {
-        let unimplemented = matches!(&answer, Err(error) if error.code == Code::Unimplemented);
-        assert!(!unimplemented, "the server's own answer: {answer:?}");
+        let missing = answer.as_ref().err().and_then(CodedError::missing_call);
+        assert_eq!(missing, None, "the server's own answer: {answer:?}");
     }
 }
 
@@ -321,7 +335,7 @@ async fn a_deadline_passed_waiting_for_the_owner_is_the_deadline() {
     let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
         .unwrap()
         .connect_lazy();
-    let port = RemoteCoordinator::intercepted(channel, bearer());
+    let port = intercepted(channel, bearer());
     let within = Deadline::within(std::time::Duration::from_millis(100));
 
     let passed = port

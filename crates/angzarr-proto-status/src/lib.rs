@@ -14,6 +14,20 @@
 //! back under the status that carried it), and an error that lists one error
 //! of its own key, which is that one error.
 //!
+//! Two sizes bound what crosses, and neither bounds a call in this process:
+//!
+//! - **an error** travels in the response's headers, its args twice (in the
+//!   `ErrorInfo` and in the `DiagnosticList`), and an HTTP/2 client takes
+//!   headers up to a limit of its own, 16 KiB by hyper's default. One whose
+//!   args are past about 8 KiB in all, a long third party's `ext_err_txt`
+//!   say, does not arrive: its caller has the transport's failure instead,
+//!   with no key, and under a status whose class may be another (a fatal bug
+//!   read as one to retry). A host that expects such errors raises the limit
+//!   on the channel it makes (`Endpoint::http2_max_header_list_size`);
+//! - **a request or an answer** past 4 MiB, tonic's default, is refused
+//!   OUT_OF_RANGE. A host raises it on the tonic client it hands the
+//!   generated client (`max_decoding_message_size`), and on the server.
+//!
 //! [`call`] is what the generated gRPC client and server of every service's
 //! trait (angzarr-proto's `build_services.rs`) do around that conversion.
 

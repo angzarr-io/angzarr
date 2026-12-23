@@ -204,7 +204,7 @@ fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
     }
     held.reactor(reading, Booker::delivering()).unwrap();
     assert_eq!(
-        held.remote("bank", Elsewhere).err(),
+        held.remote("bank", crate::toys::Elsewhere).err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "bank".to_string(),
             component: BOOKER.to_string(),
@@ -212,11 +212,6 @@ fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
     );
     assert!(!held.catalog().is_remote("bank"), "nothing listed");
 }
-
-/// A coordinator elsewhere that is never called.
-struct Elsewhere;
-
-impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Elsewhere {}
 
 struct Mailer(Booker);
 

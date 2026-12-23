@@ -720,12 +720,6 @@ fn readers_of_distinct_names_are_registered() {
     assert_eq!(registry.all_managers().count(), 1);
 }
 
-/// A coordinator elsewhere that registration never calls: a registry only
-/// routes an aggregate to it.
-struct Elsewhere;
-
-impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Elsewhere {}
-
 /// Remote stays remote (owner ruling): a remote aggregate's events are its
 /// coordinator's and never land here, so a process manager here reading
 /// them would never run. Routing the aggregate remote is refused whatever
@@ -740,7 +734,9 @@ fn routing_remote_an_aggregate_a_process_manager_reads_is_refused_in_either_orde
         component: "onboard".to_string(),
     });
     let mut remote_first = Registry::new();
-    remote_first.remote("account", Elsewhere).unwrap();
+    remote_first
+        .remote("account", crate::toys::Elsewhere)
+        .unwrap();
     let manager_after = remote_first.described_process_manager(manager_named("onboard"), Idle);
     assert_eq!(
         manager_after.err(),
@@ -751,7 +747,9 @@ fn routing_remote_an_aggregate_a_process_manager_reads_is_refused_in_either_orde
     manager_first
         .described_process_manager(manager_named("onboard"), Idle)
         .unwrap();
-    let routed_after = manager_first.remote("account", Elsewhere).map(drop);
+    let routed_after = manager_first
+        .remote("account", crate::toys::Elsewhere)
+        .map(drop);
     assert_eq!(routed_after.err(), refused, "the routing after the manager");
     assert!(
         manager_first.remote_coordinator("account").is_none(),
@@ -763,7 +761,9 @@ fn routing_remote_an_aggregate_a_process_manager_reads_is_refused_in_either_orde
         "not listed remote"
     );
     assert!(
-        manager_first.remote("ledger", Elsewhere).is_ok(),
+        manager_first
+            .remote("ledger", crate::toys::Elsewhere)
+            .is_ok(),
         "an aggregate it does not read"
     );
 }
@@ -784,7 +784,7 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
             named("hello", aggregate_of("hello", Some(base_state()))),
         )
         .unwrap();
-    registry.remote("bank", Elsewhere).unwrap();
+    registry.remote("bank", crate::toys::Elsewhere).unwrap();
     let snapshot = |state: crate::Any, rules: &str| Snapshot {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(state),
@@ -821,9 +821,25 @@ fn a_policy_service_without_a_refusal_callback_is_answered_for() {
     use crate::toys::ready;
 
     struct ReactsAlone;
-    impl cpb::PolicyService for ReactsAlone {}
+    impl cpb::PolicyService for ReactsAlone {
+        fn react<'a>(
+            &'a self,
+            _: &'a cpb::ReactRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+            Box::pin(std::future::ready(Ok(cpb::ReactResponse::default())))
+        }
+    }
     struct Fails;
     impl cpb::PolicyService for Fails {
+        fn react<'a>(
+            &'a self,
+            _: &'a cpb::ReactRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+            Box::pin(std::future::ready(Ok(cpb::ReactResponse::default())))
+        }
+
         fn handle_refusal<'a>(
             &'a self,
             _: &'a crate::v1::RefusedCommand,
@@ -888,7 +904,7 @@ fn a_policy_elsewhere_without_a_refusal_callback_is_the_same_bug() {
             _: &'a crate::v1::RefusedCommand,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
-            let mut missing = CodedError::unimplemented();
+            let mut missing = CodedError::missing(cpb::policy_service_calls::HANDLE_REFUSAL);
             let text = "Method not implemented!".to_string();
             missing.args.insert("cause.ext_err_txt".to_string(), text);
             Box::pin(std::future::ready(Err(missing)))

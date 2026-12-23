@@ -764,3 +764,24 @@ fn a_cancelled_call_does_not_start_a_hold_again() {
     assert_eq!(rig.gated.started(), [1, 2]);
     assert_eq!(rig.gated.handed().len(), 2, "six seconds have passed");
 }
+
+/// Why: a step is told an instant and gives a service a span, so each step
+/// would write the subtraction. A past instant is no time at all: read as
+/// no bound, the call its caller has left would run for ever.
+#[test]
+fn the_time_a_caller_leaves_is_counted_from_now() {
+    let at = |second| angzarr_ports::UnixTime::from_since_epoch(second * SECOND);
+    let now = at(100);
+    let asked = |deadline| super::Asked {
+        stream: ledger(1),
+        request: (),
+        hold: None,
+        deadline,
+        cancellation: Default::default(),
+    };
+    let left = |second| asked(Some(at(second))).left(now);
+    assert_eq!(left(105), Deadline::within(5 * SECOND));
+    assert_eq!(left(100), Deadline::within(Duration::ZERO));
+    assert_eq!(left(95), Deadline::within(Duration::ZERO));
+    assert_eq!(asked(None).left(now), Deadline::NONE);
+}

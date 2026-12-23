@@ -956,12 +956,93 @@ fn a_position_call_left_out_is_a_fatal_bug_naming_the_call() {
     let asked = super::next_of(VIEW, (&Plain, None), &cover("account", 1)).ready();
     let error = asked.expect_err("it has no Positions");
     assert_eq!(error.recovery(), crate::Recovery::Bug, "{error}");
-    let coded = error.as_coded().expect("a spec key");
+    let KernelError::Router(coded) = &error else {
+        panic!("the projector's own error, not {error}");
+    };
     assert_eq!(
         coded.args.get("cause.call").map(String::as_str),
         Some("io.angzarr.component.v1.ProjectorService/Positions"),
         "{coded}"
     );
+}
+
+/// A projector declared to keep its position that answers none of the calls
+/// about it.
+#[derive(Clone)]
+struct Silent;
+
+impl ProjectorService for Silent {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(std::future::ready(Ok(cpb::ProjectResponse::default())))
+    }
+}
+
+impl crate::toys::Named for Silent {
+    fn name(&self) -> &str {
+        VIEW
+    }
+
+    fn keeps_position(&self) -> bool {
+        true
+    }
+}
+
+/// Why (decision 14.172): an operator who lists, catches up or rebuilds a
+/// projector without the call each needs is told that it is a bug and
+/// which call to write, not to try again.
+#[test]
+fn an_operator_is_told_which_position_call_is_left_out() {
+    let store = MemoryStore::new();
+    handled(&store, &registry(), nth(1), 1);
+    let mut silent = registry();
+    silent.handler_projector(&["account"], Silent).unwrap();
+    let kernel = Kernel::new(&silent);
+    let stream = || crate::toys::Scope::Stream(cover("account", 1));
+    let refused = [
+        kernel.behind_streams(&store, VIEW, None).ready().err(),
+        (kernel.catch_up(&store, VIEW, stream(), &at(30)))
+            .ready()
+            .err(),
+        (kernel.catch_up_from_start(&store, VIEW, stream(), &at(30)))
+            .ready()
+            .err(),
+    ];
+    let missing = |call: &str| {
+        Some(crate::CatchUpError::PositionCallMissing {
+            cause: coded_diagnostic::Report::of(&super::PositionCallMissing {
+                call: call.to_string(),
+            }),
+        })
+    };
+    let calls = [
+        cpb::projector_service_calls::POSITIONS,
+        cpb::projector_service_calls::POSITIONS,
+        cpb::projector_service_calls::CLEAR,
+    ];
+    assert_eq!(refused, calls.map(missing));
+    for error in refused.iter().flatten() {
+        use crate::angzarr_router::error::Code::Internal;
+        assert_eq!(error.status(), Internal);
+    }
+}
+
+/// Why: a bus reads a self-positioned projector's marks through its
+/// tracker, which answers a store's errors alone. One that cannot list them
+/// because the call is left out says so in the error's cause, not that its
+/// listing failed.
+#[test]
+fn a_tracker_names_the_position_call_left_out() {
+    let call = cpb::projector_service_calls::LIST_POSITIONS;
+    let faulted = super::faulted(VIEW, None, &CodedError::missing(call));
+    let cause = angzarr_ports::Cause::new(
+        "angzarr-embedded-position-call-missing",
+        [("call", angzarr_ports::Arg::Str(call.to_string()))],
+    );
+    assert_eq!(faulted, StoreError::transient(cause));
 }
 
 /// Every path the runtime moves a self-positioned projector on, run with

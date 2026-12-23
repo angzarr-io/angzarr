@@ -779,7 +779,10 @@ impl Request {
     ) -> Result<Answer, CodedError> {
         match self {
             Request::Handle(request) => {
-                let response = handler.handle(request, Deadline::NONE).await?;
+                let response = handler.handle(request, Deadline::NONE).await;
+                let response = response.map_err(|error| {
+                    error.of_required(cpb::command_handler_service_calls::HANDLE)
+                })?;
                 Ok(match response.answer {
                     Some(cpb::handle_response::Answer::Refused(refusal)) => {
                         Answer::Refused(refusal, response.rules_version)

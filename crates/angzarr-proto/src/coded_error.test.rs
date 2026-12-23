@@ -340,3 +340,47 @@ fn an_errors_list_displays_as_its_errors_in_brackets() {
          errors=[store-conflict expected=1, store-unavailable class=transient]"
     );
 }
+
+/// Why: one error says "this service has no such call", and what reads it
+/// decides on the call it names alone: a service that passes on what
+/// another answered it is not without its own call.
+#[test]
+fn a_missing_call_is_told_by_its_name() {
+    let missing = CodedError::missing("some.v1.Service/Asked");
+    assert_eq!(missing.code, Code::Unimplemented);
+    assert!(missing.is_missing("some.v1.Service/Asked"));
+    assert!(!missing.is_missing("some.v1.Service/Other"));
+    let coded = CodedError::new(
+        Code::Unimplemented,
+        "toy-later",
+        [arg("cause.call", "some.v1.Service/Asked")],
+    );
+    assert_eq!(coded.missing_call(), None, "an answer of the service's own");
+
+    let required = missing.clone().of_required("some.v1.Service/Asked");
+    assert_eq!(required.code, Code::Internal, "no retry writes the call");
+    assert_eq!(
+        (&required.key, &required.args),
+        (&missing.key, &missing.args)
+    );
+    let other = missing.clone().of_required("some.v1.Service/Other");
+    assert_eq!(other, missing);
+}
+
+/// Why: a client in this process and one over gRPC give a caller the same
+/// class: a rejected credential is a fatal bug, a cancelled call a
+/// retryable one, any other status its own.
+#[test]
+fn a_received_error_keeps_its_status_but_for_two() {
+    let received = |code| CodedError::new(code, "toy", []).received().code;
+    assert_eq!(received(Code::Unauthenticated), Code::Internal);
+    assert_eq!(received(Code::Cancelled), Code::Unavailable);
+    for code in [
+        Code::Unavailable,
+        Code::Internal,
+        Code::NotFound,
+        Code::Aborted,
+    ] {
+        assert_eq!(received(code), code);
+    }
+}

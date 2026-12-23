@@ -19,6 +19,7 @@ use tonic::transport::Channel;
 use crate::served::{
     any, cover, nowhere, serve, table_registry, AGGREGATE, ARRIVE, ARRIVED, SEAT, SEATED, TOKEN,
 };
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use std::sync::Arc;
 
 use crate::{App, RemoteCoordinator};
@@ -28,7 +29,8 @@ use crate::{App, RemoteCoordinator};
 async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     let mut registry = Registry::new();
     let bearer = BearerInterceptor::new(TOKEN).expect("a visible-ASCII token");
-    let port = RemoteCoordinator::intercepted(channel, bearer);
+    let client = CommandHandlerCoordinatorServiceClient::with_interceptor(channel, bearer);
+    let port = RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
     registry.remote(AGGREGATE, port).expect("routes");
     App::builder(Arc::new(MemoryStore::new()), registry)
         .spawn_on(crate::counted::current())

@@ -212,6 +212,9 @@ pub use angzarr_ports;
 /// The host's time: what the kernel waits, times and draws on
 /// ([`Kernel::time_with`]); and the curve every backoff waits on.
 pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
+/// What a component's service answers with: a call boxed, so a service is
+/// held as `dyn`.
+pub use angzarr_ports::BoxFuture;
 pub use angzarr_ports::Spawn;
 /// A payload in memory, and the application's codec port: what the kernel
 /// hands its handlers typed, and what its generated [`MessageCodec`]
@@ -221,14 +224,29 @@ pub use angzarr_ports::{Codec, CodecError, Message};
 /// are also [`v1`], and [`ids`]), re-exported so an application names the
 /// copy the kernel is built on without pinning it itself.
 pub use angzarr_proto;
+/// The error a component's service answers, and the time its caller leaves
+/// it, which every call of a service is given.
+pub use angzarr_proto::{CodedError, Deadline};
 /// angzarr's distributed transport's messages (`io.angzarr.transport.distributed.v1`),
 /// re-exported: the in-process admin calls ([`Kernel::behind_streams`],
 /// [`Kernel::catch_up`], [`Kernel::delete_dead_letter`]) take and answer
 /// its services' messages, so an application names the copy the kernel is
 /// built on.
 pub use angzarr_proto_transport_distributed;
+/// The coordinators' services, generated from the spec: what
+/// [`Registry::remote`] is given, and what [`local::Local`] calls.
+pub use angzarr_proto_transport_distributed::v1::{
+    CommandHandlerCoordinatorService, ProjectorCoordinatorService,
+};
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
+/// A component's service, by its kind, generated from the spec: what one
+/// written by hand implements ([`GeneratedDescriptors`]'s module has an
+/// example). Their messages are in [`angzarr_router::cpb`].
+pub use angzarr_router::cpb::{
+    CommandHandlerService, IngesterService, PolicyService, ProjectorService, ReactorService,
+    UpcasterService,
+};
 /// Where a folded event sits, angzarr-router's: its stream's cover, its
 /// sequence and its metadata, what [`Aggregate::apply`] is given.
 pub use angzarr_router::PageContext;
@@ -369,6 +387,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.push(Box::new(kept::PositionsUnlisted {
         code: "balances-db-closed".to_string(),
+    }));
+    samples.push(Box::new(kept::PositionCallMissing {
+        call: angzarr_router::cpb::projector_service_calls::LIST_POSITIONS.to_string(),
     }));
     samples.push(Box::new(bus::Stopped::of("bookkeeping", &sample_stream())));
     // The escape hatch's refusals, under their spec keys (decision

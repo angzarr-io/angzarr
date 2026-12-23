@@ -52,6 +52,12 @@ impl CommandHandlerCoordinatorService for Named {
         };
         Box::pin(std::future::ready(Ok(answer)))
     }
+
+    crate::toys::never_called! {
+        handle(CommandBook) -> angzarr_proto_transport_distributed::v1::CommandResult,
+        handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
+        handle_async(CommandBook) -> (),
+    }
 }
 
 impl ProjectorCoordinatorService for Named {

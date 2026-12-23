@@ -29,9 +29,6 @@ angzarr-ports = { path = "../angzarr-ports" }
 # The wire types a delivery names (Cover, EventPage, EventRef, UUID) and
 # `ids::reaction_id`, which the suite checks routed outputs against.
 angzarr-proto = { path = "../angzarr-proto" }
-# `Timestamp`, the RFC 3339 form a passed deadline is named in, as
-# angzarr-proto's messages hold it.
-prost-types = { workspace = true }
 # The channels between a component's callers, its dispatcher and its instances
 # (`component`): an inbox and one-shot replies that know when either end is
 # gone. They name no executor and build for wasm32, where tokio's would bring

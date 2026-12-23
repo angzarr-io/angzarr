@@ -27,6 +27,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, Time, UnixTime};
+use angzarr_proto::CodedError;
 use angzarr_proto_status::{call, to_status};
 use tonic::body::Body;
 use tonic::codegen::{http, Service};
@@ -107,7 +108,7 @@ where
 /// The answer to a call whose deadline, `fell`, passed:
 /// `ANGZARR_REASON_DEADLINE_PASSED` with the instant.
 fn deadline_passed(fell: UnixTime) -> http::Response<Body> {
-    to_status(&call::deadline_passed(fell)).into_http()
+    to_status(&CodedError::deadline_passed(fell)).into_http()
 }
 
 /// The shorter of two deadlines, or the one there is.

@@ -13,7 +13,7 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_bus::component::{
     start, Answered, Asked, Behind, Limits, Outcome, Running, Step,
 };
-use angzarr_embedded::angzarr_ports::{BoxFuture, CommitSignal};
+use angzarr_embedded::angzarr_ports::{BoxFuture, CommitSignal, Time as _};
 use angzarr_embedded::local::{Called, Local};
 use angzarr_embedded::v1::{
     AngzarrReason, CommandBook, Cover, EventBook, Projection, ReferenceBook,
@@ -219,7 +219,10 @@ impl<Svc: Called + Send + Sync + ?Sized + 'static> Step for Lanes<Svc> {
     fn call(&self, asked: Asked<Svc::Request>) -> BoxFuture<'_, Answered<Svc::Response>> {
         Box::pin(async move {
             Answered {
-                answer: self.0.ask(&asked.request, Deadline::NONE).await,
+                answer: self
+                    .0
+                    .ask(&asked.request, asked.left(TokioTime::new().now()))
+                    .await,
                 outcome: None,
             }
         })
@@ -386,6 +389,7 @@ async fn projector_service_suite_passes_over_the_local_and_the_grpc_client() {
     let running = in_process::<dyn ProjectorCoordinatorService>(Arc::new(Toy));
     let local = Local::<dyn ProjectorCoordinatorService>::new(running.client());
     let grpc = projector_grpc::Client::new(
+        COMPONENT,
         ProjectorCoordinatorServiceClient::new(served().await),
         Arc::new(TokioTime::new()),
     );
@@ -405,6 +409,7 @@ async fn command_service_suite_passes_over_the_local_and_the_grpc_client() {
     let running = in_process::<dyn CommandHandlerCoordinatorService>(Arc::new(Toy));
     let local = Local::<dyn CommandHandlerCoordinatorService>::new(running.client());
     let grpc = command_grpc::Client::new(
+        COMPONENT,
         CommandHandlerCoordinatorServiceClient::new(served().await),
         Arc::new(TokioTime::new()),
     );

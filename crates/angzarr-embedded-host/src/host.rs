@@ -108,7 +108,7 @@ use crate::error::HostError;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
 use crate::remote::{
     causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
-    RemoteProjectorHandler, RemoteUpcaster,
+    RemoteProjectorHandler, RemoteUpcaster, Timed,
 };
 #[cfg(unix)]
 use crate::rpc::connect_unix;
@@ -118,6 +118,7 @@ pub use crate::vitals::Verdict;
 use crate::vitals::{asked, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
+use angzarr_proto_component::v1::component_service_calls;
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
 use angzarr_proto_transport_embedded::child_protocol::{LIVENESS_SERVICE, READINESS_SERVICE};
 use tonic_health::pb::health_check_response::ServingStatus;
@@ -471,7 +472,12 @@ impl Host {
                     let call_timeout = Duration::from_millis(config.supervision.call_timeout_ms);
                     let hosted = hosted(
                         kind,
-                        (aggregate.clone(), descriptor, link, call_timeout),
+                        (
+                            aggregate.clone(),
+                            descriptor,
+                            link,
+                            (call_timeout, time.clone()),
+                        ),
                         upcasts,
                     );
                     host.aggregates.push(Supervised {
@@ -657,44 +663,32 @@ fn register_sidecar(
 }
 
 /// What a remote component of `kind` is handed back as, from its `parts`
-/// (its name, descriptor, link and call timeout) and, for an upcaster, the
-/// aggregate it `upcasts`.
+/// (its name, descriptor, link, call timeout and time) and, for an
+/// upcaster, the aggregate it `upcasts`.
 fn hosted(
     kind: ComponentKindConfig,
-    parts: (String, pb::ComponentDescriptor, Arc<Link>, Duration),
+    parts: (String, pb::ComponentDescriptor, Arc<Link>, Timed),
     upcasts: String,
 ) -> Hosted {
-    let (name, descriptor, link, call_timeout) = parts;
+    let (name, descriptor, link, timed) = parts;
     match kind {
-        ComponentKindConfig::Policy => Hosted::Policy(RemotePolicyHandler::new(
-            name,
-            descriptor,
-            link,
-            call_timeout,
-        )),
-        ComponentKindConfig::Projector => Hosted::Projector(RemoteProjectorHandler::new(
-            name,
-            descriptor,
-            link,
-            call_timeout,
-        )),
+        ComponentKindConfig::Policy => {
+            Hosted::Policy(RemotePolicyHandler::new(name, descriptor, link, timed))
+        }
+        ComponentKindConfig::Projector => {
+            Hosted::Projector(RemoteProjectorHandler::new(name, descriptor, link, timed))
+        }
         ComponentKindConfig::Upcaster => {
-            Hosted::Upcaster(RemoteUpcaster::new(name, upcasts, link, call_timeout))
+            Hosted::Upcaster(RemoteUpcaster::new(name, upcasts, link, timed))
         }
         ComponentKindConfig::Aggregate if is_process_manager(&descriptor) => {
             Hosted::ProcessManager(RemoteProcessManagerHandler::new(
-                name,
-                descriptor,
-                link,
-                call_timeout,
+                name, descriptor, link, timed,
             ))
         }
-        ComponentKindConfig::Aggregate => Hosted::Aggregate(RemoteCommandHandler::new(
-            name,
-            descriptor,
-            link,
-            call_timeout,
-        )),
+        ComponentKindConfig::Aggregate => {
+            Hosted::Aggregate(RemoteCommandHandler::new(name, descriptor, link, timed))
+        }
     }
 }
 
@@ -1645,7 +1639,7 @@ impl Supervisor {
 /// `component`'s child's `Describe` failing with `status`
 /// ([`HostError::Describe`]): its code, and its reason and args as the host
 /// reads any status of a child's
-/// ([`answered`](crate::remote::answered)), text included;
+/// ([`failed`](angzarr_proto_status::call::failed)), text included;
 /// a call that never reached the child carries no reason of the child's,
 /// the transport's text alone ([`HostError::DescribeUnreached`]).
 pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostError {
@@ -1655,7 +1649,11 @@ pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostErro
             ext_err_txt,
         };
     }
-    let coded = crate::remote::answered(component, status);
+    let call = angzarr_proto_status::call::Call {
+        component,
+        path: component_service_calls::DESCRIBE,
+    };
+    let coded = angzarr_proto_status::call::failed(call, status);
     let cause = (coded.args.into_iter()).fold(
         coded_diagnostic::Report::new(coded.key),
         |cause, (name, value)| cause.arg(name, value),

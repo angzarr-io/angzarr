@@ -537,9 +537,23 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
     Bug::from_error(no_handler_of(&refused.command_payload().type_url))
 }
 
+/// `error`, an answer to `callback` (the refusal callback's call) handed
+/// `refused`: [`no_refusal_handler`]'s key where the service has no such
+/// call, itself otherwise.
+pub(crate) fn or_no_callback(
+    error: CodedError,
+    callback: &str,
+    refused: &angzarr_proto::v1::RefusedCommand,
+) -> CodedError {
+    match error.is_missing(callback) {
+        true => no_callback(refused),
+        false => error,
+    }
+}
+
 /// [`no_refusal_handler`]'s key, for `refused` as its coordinator hands it
 /// on.
-pub(crate) fn no_callback(refused: &angzarr_proto::v1::RefusedCommand) -> CodedError {
+fn no_callback(refused: &angzarr_proto::v1::RefusedCommand) -> CodedError {
     let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
     let payload = page.and_then(|page| page.payload.as_ref());
     no_handler_of(payload.map_or("", |payload| payload.type_url.as_str()))

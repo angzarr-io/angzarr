@@ -10,6 +10,12 @@ use tonic_types::pb::{ErrorInfo, Status as RpcStatus};
 
 use super::*;
 
+/// `status` as the generated client reads one from `component`'s child.
+fn answered(component: &str, status: &tonic::Status) -> CodedError {
+    let path = "io.angzarr.component.v1.PolicyService/React";
+    angzarr_proto_status::call::failed(angzarr_proto_status::call::Call { component, path }, status)
+}
+
 /// A status as a child answers it: code and message, and its details the
 /// encoded `google.rpc.Status` carrying them again with the details.
 pub(crate) fn status_with_details(code: Code, message: &str, details: Vec<Any>) -> tonic::Status {
@@ -507,7 +513,8 @@ async fn remote_toy(timeout: Duration) -> (Arc<Toy>, RemotePolicyHandler) {
         .unwrap();
     let link = Arc::new(Link::default());
     *link.channel.write().unwrap() = Ok(channel);
-    let handler = RemotePolicyHandler::new("player".to_string(), Default::default(), link, timeout);
+    let timed: Timed = (timeout, Arc::new(crate::TokioTime::new()));
+    let handler = RemotePolicyHandler::new("player".to_string(), Default::default(), link, timed);
     (toy, handler)
 }
 

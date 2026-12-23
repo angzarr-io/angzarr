@@ -37,7 +37,7 @@ use crate::host::{socket_dir, unobserved, ChildExit, Supervisor, Up};
 use crate::output::ChildOutput;
 use crate::remote::{
     Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
-    RemoteProjectorHandler,
+    RemoteProjectorHandler, Timed,
 };
 
 /// One step of the child protocol, as the probe takes it.
@@ -197,7 +197,7 @@ pub async fn probe(
         supervision,
         socket_dir,
         output,
-        (fs, spawn, time),
+        (fs, spawn, Arc::clone(&time)),
     );
     let supervisor = match routed {
         Ok(supervisor) => supervisor,
@@ -234,7 +234,7 @@ pub async fn probe(
         }
         kind => {
             ran(Step::Describe, Ok(()));
-            Some(handle(kind, &component.name, &up, call_timeout, input).await)
+            Some(handle(kind, &component.name, &up, (call_timeout, time), input).await)
         }
     };
     match handled {
@@ -342,7 +342,7 @@ async fn handle(
     kind: ComponentKindConfig,
     name: &str,
     up: &Up,
-    call_timeout: Duration,
+    timed: Timed,
     input: Input,
 ) -> Result<(), Report> {
     let link = std::sync::Arc::new(Link::default());
@@ -354,7 +354,7 @@ async fn handle(
     let managed = crate::host::is_process_manager(&descriptor);
     let answered = match (kind, input) {
         (ComponentKindConfig::Aggregate, Input::Command(command)) if !managed => {
-            let answer = RemoteCommandHandler::new(name.clone(), descriptor, link, call_timeout)
+            let answer = RemoteCommandHandler::new(name.clone(), descriptor, link, timed)
                 .handle(&command, Deadline::NONE)
                 .await;
             if let Ok(cpb::HandleResponse {
@@ -374,7 +374,7 @@ async fn handle(
             let trigger = angzarr_embedded::pack(&cpb::RecordTrigger {
                 trigger: Some(*book),
             });
-            RemoteProcessManagerHandler::new(name, descriptor, link, call_timeout)
+            RemoteProcessManagerHandler::new(name, descriptor, link, timed)
                 .record(
                     &cpb::RecordRequest {
                         fact: Some(pb::ReferenceBook {
@@ -392,7 +392,7 @@ async fn handle(
                 .map(drop)
         }
         (ComponentKindConfig::Policy, Input::Events(book)) => {
-            RemotePolicyHandler::new(name, descriptor, link, call_timeout)
+            RemotePolicyHandler::new(name, descriptor, link, timed)
                 .react(
                     &cpb::ReactRequest {
                         events: Some(*book),
@@ -403,7 +403,7 @@ async fn handle(
                 .map(drop)
         }
         (ComponentKindConfig::Projector, Input::Events(book)) => {
-            RemoteProjectorHandler::new(name, descriptor, link, call_timeout)
+            RemoteProjectorHandler::new(name, descriptor, link, timed)
                 .project(
                     &cpb::ProjectRequest {
                         events: Some(*book),

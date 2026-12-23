@@ -175,9 +175,9 @@ angzarr code starts its own runtime.
     `MaybeSend` bounds, re-exported by angzarr-ports and angzarr-embedded.
   - A child is called through `RemoteCommandHandler`, `RemotePolicyHandler`,
     `RemoteProcessManagerHandler`, `RemoteProjectorHandler` and
-    `RemoteUpcaster`, which implement the generated service traits by calling the
-    generated tonic clients over the supervised `Link`'s channel,
-    angzarr-proto-status mapping errors back.
+    `RemoteUpcaster`, which implement the generated service traits by calling
+    the service's generated client (D2) over the supervised `Link`'s channel,
+    within the host's own call timeout.
   - The seam is tokio-specific; angzarr-embedded-host is native only, so that
     is allowed.
 - **The gRPC edge** (angzarr-coordinator-grpc, which angzarr-embedded-serve
@@ -229,14 +229,27 @@ remove.
   - The build of each proto crate writes, for every service whose calls are
     all unary, a trait of the service's own name: each call takes the
     spec's message and a `Deadline`, and answers the message or a
-    `CodedError`, its future boxed and `MaybeSend`. A call an implementation
-    leaves out answers UNIMPLEMENTED. A trait of its own is needed because
-    tonic's require `Send` futures, which a wasm component's are not, and
-    because the router links no tonic.
+    `CodedError`, its future boxed and `MaybeSend`. A trait of its own is
+    needed because tonic's require `Send` futures, which a wasm component's
+    are not, and because the router links no tonic.
+  - A call every implementation must answer has no default, so one left out
+    does not compile, and a new rpc in the spec is a compile error in each
+    component until it answers it. The calls the spec makes conditional
+    have one, because a trait cannot say "only if the descriptor declares
+    it": `CommandHandlerService.Handle`, `HandleRefusal`,
+    `ReactorService.Verdict`, and the projector's `Positions`,
+    `ListPositions`, `Clear` and `Advance`. The default answers UNIMPLEMENTED
+    naming the call (`CodedError::missing`), as the client does of a server
+    in any language. The kernel takes one of a call the component had to
+    answer as the component's bug (INTERNAL, the call named), never as an
+    outage; a missing refusal callback is
+    `ANGZARR_REASON_NO_REFUSAL_HANDLER`.
   - With the crate's gRPC stubs (native), `<svc>_grpc` holds the other two
     ends: `Client<T>`, the trait over a tonic channel, and `Server<T>`, an
     implementation served as tonic's service. Both go through the one
-    status conversion (D3), and carry the deadline as `grpc-timeout`.
+    status conversion (D3), and carry the deadline as `grpc-timeout`. Every
+    gRPC call of a service is this client's: a component's child is called
+    through it, and `RemoteCoordinator` is it.
   - A registration, a coordinator and a client all name the one trait:
     there is no second one to adapt to.
   - `MaybeSend`, `MaybeSync` and `BoxFuture` are angzarr-proto's, so the
@@ -255,7 +268,8 @@ remove.
     and angzarr-embedded-host. Not in angzarr-proto or angzarr-router, because
     neither may link tonic (R10, `just router-no-grpc`).
   - The S3 suite compares what the two clients answer: the message, or the
-    code, key and args.
+    code, key and args. They differ only where gRPC has a limit of its own,
+    on an error's size and a message's (angzarr-proto-status's docs).
 - **D4. Describe.** Each task answers `ComponentService.Describe` from its
   descriptor; registration builds the task from a `ComponentDescriptor`.
 - **D5. Handle answers its own stream only.** Handle answers once its own
@@ -436,7 +450,8 @@ form), the dual-client harness in angzarr-embedded-serve:
 | `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
 | `component.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `instances` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
 | `local_pool.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract |
-| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite of `ProjectorCoordinatorService` through `Local` and through the generated gRPC client over loopback, against one implementation: answers, errors (code, key and args), the caller's deadline and an unimplemented call's UNIMPLEMENTED are equal |
+| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite of `ProjectorCoordinatorService` through `Local` and through the generated gRPC client over loopback, against one implementation: answers, errors (code, key and args), a panic and the caller's deadline, passed or told to the service, are equal |
+| angzarr-embedded-serve `dual_client.test.rs::command_service_suite_passes_over_the_local_and_the_grpc_client` | the same of `CommandHandlerCoordinatorService`, a refusal among its answers |
 
 The shared fixture is angzarr-bus's `component_fixture.test.rs`: `Gated` (a
 `Step` whose requests wait on gates the test opens, recording started,
@@ -588,8 +603,8 @@ Remains:
   - the registry's inline projector list becomes the registration of a
     projector task: `Registry::described_projector` takes any
     component-tier implementation (D1), and the child's
-    `RemoteProjectorHandler` becomes the generated gRPC client of
-    `ProjectorService`;
+    `RemoteProjectorHandler`, `ProjectorService`'s generated gRPC client
+    over its supervised channel, is one;
   - `CatchUp` is reimplemented over a hub subscription, its API unchanged
     (Q8).
 - **The kernel and the App:**
