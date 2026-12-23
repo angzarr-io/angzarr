@@ -18,10 +18,13 @@ use crate::Publish;
 /// - **It never gives up** and never parks a stream. While the broker is away
 ///   the stream is held and tried again on the hub's curve, and it goes on at
 ///   its position, with no further call.
-/// - **What it could not send is marked** as every held stream is, so a stop
-///   or a crash during an outage loses nothing: [`Hub::take_up`] goes on with
-///   it. One case is left: a crash between a commit and the first attempt to
-///   publish it, which waits for the stream's next event, or for a person.
+/// - **What it could not send is marked** as every held stream is, once the
+///   first attempt at it has failed: from then on a stop or a crash loses
+///   nothing, and [`Hub::take_up`] goes on with it. A crash before that leaves
+///   no mark, and the event waits for its stream's next one, or for a person.
+///   So a [`Publish`] whose broker is known to be away fails at once: one that
+///   waits keeps its instance, and every stream behind it goes untried and
+///   unmarked for as long. A stop marks those too.
 /// - **An event can be sent twice**: a crash, or a store that takes no write,
 ///   between the broker's answer and the position. Its receivers drop it by
 ///   their positions.
