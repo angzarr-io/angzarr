@@ -57,28 +57,49 @@ What angzarr promises those who build on it:
 
 ## System Design
 
+### Components and coordinators
+
+Every component has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service. Components pass messages to each other through their coordinators and the **bus**, never directly.
+
 ```mermaid
 flowchart LR
-  subgraph write[Write side]
-    agg[Aggregates]
-    store[(Event store)]
+  caller[Caller] -->|command| ac
+  subgraph A[Aggregate]
+    ac[Coordinator] <-->|gRPC service| al[Business logic]
   end
-  subgraph read[Read side]
-    proj[Projectors]
-    model[(Read models)]
+  ac <--> store[(Event store)]
+  ac -->|events| bus((Bus))
+  subgraph H[Policy, reactor, process manager]
+    hc[Coordinator] <-->|gRPC service| hl[Business logic]
   end
-  caller[Caller] -->|command| agg
-  agg -->|events| store
-  store -->|what was committed| bus[Bus]
-  bus --> proj
-  bus --> react[Policies, reactors, process managers]
-  react -->|commands, facts| agg
-  proj --> model
+  subgraph P[Projector]
+    pc[Coordinator] <-->|gRPC service| pl[Business logic]
+  end
+  bus --> hc
+  bus --> pc
+  hc -->|commands, facts| bus
+  bus -->|commands, facts| ac
+  pl --> model[(Read model)]
   reader[Reader] --> model
-  person[Operator] --> manage[Management]
-  manage --> store
-  manage --> bus
 ```
+
+### Where it runs
+
+The host makes two separate choices, and the business logic knows neither:
+
+- **The bus**: in process, or a broker.
+- **The store**: SQLite, or Postgres.
+
+| | Embedded | Distributed |
+|---|---|---|
+| Coordinators | all in the application's process | one process beside each component |
+| Calls to business logic | the gRPC service, without the network | the gRPC service, over the network |
+| Usual bus | in process | a broker |
+| Usual store | SQLite | Postgres |
+
+Every bus passes one shared set of tests, and so does every store.
+
+### The parts
 
 | Part | Responsible for | Not responsible for |
 |---|---|---|
