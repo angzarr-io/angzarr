@@ -397,7 +397,7 @@ fn router_answers(w: &mut Coordinator, _aggregate: String, name: String, reason:
     assert!(!w.alerts().is_empty(), "an alert");
 }
 
-/// Every input the policy's coordinator sent its one destination, owned
+/// Every input the policy's coordinator sent the one destination its scenario gives it, owned
 /// elsewhere, in order.
 fn sent(w: &Coordinator) -> Vec<Input> {
     let output = w.policies.last().expect("a policy").output.clone();
