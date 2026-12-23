@@ -259,13 +259,95 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
     .await
     .expect("the app runs");
     app.handle(sit_down(1), &sampled(1)).await.unwrap();
-    assert!(matches!(
-        app.events(&player()).await,
-        Err(KernelError::Upcast {
-            error: UpcastError::AnswerKeys,
-            ..
+    let Err(KernelError::Upcast {
+        error: UpcastError::Rule { source, error },
+        ..
+    }) = app.events(&player()).await
+    else {
+        panic!("the rule's failure")
+    };
+    use angzarr_embedded::coded_diagnostic::Diagnostic as _;
+    assert_eq!(source, "test.player.v1.Noted");
+    assert_eq!(error.code(), "angzarr-embedded-upcast-answer-keys");
+    app.shutdown().await;
+}
+
+/// The player's application, its upcaster registered by `register`.
+async fn upcast_through(
+    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+) -> RunApp {
+    let mut config = player_config();
+    config.store.in_memory = true;
+    (run_config(&config, register).await).expect("the app runs")
+}
+
+/// Why: a reader outside the kernel (a gRPC read) is handed what the App
+/// answers here: a stored older shape as the current one, its sequence and
+/// meta kept; a failing rule the upcaster's bug, INTERNAL under its own
+/// code, so the reader stops rather than skip the event; and an upcaster
+/// that cannot be reached (here a sidecar never described) UNAVAILABLE under
+/// the spec's key, to retry, never the stored shape in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
+    const NOTED: &str = "test.player.v1.Noted";
+    const AGAIN: &str = "test.player.v1.NotedAgain";
+    let ruled = |rule: fn(&Any) -> Result<Any, UpcastError>| {
+        upcast_through(move |registry: &mut Registry| {
+            let upcaster = Upcaster::new("player-upcaster", "player");
+            registry.upcast_with("player", upcaster.on_event(NOTED, &[AGAIN], rule))?;
+            Ok(())
         })
-    ));
+    };
+    let stored = |sequence, type_name: &str| EventPage {
+        sequence: Some(angzarr_embedded::v1::Sequence::at(sequence)),
+        body: Some(angzarr_embedded::v1::event_page::Body::Event(Any {
+            type_url: format!("/{type_name}"),
+            value: vec![7].into(),
+        })),
+        meta: Some(angzarr_embedded::v1::EventMeta {
+            rules_version: format!("player-{sequence}"),
+            ..Default::default()
+        }),
+    };
+    let pages = vec![stored(4, AGAIN), stored(5, NOTED)];
+
+    let app = ruled(|old| {
+        Ok(Any {
+            type_url: format!("/{AGAIN}"),
+            value: old.value.clone(),
+        })
+    })
+    .await;
+    let read = app.upcast_pages("player", pages.clone()).await;
+    assert_eq!(read, Ok(vec![stored(4, AGAIN), stored(5, AGAIN)]));
+    app.shutdown().await;
+
+    let app = ruled(|_| {
+        Err(UpcastError::Rule {
+            source: NOTED.to_string(),
+            error: Report::new("player-unnotable"),
+        })
+    })
+    .await;
+    let refused = app.upcast_pages("player", pages.clone()).await;
+    let refused = refused.expect_err("the rule fails");
+    assert_eq!(
+        refused.code,
+        angzarr_embedded::angzarr_router::error::Code::Internal
+    );
+    assert_eq!(refused.key, "angzarr-embedded-upcast-rule");
+    app.shutdown().await;
+
+    let app = upcast_through(|registry: &mut Registry| {
+        let sidecar = Upcaster::new("player-upcaster", "player");
+        registry.upcast_sidecar("player", "player-upcaster", sidecar)?;
+        Ok(())
+    })
+    .await;
+    let refused = app.upcast_pages("player", pages).await;
+    let refused = refused.expect_err("never described");
+    assert_eq!(refused.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
+    assert_eq!(refused.args["aggregate"], "player");
     app.shutdown().await;
 }
 

@@ -13,7 +13,7 @@ publish = false
 # tests/it/dependencies.rs pins the closure; this crate's, its direct
 # dependencies).
 [dependencies]
-# The vocabulary: CodedError, Refusal, Code, the Upcast port and its driver.
+# The vocabulary: CodedError, Refusal, Code, and UpcastPages, what every page read is upcast through.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # Every error is a Diagnostic; the catalog's parity test is its.
 coded-diagnostic = { workspace = true }

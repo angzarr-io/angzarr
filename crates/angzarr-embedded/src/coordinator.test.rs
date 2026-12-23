@@ -1391,17 +1391,25 @@ mod upcasting {
     /// An upcaster sidecar that is down (decision 14.39, C-0681).
     struct Down;
 
-    impl crate::UpcastPort for Down {
+    impl crate::angzarr_router::cpb::UpcasterService for Down {
         fn upcast<'a>(
             &'a self,
             _: &'a crate::angzarr_router::cpb::UpcastRequest,
+            _deadline: crate::angzarr_router::Deadline,
         ) -> crate::angzarr_router::send::BoxFuture<
             'a,
-            Result<crate::angzarr_router::cpb::UpcastResponse, crate::UpcastError>,
+            Result<
+                crate::angzarr_router::cpb::UpcastResponse,
+                crate::angzarr_router::error::CodedError,
+            >,
         > {
-            Box::pin(std::future::ready(Err(crate::UpcastError::Unavailable {
-                cause: coded_diagnostic::Report::new("toy-sidecar-down"),
-            })))
+            Box::pin(std::future::ready(Err(
+                crate::angzarr_router::error::CodedError::new(
+                    crate::angzarr_router::error::Code::Unavailable,
+                    "toy-sidecar-down",
+                    [],
+                ),
+            )))
         }
     }
 

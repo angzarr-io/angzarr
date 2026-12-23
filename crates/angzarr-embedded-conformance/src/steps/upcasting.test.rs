@@ -1,5 +1,5 @@
 //! Upcasting, through an aggregate's upcaster sidecar: a scripted
-//! `UpcastPort`, registered with `Registry::upcast_sidecar` as a child's
+//! `UpcasterService`, registered with `Registry::upcast_sidecar` as a child's
 //! sidecar is, mapping old types to current ones (bytes as they are), or
 //! unreachable; described with its rules as its coordinator describes it
 //! once it is connected (decision 14.155), and the kernel routing by that
@@ -11,17 +11,15 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse,
 };
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, CommandPage, ComponentDescriptor,
     EventBook, EventPage, Sequence, UpcastRule, UpcasterDescriptor,
 };
-use angzarr_embedded::{
-    log, Answer, Any, Input, Registry, UpcastError, UpcastPort, UpcasterReadiness,
-};
+use angzarr_embedded::{log, Answer, Any, Input, Registry, UpcastError, UpcasterReadiness};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Rule};
@@ -147,7 +145,7 @@ pub(crate) struct Sidecar {
     pub(crate) described: usize,
 }
 
-/// A [`Sidecar`] as the kernel's `UpcastPort`.
+/// A [`Sidecar`] as the kernel's `UpcasterService`.
 pub(crate) struct Port(pub(crate) Arc<Mutex<Sidecar>>);
 
 impl Sidecar {
@@ -294,20 +292,24 @@ impl Sidecar {
     }
 }
 
-impl UpcastPort for Port {
+impl angzarr_embedded::angzarr_router::cpb::UpcasterService for Port {
     fn upcast<'a>(
         &'a self,
         request: &'a UpcastRequest,
-    ) -> BoxFuture<'a, Result<UpcastResponse, UpcastError>> {
+        _deadline: angzarr_embedded::angzarr_router::Deadline,
+    ) -> BoxFuture<'a, Result<UpcastResponse, angzarr_embedded::angzarr_router::error::CodedError>>
+    {
         let mut sidecar = locked(&self.0);
         sidecar.requests.push(request.clone());
         if sidecar.disconnected {
             sidecar.undescribed_requests.push(request.clone());
         }
         let answer = match sidecar.down {
-            true => Err(UpcastError::Unavailable {
-                cause: Report::new("sidecar-unreachable".to_string()),
-            }),
+            true => Err(CodedError::new(
+                angzarr_embedded::angzarr_router::error::Code::Unavailable,
+                "sidecar-unreachable",
+                [],
+            )),
             false => Ok(sidecar.answer(request)),
         };
         Box::pin(std::future::ready(answer))

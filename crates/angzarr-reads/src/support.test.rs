@@ -20,16 +20,15 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use angzarr_coordinator_base::{Input, Key, Upcast, UpcastError, Upcasted};
+use angzarr_coordinator_base::{CodedError, UpcastPages};
 use angzarr_ports::contract;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     BoxFuture, Cause, EditionKnown, EventRead, EventStore, ListStreams, ReadByCorrelation,
     ReadUntilTime, Slice, StoreError, StreamRef,
 };
-use angzarr_proto::v1::{Cover, EventBook, EventPage, Uuid};
+use angzarr_proto::v1::{event_page::Body, AngzarrReason, Cover, EventBook, EventPage, Uuid};
 use angzarr_proto::Any;
-use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
 use crate::Reads;
@@ -225,33 +224,25 @@ impl Upcaster {
     }
 }
 
-impl Upcast for Upcaster {
-    fn upcast<'a>(
+impl UpcastPages for Upcaster {
+    fn upcast_pages<'a>(
         &'a self,
         aggregate: &'a str,
-        input: Input<'a>,
-    ) -> BoxFuture<'a, Result<Vec<Upcasted>, UpcastError>> {
+        mut pages: Vec<EventPage>,
+    ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
         self.asked.lock().unwrap().push(aggregate.to_string());
-        let answer = if self.down {
-            Err(UpcastError::Unavailable {
-                cause: Report::new("annals-upcaster-io").arg("errno", 111u64),
-            })
-        } else {
-            let Input::Pages(pages) = input else {
-                panic!("a read upcasts pages")
-            };
-            Ok(pages
-                .iter()
-                .map(|page| Upcasted {
-                    key: Key::Sequence(page.sequence.unwrap_or_default()),
-                    payload: Any {
-                        type_url: format!("/up.{aggregate}"),
-                        value: vec![page.plain_sequence() as u8].into(),
-                    },
-                })
-                .collect())
-        };
-        Box::pin(std::future::ready(answer))
+        if self.down {
+            let named = [("aggregate".to_string(), aggregate.to_string())];
+            let down = CodedError::spec(AngzarrReason::UpcasterUnavailable, named);
+            return Box::pin(std::future::ready(Err(down)));
+        }
+        for page in &mut pages {
+            page.body = Some(Body::Event(Any {
+                type_url: format!("/up.{aggregate}"),
+                value: vec![page.plain_sequence() as u8].into(),
+            }));
+        }
+        Box::pin(std::future::ready(Ok(pages)))
     }
 }
 

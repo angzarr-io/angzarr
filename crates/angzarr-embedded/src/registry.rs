@@ -26,6 +26,7 @@ use angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService;
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb::{
     self, CommandHandlerService, IngesterService, PolicyService, ProjectorService, ReactorService,
+    UpcasterService,
 };
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
@@ -38,7 +39,7 @@ use super::misconfigured::Misconfigured;
 use super::payload::Payload;
 use super::reactor::Reacting;
 use super::route;
-use super::upcast::{UpcastPort, Upcaster};
+use super::upcast::Upcaster;
 use super::upcast_rules::UpcasterDescription;
 
 /// A typed [`Aggregate`]'s parts, erased.
@@ -532,7 +533,7 @@ impl Registry {
     /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`. Described, only the payloads
     /// its rules take are sent to it. Refused for an aggregate not
     /// registered ([`Misconfigured::UpcasterUnknownAggregate`]).
-    pub fn upcast_sidecar<P: UpcastPort + 'static>(
+    pub fn upcast_sidecar<P: UpcasterService + 'static>(
         &mut self,
         aggregate: &str,
         name: &str,

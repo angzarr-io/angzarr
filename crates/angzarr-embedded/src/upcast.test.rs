@@ -35,23 +35,24 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
 }
 
 /// The account's rules, as the kernel routes by them.
-fn routes() -> crate::upcast_rules::Routes {
-    crate::upcast_rules::Routes::of(account_upcaster().descriptor().rules)
+fn routes() -> angzarr_coordinator_base::Routes {
+    angzarr_coordinator_base::Routes::of(account_upcaster().descriptor().rules)
 }
 
-/// `pages`, lent to [`crate::upcast::upcast_pages`] through `port`, routed
+/// `pages`, lent to [`angzarr_coordinator_base::upcast_pages`] through `port`, routed
 /// by the account's rules, answered owned.
 fn upcast_through(
-    port: &dyn crate::UpcastPort,
+    port: &dyn cpb::UpcasterService,
     pages: &[EventPage],
 ) -> Result<Vec<EventPage>, crate::UpcastError> {
-    ready(crate::upcast::upcast_pages(
+    ready(angzarr_coordinator_base::upcast_pages(
         port,
         &routes(),
         "account",
         std::borrow::Cow::Borrowed(pages),
     ))
     .map(std::borrow::Cow::into_owned)
+    .map_err(crate::UpcastError::from)
 }
 
 /// An old payload is brought through the rule its type is taken by;
@@ -118,12 +119,15 @@ fn keyed(sequence: u64, payload: crate::Any) -> Upcasted {
 /// A port answering `answer` whatever it is asked.
 struct Answering(Vec<Upcasted>);
 
-impl crate::UpcastPort for Answering {
+impl crate::angzarr_router::cpb::UpcasterService for Answering {
     fn upcast<'a>(
         &'a self,
         _: &'a UpcastRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<UpcastResponse, crate::UpcastError>>
-    {
+        _deadline: crate::angzarr_router::Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<
+        'a,
+        Result<UpcastResponse, crate::angzarr_router::error::CodedError>,
+    > {
         Box::pin(std::future::ready(Ok(UpcastResponse {
             pages: self.0.clone(),
         })))
@@ -202,7 +206,7 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
         std::slice::from_ref(&lone)
     );
     assert_eq!(
-        ready(crate::upcast::upcast_input(
+        ready(angzarr_coordinator_base::upcast_input(
             &Answering(vec![lone.clone()]),
             &routes(),
             "account",
@@ -216,12 +220,13 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
         vec![lone.clone(), lone],
     ] {
         assert_eq!(
-            ready(crate::upcast::upcast_input(
+            ready(angzarr_coordinator_base::upcast_input(
                 &Answering(answer.clone()),
                 &routes(),
                 "account",
                 &old
-            )),
+            ))
+            .map_err(crate::UpcastError::from),
             Err(crate::UpcastError::AnswerKeys),
             "{answer:?}"
         );
@@ -737,8 +742,8 @@ fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
             keyed(1, deposited(7)),
         ]
     );
-    let split_routes = crate::upcast_rules::Routes::of(upcaster.descriptor().rules);
-    let upcast = ready(crate::upcast::upcast_pages(
+    let split_routes = angzarr_coordinator_base::Routes::of(upcaster.descriptor().rules);
+    let upcast = ready(angzarr_coordinator_base::upcast_pages(
         &upcaster,
         &split_routes,
         "account",
@@ -839,10 +844,6 @@ fn a_typed_stream_folds_each_part_of_a_split_event() {
     );
 }
 
-/// `Upcaster` as a sidecar serves one: a port the kernel awaits, never
-/// taken for an in-process upcaster.
-struct Sidecar(Upcaster);
-
 /// The account's sidecar's answer to `Describe`, with `upcaster`'s rules
 /// (decision 14.155).
 fn described(upcaster: &Upcaster) -> crate::v1::ComponentDescriptor {
@@ -859,20 +860,9 @@ fn described(upcaster: &Upcaster) -> crate::v1::ComponentDescriptor {
 /// and described, as its coordinator describes it at start-up.
 fn sidecar(registry: &mut Registry, upcaster: Upcaster) -> crate::UpcasterDescription {
     let descriptor = described(&upcaster);
-    let description =
-        (registry.upcast_sidecar("account", "account-sidecar", Sidecar(upcaster))).unwrap();
+    let description = (registry.upcast_sidecar("account", "account-sidecar", upcaster)).unwrap();
     description.replace(descriptor).unwrap();
     description
-}
-
-impl crate::UpcastPort for Sidecar {
-    fn upcast<'a>(
-        &'a self,
-        request: &'a UpcastRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<UpcastResponse, crate::UpcastError>>
-    {
-        Box::pin(std::future::ready(self.0.dispatch(request)))
-    }
 }
 
 /// A load reads through the aggregate's sidecar as the command path
@@ -1087,8 +1077,7 @@ fn replay_resume_and_fixtures_read_through_a_sidecar_upcaster() {
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
     let description =
-        (registry.upcast_sidecar("account", "account-sidecar", Sidecar(account_upcaster())))
-            .unwrap();
+        (registry.upcast_sidecar("account", "account-sidecar", account_upcaster())).unwrap();
     let log = vec![
         stored_at(0, 1, pack(&account::Opened {})),
         stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),

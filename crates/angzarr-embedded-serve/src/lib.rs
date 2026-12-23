@@ -14,7 +14,7 @@
 //!   (`App::exposure`).
 //! - [`reads`]: the edge's read half, angzarr-reads' engine over the same
 //!   store, every page it answers upcast through the application's own
-//!   upcasters ([`AppUpcast`]), as the kernel's readers' are, serving each
+//!   upcasters, as the kernel's readers' are, serving each
 //!   aggregate as far as the [`Exposure`] it is given says: the App's.
 //! - [`coded`]: a kernel failure as the edge answers it.
 //! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
@@ -37,14 +37,12 @@ use angzarr_reads::{ReadPorts, Reads};
 
 mod answer;
 mod served;
-mod upcast;
 
 /// The App [`ServedApp`] serves, so a dependent names the one this crate
 /// links.
 pub use angzarr_embedded_host;
 pub use answer::coded;
 pub use served::ServedApp;
-pub use upcast::AppUpcast;
 
 /// The edge over an application of stores `R`: its inputs and EndEdition
 /// ([`ServedApp`]), the reads `Q` (usually [`ServedReads`], from
@@ -54,16 +52,15 @@ pub type AppEdge<R, Q, G> = Edge<ServedApp<R>, Q, G>;
 /// The read half over `store`, `app`'s, serving each aggregate as far as
 /// `exposure` says (an application's own, `App::exposure`, so an aggregate
 /// is read where it is written). Every page it answers, to GetEvents and to
-/// Subscribe, is upcast through `app`'s upcasters ([`AppUpcast`]), so no client is handed a
-/// shape the store holds but the application no longer reads (decision
-/// 14.39).
+/// Subscribe, is upcast through `app`'s upcasters, so no
+/// client is handed a shape the store holds but the application no longer
+/// reads (decision 14.39).
 pub fn reads<S: ReadPorts, R: Stores + 'static>(
     store: S,
     exposure: Exposure,
     app: &Arc<App<R>>,
 ) -> ServedReads<S> {
-    let upcast = Arc::new(AppUpcast::new(Arc::clone(app)));
-    ServedReads::new(Reads::new(store).with_upcast(upcast), exposure)
+    ServedReads::new(Reads::new(store).with_upcast(app.clone()), exposure)
 }
 
 /// The command half `commands` and the reads `reads` behind `gate`: the

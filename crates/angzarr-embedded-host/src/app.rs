@@ -81,11 +81,14 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use angzarr_coordinator::angzarr_coordinator_base::UpcastPages;
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, HeldCovers, Holds, LetterCount};
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, ComponentReadiness, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::Observed;
 use angzarr_embedded::{Answer, HandledSync, Misconfigured};
@@ -1464,6 +1467,29 @@ pub struct Shutdown {
 }
 
 /// An application of one store: every call is the store's, by key `()`.
+/// The application's upcasters, each aggregate's one upcaster as its
+/// registry holds it (in process, or a sidecar), for a reader of its store
+/// outside the kernel (angzarr-reads): it is handed the shapes the kernel's
+/// own readers are ([`Catalog::upcast_pages`](angzarr_embedded::Catalog::upcast_pages)),
+/// never a stored older one. An upcaster that cannot be reached is
+/// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, to retry; any other failure the
+/// upcaster's bug, INTERNAL under its own code.
+impl<R: Stores> UpcastPages for App<R> {
+    fn upcast_pages<'a>(
+        &'a self,
+        aggregate: &'a str,
+        pages: Vec<EventPage>,
+    ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
+        let catalog = self.core.registry.catalog();
+        Box::pin(async move {
+            catalog
+                .upcast_pages(aggregate, pages)
+                .await
+                .map_err(|error| error.coded(aggregate))
+        })
+    }
+}
+
 impl<R: Stores<Key = ()>> App<R> {
     /// [`App::kernel_in`] the one store.
     pub fn kernel(&self) -> Kernel<'_> {

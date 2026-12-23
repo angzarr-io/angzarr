@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use angzarr_coordinator_base::{upcast_pages, Upcast};
+use angzarr_coordinator_base::UpcastPages;
 use angzarr_ports::dyn_store::DynReadUntilTime;
 use angzarr_ports::{
     EditionKnown, EventRead, ListStreams, ReadByCorrelation, StoreError, StreamRef,
@@ -34,7 +34,7 @@ pub struct Query {
 pub struct Reads<S> {
     store: S,
     limits: Limits,
-    upcast: Option<Arc<dyn Upcast>>,
+    upcast: Option<Arc<dyn UpcastPages>>,
     time: Option<Arc<dyn DynReadUntilTime>>,
 }
 
@@ -56,9 +56,9 @@ impl<S: ReadPorts> Reads<S> {
         self
     }
 
-    /// Every page answered passes `port` first.
-    pub fn with_upcast(mut self, port: Arc<dyn Upcast>) -> Reads<S> {
-        self.upcast = Some(port);
+    /// Every page answered passes `upcast` first.
+    pub fn with_upcast(mut self, upcast: Arc<dyn UpcastPages>) -> Reads<S> {
+        self.upcast = Some(upcast);
         self
     }
 
@@ -263,8 +263,8 @@ impl<S: ReadPorts> Reads<S> {
         pages: Vec<EventPage>,
     ) -> Result<Vec<EventPage>, ReadError> {
         match &self.upcast {
-            Some(port) => Ok(upcast_pages(port.as_ref(), aggregate, &pages).await?),
-            None => Ok(pages),
+            Some(upcast) if !pages.is_empty() => Ok(upcast.upcast_pages(aggregate, pages).await?),
+            _ => Ok(pages),
         }
     }
 

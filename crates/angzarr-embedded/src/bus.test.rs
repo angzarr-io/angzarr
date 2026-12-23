@@ -4389,13 +4389,17 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
 /// UPCASTER_UNAVAILABLE. Never called.
 struct Undescribed;
 
-impl crate::UpcastPort for Undescribed {
+impl crate::angzarr_router::cpb::UpcasterService for Undescribed {
     fn upcast<'a>(
         &'a self,
         _: &'a crate::angzarr_router::cpb::UpcastRequest,
+        _deadline: crate::angzarr_router::Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<
         'a,
-        Result<crate::angzarr_router::cpb::UpcastResponse, crate::UpcastError>,
+        Result<
+            crate::angzarr_router::cpb::UpcastResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
     > {
         unreachable!("an undescribed sidecar is never sent anything")
     }

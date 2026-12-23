@@ -32,19 +32,20 @@ use std::time::Duration;
 
 use angzarr_proto::v1 as pb;
 use angzarr_proto_status::{from_status, unreached};
-use angzarr_router::cpb::{self, CommandHandlerService, PolicyService, ProjectorService};
+use angzarr_router::cpb::{
+    self, CommandHandlerService, PolicyService, ProjectorService, UpcasterService,
+};
 use angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 use tonic::transport::Channel;
 
-use angzarr_embedded::{Description, KernelError, UpcastError, UpcastPort, UpcasterDescription};
+use angzarr_embedded::{Description, UpcasterDescription};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
 use angzarr_proto_component::v1::projector_service_client::ProjectorServiceClient;
 use angzarr_proto_component::v1::upcaster_service_client::UpcasterServiceClient;
-use coded_diagnostic::Report;
 
 /// The values of a remote handler's `cause` when it could not be reached
 /// (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, whose `aggregate` names the
@@ -394,7 +395,7 @@ impl CommandHandlerService for RemoteProcessManagerHandler {
 /// A remote upcaster sidecar (decision 14.39): its child serves
 /// `ComponentService`, `UpcasterService` and gRPC health, for
 /// [`Self::upcasts`], and the kernel upcasts that aggregate's inputs through
-/// it, as its `UpcastPort`, while its health reports SERVING and it is
+/// it, as its `UpcasterService`, while its health reports SERVING and it is
 /// described: only the payloads its description's rules take are sent to
 /// it (decision 14.155). Cloning it is cheap.
 #[derive(Clone)]
@@ -447,57 +448,34 @@ impl std::fmt::Debug for RemoteUpcaster {
     }
 }
 
-impl UpcastPort for RemoteUpcaster {
-    /// `UpcasterService.Upcast` on the child. A child that cannot be
-    /// reached ([`is_retryable`]) is not serving: [`UpcastError::Unavailable`],
-    /// retried. Any other status is the failure of the rule it ran on the
-    /// request's first payload, a bug ([`UpcastError::Rule`]), carrying the
-    /// child's reason.
+impl UpcasterService for RemoteUpcaster {
+    /// `Upcast` on the child. A child that cannot be reached is
+    /// [`is_retryable`], naming the aggregate it upcasts.
     fn upcast<'a>(
         &'a self,
         request: &'a cpb::UpcastRequest,
-    ) -> BoxFuture<'a, Result<cpb::UpcastResponse, UpcastError>> {
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::UpcastResponse, CodedError>> {
         Box::pin(async move {
             let sent = request.clone();
             self.inner
-                .call(Deadline::NONE, move |channel| async move {
+                .call(deadline, move |channel| async move {
                     UpcasterServiceClient::new(channel).upcast(sent).await
                 })
                 .await
-                .map_err(|error| self.refused(request, error))
+                .map_err(|error| self.naming_its_aggregate(error))
         })
     }
 }
 
 impl RemoteUpcaster {
-    /// The sidecar's failed `Upcast` of `request`, in the kernel's terms
-    /// (see [`UpcastPort::upcast`]).
-    fn refused(&self, request: &cpb::UpcastRequest, error: CodedError) -> UpcastError {
+    /// `error`, one of a child that cannot be reached naming the aggregate.
+    fn naming_its_aggregate(&self, mut error: CodedError) -> CodedError {
         if is_retryable(&error) {
-            let cause = error.args.get("cause").cloned().unwrap_or_default();
-            return UpcastError::Unavailable {
-                cause: Report::of(&KernelError::HandlerUnavailable {
-                    stream: Box::new(pb::Cover {
-                        aggregate: self.upcasts.clone(),
-                        ..Default::default()
-                    }),
-                    cause,
-                }),
-            };
+            let aggregate = args::AGGREGATE.to_string();
+            error.args.insert(aggregate, self.upcasts.clone());
         }
-        let source = match &request.input {
-            Some(cpb::upcast_request::Input::LonePayload(payload)) => Some(payload),
-            Some(cpb::upcast_request::Input::Pages(pages)) => {
-                pages.events.first().and_then(angzarr_router::page_event)
-            }
-            None => None,
-        }
-        .map(|payload| angzarr_embedded::type_name(&payload.type_url).to_string())
-        .unwrap_or_default();
-        UpcastError::Rule {
-            source,
-            error: Report::of(&KernelError::Router(error)),
-        }
+        error
     }
 }
 

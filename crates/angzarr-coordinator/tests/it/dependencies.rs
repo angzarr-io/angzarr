@@ -45,14 +45,15 @@ fn tree(depth: Option<u32>, features: Option<&str>) -> BTreeSet<String> {
         .collect()
 }
 
-const ALLOWED: [&str; 4] = [
+/// The angzarr crates this one links directly.
+const DIRECT: [&str; 4] = [
     "angzarr-coordinator-base",
     "angzarr-proto",
     "angzarr-ports",
     "angzarr-reads",
 ];
 
-/// The angzarr crates under this one are the four allowed, and every
+/// The angzarr crates under this one are the four and what they are built from, and every
 /// transport and runtime (and everything above this crate) is absent from
 /// the closure.
 #[test]
@@ -65,9 +66,11 @@ fn coordinator_depends_on_no_transport_or_runtime() {
         .collect();
     // The spec package angzarr-proto builds its protos from is a build
     // dependency of proto, so it is in every closure that holds proto.
-    let allowed: BTreeSet<_> = ALLOWED
+    // The component contract's messages and service traits are
+    // angzarr-coordinator-base's, which asks an upcaster through them.
+    let allowed: BTreeSet<_> = DIRECT
         .iter()
-        .chain(&["angzarr-project"])
+        .chain(&["angzarr-project", "angzarr-proto-component"])
         .map(ToString::to_string)
         .collect();
     assert_eq!(angzarr, allowed, "the angzarr crates in the closure");
@@ -76,6 +79,9 @@ fn coordinator_depends_on_no_transport_or_runtime() {
         "coded-diagnostic is in the closure"
     );
 
+    // The generators a build script runs to write the services' code: neither
+    // is linked, and neither is a transport.
+    let generators = ["tonic-build", "tonic-prost-build"];
     for banned in [
         "tonic",
         "tokio",
@@ -92,6 +98,7 @@ fn coordinator_depends_on_no_transport_or_runtime() {
         assert!(
             !every
                 .iter()
+                .filter(|name| !generators.contains(&name.as_str()))
                 .any(|name| name == banned || name.starts_with(&format!("{banned}-"))),
             "{banned} is in the closure"
         );
@@ -107,7 +114,7 @@ fn coordinator_links_no_third_party_crate_of_its_own() {
         .into_iter()
         .filter(|name| name != env!("CARGO_PKG_NAME"))
         .collect();
-    let allowed: BTreeSet<_> = ALLOWED
+    let allowed: BTreeSet<_> = DIRECT
         .iter()
         .chain(&["coded-diagnostic"])
         .map(ToString::to_string)

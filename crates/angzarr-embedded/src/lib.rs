@@ -291,7 +291,7 @@ pub use store::{
 pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
 pub use sync::{DeadlinePassed, HandledSync, ProjectorPanicked, DEFAULT_SYNC_DEADLINE};
-pub use upcast::{UpcastFn, UpcastPort, Upcaster};
+pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wedge::{
     wedge_bound, WriteWatch, WriteWatches, WriterWedged, DEFAULT_WEDGED_WRITE_FACTOR,

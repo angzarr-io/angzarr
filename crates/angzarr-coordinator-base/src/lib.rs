@@ -10,10 +10,11 @@
 //!   of a failure with none of its own.
 //! - [`DiagnosticToWire`] and [`WireDiagnosticExt`]: a diagnostic as the
 //!   wire's and back; [`flat_args`], its args as text.
-//! - [`Upcast`], the port a component's upcaster sits behind, on core's
-//!   messages (`EventPage`, `Any`), with its two drivers
-//!   [`upcast_pages`] and [`upcast_input`]; a sidecar that cannot be reached
-//!   is `ANGZARR_REASON_UPCASTER_UNAVAILABLE`.
+//! - [`class`]: whether a status is tried again.
+//! - [`upcast_pages`] and [`upcast_input`]: an upcaster (the generated
+//!   `UpcasterService`, in process or over gRPC) asked for what a rule of
+//!   its description takes ([`Routes`]) and its answer checked, in one
+//!   place; [`UpcastPages`], what a reader is given to upcast through.
 //! - [`Answer`]: the business's answer to one command, accepted or its
 //!   typed refusal, both OK (decision 14.124); [`Answered`]: what a
 //!   coordinator did with an accepted input, the events and the
@@ -41,11 +42,9 @@ mod support;
 pub use angzarr_proto::{google::rpc::Code, CodedError};
 pub use answered::{Answer, Answered};
 pub use diagnostic::{flat_args, DiagnosticToWire, WireDiagnosticExt};
-pub use recovery::by_recovery;
+pub use recovery::{by_recovery, class, Class};
 pub use refusal::Refusal;
-pub use upcast::{
-    upcast_input, upcast_pages, Input, Key, RuleProblem, Upcast, UpcastError, Upcasted,
-};
+pub use upcast::{upcast_input, upcast_pages, Routes, RuleProblem, UpcastError, UpcastPages};
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,
