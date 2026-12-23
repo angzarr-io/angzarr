@@ -9,13 +9,14 @@
 //! stands in for FULL against NORMAL: it bounds from above what skipping
 //! fsync at commit buys.
 
+use angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use angzarr_embedded::{Answer, Failure, Kernel, Registry, SnapshotPolicy};
+use angzarr_embedded::{Answer, Failure, Kernel, SnapshotPolicy};
 use angzarr_embedded_host::App;
 use angzarr_store_sqlite::SqliteStore;
 use file_system::Fs;
@@ -139,8 +140,7 @@ pub enum Entry {
 /// Commands sent through the kernel to the store directly.
 pub struct Direct {
     store: SqliteStore,
-    registry: Registry,
-    snapshots: SnapshotPolicy,
+    kernel: Kernel,
 }
 
 impl Entry {
@@ -162,8 +162,9 @@ impl Entry {
             )),
             Via::Kernel => Entry::Kernel(Box::new(Direct {
                 store,
-                registry: aggregate::registry(),
-                snapshots,
+                kernel: Kernel::new(
+                    Settings::new(aggregate::registry()).snapshot_policy(snapshots),
+                ),
             })),
         }
     }
@@ -181,8 +182,8 @@ impl Entry {
         match self {
             Entry::App(app) => app.handle(book, &sampled).await,
             Entry::Kernel(direct) => {
-                Kernel::new(&direct.registry)
-                    .snapshot_policy(&direct.snapshots)
+                direct
+                    .kernel
                     .handle::<Tally, _>(&direct.store, book, &sampled)
                     .await
             }

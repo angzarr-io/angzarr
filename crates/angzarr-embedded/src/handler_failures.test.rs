@@ -7,6 +7,7 @@
 //! policy's position is left.
 
 use crate::toys::Declares as _;
+use crate::Settings;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -165,9 +166,12 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
     registry
         .command_handler("ledger", remote, remote_descriptor())
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let note = || record_to_ledger(4).correlated(4);
     let handled = kernel.handle_any(&store, note(), &at(9)).ready().unwrap();
     assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
@@ -197,6 +201,8 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
         matches!(again, Answer::Accepted(Handled::Duplicate(..))),
         "a retry is a duplicate"
     );
+    drop(kernel);
+    let mut registry = Arc::into_inner(registry).expect("the kernel is gone");
     assert_eq!(
         registry
             .command_handler("ledger", Remote, remote_descriptor())
@@ -244,9 +250,12 @@ fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
     registry
         .command_handler("ledger", Clocked(Arc::clone(&seen)), remote_descriptor())
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let note = |id| record_to_ledger(id).correlated(4);
     kernel.handle_any(&store, note(4), &at(9)).ready().unwrap();
     kernel.handle_any(&store, note(5), &at(5)).ready().unwrap();
@@ -370,11 +379,14 @@ fn code_of(failed: &angzarr_bus::Failed) -> &str {
 #[test]
 fn an_unreachable_remote_handler_is_retried_by_position() {
     let up = Arc::new(AtomicBool::new(false));
-    let registry = remote_registry(Box::new(Flaky { up: up.clone() }));
+    let registry = Arc::new(remote_registry(Box::new(Flaky { up: up.clone() })));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
 
     let origin = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
@@ -459,12 +471,12 @@ fn capped() -> OnRetryable {
 
 /// [`remote_registry`] with [`Recovering`], down for `down_for`
 /// dispatches; and its dispatch count.
-fn recovering(down_for: usize) -> (Registry, Arc<AtomicUsize>) {
+fn recovering(down_for: usize) -> (Arc<Registry>, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
-    let registry = remote_registry(Box::new(Recovering {
+    let registry = Arc::new(remote_registry(Box::new(Recovering {
         down_for: Arc::new(AtomicUsize::new(down_for)),
         calls: Arc::clone(&calls),
-    }));
+    })));
     (registry, calls)
 }
 
@@ -474,9 +486,11 @@ fn recovering(down_for: usize) -> (Registry, Arc<AtomicUsize>) {
 #[test]
 fn retrying_is_on_by_default() {
     use std::time::Duration;
-    let registry = crate::toys::registry();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let registry = Arc::new(crate::toys::registry());
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     assert_eq!(
         kernel.retryable(),
         OnRetryable {
@@ -503,14 +517,14 @@ fn retrying_is_on_by_default() {
 fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
     let (registry, calls) = recovering(usize::MAX);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::drawing(0.25);
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::drawing(0.25));
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(capped())
-            .time_with(&waits),
-    );
+            .time_with(waits.clone()),
+    ));
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready()
@@ -534,17 +548,17 @@ fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
 fn no_retries_turns_retrying_off() {
     let (registry, calls) = recovering(usize::MAX);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(OnRetryable {
                 max_retries: 0,
                 ..capped()
             })
-            .time_with(&waits),
-    );
+            .time_with(waits.clone()),
+    ));
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -562,17 +576,17 @@ fn no_retries_turns_retrying_off() {
 fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
     let (registry, calls) = recovering(usize::MAX);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(OnRetryable {
                 max_retries: 0,
                 ..capped()
             })
-            .time_with(&waits),
-    );
+            .time_with(waits.clone()),
+    ));
     let failed = kernel
         .record_any(
             &store,
@@ -613,16 +627,16 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
     ] {
         let (registry, calls) = recovering(usize::MAX);
         let store = MemoryStore::new();
-        let log = MemoryDeadLetters::new();
-        let waits = Waits::default();
+        let log = Arc::new(MemoryDeadLetters::new());
+        let waits = Arc::new(Waits::default());
         let reports = crate::toys::Reports::new();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(capped())
-                .time_with(&waits)
+                .time_with(waits.clone())
                 .on_handler_failure(setting),
-        )
+        ))
         .told(reports.told());
         let held = open_then_deposit(&kernel, &store, &reports);
         assert_eq!(
@@ -646,14 +660,14 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
 fn a_success_within_the_cap_writes_nothing_extra() {
     let (registry, calls) = recovering(2);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(capped())
-            .time_with(&waits),
-    );
+            .time_with(waits.clone()),
+    ));
     let handled = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -698,18 +712,18 @@ impl CommandHandlerService for Counted {
 
 /// [`remote_registry`] with [`Counted`] failing every command with
 /// `error`; and its dispatch count.
-fn failing_with(error: CodedError) -> (Registry, Arc<AtomicUsize>) {
+fn failing_with(error: CodedError) -> (Arc<Registry>, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
-    let registry = remote_registry(Box::new(Counted {
+    let registry = Arc::new(remote_registry(Box::new(Counted {
         error,
         calls: Arc::clone(&calls),
-    }));
+    })));
     (registry, calls)
 }
 
 /// [`failing_with`] a code of the ledger's own, one the router does not
 /// know, under status `grpc`, with no args.
-fn counted(code: &str, grpc: Code) -> (Registry, Arc<AtomicUsize>) {
+fn counted(code: &str, grpc: Code) -> (Arc<Registry>, Arc<AtomicUsize>) {
     failing_with(CodedError {
         errors: Vec::new(),
         key: code.to_string(),
@@ -726,14 +740,14 @@ fn counted(code: &str, grpc: Code) -> (Registry, Arc<AtomicUsize>) {
 fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
     let (registry, calls) = counted("TOY_LEDGER_MOVED", Code::Aborted);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(capped())
-            .time_with(&waits),
-    );
+            .time_with(waits.clone()),
+    ));
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -771,9 +785,8 @@ fn a_handlers_own_invalid_argument_is_its_bug() {
     })
     .0;
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let failed = Kernel::new(&registry)
-        .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let failed = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
     let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
@@ -851,14 +864,14 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
     ] {
         let (registry, calls) = counted("TOY_LEDGER_BROKE", grpc);
         let store = MemoryStore::new();
-        let log = MemoryDeadLetters::new();
-        let waits = Waits::default();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let log = Arc::new(MemoryDeadLetters::new());
+        let waits = Arc::new(Waits::default());
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(capped())
-                .time_with(&waits),
-        );
+                .time_with(waits.clone()),
+        ));
         let failed = kernel
             .handle_any(&store, record_to_ledger(3), &at(9))
             .ready();
@@ -870,7 +883,7 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
 
 /// [`failing_with`] a code the router does not know, `TOY_LEDGER_BROKE`,
 /// under status `grpc`, with a `seat` arg.
-fn faulty(grpc: Code) -> Registry {
+fn faulty(grpc: Code) -> Arc<Registry> {
     failing_with(CodedError {
         errors: Vec::new(),
         key: "TOY_LEDGER_BROKE".to_string(),
@@ -906,9 +919,11 @@ fn dead_lettered(lines: &[String], cause: &str) {
 /// A resume over `store` finds nothing still owed and dead-letters
 /// nothing: the position moved past the trigger.
 #[track_caller]
-fn nothing_left_owed(registry: &Registry, store: &MemoryStore) {
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(Kernel::new(registry).log_with(&log));
+fn nothing_left_owed(registry: &Arc<Registry>, store: &MemoryStore) {
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let resumed = kernel
         .resume(store, &at(9))
         .ready()
@@ -932,10 +947,12 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
     for grpc in [Code::Internal, Code::Unknown, Code::DataLoss] {
         let registry = faulty(grpc);
         let store = MemoryStore::new();
-        let log = MemoryDeadLetters::new();
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(no_retries());
+        let log = Arc::new(MemoryDeadLetters::new());
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(no_retries()),
+        );
 
         let origin = kernel
             .handle_any(&store, record_to_ledger(3), &at(9))
@@ -951,9 +968,12 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
             log.lines()
         );
 
-        let log = MemoryDeadLetters::new();
+        let log = Arc::new(MemoryDeadLetters::new());
         let reports = crate::toys::Reports::new();
-        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+        let kernel = crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone()).log_with(log.clone()),
+        ))
+        .told(reports.told());
         let held = open_then_deposit(&kernel, &store, &reports);
         assert_eq!(code_of(&held), "TOY_LEDGER_BROKE", "{grpc:?}");
         assert_eq!(
@@ -978,7 +998,8 @@ fn a_policys_one_failed_output_moves_its_position_in_one_write() {
     let registry = faulty(Code::Internal);
     let store = FaultyStore::new(MemoryStore::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
+    let kernel =
+        crate::Driven::new(Kernel::new(Settings::new(registry.clone()))).told(reports.told());
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     let _opened = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
     let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
@@ -1010,13 +1031,13 @@ fn a_policys_one_failed_output_moves_its_position_in_one_write() {
 fn under_park_a_destinations_bug_in_a_policys_step_moves_it_past() {
     let registry = faulty(Code::Internal);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park),
-    )
+    ))
     .told(reports.told());
     let held = open_then_deposit(&kernel, &store, &reports);
     assert_eq!(code_of(&held), "TOY_LEDGER_BROKE");
@@ -1088,16 +1109,16 @@ fn under_park_a_policys_unparseable_input_moves_past_and_its_own_bug_parks() {
         (own, false),
         (CodedError::bug("TOY_POLICY_BROKE", []), false),
     ] {
-        let registry = reacting_with(error.clone());
+        let registry = Arc::new(reacting_with(error.clone()));
         let store = MemoryStore::new();
-        let log = MemoryDeadLetters::new();
+        let log = Arc::new(MemoryDeadLetters::new());
         let reports = crate::toys::Reports::new();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(OnHandlerFailure::Park),
-        )
+        ))
         .told(reports.told());
         let failed = open_then_deposit(&kernel, &store, &reports);
         assert_eq!(
@@ -1136,10 +1157,12 @@ fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
     let cause =
         "ledger: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=TOY_LEDGER_BROKE cause.seat=3";
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    );
 
     let origin = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
@@ -1150,9 +1173,12 @@ fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
     assert_eq!(origin.recovery(), Recovery::Bug);
     dead_lettered(&log.lines(), cause);
 
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
     let held = open_then_deposit(&kernel, &store, &reports);
     assert_eq!(code_of(&held), "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(
@@ -1172,7 +1198,7 @@ fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
 /// on each `Opened`, and answers every refusal with a fact of the
 /// account's, which the account fails on; and a store with account 1
 /// holding no event.
-fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
+fn refused_into(error: CodedError) -> (Arc<Registry>, MemoryStore) {
     let mut registry = Registry::new();
     registry
         .command_handler(
@@ -1205,6 +1231,7 @@ fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
                 }),
         )
         .unwrap();
+    let registry = Arc::new(registry);
     (registry, MemoryStore::new())
 }
 
@@ -1228,13 +1255,13 @@ fn open() -> CommandBook {
 fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
     for setting in [OnHandlerFailure::Skip, OnHandlerFailure::Park] {
         let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
-        let log = MemoryDeadLetters::new();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let log = Arc::new(MemoryDeadLetters::new());
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(setting),
-        );
+        ));
         let _ = kernel.handle_any(&store, open(), &at(9)).ready();
         let letters = log.letters();
         let [letter] = letters.as_slice() else {
@@ -1275,15 +1302,15 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
         args: Default::default(),
         code: Code::Unavailable,
     });
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(capped())
-            .time_with(&waits),
-    )
+            .time_with(waits.clone()),
+    ))
     .told(reports.told());
     let opened = kernel.handle_any(&store, open(), &at(9)).ready();
     assert!(opened.is_ok(), "the opening's own answer: {opened:?}");
@@ -1294,9 +1321,12 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     assert!(log.lines().is_empty(), "{:?}", log.lines());
     assert_eq!(owed(&store), 1, "the refusal fact owed");
 
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
     kernel.drive(&store, None, None).ready().expect("started");
     assert_eq!(owed(&store), 1, "owed there still");
     assert!(log.lines().is_empty(), "{:?}", log.lines());
@@ -1348,11 +1378,7 @@ fn account_opening_with(
 }
 
 /// Account 1's opening (command `n`, at `n` s) through `kernel`.
-fn opening(
-    kernel: &Kernel<'_>,
-    store: &MemoryStore,
-    n: u128,
-) -> Result<Answer, Failure<Infallible>> {
+fn opening(kernel: &Kernel, store: &MemoryStore, n: u128) -> Result<Answer, Failure<Infallible>> {
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(n);
     kernel
         .handle::<Account, _>(store, book, &at(n as i64))
@@ -1365,14 +1391,16 @@ fn opening(
 /// English, and nothing written.
 #[test]
 fn a_handlers_bug_is_dead_lettered_and_writes_nothing() {
-    let registry = account_opening_with(|| Err(crate::route::bug(&AccountBroke { seat: 3 })));
+    let registry = Arc::new(account_opening_with(|| {
+        Err(crate::route::bug(&AccountBroke { seat: 3 }))
+    }));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
 
     let failure = opening(&kernel, &store, 1).expect_err("the account broke");
 
@@ -1416,14 +1444,14 @@ fn a_handlers_bug_is_dead_lettered_and_writes_nothing() {
 /// dead-lettered and nothing written.
 #[test]
 fn a_handlers_refusal_is_the_commands_answer() {
-    let registry = crate::toys::registry();
+    let registry = Arc::new(crate::toys::registry());
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let deposit = command(cover("account", 1), AccountCmd::Deposit(4).to_any()).id(1);
 
     let answer = kernel
@@ -1445,7 +1473,7 @@ fn a_handlers_refusal_is_the_commands_answer() {
 /// `step`, its continuation step) fails with a retryable bug, UNAVAILABLE,
 /// [`AccountBroke`] at seat 5 (6 in the step); once it is up, an
 /// `Opened`. And how many attempts reached the dependency.
-fn probing(down_for: usize, step: bool) -> (Registry, Arc<AtomicUsize>) {
+fn probing(down_for: usize, step: bool) -> (Arc<Registry>, Arc<AtomicUsize>) {
     let attempts = Arc::new(AtomicUsize::new(0));
     let down_for = Arc::new(AtomicUsize::new(down_for));
     let probe = {
@@ -1461,14 +1489,14 @@ fn probing(down_for: usize, step: bool) -> (Registry, Arc<AtomicUsize>) {
             }
         }
     };
-    let registry = account_opening_with(move || {
+    let registry = Arc::new(account_opening_with(move || {
         let opened = Emit::of([crate::toys::AccountEvent::Opened.to_any()]);
         if !step {
             return probe(5).map(|()| opened);
         }
         let probe = probe.clone();
         Ok(opened.then(move |_, _| probe(6).map(|()| Emit::none())))
-    });
+    }));
     (registry, attempts)
 }
 
@@ -1494,14 +1522,14 @@ fn probe_failure(seat: i64) -> HandlerError {
 fn a_handlers_retryable_bug_is_retried_to_the_cap_then_handed_back() {
     let (registry, attempts) = probing(usize::MAX, false);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::drawing(0.25);
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::drawing(0.25));
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(capped())
-            .time_with(&waits),
-    );
+            .time_with(waits.clone()),
+    ));
 
     let failed = opening(&kernel, &store, 3).expect_err("still down after the cap");
 
@@ -1533,14 +1561,14 @@ fn a_success_within_the_cap_writes_once_and_nothing_extra() {
     for step in [false, true] {
         let (registry, attempts) = probing(2, step);
         let store = MemoryStore::new();
-        let log = MemoryDeadLetters::new();
-        let waits = Waits::default();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let log = Arc::new(MemoryDeadLetters::new());
+        let waits = Arc::new(Waits::default());
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(capped())
-                .time_with(&waits),
-        );
+                .time_with(waits.clone()),
+        ));
 
         let handled = opening(&kernel, &store, 3);
 
@@ -1565,14 +1593,14 @@ fn a_success_within_the_cap_writes_once_and_nothing_extra() {
 /// `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`, and nothing is written.
 #[test]
 fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
-    let registry = crate::toys::registry();
+    let registry = Arc::new(crate::toys::registry());
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     let unknown = command(
         cover("account", 1),
         crate::pack(&crate::toys::account::v9::Bonus { cents: 1 }),

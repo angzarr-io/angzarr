@@ -7,7 +7,7 @@
 //! `ANGZARR_REASON_DEADLINE_PASSED`.
 //!
 //! A call answered with a status is the error the status is
-//! ([`from_status`](crate::from_status)), as every client gives it
+//! ([`from_status`]), as every client gives it
 //! ([`CodedError::received`]). Two answers are the client's own:
 //!
 //! - one that never reached the service, or whose answer never came back, is

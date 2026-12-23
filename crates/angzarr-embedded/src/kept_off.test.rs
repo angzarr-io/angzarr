@@ -6,6 +6,7 @@
 //! its position in the store is a second source of truth that disagrees
 //! with its own after any crash between the two commits.
 
+use crate::Settings;
 use std::sync::Arc;
 
 use angzarr_bus::Bus as _;
@@ -34,7 +35,7 @@ fn untouched(store: &FaultyStore<MemoryStore>, path: &str) {
 /// Account 1's first `n` commands handled over `store` with no projector
 /// registered: history the projector has yet to see.
 fn written(store: &FaultyStore<MemoryStore>, n: u128) {
-    let without = registry();
+    let without = Arc::new(registry());
     for k in 1..=n {
         handled(store, &without, nth(k), k as i64);
     }
@@ -48,9 +49,13 @@ fn written(store: &FaultyStore<MemoryStore>, n: u128) {
 fn a_sync_calls_named_hand_keeps_off_the_store_position() {
     let store = guarded();
     let viewed = Viewed::default();
-    let ours = viewing(&viewed);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&ours).log_with(&log).on_retryable(no_retries());
+    let ours = Arc::new(viewing(&viewed));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(ours.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    );
     for n in 1..=2 {
         let synced = kernel
             .handle_sync(&store, nth(n), &[VIEW.to_string()], &at(n as i64))
@@ -72,7 +77,7 @@ fn a_sync_calls_named_hand_keeps_off_the_store_position() {
 fn a_driven_bus_keeps_off_the_store_position() {
     let store = guarded();
     let viewed = Viewed::default();
-    let ours = viewing(&viewed);
+    let ours = Arc::new(viewing(&viewed));
     for n in 1..=3 {
         handled(&store, &ours, nth(n), n as i64);
     }
@@ -86,9 +91,13 @@ fn a_driven_bus_keeps_off_the_store_position() {
 async fn a_drive_with_served_semantics_keeps_off_the_store_position() {
     let store = guarded();
     let viewed = Viewed::default();
-    let ours = viewing(&viewed);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&ours).log_with(&log).on_retryable(no_retries());
+    let ours = Arc::new(viewing(&viewed));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(ours.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    );
     let driven = crate::Driven::serving(kernel);
     for n in 1..=3 {
         let answered = driven
@@ -108,8 +117,8 @@ async fn a_served_bus_keeps_off_the_store_position() {
     written(&store, 3);
     let stream = cover("account", 1);
     let viewed = Viewed::default().applied(&stream, &[0]);
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let every = std::time::Duration::from_secs(3600);
     let following = angzarr_bus::Following::FullScan;
     let host = Host::new(&store, &kernel, &Never, every, following);
@@ -142,8 +151,8 @@ fn a_triggered_catch_up_keeps_off_the_store_position() {
     written(&store, 3);
     let stream = cover("account", 1);
     let viewed = Viewed::default().applied(&stream, &[0]);
-    let ours = viewing(&viewed);
-    let kernel = Kernel::new(&ours);
+    let ours = Arc::new(viewing(&viewed));
+    let kernel = Kernel::new(Settings::new(ours.clone()));
     let behind = kernel.behind_streams(&store, VIEW, None).ready();
     assert_eq!(behind.unwrap().len(), 1, "behind on account 1");
     let scope = every_behind();
@@ -163,19 +172,19 @@ fn a_triggered_catch_up_keeps_off_the_store_position() {
 /// dead-letter admin find.
 struct ParkedView {
     viewed: Viewed,
-    registry: Registry,
+    registry: Arc<Registry>,
     memory: Arc<RuntimeMemory>,
-    log: MemoryDeadLetters,
+    log: Arc<MemoryDeadLetters>,
 }
 
 impl ParkedView {
     fn new(store: &FaultyStore<MemoryStore>) -> ParkedView {
         let viewed = Viewed::default();
         let parked = ParkedView {
-            registry: viewing(&viewed),
+            registry: Arc::new(viewing(&viewed)),
             viewed,
             memory: Arc::default(),
-            log: MemoryDeadLetters::new(),
+            log: Arc::new(MemoryDeadLetters::new()),
         };
         handled(store, &parked.registry, nth(1), 1);
         parked.viewed.db().broken = true;
@@ -192,12 +201,14 @@ impl ParkedView {
         crate::Driven::serving(self.bare())
     }
 
-    fn bare(&self) -> Kernel<'_> {
-        Kernel::new(&self.registry)
-            .log_with(&self.log)
-            .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Park)
-            .remember_in(Arc::clone(&self.memory))
+    fn bare(&self) -> Kernel {
+        Kernel::new(
+            Settings::new(self.registry.clone())
+                .log_with(self.log.clone())
+                .on_retryable(no_retries())
+                .on_handler_failure(OnHandlerFailure::Park),
+        )
+        .remember_in(Arc::clone(&self.memory))
     }
 
     /// The one letter the store keeps.
@@ -218,10 +229,12 @@ impl ParkedView {
 fn a_restart_lift_keeps_off_the_store_position() {
     let store = guarded();
     let parked = ParkedView::new(&store);
-    let fresh = Kernel::new(&parked.registry)
-        .log_with(&parked.log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Park);
+    let fresh = Kernel::new(
+        Settings::new(parked.registry.clone())
+            .log_with(parked.log.clone())
+            .on_retryable(no_retries())
+            .on_handler_failure(OnHandlerFailure::Park),
+    );
     let _parked_by = parked.letter(&store);
     let lifted = fresh.lift_at_restart(&store, &at(40)).ready();
     untouched(&store, "restart lift");
@@ -271,12 +284,12 @@ fn a_dead_letter_delete_keeps_off_the_store_position() {
 fn a_purges_tombstone_keeps_off_the_store_position() {
     let store = guarded();
     let viewed = Viewed::default();
-    let ours = viewing(&viewed);
+    let ours = Arc::new(viewing(&viewed));
     for n in 1..=3 {
         handled(&store, &ours, nth(n), n as i64);
     }
     let stream = cover("account", 1);
-    let kernel = crate::Driven::new(Kernel::new(&ours));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(ours.clone())));
     let sampled = at(10);
     let purged = kernel.purge(&store, crate::toys::sref(&stream), 3, &sampled);
     assert_eq!(purged.ready().unwrap(), 3);
@@ -292,9 +305,13 @@ async fn a_start_keeps_off_the_store_position() {
     written(&store, 3);
     let stream = cover("account", 1);
     let viewed = Viewed::default().applied(&stream, &[0]);
-    let ours = viewing(&viewed);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&ours).log_with(&log).on_retryable(no_retries());
+    let ours = Arc::new(viewing(&viewed));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(ours.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    );
     let driven = crate::Driven::new(kernel);
     let started = driven.drive(&store, None, None).await;
     assert!(started.is_ok(), "{started:?}");

@@ -4,7 +4,7 @@
 //! next opened; an owner with no further traffic would never see either,
 //! so the App resends it on the host's clock.
 //!
-//! Wired when the App first opens the store (`App::watched_store`): when an
+//! Wired when the App first opens the store (`open::Opening::open`): when an
 //! owner of a store's runtime memory is left owing (whatever left it so: a
 //! call's step, a drive, a served step, a subscription opened;
 //! [`RuntimeMemory::on_owing`]) and no resend runs, one task is handed to
@@ -29,48 +29,46 @@
 use std::sync::Arc;
 
 use angzarr_embedded::angzarr_bus::Lost as _;
-use angzarr_embedded::{Spawn, Store};
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::{Kernel, Store};
 use angzarr_proto::v1::RuntimeCondition;
 
-use crate::app::{Core, Held};
+use crate::open::Opening;
 
-/// `held`'s memory told to start the host's resend when an owner of it is
-/// left owing: on a task of `spawn`, the host's spawner, through `core`'s
-/// kernel, on `store`, the store whose runtime `held` is.
-pub(crate) fn resend_on<S>(core: &Arc<Core>, held: &Held, store: Arc<S>, spawn: &Arc<dyn Spawn>)
+/// `kernel`'s memory told to start the host's resend when an owner of it is
+/// left owing: on a task of the host's spawner, through a kernel on that
+/// memory, on `store`, the open store named `name`.
+pub(crate) fn resend_on<S>(opening: &Opening, name: &str, kernel: &Kernel, store: Arc<S>)
 where
     S: Store + Send + Sync + 'static,
 {
     // Weak: the memory holds what it tells, which must not hold it.
-    let memory = Arc::downgrade(&held.memory);
-    let (core, spawn, name) = (Arc::clone(core), Arc::clone(spawn), held.store.clone());
-    held.memory.on_owing(Arc::new(move || {
+    let memory = Arc::downgrade(kernel.memory());
+    let (settings, name) = (Arc::clone(&opening.settings), name.to_string());
+    let (conditions, spawn) = (opening.conditions.clone(), Arc::clone(&opening.spawn));
+    kernel.memory().on_owing(Arc::new(move || {
         let Some(memory) = memory.upgrade() else {
             return;
         };
         if !memory.start_resend() {
             return;
         }
-        let held = Held {
-            memory,
-            store: name.clone(),
-        };
-        let resend = resending(Arc::clone(&core), held, Arc::clone(&store));
+        let kernel = Kernel::of_store(&settings, &name).remember_in(memory);
+        let resend = resending(kernel, conditions.clone(), Arc::clone(&store));
         spawn.spawn(Box::pin(resend));
     }));
 }
 
-/// The resend `held`'s memory started: each wait the kernel's retry
+/// The resend `kernel`'s memory started: each wait the kernel's retry
 /// backoff on the host's time, then every owed output resent, until
 /// nothing is owed, the App stops or the store is lost.
-async fn resending<S: Store>(core: Arc<Core>, held: Held, store: Arc<S>) {
-    let memory = Arc::clone(&held.memory);
-    let kernel = core.kernel(held);
-    let backoff = core.retry_backoff();
+async fn resending<S: Store>(kernel: Kernel, conditions: RuntimeConditions, store: Arc<S>) {
+    let memory = kernel.memory();
+    let backoff = kernel.retryable().backoff;
     let mut attempt = 0_u32;
     loop {
-        core.time().backoff(&backoff, attempt).await;
-        if core.conditions().holds(RuntimeCondition::Stopping) {
+        kernel.time().backoff(&backoff, attempt).await;
+        if conditions.holds(RuntimeCondition::Stopping) {
             memory.resend_abandoned();
             return;
         }

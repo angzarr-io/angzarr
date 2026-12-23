@@ -17,7 +17,9 @@
 //! that only the two of them together can pass, so both have loaded the
 //! same head before either writes. No sleep decides the outcome.
 
+use crate::Settings;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::sync::{Barrier, Mutex};
 
 use angzarr_router::cpb::CommandHandlerService;
@@ -159,12 +161,12 @@ fn ring(n: u128, expected: Option<u64>) -> CommandBook {
 /// of its own, through one kernel over one store: their results, in the
 /// order given.
 fn race(
-    registry: &Registry,
-    log: &MemoryDeadLetters,
+    registry: &Arc<Registry>,
+    log: &Arc<MemoryDeadLetters>,
     store: &MemoryStore,
     books: [CommandBook; 2],
 ) -> Vec<Result<Answer, Failure<Infallible>>> {
-    let kernel = Kernel::new(registry).log_with(log);
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     std::thread::scope(|scope| {
         let racers: Vec<_> = books
             .into_iter()
@@ -199,8 +201,8 @@ fn registry_of(racing: &'static Racing) -> Registry {
 #[test]
 fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
-    let registry = registry_of(racing);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_of(racing));
+    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let results = race(&registry, &log, &store, [ring(1, None), ring(2, None)]);
 
@@ -233,8 +235,8 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
 #[test]
 fn a_lost_race_with_an_expected_sequence_is_aborted_on_its_rerun() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
-    let registry = registry_of(racing);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_of(racing));
+    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let results = race(
         &registry,
@@ -264,10 +266,10 @@ fn an_expected_sequence_already_passed_is_aborted_before_its_handler() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
     // Past the barrier: no race here, every dispatch passes.
     racing.dispatched.store(RACERS, Ordering::SeqCst);
-    let registry = registry_of(racing);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_of(racing));
+    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();

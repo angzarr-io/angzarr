@@ -80,7 +80,7 @@ impl<T: Time + ?Sized> Time for std::sync::Arc<T> {
 /// The time of a part given none: every sleep ends at once, the clock
 /// stands at the Unix epoch, and every draw is 0.5, which moves no jitter.
 /// What the embedded kernel runs on until its host gives its own
-/// (`Kernel::time_with`): it waits for nothing, so a retry runs at once
+/// (`Settings::time_with`): it waits for nothing, so a retry runs at once
 /// and no call is timed out, and it never starts a thread, reads the wall
 /// clock or keys a random source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

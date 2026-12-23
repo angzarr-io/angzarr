@@ -399,7 +399,7 @@ is neither sent again with that number nor dead-lettered.
   written.
 
 In every mode an expected sequence ahead of the head, or a window longer
-than the kernel's window cap (`Kernel::window_cap`, `DEFAULT_WINDOW_CAP`
+than the kernel's window cap (`Settings::window_cap`, `DEFAULT_WINDOW_CAP`
 1000 events), is the mismatch. Nothing is folded to the expected
 sequence. The window is taken from the loaded history when it holds it,
 and read from the store when a snapshot starts past it.
@@ -805,7 +805,7 @@ pub trait Policy: Send + Sync + 'static {
 }
 registry.policy(descriptor, ListToDrawSystems)?;             // ONE list, in registration order;
                                                               // its name and sends are its generated descriptor's
-let kernel = Kernel::new(&registry);                          // .log_with(&log)
+let kernel = Kernel::new(Settings::new(registry));            // Settings::log_with(log) and the rest
 kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
 kernel.resume(&store, &sampled).await?;                      // -> Recorded
 ```
@@ -931,9 +931,9 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   because its stream's edition ended, which is skipped.
 - <a id="a-policys-bug-and-its-position"></a>**An event handler's failure
   and its position** are a setting (decision 14.163), each handler's own:
-  `Kernel::on_handler_failure(OnHandlerFailure)` and
-  `Kernel::park_bound(NonZeroU32)` the application's, which every policy
-  and process manager follows but one `Kernel::handler_failures`
+  `Settings::on_handler_failure(OnHandlerFailure)` and
+  `Settings::park_bound(NonZeroU32)` the application's, which every policy
+  and process manager follows but one `Settings::handler_failures`
   (`HandlerFailures`, a `FailureSetting` by component name) gives its own.
   A step that fails as the handler's own (its error,
   `StepError::PolicyFailed`; an answer the checks refuse; its refusal
@@ -1336,7 +1336,7 @@ A snapshot is angzarr's `Snapshot { sequence, state: Any, rules_version }`,
 a framework optimisation, never business data. A state offers one with
 every answer (`State::snapshot`), and the kernel writes the one a step that
 writes events offers as the aggregate's storage policy says (decision 14.40,
-`SnapshotPolicy`, a kernel setting, `Kernel::snapshot_policy` and
+`SnapshotPolicy`, a kernel setting, `Settings::snapshot_policy` and
 `AppBuilder::snapshot_policy`, and for an application `run` from its
 config, `store.snapshots`): once the stream has gained the policy's
 events since the snapshot the step's load started from (since its start,
@@ -1478,14 +1478,14 @@ its caller waits for is handed back (as last answered; at a race cap,
 ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and is not dead-lettered:
 the caller holds it. A policy's own call failing retryably (its dispatch answering a
 retryable status) is run again the same way, and at its
-retries its trigger is dead-lettered with them. `Kernel::on_retryable(OnRetryable
+retries its trigger is dead-lettered with them. `Settings::on_retryable(OnRetryable
 { max_retries, max_race_runs, backoff })`: retry `n` (from 0) waits the
 `backoff` curve's delay `n` (angzarr-ports' `Backoff`, every backoff's:
 `initial * multiplier^n`, at most `max`, moved either side by up to
 `jitter` of it at random). On by default (3
 retries, from 100 ms, doubling, at most 5 s, a fifth at random; 10 race
 runs); `max_retries = 0` turns retrying off, and the race re-run cap is at
-least one run. `Kernel::time_with(&dyn Time)` sets the timer and the
+least one run. `Settings::time_with(Arc<dyn Time>)` sets the timer and the
 jitter's draw: without it the kernel runs on `Inert`, which waits not at
 all (a retry runs at once, no SIMPLE call is timed out), starting no
 thread and reading no clock, on every target; a host gives its own (the
@@ -1581,10 +1581,13 @@ async fn decide(..) -> Result<Decided, Failure<Rejected>>;             // the de
 // the whole loop: one write per step, the chain settled before it returns
 pub enum Answer<A = Handled> { Accepted(A), Refused(Rejected) }
 pub const DEFAULT_WINDOW_CAP: u64 = 1000;
-impl Kernel<'_> {
-    pub fn new(registry: &Registry) -> Kernel<'_>;   // no log: the store keeps each dead letter
-    pub fn log_with(self, log: &dyn DeadLetterLog) -> Kernel<'_>;  // each letter's line, too
-    pub fn window_cap(self, cap: u64) -> Kernel<'_>;               // the longest window decided on
+impl Settings {                                      // what an application's kernels share
+    pub fn new(registry: impl Into<Arc<Registry>>) -> Settings;    // no log: the store keeps each dead letter
+    pub fn log_with(self, log: Arc<dyn DeadLetterLog>) -> Settings;  // each letter's line, too
+    pub fn window_cap(self, cap: u64) -> Settings;                 // the longest window decided on
+}
+impl Kernel {                                        // owned: cloned into a task
+    pub fn new(settings: impl Into<Arc<Settings>>) -> Kernel;
     pub async fn handle<D: Aggregate, S: Store>(&self, store: &S, book: CommandBook,
         sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
     pub async fn record<D: Aggregate, S: Store>(&self, store: &S, book: ReferenceBook,
@@ -1647,7 +1650,7 @@ impl<P: ProjectorService> CatchUp<P> {
 // projectors and policies served by instances, an event at a time:
 // angzarr core's angzarr_bus::Bus (subscribe, serve), and nothing beside it
 impl<'h, S> Host<'h, S> {
-    pub fn new(store: &'h S, kernel: &'h Kernel<'h>, time: &'h dyn Time,
+    pub fn new(store: &'h S, kernel: &'h Kernel, time: &'h dyn Time,
         every: Duration, following: angzarr_bus::Following<'h>) -> Host<'h, S>;
     pub fn pushed_by(self, notify: &'h dyn CommitNotify) -> Host<'h, S>;
 }

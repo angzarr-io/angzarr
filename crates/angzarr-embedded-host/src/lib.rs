@@ -95,15 +95,18 @@
 //! [`ProjectorService`]: angzarr_router::cpb::ProjectorService
 
 pub mod app;
+mod builder;
 pub mod bus;
 pub mod config;
 pub mod coordinator;
 mod driven;
 pub mod error;
 pub mod host;
+mod open;
 pub mod output;
 mod owed;
 pub mod probe;
+mod readiness;
 pub mod remote;
 pub mod rpc;
 pub mod run;

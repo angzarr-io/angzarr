@@ -331,7 +331,7 @@ struct Ran {
     lettered: u32,
 }
 
-impl<'k> Kernel<'k> {
+impl Kernel {
     /// ListBehindStreams: each stream of `component`'s sources (only
     /// `aggregate`'s, when named) whose head is past its position, in the
     /// store's listing order. Lists the streams with their heads and reads
@@ -499,8 +499,8 @@ impl<'k> Kernel<'k> {
         if let Some(standing) = self.memory().served_by(component) {
             return Ok(Handler::Served(standing));
         }
-        let projector = (self.registry.projectors().iter()).find(|entry| entry.name == component);
-        match (self.registry.kind_of(component), projector) {
+        let projector = (self.registry().projectors().iter()).find(|entry| entry.name == component);
+        match (self.registry().kind_of(component), projector) {
             (Some(ComponentKind::Projector), Some(entry)) => Ok(Handler::Projector(entry)),
             (
                 Some(
@@ -525,7 +525,7 @@ impl<'k> Kernel<'k> {
         component: &str,
         aggregate: Option<&str>,
     ) -> Result<Vec<String>, CatchUpError> {
-        let mut sources = self.registry.sources_of(component);
+        let mut sources = self.registry().sources_of(component);
         if sources.is_empty() {
             let served = self.memory().served_by(component);
             let read = served.and_then(|standing| standing.sources(component));
@@ -555,7 +555,7 @@ impl<'k> Kernel<'k> {
     where
         S: Store + crate::Outbox + Processed + Changes + FeedCursors,
     {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         let from = self.handler_at(&mut port, (name, &handler), &cover).await?;
         let head = port.head(&cover).await.map_err(unavailable)?;

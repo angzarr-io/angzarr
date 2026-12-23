@@ -10,6 +10,7 @@
 //! message does not, so a handler sees whether it was handed the value
 //! made or a decoded copy; and the application's codec is counted.
 
+use crate::Settings;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -368,8 +369,8 @@ fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
 }
 
 /// `book` handled by `registry`'s kernel over `store`, accepted.
-fn handle(registry: &Registry, store: &MemoryStore, (book, sampled): (CommandBook, Sampled)) {
-    let kernel = crate::Driven::new(Kernel::new(registry));
+fn handle(registry: &Arc<Registry>, store: &MemoryStore, (book, sampled): (CommandBook, Sampled)) {
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -416,7 +417,7 @@ fn tally_handled(codec: &Counted, seen: [&Seen; 3]) -> Registry {
 fn a_committed_event_reaches_the_handlers_typed_decoded_once() {
     let codec = Counted::default();
     let seen: [Seen; 3] = Default::default();
-    let registry = tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]);
+    let registry = Arc::new(tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]));
     let store = MemoryStore::default();
     handle(&registry, &store, tally(3, 1));
     for (handler, seen) in ["tally-one", "tally-two", "tally-view"].iter().zip(&seen) {
@@ -435,13 +436,13 @@ fn a_committed_event_reaches_the_handlers_typed_decoded_once() {
 #[test]
 fn events_read_back_from_the_store_are_decoded_once_each_not_once_per_handler() {
     let store = MemoryStore::default();
-    let alone = tally_alone();
+    let alone = Arc::new(tally_alone());
     handle(&alone, &store, tally(1, 1));
     handle(&alone, &store, tally(2, 2));
 
     let codec = Counted::default();
     let seen: [Seen; 3] = Default::default();
-    let registry = tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]);
+    let registry = Arc::new(tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]));
     handle(&registry, &store, tally(3, 3));
 
     let expected = [
@@ -466,13 +467,14 @@ fn events_read_back_from_the_store_are_decoded_once_each_not_once_per_handler() 
 #[test]
 fn without_a_codec_an_event_read_back_is_handed_as_bytes_the_handler_decodes() {
     let store = MemoryStore::default();
-    handle(&tally_alone(), &store, tally(1, 1));
+    handle(&Arc::new(tally_alone()), &store, tally(1, 1));
 
     let seen: Seen = Seen::default();
     let mut registry = tally_alone();
     registry
         .policy(policy_descriptor("tally-one"), Noting(Arc::clone(&seen)))
         .expect("the policy registers");
+    let registry = Arc::new(registry);
     handle(&registry, &store, tally(2, 2));
     assert_eq!(
         *seen.lock().unwrap(),
@@ -510,13 +512,14 @@ fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
     use angzarr_bus::Bus as _;
 
     let store = MemoryStore::default();
-    let alone = tally_alone();
+    let alone = Arc::new(tally_alone());
     handle(&alone, &store, tally(1, 1));
     handle(&alone, &store, tally(2, 2));
     let codec = Counted::default();
     let mut registry = tally_alone();
     registry.codec(codec.clone());
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let seen: [Seen; 2] = Default::default();
     let names = ["tally-one-view", "tally-two-view"];
     let scope = angzarr_bus::Scope::aggregate(Tallies::NAME);
@@ -588,7 +591,8 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
         )
         .expect("the projector registers");
     registry.codec(codec.clone());
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let names = ["tally-view".to_string()];
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

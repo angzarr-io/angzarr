@@ -883,7 +883,7 @@ async fn deliver(w: &mut Coordinator, name: &str) {
 
 /// The bus driven from `since` (the restart read, for `None`).
 async fn drive(w: &mut Coordinator, since: Option<ChangeCursor>) {
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
     let driven = w
@@ -1108,7 +1108,7 @@ async fn parked(w: &mut Coordinator, name: String, at: u64, halted: bool) {
     let letters = (w.store.letter_reads()).expect("the store keeps letters");
     let held = angzarr_embedded::angzarr_ports::held_by_marks(letters, &name, [source.as_str()]);
     let held = held.await.expect("the letters are read");
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let is_halted = w.kernel(&registry).halted(&name, held.len());
     assert_eq!(is_halted, halted, "{name} halted");
 }

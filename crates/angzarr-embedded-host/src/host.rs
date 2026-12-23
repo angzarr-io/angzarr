@@ -65,7 +65,7 @@
 //! let mut registry = Registry::new();
 //! register(&mut registry)?; // the generated in-process components
 //! host.register(&mut registry)?; // every remote component, by its kind
-//! let kernel = Kernel::new(&registry);
+//! let kernel = Kernel::new(Settings::new(registry));
 //! // ... kernel.handle_any(&store, book, &sampled) for any aggregate;
 //! host.shutdown().await; // or drop it: the children are told to stop
 //! ```

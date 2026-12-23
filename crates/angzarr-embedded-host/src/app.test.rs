@@ -1,3 +1,4 @@
+use angzarr_embedded::Settings;
 use angzarr_ports::HeldCovers as _;
 use std::path::{Path, PathBuf};
 
@@ -9,8 +10,10 @@ use angzarr_embedded::{
 
 use super::*;
 use crate::config::{HostConfig, Languages};
+use crate::error::HostError;
 use crate::fake_child::{aggregate, config, mode, noted, SOCKETS};
 use crate::run::{run, run_with, RunApp};
+use coded_diagnostic::Report;
 use test_dir::TestDir;
 
 /// `body` stamped at the current version, written as `angzarr.yaml` into
@@ -823,9 +826,9 @@ mod resume {
                 .unwrap();
             let mut registry = Registry::new();
             left(&mut registry);
-            let log = MemoryDeadLetters::new();
-            Kernel::new(&registry)
-                .log_with(&log)
+            let registry = Arc::new(registry);
+            let log = Arc::new(MemoryDeadLetters::new());
+            Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
                 .handle_any(
                     &store,
                     book("left", 1, 1, "/test.meet.v1.Meet"),
@@ -1141,6 +1144,65 @@ mod parts {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    /// [`Projects`], each open asked of it counted, its first refused.
+    #[derive(Default)]
+    struct RefusedOnce {
+        projects: Projects,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Stores for RefusedOnce {
+        type Key = String;
+        type Store = Arc<MemoryStore>;
+
+        async fn store(&self, key: &String) -> Result<Arc<MemoryStore>, StoreError> {
+            match self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err(StoreError::MigrationsPending { pending: 1 }),
+                _ => self.projects.store(key).await,
+            }
+        }
+
+        fn named(&self, key: &String) -> String {
+            key.clone()
+        }
+
+        fn at_start(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// Why: opening a store costs a connection and starts the tasks that
+    /// run beside it, so a store opened per call, or twice by calls that
+    /// race for it, would grow both with traffic; and an open refused once
+    /// (its migrations pending) must not refuse the store for good.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_is_opened_once_whatever_is_called_and_again_only_if_refused() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let spawner = crate::counted::Counting::on(tokio::runtime::Handle::current());
+        let app = App::builder(RefusedOnce::default(), registry)
+            .spawn_on(spawner.clone())
+            .start()
+            .await
+            .expect("the app starts");
+        let asked = || (app.stores().asked).load(std::sync::atomic::Ordering::SeqCst);
+        let (key, at) = ("a".to_string(), sampled(1));
+        let refused = app.handle_in(&key, meet("left", 1), &at).await;
+        assert!(refused.is_err(), "the open was refused");
+        assert_eq!((asked(), spawner.spawned()), (1, 0), "nothing beside it");
+
+        let (one, two) = tokio::join!(
+            app.handle_in(&key, meet("left", 1), &at),
+            app.handle_in(&key, meet("left", 2), &at),
+        );
+        one.expect("opened now");
+        two.expect("the same store");
+        app.events_in(&key, &cover("left", 1)).await.unwrap();
+
+        assert_eq!(asked(), 2, "one open for every call since");
+        assert_eq!(spawner.spawned(), 1, "one task: its medium's tests");
     }
 
     /// `left-right`, a policy of `left` whose every answer is a bug.
@@ -1639,9 +1701,9 @@ mod parts {
             let store = projects.store(&key.to_string()).await.unwrap();
             let mut registry = Registry::new();
             meeting(&mut registry, "left");
-            let log = MemoryDeadLetters::new();
-            Kernel::new(&registry)
-                .log_with(&log)
+            let registry = Arc::new(registry);
+            let log = Arc::new(MemoryDeadLetters::new());
+            Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
                 .handle_any(
                     &*store,
                     book("left", root, 1, "/test.meet.v1.Meet"),
@@ -2200,7 +2262,7 @@ mod wedge {
         go: Arc<tokio::sync::Notify>,
     }
 
-    impl Time for Held {
+    impl angzarr_embedded::Time for Held {
         fn sleep(&self, backoff: Duration) -> BoxFuture<'_, ()> {
             self.waits.lock().unwrap().push(backoff);
             Box::pin(self.go.notified())
@@ -2450,7 +2512,7 @@ async fn told_unstarted(
 ) -> Vec<angzarr_embedded::testing::LoggedEvent> {
     let logged = angzarr_embedded::testing::Logged::new();
     let report = angzarr_embedded::angzarr_bus::Report::Unstarted(unstarted);
-    let told = async { (builder.seams.serve_report)(&crate::bus::Report::Served(&report)) };
+    let told = async { (builder.serve_report)(&crate::bus::Report::Served(&report)) };
     logged.during(told).await;
     logged.of(angzarr_embedded::log::BUS)
 }

@@ -10,6 +10,7 @@ use angzarr_embedded::GeneratedDescriptors as _;
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::v1::{AngzarrReason, Cover, RootField, RootKind, Uuid};
 use angzarr_embedded::{Answer, Failure, KernelError, MemoryDeadLetters};
+use std::sync::Arc;
 
 use crate::adapters;
 use crate::domain::*;
@@ -60,6 +61,7 @@ fn the_descriptor_names_the_hold_s_root_field() {
 fn the_policy_s_hold_lands_on_the_wallet_its_field_names() {
     let mut registry = angzarr_embedded::Registry::new();
     crate::register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), other()).unwrap();
     let start = StartBuyIn {
@@ -79,7 +81,7 @@ fn the_policy_s_hold_lands_on_the_wallet_its_field_names() {
 /// runs: nothing is appended to either wallet.
 #[test]
 fn a_hold_sent_to_another_wallet_is_not_its_stream() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let hold = Hold {
@@ -88,7 +90,7 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
     };
     let mut book = send("wallet", 2, any(hold), None);
     book.cover.as_mut().unwrap().root = Some(root());
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let failure = handle::<adapters::Wallet>(&store, &registry, &log, 2, book)
         .expect_err("another wallet's hold");
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
@@ -107,7 +109,7 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
 /// command: the wallet decides it.
 #[test]
 fn a_hold_sent_to_its_own_wallet_is_handled() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let hold = Hold {
@@ -116,7 +118,7 @@ fn a_hold_sent_to_its_own_wallet_is_handled() {
     };
     let mut book = send("wallet", 2, any(hold), None);
     book.cover.as_mut().unwrap().root = Some(root());
-    let log = MemoryDeadLetters::new();
+    let log = Arc::new(MemoryDeadLetters::new());
     let answer = handle::<adapters::Wallet>(&store, &registry, &log, 2, book);
     assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
     let last = pages(&store, &wallet(root())).unwrap().pop().unwrap();

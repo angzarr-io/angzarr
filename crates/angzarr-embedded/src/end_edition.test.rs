@@ -4,7 +4,9 @@
 //! `EditionEnded`, idempotently per stream, all or retry; main is never
 //! touched and nothing is removed.
 
+use crate::Settings;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -97,8 +99,8 @@ fn ended(store: &MemoryStore, stream: &crate::v1::Cover) -> bool {
 #[test]
 fn ending_an_edition_ends_each_of_its_streams_and_touches_nothing_else() {
     let store = forked();
-    let registry = crate::toys::registry();
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(crate::toys::registry());
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let sampled = at(7);
     let ended_now = kernel.end_edition(&store, "what-if", &sampled).ready();
     assert_eq!(ended_now.unwrap(), 2);
@@ -122,8 +124,8 @@ fn ending_an_edition_ends_each_of_its_streams_and_touches_nothing_else() {
 #[test]
 fn ending_an_ended_edition_again_is_answered_ok_writing_nothing() {
     let store = forked();
-    let registry = crate::toys::registry();
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(crate::toys::registry());
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     kernel
         .end_edition(&store, "what-if", &at(7))
         .ready()
@@ -140,8 +142,8 @@ fn ending_an_ended_edition_again_is_answered_ok_writing_nothing() {
 #[test]
 fn an_empty_or_unknown_edition_is_refused_at_once() {
     let store = forked();
-    let registry = crate::toys::registry();
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(crate::toys::registry());
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let empty = kernel.end_edition(&store, "", &at(7)).ready();
     assert!(
         matches!(
@@ -170,9 +172,9 @@ fn a_retryable_failure_is_retried_within_the_call() {
         error: StoreError::transient(Cause::new("toy-down", [])),
         calls: AtomicU32::new(0),
     };
-    let registry = crate::toys::registry();
-    let waits = Waits::default();
-    let kernel = Kernel::new(&registry).time_with(&waits);
+    let registry = Arc::new(crate::toys::registry());
+    let waits = Arc::new(Waits::default());
+    let kernel = Kernel::new(Settings::new(registry.clone()).time_with(waits.clone()));
     let ended_now = kernel.end_edition(&store, "what-if", &at(7)).ready();
     assert_eq!(ended_now.unwrap(), 2);
     assert_eq!(store.calls.load(Ordering::SeqCst), 3);
@@ -196,13 +198,17 @@ fn at_the_retry_cap_the_store_failure_is_answered() {
         error: down.clone(),
         calls: AtomicU32::new(0),
     };
-    let registry = crate::toys::registry();
-    let waits = Waits::default();
+    let registry = Arc::new(crate::toys::registry());
+    let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_retries: 2,
         ..OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry).time_with(&waits).on_retryable(retry);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .time_with(waits.clone())
+            .on_retryable(retry),
+    );
     let failed = kernel.end_edition(&store, "what-if", &at(7)).ready();
     assert!(
         matches!(failed, Err(KernelError::Store(ref e)) if *e == down),
@@ -246,13 +252,17 @@ fn a_race_lost_at_the_retry_cap_is_answered_unavailable() {
             error: race.clone(),
             calls: AtomicU32::new(0),
         };
-        let registry = crate::toys::registry();
+        let registry = Arc::new(crate::toys::registry());
         let retry = OnRetryable {
             max_retries: 2,
             ..OnRetryable::default()
         };
-        let waits = Waits::default();
-        let kernel = Kernel::new(&registry).time_with(&waits).on_retryable(retry);
+        let waits = Arc::new(Waits::default());
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .time_with(waits.clone())
+                .on_retryable(retry),
+        );
         let failed = kernel.end_edition(&store, "what-if", &at(7)).ready();
         assert_eq!(store.calls.load(Ordering::SeqCst), 3, "retried: {race:?}");
         let error = failed.expect_err("a stream left unended");

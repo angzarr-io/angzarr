@@ -2,6 +2,8 @@
 
 use angzarr_embedded::{Answer, CommandBookExt as _, MemoryDeadLetters};
 
+use std::sync::Arc;
+
 use crate::adapters;
 use crate::domain::*;
 use crate::fixtures::*;
@@ -12,8 +14,8 @@ use crate::fixtures::*;
 /// the head the window is empty (decision 14.122; C-1013, C-1014, C-1048).
 #[test]
 fn an_aggregate_handles_command_is_handed_its_window() {
-    let registry = registry();
-    let (store, log) = (Mem::new(), MemoryDeadLetters::new());
+    let registry = Arc::new(registry());
+    let (store, log) = (Mem::new(), Arc::new(MemoryDeadLetters::new()));
     for n in 1..=3 {
         let stake = send("pot", n, any(Stake { cents: 1 }), None);
         let staked = handle::<adapters::Pot>(&store, &registry, &log, n, stake);

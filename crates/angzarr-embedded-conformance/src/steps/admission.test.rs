@@ -8,6 +8,7 @@
 
 use std::future::Future as _;
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Waker};
 
 use angzarr_embedded::v1::DeliveryOutcome;
@@ -78,7 +79,7 @@ fn drops_the_call(w: &mut Coordinator) {
         panic!("a command, not {input:?}");
     };
     let aggregate = book.cover.as_ref().expect("a cover").aggregate.clone();
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let sampled = w.next_sample();
     let store = w.store.clone();
     {

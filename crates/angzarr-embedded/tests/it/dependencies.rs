@@ -3,7 +3,7 @@
 //!
 //! Why: angzarr is a library the host composes (finding F29). A browser
 //! host, or any host that hands the kernel its own measures
-//! (`Kernel::metrics`), must not carry the OpenTelemetry API it does not
+//! (`Settings::metrics`), must not carry the OpenTelemetry API it does not
 //! use; one that wants the global OpenTelemetry default turns the
 //! `opentelemetry` feature on.
 

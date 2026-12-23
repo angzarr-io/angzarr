@@ -6,6 +6,7 @@
 
 use angzarr_embedded::angzarr_ports::{held_at_failure, DeadLetterStore, Holds};
 use angzarr_embedded::v1::{ComponentReadiness, EventBook};
+use std::sync::Arc;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
@@ -139,7 +140,7 @@ fn same_request(w: &mut Coordinator, name: &str) {
 /// runtime's memory holds; its halt, as its failure setting says of the
 /// streams parked.
 async fn readiness(w: &mut Coordinator, name: &str) -> ComponentReadiness {
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kind = registry.kind_of(name).expect("a component");
     let counts = w.store.letter_counts().await.expect("counted");
     let aggregates = registry.catalog().aggregates();

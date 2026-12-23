@@ -578,7 +578,7 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
 /// dead-lettered by its code and args, its position as its failure
 /// setting says
-/// ([`Kernel::on_handler_failure`](super::Kernel::on_handler_failure)); one the
+/// ([`Settings::on_handler_failure`](super::Settings::on_handler_failure)); one the
 /// policy marks retryable (a dependency down for now:
 /// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted
 /// to again with capped backoff ([`OnRetryable`](super::OnRetryable)), and

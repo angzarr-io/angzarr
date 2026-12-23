@@ -5,8 +5,10 @@
 //! kernel's cap, inline and on a bus; or caught up from the store, built
 //! from its generated descriptor.
 
+use angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -30,13 +32,13 @@ use crate::fixtures::*;
 
 /// The generated registration, the balances projector handed a port the
 /// test holds, which it returns.
-fn registered() -> (Registry, BalancePort) {
+fn registered() -> (Arc<Registry>, BalancePort) {
     let port = BalancePort::default();
     let projectors = Projectors {
         balances: DefaultBalances::writing_to(&port),
         ..Projectors::default()
     };
-    (generated_with(projectors), port)
+    (Arc::new(generated_with(projectors)), port)
 }
 
 /// One instance per process: two streams' deposits reach the same
@@ -71,7 +73,7 @@ fn a_projectors_bug_is_dead_lettered() {
     let (registry, port) = registered();
     port.fail.store(true, Ordering::SeqCst);
     let store = Mem::new();
-    let (log, reports) = (MemoryDeadLetters::new(), Reports::new());
+    let (log, reports) = (Arc::new(MemoryDeadLetters::new()), Reports::new());
     let book = send("wallet", 1, any(Open { bonus: 5 }), None);
     let answered = reported::<adapters::Wallet>(&store, &registry, &log, 1, book, &reports);
     assert!(answered.is_ok(), "the call's own answer: {answered:?}");
@@ -101,7 +103,7 @@ fn a_projectors_bug_is_dead_lettered() {
 /// store with has no projector, so nothing was projected on commit.
 #[test]
 fn a_generated_projector_is_caught_up_from_the_store() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
     let other = Uuid::from_bytes([0x0b; 16]);
@@ -150,18 +152,22 @@ fn opened_retrying(port: &BalancePort) -> Opened {
         balances: DefaultBalances::writing_to(port),
         ..Projectors::default()
     };
-    let registry = generated_with(projectors);
-    let (store, log, waits) = (Mem::new(), MemoryDeadLetters::new(), Waits::default());
+    let registry = Arc::new(generated_with(projectors));
+    let (store, log, waits) = (
+        Mem::new(),
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+    );
     let reports = Reports::new();
-    let kernel = Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(two_retries())
             // SKIP, so a dead-lettered trigger is passed, never held for
             // its letter's operator (PARK, the default).
             .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-            .time_with(&waits),
-    )
+            .time_with(waits.clone()),
+    ))
     .told(reports.told());
     let book = send("wallet", 1, any(Open { bonus: 5 }), None);
     let answered = block_on(kernel.handle::<adapters::Wallet, _>(&store, book, &sampled(1)));
@@ -259,16 +265,18 @@ fn served_retrying(
     port: &BalancePort,
     store: &Mem,
 ) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
-    let registry = registry();
+    let registry = Arc::new(registry());
     accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
-    let waits = Waits::default();
+    let waits = Arc::new(Waits::default());
     // SKIP, so a dead-lettered trigger is passed and the drain reaches the
     // head; under PARK (the default) the parked stream waits for its
     // letter's operator.
-    let kernel = Kernel::new(&registry)
-        .on_retryable(two_retries())
-        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-        .time_with(&waits);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(two_retries())
+            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
+            .time_with(waits.clone()),
+    );
     let every = Duration::from_secs(3600);
     let host = Host::new(
         store,

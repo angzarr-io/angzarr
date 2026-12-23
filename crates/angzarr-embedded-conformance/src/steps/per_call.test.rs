@@ -158,7 +158,7 @@ async fn delivered(w: &mut Coordinator, from: u64, to: u64, name: String) {
     marked.await.expect("the position is written");
     w.begin();
     let since = w.watching.since.clone();
-    let (registry, store) = (w.registry(), w.store.clone());
+    let (registry, store) = (Arc::new(w.registry()), w.store.clone());
     let kernel = w.kernel(&registry);
     let drive = kernel.drive(&store, since.as_ref(), None);
     w.logged.during(drive).await.expect("the drive ends");

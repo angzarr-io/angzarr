@@ -14,7 +14,7 @@
 //!   `wasm32-unknown-unknown`.
 //! - `opentelemetry`, with the `opentelemetry` feature (off by default; its
 //!   metrics API only, through angzarr-ports' `opentelemetry` feature): the
-//!   kernel's default measure ([`Kernel::metrics`]), the owner's choice of
+//!   kernel's default measure ([`Settings::metrics`]), the owner's choice of
 //!   metrics API, so refusal counts and causation depths reach whatever
 //!   exporter the application installs; no SDK and no exporter is linked,
 //!   and it builds for `wasm32-unknown-unknown`. Without it the kernel
@@ -67,7 +67,7 @@
 //!    pipeline.md §5): STRICT answers anything but the head ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`;
 //!    AGGREGATE_HANDLES hands the handler the window to resolve;
 //!    COMMUTATIVE accepts only declared commuting event pairs. A window
-//!    ahead of the head or past [`Kernel::window_cap`] is the mismatch.
+//!    ahead of the head or past [`Settings::window_cap`] is the mismatch.
 //! 5. **Dispatch**: the aggregate's `CommandHandlerService` gets
 //!    the `HandleRequest` (the snapshot, the events, upcast, and the input)
 //!    and runs its handler: a command's, which may refuse with a typed
@@ -106,6 +106,7 @@
 //! records each as an external fact, keyed by the record's own id.
 
 mod aggregate;
+mod answer;
 mod book;
 mod bus;
 mod catalog;
@@ -120,6 +121,7 @@ mod driver;
 mod error;
 mod failures;
 mod fixture;
+mod halts;
 mod handle;
 mod hatch;
 mod ingester;
@@ -141,6 +143,7 @@ mod recover;
 mod registry;
 mod root;
 mod route;
+mod settings;
 mod snapshot_policy;
 mod state_cache;
 mod store;
@@ -210,7 +213,7 @@ pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// `angzarr_ports::EN_US`.
 pub use angzarr_ports;
 /// The host's time: what the kernel waits, times and draws on
-/// ([`Kernel::time_with`]); and the curve every backoff waits on.
+/// ([`Settings::time_with`]); and the curve every backoff waits on.
 pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
 /// What a component's service answers with: a call boxed, so a service is
 /// held as `dyn`.
@@ -255,6 +258,7 @@ pub use angzarr_router::PageContext;
 /// feature, off by default: it brings sqlx and SQLite.
 #[cfg(feature = "sqlite")]
 pub use angzarr_store_sqlite;
+pub use answer::{Answer, Handled, Recorded};
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
 pub use bus::{Bus, Host, KernelDispatch, StoreFed, Undelivered};
 pub use catalog::{Catalog, Description};
@@ -281,8 +285,7 @@ pub use handle::catch_up::CatchUpError;
 pub use handle::dlq_admin::DlqAdminError;
 pub use handle::restart_lift::Lifted;
 pub use handle::{
-    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_METRICS,
-    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
+    hasher_draw, Kernel, OnRetryable, DEFAULT_METRICS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::{GeneratedDescriptors, Projector};
 pub use ingester::{Ingest, Ingested, Ingesting};
@@ -296,6 +299,7 @@ pub use projector::{CatchUp, Caught, HeldRecord};
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
+pub use settings::Settings;
 pub use snapshot_policy::SnapshotPolicy;
 pub use state_cache::StateCache;
 pub use store::Purge;

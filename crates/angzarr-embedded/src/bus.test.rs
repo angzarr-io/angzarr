@@ -9,6 +9,7 @@
 
 use crate::handle::{OutboxOwner, Subscribed};
 use crate::toys::Declares as _;
+use crate::Settings;
 use angzarr_bus::contract::Tally;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -233,25 +234,30 @@ fn at_clock() -> crate::Sampled {
 }
 
 /// The kernel the tests' buses run on: retries off, unless a test says.
-fn kernel(registry: &Registry) -> Kernel<'_> {
-    Kernel::new(registry).on_retryable(no_retries())
+fn kernel(registry: &Arc<Registry>) -> Kernel {
+    Kernel::new(settings(registry))
+}
+
+/// What [`kernel`] runs on, for a test that says more.
+fn settings(registry: &Arc<Registry>) -> Settings {
+    Settings::new(registry.clone()).on_retryable(no_retries())
 }
 
 /// A kernel over `registry` whose retryable failures are retried, none
 /// given up short of the most there are (retrying off is a budget of zero:
 /// its first failure is dead-lettered).
-fn retrying(registry: &Registry) -> Kernel<'_> {
+fn retrying(registry: &Arc<Registry>) -> Kernel {
     let retry = crate::OnRetryable {
         max_retries: u32::MAX,
         ..crate::OnRetryable::default()
     };
-    Kernel::new(registry).on_retryable(retry)
+    Kernel::new(Settings::new(registry.clone()).on_retryable(retry))
 }
 
 /// A bus over `store` on `kernel`, woken by its commits and by `wait`.
 fn bus_on<'h>(
     store: &'h MemoryStore,
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     wait: &'h dyn Time,
 ) -> Bus<'h, MemoryStore> {
     Bus::new(Host::new(store, kernel, wait, EVERY, FULL).pushed_by(store))
@@ -273,7 +279,7 @@ fn work(
 }
 
 /// Command `id` depositing `cents` into account `n`.
-fn deposit(store: &impl crate::toys::Fed, registry: &Registry, n: u128, id: u128, cents: i64) {
+fn deposit(store: &impl crate::toys::Fed, registry: &Arc<Registry>, n: u128, id: u128, cents: i64) {
     crate::toys::handle::<Account>(
         store,
         registry,
@@ -383,7 +389,7 @@ fn failures(asked: &[Tally]) -> Vec<(String, Cover, Option<u64>)> {
 /// and in order.
 #[tokio::test]
 async fn several_streams_are_served_at_once_each_in_order() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     for n in [1, 2] {
         opened(&store, &registry, n, 5);
@@ -407,7 +413,7 @@ async fn several_streams_are_served_at_once_each_in_order() {
 /// its poll.
 #[tokio::test]
 async fn no_event_is_read_twice_per_handling() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Counted::default();
     opened(&store.inner, &registry, 1, 5);
     opened(&store.inner, &registry, 2, 7);
@@ -440,7 +446,7 @@ async fn no_event_is_read_twice_per_handling() {
 /// served no more.
 #[tokio::test]
 async fn a_bus_served_handler_is_caught_up_through_the_kernel() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let worker = Worker::new("worker");
@@ -492,7 +498,7 @@ async fn a_bus_served_handler_is_caught_up_through_the_kernel() {
 /// found: a bus dropped takes its subscriptions with it.
 #[tokio::test]
 async fn a_dropped_bus_serves_no_handler_a_catch_up_can_reach() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     let worker = Worker::new("worker");
     let kernel = kernel(&registry);
@@ -515,7 +521,7 @@ async fn a_dropped_bus_serves_no_handler_a_catch_up_can_reach() {
 #[tokio::test]
 async fn a_catch_up_waiting_on_a_bus_dropped_is_answered_not_found() {
     use std::future::Future as _;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let worker = Worker::new("worker");
@@ -544,7 +550,7 @@ async fn a_catch_up_waiting_on_a_bus_dropped_is_answered_not_found() {
 /// A store that does not push is polled: its change token, on the timer.
 #[tokio::test]
 async fn a_store_that_does_not_push_is_polled() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Counted::default();
     let worker = Worker::new("worker");
     let kernel = kernel(&registry);
@@ -564,7 +570,7 @@ async fn a_store_that_does_not_push_is_polled() {
 /// go on, and it is handed again at the next poll.
 #[tokio::test]
 async fn a_failed_event_holds_its_stream_and_is_handed_again() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     let worker = Worker::new("worker").fail(cover("account", 1), 0);
     let kernel = retrying(&registry);
@@ -600,7 +606,7 @@ async fn a_failed_event_holds_its_stream_and_is_handed_again() {
 /// the event, and the event passed (under SKIP; PARK holds it at its letter).
 #[tokio::test]
 async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     let at_cap = cover("account", 1);
     let worker = Worker::new("worker")
@@ -611,10 +617,12 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
         max_retries: 2,
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry)
-        .on_retryable(retry)
-        .on_handler_failure(crate::OnHandlerFailure::Skip)
-        .time_with(&Soon);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(retry)
+            .on_handler_failure(crate::OnHandlerFailure::Skip)
+            .time_with(Arc::new(Soon)),
+    );
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
     let live = || opened(&store, &registry, 1, 5);
@@ -639,7 +647,7 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
 /// store; its position moves past it.
 #[tokio::test]
 async fn a_purged_stream_is_handed_its_tombstone() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     for n in [1, 2] {
         opened(&store, &registry, n, 5);
@@ -672,7 +680,7 @@ async fn a_purged_stream_is_handed_its_tombstone() {
 #[tokio::test]
 async fn a_stream_purged_and_rewritten_while_the_bus_was_down_is_handed_its_tombstone_then_the_new_events(
 ) {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
@@ -717,7 +725,7 @@ async fn a_stream_purged_and_rewritten_while_the_bus_was_down_is_handed_its_tomb
 /// and the stream goes on past them.
 #[tokio::test]
 async fn a_new_subscription_to_a_purged_stream_is_handed_its_tombstone_then_what_follows() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
@@ -749,7 +757,7 @@ async fn a_new_subscription_to_a_purged_stream_is_handed_its_tombstone_then_what
 /// dead-lettered and never reaching the head.
 #[tokio::test]
 async fn a_subscription_new_to_a_purged_stream_with_nothing_since_drains_past_its_tombstone() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
@@ -773,7 +781,7 @@ async fn a_subscription_new_to_a_purged_stream_with_nothing_since_drains_past_it
 /// and handed again like any event's.
 #[tokio::test]
 async fn a_failed_tombstone_book_is_held_and_handed_again() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let purged = cover("account", 1);
@@ -801,12 +809,12 @@ async fn a_failed_tombstone_book_is_held_and_handed_again() {
 /// SKIP, the position moves past it, as an event's does.
 #[tokio::test]
 async fn a_tombstone_books_bug_is_dead_lettered_and_passed() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let purged = cover("account", 1);
     let worker = Worker::new("worker").fail(purged.clone(), 2).buggy();
-    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Skip);
+    let kernel = Kernel::new(settings(&registry).on_handler_failure(crate::OnHandlerFailure::Skip));
     let mut bus = bus_on(&store, &kernel, &Never);
     work(&mut bus, &worker, 1).unwrap();
     drain(&mut bus).await;
@@ -825,7 +833,7 @@ async fn a_tombstone_books_bug_is_dead_lettered_and_passed() {
 /// A name is its own on a bus: a second subscription of it is refused.
 #[test]
 fn a_subscriptions_name_is_its_own() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
@@ -870,7 +878,8 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     let store = MemoryStore::new();
     let mut held = registry();
     held.declared_policy(crate::toys::Bookkeeping).unwrap();
-    let kernel = Kernel::new(&held);
+    let held = Arc::new(held);
+    let kernel = Kernel::new(Settings::new(held.clone()));
     let banking = crate::toys::serving_component(Banking);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.registered().unwrap();
@@ -883,7 +892,8 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
 
     let mut remote = registry();
     remote.remote("bank", crate::toys::Elsewhere).unwrap();
-    let kernel = Kernel::new(&remote);
+    let remote = Arc::new(remote);
+    let kernel = Kernel::new(Settings::new(remote.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     assert_eq!(entry_of(&banking).sources(), ["bank"]);
     let refused = Some(Misconfigured::RemoteSource {
@@ -898,8 +908,8 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     let projector = angzarr_bus::Subscription::projector(scope, credit, projector);
     assert_eq!(bus.subscribe(projector).err(), refused);
 
-    let plain = registry();
-    let kernel = Kernel::new(&plain);
+    let plain = Arc::new(registry());
+    let kernel = Kernel::new(Settings::new(plain.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&booked)).unwrap();
     assert_eq!(
@@ -924,11 +934,12 @@ async fn a_policy_on_the_bus_steps_as_a_chain_and_resume_leaves_it_alone() {
     registry
         .handler_projector(&["ledger"], books.clone())
         .unwrap();
+    let registry = Arc::new(registry);
     let before = crate::angzarr_ports::Changes::changes_cursor(&store)
         .await
         .unwrap();
-    opened(&store, &crate::toys::registry(), 1, 5);
-    let kernel = Kernel::new(&registry);
+    opened(&store, &Arc::new(crate::toys::registry()), 1, 5);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let host = Host::new(&store, &kernel, &Never, EVERY, FULL);
     let mut bus = Bus::driven(host.restarting(&store, &store));
     bus.registered().unwrap();
@@ -969,12 +980,13 @@ async fn a_policy_moved_from_inline_to_the_bus_keeps_its_place() {
     let store = MemoryStore::new();
     let mut inline = registry();
     inline.declared_policy(crate::toys::Bookkeeping).unwrap();
+    let inline = Arc::new(inline);
     opened(&store, &inline, 1, 5);
     assert_eq!(ledger_records(&store), [0, 1]);
 
-    let plain = registry();
+    let plain = Arc::new(registry());
     deposit(&store, &plain, 1, 3, 4);
-    let kernel = Kernel::new(&plain);
+    let kernel = Kernel::new(Settings::new(plain.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&booked)).unwrap();
     let asked = drain(&mut bus).await;
@@ -990,9 +1002,9 @@ async fn a_policy_moved_from_inline_to_the_bus_keeps_its_place() {
 async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&booked)).unwrap();
     assert_eq!(handled(&drain(&mut bus).await), 2);
@@ -1021,9 +1033,9 @@ async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
 async fn a_policy_is_not_called_for_a_tombstone() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&booked)).unwrap();
     assert_eq!(handled(&drain(&mut bus).await), 2);
@@ -1040,10 +1052,10 @@ async fn a_policy_is_not_called_for_a_tombstone() {
 async fn a_policy_passes_an_editions_fork_page() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     let edition = crate::toys::cover_in("account", 1, "what-if");
     crate::toys::fork(&store, &edition);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&booked)).unwrap();
     let asked = drain(&mut bus).await;
@@ -1061,7 +1073,7 @@ async fn a_policy_passes_an_editions_fork_page() {
 async fn a_served_policy_and_projector_start_at_an_editions_fork() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 10);
     let edition = crate::toys::cover_in("account", 1, "what-if");
     crate::toys::fork(&store, &edition);
@@ -1115,7 +1127,7 @@ async fn a_pending_outbox_entry_is_relayed_first_at_the_policys_next_step() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 5);
     let kernel = kernel(&registry);
     // The first event's outbox write lands, its relay's step does not.
@@ -1203,12 +1215,12 @@ fn received_cents(store: &MemoryStore, n: u128) -> Vec<i64> {
 }
 
 /// A kernel retrying a failed step once.
-fn retrying_once(registry: &Registry) -> Kernel<'_> {
+fn retrying_once(registry: &Arc<Registry>) -> Kernel {
     let retry = crate::OnRetryable {
         max_retries: 1,
         ..crate::OnRetryable::default()
     };
-    Kernel::new(registry).on_retryable(retry)
+    Kernel::new(Settings::new(registry.clone()).on_retryable(retry))
 }
 
 /// The owner's ruling: an output its relay leaves owed holds only its own
@@ -1221,7 +1233,7 @@ fn retrying_once(registry: &Registry) -> Kernel<'_> {
 async fn a_served_policys_source_stream_goes_on_while_an_output_is_owed() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     // Opened (0), then a deposit (1).
     opened(store.inner(), &registry, 1, 5);
     let kernel = retrying_once(&registry);
@@ -1263,7 +1275,7 @@ async fn a_served_policys_source_stream_goes_on_while_an_output_is_owed() {
 async fn a_later_output_to_an_owed_target_waits_behind_it_while_another_target_lands() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 5);
     let kernel = retrying_once(&registry);
     let routed = crate::toys::serving_component(Routed(|at| match at {
@@ -1308,7 +1320,7 @@ async fn a_later_output_to_an_owed_target_waits_behind_it_while_another_target_l
 async fn an_owed_output_is_logged_as_owed_until_it_is_resent() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 5);
     let kernel = retrying_once(&registry);
     let routed = crate::toys::serving_component(Routed(|at| match at {
@@ -1359,7 +1371,7 @@ async fn an_owed_output_is_logged_as_owed_until_it_is_resent() {
 /// and the next `failing` writes fail (each a send of an output, or its
 /// retry: [`retrying_once`]); every later write lands.
 async fn routed_owing(
-    kernel: &Kernel<'_>,
+    kernel: &Kernel,
     store: &angzarr_ports::faulty::FaultyStore<MemoryStore>,
     routed: &Registry,
     (at, failing): (&[u64], usize),
@@ -1392,12 +1404,12 @@ async fn routed_owing(
 #[tokio::test]
 async fn a_quiet_owners_owed_output_is_sent_when_the_host_resends() {
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 5);
-    let routed = crate::toys::serving_component(Routed(|at| match at {
+    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
         0 => vec![2],
         _ => vec![],
-    }));
+    })));
     let kernel = retrying_once(&routed);
     routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
     let inner = store.inner();
@@ -1433,24 +1445,20 @@ fn at_once<F: Future>(future: F) -> F::Output {
 #[tokio::test]
 async fn two_resends_at_once_record_an_owed_output_once() {
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    opened(store.inner(), &registry(), 1, 5);
+    opened(store.inner(), &Arc::new(registry()), 1, 5);
     let memory = Arc::new(crate::RuntimeMemory::new());
-    // Leaked, for the test's life: the second resend runs inside the
-    // store's interleaving, which outlives this frame's borrows.
-    let routed: &'static Registry = Box::leak(Box::new(crate::toys::serving_component(Routed(
-        |at| match at {
-            0 => vec![2],
-            _ => vec![],
-        },
-    ))));
-    let kernel = retrying_once(routed).remember_in(Arc::clone(&memory));
-    routed_owing(&kernel, &store, routed, (&[0], 2)).await;
+    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
+        0 => vec![2],
+        _ => vec![],
+    })));
+    let kernel = retrying_once(&routed).remember_in(Arc::clone(&memory));
+    routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
     let inner = store.inner();
     assert_eq!(received_cents(inner, 2), [0i64; 0], "owed, not recorded");
 
     let beside = Arc::clone(&memory);
     store.before(angzarr_ports::faulty::At::Write, move |inner| {
-        let other = retrying_once(routed).remember_in(beside);
+        let other = retrying_once(&routed).remember_in(beside);
         at_once(other.resend_owed(inner)).expect("the other resend sends it");
         assert_eq!(
             received_cents(inner, 2),
@@ -1477,12 +1485,12 @@ async fn two_resends_at_once_record_an_owed_output_once() {
 async fn a_host_driven_resend_keeps_each_targets_order() {
     use angzarr_ports::faulty::Fault;
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 5);
-    let routed = crate::toys::serving_component(Routed(|at| match at {
+    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
         0 => vec![2],
         _ => vec![2, 3],
-    }));
+    })));
     let kernel = retrying_once(&routed);
     // The first output fails at its step and its retry, and both again at
     // the next step's resend of it, first.
@@ -1521,12 +1529,12 @@ async fn a_host_driven_resend_keeps_each_targets_order() {
 async fn a_resend_that_fails_again_stays_owed_and_is_logged() {
     use angzarr_ports::faulty::Fault;
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 5);
-    let routed = crate::toys::serving_component(Routed(|at| match at {
+    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
         0 => vec![2],
         _ => vec![],
-    }));
+    })));
     let kernel = retrying_once(&routed);
     routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
 
@@ -1648,10 +1656,10 @@ impl crate::toys::DeclaredPolicy for Answering {
 #[tokio::test]
 async fn a_refusal_fact_replaces_its_command_in_the_outbox() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
     deposit(&store, &registry, 1, 3, crate::toys::LEDGER_LIMIT + 1);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let answering = crate::toys::serving(Answering);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&answering)).unwrap();
@@ -1681,9 +1689,11 @@ async fn a_refusal_fact_replaces_its_command_in_the_outbox() {
 #[tokio::test]
 async fn a_policys_failed_step_is_reported() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone()).on_handler_failure(crate::OnHandlerFailure::Park),
+    );
     let unlucky = crate::toys::serving(crate::toys::Unlucky);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&unlucky)).unwrap();
@@ -1704,9 +1714,11 @@ async fn a_policys_failed_step_is_reported() {
 #[tokio::test]
 async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone()).on_handler_failure(crate::OnHandlerFailure::Park),
+    );
     let unlucky = crate::toys::serving(crate::toys::Unlucky);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&unlucky)).unwrap();
@@ -1729,9 +1741,11 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
 #[tokio::test]
 async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone()).on_handler_failure(crate::OnHandlerFailure::Park),
+    );
     let undecodable = crate::toys::serving(crate::toys::Undecodable);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&undecodable)).unwrap();
@@ -1773,11 +1787,13 @@ fn quiet_after_a_failure() -> impl FnMut(&Tally) -> bool {
 #[tokio::test]
 async fn under_park_a_served_policys_parked_stream_is_not_run_again() {
     let store = MemoryStore::new();
-    let registry = registry();
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(crate::OnHandlerFailure::Park);
+    let registry = Arc::new(registry());
+    let log = Arc::new(crate::MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_handler_failure(crate::OnHandlerFailure::Park),
+    );
     let unlucky = crate::toys::serving(crate::toys::Unlucky);
     let mut bus = bus_on(&store, &kernel, &Soon);
     bus.subscribe(owned(&unlucky)).unwrap();
@@ -1807,8 +1823,9 @@ async fn under_park_a_served_policys_malformed_answer_parks_its_stream() {
     let store = MemoryStore::new();
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, crate::Upcaster::new("u", "account")).unwrap();
+    let registry = Arc::new(registry);
     opened(&store, &registry, 1, 13);
-    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let kernel = Kernel::new(settings(&registry).on_handler_failure(crate::OnHandlerFailure::Park));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&booked)).unwrap();
     owed(&bus).await;
@@ -1838,9 +1855,11 @@ async fn under_park_a_served_policys_malformed_answer_parks_its_stream() {
 async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone()).on_handler_failure(crate::OnHandlerFailure::Park),
+    );
     let served = crate::toys::serving(crate::toys::Unlucky);
     let account = cover("account", 1);
     let opening = account_page(store.inner(), 0);
@@ -1893,7 +1912,7 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
 async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_instance_settled() {
     use angzarr_ports::faulty::{At, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 13);
     deposit(&store, &registry, 1, 3, 5);
     let kernel = kernel(&registry);
@@ -1942,7 +1961,10 @@ async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_inst
 /// after it.
 fn served_past_by_another(
     name: &'static str,
-) -> (angzarr_ports::faulty::FaultyStore<MemoryStore>, Registry) {
+) -> (
+    angzarr_ports::faulty::FaultyStore<MemoryStore>,
+    Arc<Registry>,
+) {
     past_by_another(name, 1)
 }
 
@@ -1951,10 +1973,13 @@ fn served_past_by_another(
 fn past_by_another(
     name: &'static str,
     held: u64,
-) -> (angzarr_ports::faulty::FaultyStore<MemoryStore>, Registry) {
+) -> (
+    angzarr_ports::faulty::FaultyStore<MemoryStore>,
+    Arc<Registry>,
+) {
     use angzarr_ports::faulty::{At, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 0);
     deposit(&store, &registry, 1, 3, 5);
     let account = cover("account", 1);
@@ -2248,8 +2273,8 @@ async fn a_served_process_managers_step_another_instance_covered_is_done_and_sen
 
 /// The account's stream (opened, then deposit 3), `name`'s position on it
 /// at `held`, nobody else serving it.
-fn held_at(name: &str, held: u64) -> (MemoryStore, Registry) {
-    let (store, registry) = (MemoryStore::new(), registry());
+fn held_at(name: &str, held: u64) -> (MemoryStore, Arc<Registry>) {
+    let (store, registry) = (MemoryStore::new(), Arc::new(registry()));
     opened(&store, &registry, 1, 0);
     deposit(&store, &registry, 1, 3, 5);
     let account = cover("account", 1);
@@ -2370,13 +2395,17 @@ async fn a_served_process_manager_moves_past_a_meta_event_alone() {
 async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 0);
     let retry = crate::OnRetryable {
         max_retries: 2,
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry).on_retryable(retry).time_with(&Soon);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(retry)
+            .time_with(Arc::new(Soon)),
+    );
     let bookkeeping = crate::toys::serving(crate::toys::Bookkeeping);
     let account = cover("account", 1);
     let page = account_page(store.inner(), 0);
@@ -2411,8 +2440,8 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
 fn a_serve_is_send() {
     fn send<T: Send>(_: T) {}
     let store = MemoryStore::new();
-    let registry = registry();
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(registry());
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     send(bus.serve(angzarr_bus::stop().1, |_: &angzarr_bus::Report<'_>| {}));
 }
@@ -2594,7 +2623,7 @@ impl ReadUnit for CountedReads {
 /// a timer that never fires would never let the retry come.
 fn scripted<'h>(
     store: &'h MemoryStore,
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     script: angzarr_bus::contract::Scripted,
     cap: u32,
 ) -> Bus<'h, MemoryStore, angzarr_bus::Pumped<angzarr_bus::contract::Scripted>> {
@@ -2616,7 +2645,7 @@ async fn a_missing_predecessor_is_dead_lettered_naming_what_is_missing() {
     use angzarr_bus::contract::Scripted;
     for policy in [false, true] {
         let store = MemoryStore::new();
-        let registry = registry();
+        let registry = Arc::new(registry());
         let kernel = kernel(&registry);
         let orphan = cover("account", 2);
         let script = Scripted::new([(orphan.clone(), 1, angzarr_bus::Body::Reference)]);
@@ -2680,7 +2709,7 @@ async fn a_missing_predecessor_is_dead_lettered_naming_what_is_missing() {
 #[tokio::test]
 async fn a_projector_is_handed_the_next_sequence_after_the_event() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
     deposit(&store, &registry, 1, 3, 7);
     deposit(&store, &registry, 1, 4, 9);
@@ -2716,11 +2745,16 @@ mod refused {
 
     pub fn crashed(
         faults: impl IntoIterator<Item = Fault>,
-    ) -> (FaultyStore<MemoryStore>, Registry) {
+    ) -> (FaultyStore<MemoryStore>, Arc<Registry>) {
         let store = FaultyStore::new(MemoryStore::new());
-        opened(store.inner(), &registry(), 1, crate::toys::LEDGER_LIMIT + 1);
+        opened(
+            store.inner(),
+            &Arc::new(registry()),
+            1,
+            crate::toys::LEDGER_LIMIT + 1,
+        );
         store.fail(faults);
-        (store, crate::toys::serving(Answering))
+        (store, Arc::new(crate::toys::serving(Answering)))
     }
 
     /// A bus serving the policy its kernel's registry holds; with `held`, a failure is held for an hour
@@ -2728,7 +2762,7 @@ mod refused {
     /// what a serve leaves.
     pub fn served<'h>(
         store: &'h FaultyStore<MemoryStore>,
-        kernel: &'h Kernel<'h>,
+        kernel: &'h Kernel,
         held: bool,
     ) -> Bus<'h, FaultyStore<MemoryStore>> {
         let hour = Duration::from_secs(3600);
@@ -2893,7 +2927,7 @@ impl crate::toys::DeclaredPolicy for Unanswering {
 #[tokio::test]
 async fn a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_and_cleared() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
     let kernel = kernel(&registry);
     let unanswering = crate::toys::serving(Unanswering);
@@ -2967,9 +3001,10 @@ impl crate::toys::DeclaredPolicy for Raced {
 async fn a_policys_refusal_another_relay_handled_first_records_nothing() {
     for fails in [false, true] {
         let store = MemoryStore::new();
-        let registry = registry();
+        let registry = Arc::new(registry());
         opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
-        let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+        let kernel =
+            Kernel::new(settings(&registry).on_handler_failure(crate::OnHandlerFailure::Park));
         let raced = crate::toys::serving(Raced {
             store: store.clone(),
             fails,
@@ -3005,9 +3040,9 @@ async fn a_policys_refusal_another_relay_handled_first_records_nothing() {
 #[tokio::test]
 async fn under_park_a_relayed_refusals_callback_failure_parks_the_trigger_stream() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
-    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let kernel = Kernel::new(settings(&registry).on_handler_failure(crate::OnHandlerFailure::Park));
     let unanswering = crate::toys::serving(Unanswering);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&unanswering)).unwrap();
@@ -3035,15 +3070,17 @@ async fn under_park_a_relayed_refusals_callback_failure_parks_the_trigger_stream
 async fn a_relayed_refusal_its_callback_fails_on_retryably_is_answered_once_it_recovers() {
     use crate::handle::retries_tests::{refusals_answered, FlakyAnswering, Waits};
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
-    let waits = Waits::default();
-    let kernel = Kernel::new(&registry)
-        .on_retryable(crate::OnRetryable {
-            max_retries: 2,
-            ..no_retries()
-        })
-        .time_with(&waits);
+    let waits = Arc::new(Waits::default());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(crate::OnRetryable {
+                max_retries: 2,
+                ..no_retries()
+            })
+            .time_with(waits.clone()),
+    );
     let calls = Arc::new(AtomicUsize::new(0));
     let flaky = crate::toys::serving(FlakyAnswering {
         fail_first: 2,
@@ -3092,7 +3129,7 @@ fn faulty() -> angzarr_router::error::HandlerError {
 /// facts, and the pending entries after.
 async fn relayed_against(how: fn() -> angzarr_router::error::HandlerError) -> (usize, usize) {
     let store = MemoryStore::new();
-    let registry = crate::toys::failing_ledger(how);
+    let registry = Arc::new(crate::toys::failing_ledger(how));
     opened(&store, &registry, 1, 5);
     let kernel = kernel(&registry);
     let answering = crate::toys::serving(Answering);
@@ -3179,11 +3216,13 @@ fn served_first_under(
     Option<(coded_diagnostic::Report, bool)>,
     Vec<crate::v1::AngzarrDeadLetter>,
 ) {
-    let registry = registry();
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(setting);
+    let registry = Arc::new(registry());
+    let log = Arc::new(crate::MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_handler_failure(setting),
+    );
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let account = cover("account", 1);
@@ -3267,9 +3306,9 @@ fn under_park_or_halt_a_served_projectors_bug_is_held_at_its_letter() {
 #[tokio::test]
 async fn under_park_a_served_projectors_parked_stream_is_not_run_again() {
     let store = MemoryStore::new();
-    let registry = registry();
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = kernel(&registry).log_with(&log);
+    let registry = Arc::new(registry());
+    let log = Arc::new(crate::MemoryDeadLetters::new());
+    let kernel = Kernel::new(settings(&registry).log_with(log.clone()));
     let mut bus = bus_on(&store, &kernel, &Soon);
     let projector = crate::toys::held(Faulting { panics: false });
     let credit = angzarr_bus::Credit::new(n(1));
@@ -3315,7 +3354,7 @@ fn stored_letters(store: &MemoryStore) -> Vec<String> {
 async fn a_relayed_command_the_framework_refuses_is_dead_lettered_in_the_store() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
     let edition = crate::toys::cover_in("account", 1, "what-if");
     crate::toys::fork(&store, &edition);
@@ -3349,10 +3388,10 @@ async fn a_relayed_command_the_framework_refuses_is_dead_lettered_in_the_store()
 async fn a_relayed_command_whose_handler_faults_is_dead_lettered_in_the_store() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     let store = MemoryStore::new();
-    let registry = crate::toys::failing_ledger(faulty);
+    let registry = Arc::new(crate::toys::failing_ledger(faulty));
     opened(&store, &registry, 1, 5);
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = kernel(&registry).log_with(&log);
+    let log = Arc::new(crate::MemoryDeadLetters::new());
+    let kernel = Kernel::new(settings(&registry).log_with(log.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&booked)).unwrap();
     drain(&mut bus).await;
@@ -3425,7 +3464,7 @@ fn rows(store: &MemoryStore, name: &str) -> usize {
 #[tokio::test]
 async fn an_ephemeral_projector_stores_no_position_and_is_handed_the_history_again() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
     deposit(&store, &registry, 1, 3, 7);
     let kernel = kernel(&registry);
@@ -3447,7 +3486,7 @@ async fn an_ephemeral_projector_stores_no_position_and_is_handed_the_history_aga
 async fn an_ephemeral_policy_is_refused_naming_it() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     let kernel = kernel(&registry);
     let policy = crate::toys::serving(crate::toys::Bookkeeping);
     let mut bus = bus_on(&store, &kernel, &Never);
@@ -3473,7 +3512,7 @@ async fn an_ephemeral_policy_is_refused_naming_it() {
 #[tokio::test]
 async fn a_durable_and_an_ephemeral_projector_share_a_bus() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
     let kernel = kernel(&registry);
     let durable = Worker::new("durable");
@@ -3507,7 +3546,7 @@ async fn a_durable_and_an_ephemeral_projector_share_a_bus() {
 /// is reset and handed the tombstone, as in a catch-up.
 #[tokio::test]
 async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -3596,10 +3635,10 @@ impl crate::toys::Named for BadFact {
 /// kernel doing `on_bug`: the store after, and its pending entries.
 async fn served_bad_fact(on_bug: crate::OnHandlerFailure) -> (MemoryStore, usize) {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 0);
     {
-        let kernel = kernel(&registry).on_handler_failure(on_bug);
+        let kernel = Kernel::new(settings(&registry).on_handler_failure(on_bug));
         let bad = crate::toys::serving_component(BadFact);
         let mut bus = bus_on(&store, &kernel, &Never);
         bus.subscribe(owned(&bad)).unwrap();
@@ -3639,9 +3678,9 @@ async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
 #[tokio::test]
 async fn under_park_a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 0);
-    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let kernel = Kernel::new(settings(&registry).on_handler_failure(crate::OnHandlerFailure::Park));
     let bad = crate::toys::serving_component(BadFact);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(owned(&bad)).unwrap();
@@ -3855,9 +3894,9 @@ fn onboarding_instance(store: &MemoryStore) -> Cover {
 #[tokio::test]
 async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone() {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let pm = Onboarding::default();
     let managed = served_onboarding(&pm);
     let mut bus = bus_on(&store, &kernel, &Never);
@@ -3893,11 +3932,13 @@ async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_i
 async fn a_process_managers_refusal_another_relay_handled_first_records_nothing() {
     for fails in [false, true] {
         let store = MemoryStore::new();
-        let registry = registry();
+        let registry = Arc::new(registry());
         opened(&store, &registry, 1, 5);
-        let kernel = Kernel::new(&registry)
-            .on_retryable(no_retries())
-            .on_handler_failure(crate::OnHandlerFailure::Park);
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .on_retryable(no_retries())
+                .on_handler_failure(crate::OnHandlerFailure::Park),
+        );
         let pm = Onboarding {
             cents: crate::toys::LEDGER_LIMIT + 1,
             refusal_records: true,
@@ -3943,15 +3984,17 @@ async fn a_process_managers_refusal_another_relay_handled_first_records_nothing(
 async fn a_served_process_managers_refusal_callback_failing_retryably_is_run_again() {
     use crate::handle::retries_tests::Waits;
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
-    let waits = Waits::default();
-    let kernel = Kernel::new(&registry)
-        .on_retryable(crate::OnRetryable {
-            max_retries: 2,
-            ..no_retries()
-        })
-        .time_with(&waits);
+    let waits = Arc::new(Waits::default());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(crate::OnRetryable {
+                max_retries: 2,
+                ..no_retries()
+            })
+            .time_with(waits.clone()),
+    );
     let down = CodedError::retryable_bug(RetryableStatus::Unavailable, "onboarding-down", []);
     let pm = Onboarding {
         cents: crate::toys::LEDGER_LIMIT + 1,
@@ -4009,11 +4052,13 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
         (CodedError::bug("toy-broken", []), 0),
     ] {
         let store = MemoryStore::new();
-        let registry = registry();
+        let registry = Arc::new(registry());
         opened(&store, &registry, 1, 0);
-        let kernel = Kernel::new(&registry)
-            .on_retryable(no_retries())
-            .on_handler_failure(crate::OnHandlerFailure::Park);
+        let kernel = Kernel::new(
+            Settings::new(registry.clone())
+                .on_retryable(no_retries())
+                .on_handler_failure(crate::OnHandlerFailure::Park),
+        );
         let pm = Onboarding {
             fails: Some(error.clone()),
             ..Onboarding::default()
@@ -4045,9 +4090,9 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
 /// on a kernel doing `on_bug`.
 async fn served_process_managers_bad_fact(on_bug: crate::OnHandlerFailure) {
     let store = MemoryStore::new();
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
-    let kernel = Kernel::new(&registry).on_handler_failure(on_bug);
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_handler_failure(on_bug));
     let pm = Onboarding {
         record_as_fact: true,
         ..Onboarding::default()
@@ -4097,7 +4142,7 @@ async fn served_process_managers_bad_fact(on_bug: crate::OnHandlerFailure) {
 async fn an_owed_output_is_sent_at_the_process_managers_next_step() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 5);
     let kernel = kernel(&registry);
     // The step's write lands, its output's step does not.
@@ -4132,7 +4177,7 @@ mod relayed_on_open {
     /// more entry pending.
     pub async fn pending_policy(
         store: &FaultyStore<MemoryStore>,
-        kernel: &Kernel<'_>,
+        kernel: &Kernel,
         served: &Registry,
         sequence: u64,
     ) {
@@ -4155,7 +4200,7 @@ mod relayed_on_open {
     /// A crash of the runtime `kernel` runs in: its memory knows of
     /// nothing `owner` owes, so its next step sends nothing owed first,
     /// and only opening its subscription relays what it left.
-    pub fn crashed(kernel: &Kernel<'_>, owner: &str) {
+    pub fn crashed(kernel: &Kernel, owner: &str) {
         let memory = kernel.memory();
         memory.paid(owner, memory.owed_mark(owner));
     }
@@ -4165,7 +4210,7 @@ mod relayed_on_open {
     /// output owed.
     pub async fn owed_manager(
         store: &FaultyStore<MemoryStore>,
-        kernel: &Kernel<'_>,
+        kernel: &Kernel,
         served: &Registry,
         n: u128,
     ) {
@@ -4191,7 +4236,7 @@ mod relayed_on_open {
     }
 
     /// Account 1 opened (with a deposit) in a store that fails as told.
-    pub fn store(registry: &Registry) -> FaultyStore<MemoryStore> {
+    pub fn store(registry: &Arc<Registry>) -> FaultyStore<MemoryStore> {
         let store = FaultyStore::new(MemoryStore::new());
         opened(store.inner(), registry, 1, 5);
         store
@@ -4203,7 +4248,7 @@ mod relayed_on_open {
 #[tokio::test]
 async fn a_store_failure_relaying_a_pending_entry_is_answered() {
     use angzarr_ports::faulty::Fault;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = relayed_on_open::store(&registry);
     let kernel = kernel(&registry);
     let served = crate::toys::serving(crate::toys::Bookkeeping);
@@ -4229,7 +4274,7 @@ async fn a_store_failure_relaying_a_pending_entry_is_answered() {
 /// first relay ended by the store before it was sent.
 #[tokio::test]
 async fn a_relayed_owed_steps_own_failure_is_logged() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
     opened(store.inner(), &registry, 1, crate::toys::LEDGER_LIMIT + 1);
     let kernel = kernel(&registry);
@@ -4273,7 +4318,7 @@ async fn a_relayed_owed_steps_own_failure_is_logged() {
 #[tokio::test]
 async fn a_store_failure_sending_an_owed_output_is_answered() {
     use angzarr_ports::faulty::Fault;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = relayed_on_open::store(&registry);
     let kernel = kernel(&registry);
     let served =
@@ -4301,7 +4346,7 @@ async fn a_store_failure_sending_an_owed_output_is_answered() {
 async fn a_store_failure_relaying_on_open_fails_the_serve() {
     let booked = crate::toys::serving(crate::toys::Bookkeeping);
     use angzarr_ports::faulty::Fault;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = relayed_on_open::store(&registry);
     let kernel = kernel(&registry);
     let served = crate::toys::serving(crate::toys::Bookkeeping);
@@ -4324,7 +4369,7 @@ async fn a_store_failure_relaying_on_open_fails_the_serve() {
 /// entry stays pending, the subscription opens.
 #[tokio::test]
 async fn a_relayed_steps_own_failure_on_open_leaves_its_entry_pending() {
-    let registry = crate::toys::failing_ledger(unavailable);
+    let registry = Arc::new(crate::toys::failing_ledger(unavailable));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let kernel = kernel(&registry);
@@ -4351,7 +4396,7 @@ async fn a_relayed_steps_own_failure_on_open_leaves_its_entry_pending() {
 /// manager's output stays owed, the subscription opens.
 #[tokio::test]
 async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
-    let registry = crate::toys::failing_ledger(unavailable);
+    let registry = Arc::new(crate::toys::failing_ledger(unavailable));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let kernel = kernel(&registry);
@@ -4431,7 +4476,7 @@ fn upcaster_unavailable(relayed: &Result<(), crate::KernelError>) -> bool {
 /// with nothing reported until the next serve (review r3 F8).
 #[tokio::test]
 async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answered() {
-    let down = crate::toys::failing_ledger(unavailable);
+    let down = Arc::new(crate::toys::failing_ledger(unavailable));
     let store = MemoryStore::new();
     opened(&store, &down, 1, 5);
     let served = crate::toys::serving(crate::toys::Bookkeeping);
@@ -4447,7 +4492,7 @@ async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_ans
     );
     assert!(stepped.await.is_err(), "the relay failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
-    let awaiting = registry_awaiting_the_upcaster();
+    let awaiting = Arc::new(registry_awaiting_the_upcaster());
     let kernel = kernel(&awaiting);
     let relayed =
         (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), at_clock())).await;
@@ -4462,7 +4507,7 @@ async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_ans
 /// answered `Ok` as a step's own (review r3 F8).
 #[tokio::test]
 async fn an_owed_output_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answered() {
-    let down = crate::toys::failing_ledger(unavailable);
+    let down = Arc::new(crate::toys::failing_ledger(unavailable));
     let store = MemoryStore::new();
     opened(&store, &down, 1, 5);
     let served =
@@ -4480,7 +4525,7 @@ async fn an_owed_output_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answ
     );
     assert!(stepped.await.is_err(), "the send failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
-    let awaiting = registry_awaiting_the_upcaster();
+    let awaiting = Arc::new(registry_awaiting_the_upcaster());
     let kernel = kernel(&awaiting);
     let relayed = (kernel.relay_served(
         &store,
@@ -4540,13 +4585,13 @@ fn two_ledgers_recorded(store: &MemoryStore) -> usize {
 #[tokio::test]
 async fn a_store_failure_after_a_steps_own_failure_relaying_pending_entries_is_answered() {
     use angzarr_ports::faulty::Fault;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = relayed_on_open::store(&registry);
     let served = crate::toys::serving(LedgerPerTrigger);
     let writing = kernel(&registry);
     relayed_on_open::pending_policy(&store, &writing, &served, 0).await;
     relayed_on_open::pending_policy(&store, &writing, &served, 1).await;
-    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let down_once = Arc::new(crate::toys::ledger_failing_first(unavailable));
     let kernel = kernel(&down_once);
     store.fail([Fault::Unavailable]);
     let relayed =
@@ -4567,7 +4612,7 @@ async fn a_store_failure_after_a_steps_own_failure_relaying_pending_entries_is_a
 /// opened as if its owed work were cleared.
 #[tokio::test]
 async fn a_store_failure_clearing_a_relayed_entry_is_answered_and_leaves_it_pending() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = relayed_on_open::store(&registry);
     let served = crate::toys::serving(crate::toys::Bookkeeping);
     let kernel = kernel(&registry);
@@ -4594,7 +4639,7 @@ async fn a_store_failure_clearing_a_relayed_entry_is_answered_and_leaves_it_pend
 #[tokio::test]
 async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answered() {
     use angzarr_ports::faulty::Fault;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = relayed_on_open::store(&registry);
     opened(store.inner(), &registry, 2, 5);
     let pm = Onboarding {
@@ -4605,7 +4650,7 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
     let writing = kernel(&registry);
     relayed_on_open::owed_manager(&store, &writing, &served, 1).await;
     relayed_on_open::owed_manager(&store, &writing, &served, 2).await;
-    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let down_once = Arc::new(crate::toys::ledger_failing_first(unavailable));
     let kernel = kernel(&down_once);
     store.fail([Fault::Unavailable]);
     let relayed = (kernel.relay_served(
@@ -4632,7 +4677,7 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
 async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 0);
     let kernel = kernel(&registry);
     let bad = crate::toys::serving_component(BadFact);
@@ -4678,8 +4723,8 @@ fn store_failed(
 async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    opened(store.inner(), &registry(), 1, 5);
-    let down_once = crate::toys::ledger_failing_first(unavailable);
+    opened(store.inner(), &Arc::new(registry()), 1, 5);
+    let down_once = Arc::new(crate::toys::ledger_failing_first(unavailable));
     let kernel = kernel(&down_once);
     let served = crate::toys::serving(crate::toys::TwoLedgers);
     let page = account_page(store.inner(), 0);
@@ -4757,8 +4802,8 @@ impl crate::toys::DeclaredPolicy for Rerouting {
 async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answer() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
-    opened(store.inner(), &registry(), 1, 5);
-    let down_once = crate::toys::ledger_failing_first(unavailable);
+    opened(store.inner(), &Arc::new(registry()), 1, 5);
+    let down_once = Arc::new(crate::toys::ledger_failing_first(unavailable));
     let kernel = kernel(&down_once);
     let served = crate::toys::serving(Rerouting);
     let page = account_page(store.inner(), 0);
@@ -4794,7 +4839,8 @@ fn a_bus_refuses_a_process_manager_registered_twice_or_of_a_taken_aggregate() {
     let mut held = registry();
     held.described_process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
         .unwrap();
-    let kernel = Kernel::new(&held);
+    let held = Arc::new(held);
+    let kernel = Kernel::new(Settings::new(held.clone()));
     let managed = served_onboarding(&Onboarding::default());
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.registered().unwrap();
@@ -4871,7 +4917,8 @@ fn a_bus_refuses_a_subscription_named_as_a_registry_reader_of_another_kind() {
         .unwrap();
     held.handler_projector(&["account"], Worker::new("viewed"))
         .unwrap();
-    let kernel = Kernel::new(&held);
+    let held = Arc::new(held);
+    let kernel = Kernel::new(Settings::new(held.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.registered().unwrap();
     assert_eq!(
@@ -4888,7 +4935,8 @@ fn a_bus_refuses_a_subscription_named_as_a_registry_reader_of_another_kind() {
     viewing
         .handler_projector(&["account"], Worker::new("bookkeeping"))
         .unwrap();
-    let kernel = Kernel::new(&viewing);
+    let viewing = Arc::new(viewing);
+    let kernel = Kernel::new(Settings::new(viewing.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.registered().unwrap();
     assert_eq!(bus.subscribe(owned(&booked)).err(), refused("bookkeeping"));
@@ -4903,7 +4951,8 @@ fn a_bus_subscribes_a_subscription_of_its_own_name_beside_registry_readers() {
     held.declared_policy(crate::toys::Bookkeeping).unwrap();
     held.handler_projector(&["account"], Worker::new("viewed"))
         .unwrap();
-    let kernel = Kernel::new(&held);
+    let held = Arc::new(held);
+    let kernel = Kernel::new(Settings::new(held.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.registered().unwrap();
     work(&mut bus, &Worker::new("worker"), 1).unwrap();
@@ -4924,17 +4973,19 @@ async fn bookkeeping_reading_through(
 ) {
     use angzarr_ports::faulty::FaultyStore;
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 13);
-    let log = crate::MemoryDeadLetters::new();
+    let log = Arc::new(crate::MemoryDeadLetters::new());
     let retry = crate::OnRetryable {
         max_retries: 2,
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry)
-        .on_retryable(retry)
-        .time_with(&Soon)
-        .log_with(&log);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(retry)
+            .time_with(Arc::new(Soon))
+            .log_with(log.clone()),
+    );
     let served = crate::toys::serving(crate::toys::Bookkeeping);
     let account = cover("account", 1);
     let opening = account_page(store.inner(), 0);
@@ -5031,7 +5082,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         store.fail([Fault::Error(StoreError::Lost { cause: cause() })]);
     };
     let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
+    let registry = Arc::new(registry());
     opened(&store, &registry, 1, 0);
     let kernel = kernel(&registry);
     let dispatch = crate::KernelDispatch {
@@ -5083,7 +5134,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
 #[tokio::test]
 async fn an_unwritable_runtime_hands_nothing_by_any_path_until_it_clears() {
     use crate::v1::RuntimeCondition;
-    let (store, registry) = (MemoryStore::new(), registry());
+    let (store, registry) = (MemoryStore::new(), Arc::new(registry()));
     opened(&store, &registry, 1, 0);
     let kernel = kernel(&registry);
     let conditions = angzarr_ports::runtime_readiness::RuntimeConditions::new();

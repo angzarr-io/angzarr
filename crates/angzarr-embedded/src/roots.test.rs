@@ -8,6 +8,8 @@
 //! `ANGZARR_REASON_NOT_ITS_STREAM` before business code: one entity's
 //! events recorded on another's stream are never undone.
 
+use crate::Settings;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use angzarr_proto::ids::compute_root;
@@ -117,7 +119,7 @@ fn descriptor() -> ComponentDescriptor {
     }
 }
 
-fn registered() -> (&'static Inventory, Registry) {
+fn registered() -> (&'static Inventory, Arc<Registry>) {
     let inventory: &'static Inventory = Box::leak(Box::new(Inventory {
         delivered: Mutex::new(0),
     }));
@@ -125,6 +127,7 @@ fn registered() -> (&'static Inventory, Registry) {
     registry
         .command_handler("inventory", inventory, descriptor())
         .unwrap();
+    let registry = Arc::new(registry);
     (inventory, registry)
 }
 
@@ -188,7 +191,7 @@ fn assert_not_its_stream<R: std::fmt::Debug>(
 fn a_command_sent_to_a_stream_its_key_does_not_name_is_not_its_stream() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let to = stream(natural("SKU-7"));
     let book = command(to.clone(), reserve_stock("SKU-42")).id(1);
     let failure = kernel
@@ -209,7 +212,7 @@ fn a_command_sent_to_a_stream_its_key_does_not_name_is_not_its_stream() {
 fn a_command_with_an_empty_key_is_not_another_keys_stream() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let to = stream(natural("SKU-42"));
     let book = command(to.clone(), reserve_stock("")).id(1);
     let failure = kernel
@@ -226,8 +229,8 @@ fn a_command_with_an_empty_key_is_not_another_keys_stream() {
 fn a_fact_sent_to_a_stream_its_uuid_field_does_not_name_is_not_its_stream() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let bin = Uuid::from_bytes([0x70; 16]);
     let to = stream(Uuid::from_bytes([0x71; 16]));
     let book = fact(to.clone(), stock_counted(&bin), "count-1");
@@ -245,7 +248,7 @@ fn a_fact_sent_to_a_stream_its_uuid_field_does_not_name_is_not_its_stream() {
 fn an_input_sent_to_the_stream_its_field_names_is_handled() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let to = stream(natural("SKU-42"));
     let book = command(to.clone(), reserve_stock("SKU-42")).id(1);
     kernel

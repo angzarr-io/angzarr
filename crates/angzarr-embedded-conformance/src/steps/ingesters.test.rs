@@ -540,6 +540,7 @@ async fn serve(w: &Coordinator) -> Vec<Seen> {
     let sends = vec![format!("{}{}", package(&feed.aggregate), feed.fact)];
     let registered = registry.described_ingester(descriptor(&name, sends), ingester);
     registered.unwrap_or_else(|e| panic!("{name} registers: {e}"));
+    let registry = Arc::new(registry);
     let seen = Mutex::new(Vec::new());
     let report = |report: &Ingesting<'_>| {
         let one = Seen::of(report);

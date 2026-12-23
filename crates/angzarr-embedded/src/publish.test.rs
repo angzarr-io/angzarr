@@ -5,6 +5,8 @@
 //! ruling, 2026-12-13).
 
 use crate::toys::Declares as _;
+use crate::Settings;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -21,16 +23,16 @@ use crate::{Kernel, MemoryDeadLetters, Payload as _};
 
 /// A broker that records what it is given, and whether the store held each
 /// page when it was published.
-struct Recorder<'s> {
-    store: &'s MemoryStore,
+struct Recorder {
+    store: Arc<MemoryStore>,
     failing: bool,
     published: Mutex<Vec<(Cover, Vec<u64>, bool)>>,
 }
 
-impl<'s> Recorder<'s> {
-    fn new(store: &'s MemoryStore, failing: bool) -> Recorder<'s> {
+impl Recorder {
+    fn new(store: &Arc<MemoryStore>, failing: bool) -> Recorder {
         Recorder {
-            store,
+            store: Arc::clone(store),
             failing,
             published: Mutex::default(),
         }
@@ -41,7 +43,7 @@ impl<'s> Recorder<'s> {
     }
 }
 
-impl angzarr_bus::Publish for Recorder<'_> {
+impl angzarr_bus::Publish for Recorder {
     type Error = BrokerDown;
 
     fn publish<'a>(
@@ -50,7 +52,7 @@ impl angzarr_bus::Publish for Recorder<'_> {
         published: &'a [angzarr_ports::Page],
     ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
     {
-        let held = pages(self.store, stream);
+        let held = pages(&self.store, stream);
         let committed = (published.iter()).all(|page| {
             page.encoded(&angzarr_ports::Opaque)
                 .is_ok_and(|page| held.contains(&page))
@@ -84,11 +86,16 @@ fn ledger() -> Cover {
 fn every_step_is_published_after_its_commit_in_commit_order() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let store = MemoryStore::new();
+    let registry = Arc::new(registry);
+    let store = Arc::new(MemoryStore::new());
     opened(&store, &registry, 1, 0);
-    let recorder = Recorder::new(&store, false);
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).publish_to(&recorder));
+    let recorder = Arc::new(Recorder::new(&store, false));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .publish_to(recorder.clone()),
+    ));
     let account_head = pages(&store, &cover("account", 1)).len() as u64;
     kernel
         .handle::<Account, _>(&store, deposit(), &at(30))
@@ -130,11 +137,15 @@ impl crate::Time for Waits {
 /// kernel's metrics; and the commit stands.
 #[test]
 fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_through_the_kernel() {
-    let registry = registry();
-    let store = MemoryStore::new();
+    let registry = Arc::new(registry());
+    let store = Arc::new(MemoryStore::new());
     opened(&store, &registry, 1, 0);
-    let recorder = Recorder::new(&store, true);
-    let (log, waits, measured) = (MemoryDeadLetters::new(), Waits::default(), Measured::new());
+    let recorder = Arc::new(Recorder::new(&store, true));
+    let (log, waits, measured) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Arc::new(Measured::new()),
+    );
     let retry = crate::OnRetryable {
         max_retries: 1,
         backoff: crate::Backoff {
@@ -144,14 +155,14 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
         },
         ..crate::OnRetryable::default()
     };
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
-            .publish_to(&recorder)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .publish_to(recorder.clone())
             .on_retryable(retry)
-            .time_with(&waits)
-            .metrics(&measured),
-    );
+            .time_with(waits.clone())
+            .metrics(measured.clone()),
+    ));
     let before = pages(&store, &cover("account", 1)).len();
     let logged = crate::testing::Logged::new();
     let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
@@ -175,8 +186,8 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
 /// `source` chain (the client library's own error under it).
 #[test]
 fn a_brokers_error_is_erased_with_its_code_args_and_source() {
-    let store = MemoryStore::new();
-    opened(&store, &registry(), 1, 0);
+    let store = Arc::new(MemoryStore::new());
+    opened(&store, &Arc::new(registry()), 1, 0);
     let account = cover("account", 1);
     let committed: Vec<angzarr_ports::Page> = (pages(&store, &account).into_iter())
         .map(|page| angzarr_ports::Page::decoded(page, &angzarr_ports::Opaque))

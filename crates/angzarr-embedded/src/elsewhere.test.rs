@@ -8,6 +8,7 @@
 //! what the test gave it.
 
 use crate::toys::Declares as _;
+use crate::Settings;
 use std::sync::{Arc, Mutex};
 
 use angzarr_router::cpb::CommandHandlerService;
@@ -268,11 +269,10 @@ fn an_aggregate_is_either_local_or_remote_never_both() {
 fn a_command_for_a_remote_aggregate_reaches_its_coordinator_and_answers_as_if_local() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
-    let handled = Kernel::new(&registry)
-        .log_with(&log)
+    let handled = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&store, deposit(1), &at(1))
         .ready()
         .expect("handled remotely");
@@ -322,11 +322,10 @@ fn a_command_for_a_remote_aggregate_reaches_its_coordinator_and_answers_as_if_lo
 fn a_remote_command_is_sent_with_the_id_sampled_here() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
     let sampled = at(7);
-    Kernel::new(&registry)
-        .log_with(&log)
+    Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(
             &MemoryStore::new(),
             command(cover("bank", 1), any("/toy.bank.v1.Deposit")),
@@ -346,10 +345,9 @@ fn a_remote_command_is_sent_with_the_id_sampled_here() {
 fn a_remote_duplicate_is_a_duplicate() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Duplicate, deposited()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
-    let handled = Kernel::new(&registry)
-        .log_with(&log)
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let handled = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
         .expect("handled remotely");
@@ -368,10 +366,9 @@ fn a_remote_refusal_is_the_callers_rejection() {
         code: "BANK_CLOSED".to_string(),
     });
     let coordinator = FakeCoordinator::answering(Reply::Refused(object.clone()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
-    let answer = Kernel::new(&registry)
-        .log_with(&log)
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let answer = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
         .expect("answered");
@@ -395,10 +392,9 @@ fn a_remote_refusal_is_the_callers_rejection() {
 fn a_remote_framework_key_under_a_business_status_is_no_refusal() {
     let not_forked = crate::spec_coded(crate::v1::AngzarrReason::EditionNotForked, []);
     let coordinator = FakeCoordinator::answering(Reply::Failed(not_forked.clone()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
-    let failed = Kernel::new(&registry)
-        .log_with(&log)
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let failed = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
         .expect_err("answered");
@@ -414,10 +410,9 @@ fn a_remote_framework_key_under_a_business_status_is_no_refusal() {
 fn a_remote_bug_is_dead_lettered_from_its_aggregate_of_no_known_kind() {
     let bug = CodedError::bug("BANK_BROKE", [("seat".to_string(), "3".to_string())]);
     let coordinator = FakeCoordinator::answering(Reply::Failed(bug));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
-    let failed = Kernel::new(&registry)
-        .log_with(&log)
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let failed = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
         .expect_err("a bug");
@@ -439,10 +434,9 @@ fn a_remote_bug_is_dead_lettered_from_its_aggregate_of_no_known_kind() {
 #[test]
 fn an_aggregate_neither_here_nor_remote_is_unknown() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
-    let failed = Kernel::new(&registry)
-        .log_with(&log)
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let failed = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(
             &MemoryStore::new(),
             command(cover("nowhere", 1), any("/toy.x.v1.X")),
@@ -486,13 +480,16 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let mut registry = registry_with(&coordinator);
     registry.dispatch_policy(till_to_bank()).unwrap();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
-    let handled = crate::Driven::new(Kernel::new(&registry).log_with(&log))
-        .handle_any(&store, ring, &at(1))
-        .ready()
-        .expect("handled");
+    let handled = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .handle_any(&store, ring, &at(1))
+    .ready()
+    .expect("handled");
 
     assert!(coordinator.recorded().is_empty(), "a command, never a fact");
     let handed = coordinator.handed();
@@ -631,10 +628,9 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
 fn a_remote_command_without_a_correlation_is_sent_without_one() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
-    Kernel::new(&registry)
-        .log_with(&log)
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
+    Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
         .expect("handled remotely");
@@ -648,10 +644,9 @@ fn a_remote_command_without_a_correlation_is_sent_without_one() {
 fn a_remote_command_keeps_the_correlation_its_caller_set() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
-    Kernel::new(&registry)
-        .log_with(&log)
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
+    Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&MemoryStore::new(), deposit(1).correlated(5), &at(1))
         .ready()
         .expect("handled remotely");
@@ -667,12 +662,15 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let mut registry = registry_with(&coordinator);
     registry.dispatch_policy(till_to_bank()).unwrap();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring")).correlated(6);
-    crate::Driven::new(Kernel::new(&registry).log_with(&log))
-        .handle_any(&MemoryStore::new(), ring, &at(1))
-        .ready()
-        .expect("handled");
+    crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .handle_any(&MemoryStore::new(), ring, &at(1))
+    .ready()
+    .expect("handled");
     let handed = coordinator.handed();
     let page = handed[0].page.as_ref().unwrap();
     assert_eq!(page.correlation_id, Some(crate::toys::correlation(6)));
@@ -686,11 +684,10 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
 fn a_fact_for_a_remote_aggregate_is_recorded_by_its_coordinator() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
-    let registry = registry_with(&coordinator);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_with(&coordinator));
+    let log = Arc::new(MemoryDeadLetters::new());
     let fact = crate::toys::fact(cover("bank", 1), any("/toy.bank.v1.Paid"), "pi_9");
-    let handled = Kernel::new(&registry)
-        .log_with(&log)
+    let handled = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .record_any(&MemoryStore::new(), fact, &at(1))
         .ready()
         .expect("recorded remotely");
@@ -728,7 +725,7 @@ fn an_aggregate_without_a_handle_is_a_fatal_bug_naming_the_call() {
         .unwrap();
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
-    let failure = Kernel::new(&registry)
+    let failure = Kernel::new(Settings::new(Arc::new(registry)))
         .handle_any(&store, ring, &at(1))
         .ready()
         .expect_err("it has no Handle");

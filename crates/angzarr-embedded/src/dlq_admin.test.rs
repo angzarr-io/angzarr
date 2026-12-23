@@ -4,6 +4,7 @@
 //! handler.
 
 use crate::angzarr_router::send::BoxFuture;
+use crate::Settings;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
@@ -135,10 +136,10 @@ fn declaring(projector: &Fails) -> Registry {
 /// memory its kernels share.
 struct Parked {
     projector: Fails,
-    registry: Registry,
+    registry: Arc<Registry>,
     store: MemoryStore,
     memory: Arc<RuntimeMemory>,
-    log: MemoryDeadLetters,
+    log: Arc<MemoryDeadLetters>,
     setting: OnHandlerFailure,
 }
 
@@ -160,14 +161,14 @@ impl Parked {
     fn registered(setting: OnHandlerFailure, register: fn(&Fails) -> Registry) -> Parked {
         let projector = Fails::on(cover("account", 1));
         let parked = Parked {
-            registry: register(&projector),
+            registry: Arc::new(register(&projector)),
             projector,
             store: MemoryStore::new(),
             memory: Arc::default(),
-            log: MemoryDeadLetters::new(),
+            log: Arc::new(MemoryDeadLetters::new()),
             setting,
         };
-        let plain = registry();
+        let plain = Arc::new(registry());
         opened(&parked.store, &plain, 1, 0);
         opened(&parked.store, &plain, 2, 0);
         let kernel = parked.kernel();
@@ -182,11 +183,13 @@ impl Parked {
     /// projector runs it: its retries, setting and halts followed.
     fn kernel(&self) -> crate::Driven<'_> {
         crate::Driven::serving(
-            Kernel::new(&self.registry)
-                .log_with(&self.log)
-                .on_retryable(no_retries())
-                .on_handler_failure(self.setting)
-                .remember_in(Arc::clone(&self.memory)),
+            Kernel::new(
+                Settings::new(self.registry.clone())
+                    .log_with(self.log.clone())
+                    .on_retryable(no_retries())
+                    .on_handler_failure(self.setting),
+            )
+            .remember_in(Arc::clone(&self.memory)),
         )
     }
 
@@ -479,14 +482,16 @@ fn clearing_the_last_holding_letter_lifts_the_halt() {
     );
     let letter = parked.letter();
     parked.projector.mended();
-    let recorder = angzarr_ports::metrics::Recorder::new();
+    let recorder = Arc::new(angzarr_ports::metrics::Recorder::new());
     let deleting = crate::Driven::serving(
-        Kernel::new(&parked.registry)
-            .log_with(&parked.log)
-            .on_retryable(no_retries())
-            .on_handler_failure(parked.setting)
-            .remember_in(Arc::clone(&parked.memory))
-            .metrics(&recorder),
+        Kernel::new(
+            Settings::new(parked.registry.clone())
+                .log_with(parked.log.clone())
+                .on_retryable(no_retries())
+                .on_handler_failure(parked.setting)
+                .metrics(recorder.clone()),
+        )
+        .remember_in(Arc::clone(&parked.memory)),
     );
     let deleted = (deleting.delete_dead_letter(&parked.store, letter.id, &at(30)))
         .ready()
@@ -562,8 +567,8 @@ fn a_parked_letter_is_answered_with_its_stream_its_sequence_and_its_park() {
 fn a_letter_whose_component_is_not_running_is_replayed_failed_receiver_unknown() {
     let parked = Parked::new(OnHandlerFailure::Park);
     let letter = parked.letter();
-    let bare = registry();
-    let kernel = crate::Driven::new(Kernel::new(&bare));
+    let bare = Arc::new(registry());
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(bare.clone())));
     let replay = answered(
         kernel
             .replay_dead_letter(&parked.store, letter.id, &at(30))
@@ -1111,9 +1116,9 @@ impl crate::toys::Named for Keeper {
 /// What a keeper scenario holds: the policy, its registry and store.
 struct Keeping {
     keeper: Keeper,
-    registry: Registry,
+    registry: Arc<Registry>,
     store: MemoryStore,
-    log: MemoryDeadLetters,
+    log: Arc<MemoryDeadLetters>,
     setting: OnHandlerFailure,
 }
 
@@ -1129,26 +1134,27 @@ impl Keeping {
         let keeper = Keeper::default();
         let mut registry = registry();
         registry.component_policy(keeper.clone()).unwrap();
+        let registry = Arc::new(registry);
         let keeping = Keeping {
             keeper,
             registry,
             store: MemoryStore::new(),
-            log: MemoryDeadLetters::new(),
+            log: Arc::new(MemoryDeadLetters::new()),
             setting,
         };
-        opened(&keeping.store, &crate::toys::registry(), 1, 0);
+        opened(&keeping.store, &Arc::new(crate::toys::registry()), 1, 0);
         crate::toys::caught_up(&keeping.store, &keeping.registry, &cover("account", 1));
         keeping
     }
 
     /// A kernel on a served bus: its retries and setting followed.
     fn kernel(&self) -> crate::Driven<'_> {
-        crate::Driven::serving(
-            Kernel::new(&self.registry)
-                .log_with(&self.log)
+        crate::Driven::serving(Kernel::new(
+            Settings::new(self.registry.clone())
+                .log_with(self.log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(self.setting),
-        )
+        ))
     }
 
     /// The one letter kept.
@@ -1241,10 +1247,12 @@ fn a_failed_resequenced_reattempt_parks_nothing() {
     let letter = skipped_deposit(&keeping, &cover("account", 1));
     let passed = position(&keeping.store, "keeper", &cover("account", 1));
     keeping.keeper.failing.store(true, SeqCst);
-    let parking = Kernel::new(&keeping.registry)
-        .log_with(&keeping.log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Park);
+    let parking = Kernel::new(
+        Settings::new(keeping.registry.clone())
+            .log_with(keeping.log.clone())
+            .on_retryable(no_retries())
+            .on_handler_failure(OnHandlerFailure::Park),
+    );
     let replayed = (parking.replay_dead_letter(&keeping.store, letter.id, &at(30))).ready();
     let replay = answered(replayed);
     assert_eq!(replay.outcome(), WireOutcome::Failed);
@@ -1274,12 +1282,12 @@ fn deposited(
 
 /// `keeping`'s keeper under PARK.
 fn parking(keeping: &Keeping) -> crate::Driven<'_> {
-    crate::Driven::serving(
-        Kernel::new(&keeping.registry)
-            .log_with(&keeping.log)
+    crate::Driven::serving(Kernel::new(
+        Settings::new(keeping.registry.clone())
+            .log_with(keeping.log.clone())
             .on_retryable(no_retries())
             .on_handler_failure(OnHandlerFailure::Park),
-    )
+    ))
 }
 
 /// Every letter `keeping`'s store keeps, in id order.
@@ -1721,7 +1729,10 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     beside
         .handler_projector(&["account"], projector.clone())
         .unwrap();
-    let kernel = crate::Driven::new(Kernel::new(&beside).on_retryable(no_retries()));
+    let beside = Arc::new(beside);
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(beside.clone()).on_retryable(no_retries()),
+    ));
     let account = cover("account", 1);
     let keeper_at = position(&keeping.store, "keeper", &account);
     let kept = kept_in(&keeping.store);

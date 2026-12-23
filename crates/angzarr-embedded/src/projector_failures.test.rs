@@ -9,6 +9,7 @@
 
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
+use crate::Settings;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
@@ -121,16 +122,16 @@ fn with(projector: &Fails) -> Registry {
 /// fails every book of account 1, each run from its position.
 fn after_account_1_fails(setting: OnHandlerFailure, how: How) -> (Fails, MemoryStore, usize) {
     let projector = Fails::on(&[cover("account", 1)], how);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let registry = Arc::new(with(&projector));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries())
             .on_handler_failure(setting),
-    );
+    ));
     let store = MemoryStore::new();
-    let plain = registry_without();
+    let plain = Arc::new(registry_without());
     opened(&store, &plain, 1, 0);
     opened(&store, &plain, 2, 0);
     let _first = kernel
@@ -180,16 +181,16 @@ fn under_park_a_projectors_failure_parks_its_stream() {
 #[test]
 fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
     let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let registry = Arc::new(with(&projector));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries())
             .on_handler_failure(OnHandlerFailure::Skip),
-    );
+    ));
     let store = MemoryStore::new();
-    opened(&store, &registry_without(), 1, 0);
+    opened(&store, &Arc::new(registry_without()), 1, 0);
     let handled = kernel
         .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
         .ready();
@@ -262,12 +263,16 @@ fn a_run_that_does_not_decode_moves_past_under_every_setting() {
 #[test]
 fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
     let projector = Fails::on(&[cover("account", 1)], How::Retryable);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = || crate::Driven::new(Kernel::new(&registry).log_with(&log));
+    let registry = Arc::new(with(&projector));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = || {
+        crate::Driven::new(Kernel::new(
+            Settings::new(registry.clone()).log_with(log.clone()),
+        ))
+    };
     let running = kernel();
     let store = MemoryStore::new();
-    opened(&store, &registry_without(), 1, 0);
+    opened(&store, &Arc::new(registry_without()), 1, 0);
     let handled = running
         .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
         .ready();
@@ -307,22 +312,22 @@ fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
 #[test]
 fn a_projector_follows_its_own_setting() {
     let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(with(&projector));
+    let log = Arc::new(MemoryDeadLetters::new());
     let halt = crate::FailureSetting {
         mode: OnHandlerFailure::Halt,
         park_bound: NonZeroU32::MIN,
     };
     let own = crate::HandlerFailures::new().component("summary", halt);
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_retryable(no_retries())
             .on_handler_failure(OnHandlerFailure::Skip)
-            .handler_failures(&own),
-    );
+            .handler_failures(own.clone()),
+    ));
     let store = MemoryStore::new();
-    opened(&store, &registry_without(), 1, 0);
+    opened(&store, &Arc::new(registry_without()), 1, 0);
     let _ = kernel
         .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
         .ready();
@@ -338,14 +343,16 @@ fn a_projector_follows_its_own_setting() {
 #[test]
 fn under_skip_one_call_projects_what_follows_a_failure() {
     let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Skip);
+    let registry = Arc::new(with(&projector));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries())
+            .on_handler_failure(OnHandlerFailure::Skip),
+    );
     let store = MemoryStore::new();
-    let plain = registry_without();
+    let plain = Arc::new(registry_without());
     opened(&store, &plain, 1, 0);
     opened(&store, &plain, 2, 0);
     let caught = crate::toys::triggered(&kernel, &store, "summary", &at(30));
@@ -375,12 +382,14 @@ fn under_skip_one_call_projects_what_follows_a_failure() {
 fn a_simple_call_does_not_hand_its_named_projector_a_parked_stream() {
     let (projector, store, _) = after_account_1_fails(OnHandlerFailure::Park, How::Bug);
     projector.mended();
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Park);
+    let registry = Arc::new(with(&projector));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries())
+            .on_handler_failure(OnHandlerFailure::Park),
+    );
     let named = ["summary".to_string()];
     let answered = kernel
         .handle_sync(&store, deposit(1, 7, 5), &named, &at(23))
