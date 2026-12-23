@@ -1,6 +1,7 @@
 # cargo-mutants (https://mutants.rs) and Cherenkov, for the embedded family:
-# `just mutants-push` and `just mutants-staged` (by hand; no git hook runs
-# mutation) and `just mutants-all` (the full pass, weekly in CI).
+# `just mutants-all` (the full pass, weekly in CI; no git hook runs mutation),
+# and `just mutants-push` and `just mutants-staged` (the owner's own use, not
+# for agents or routine work).
 #
 # Test code is not mutated: a test is what judges a mutant, so a mutant in
 # one measures the measure. The glob names every test file, whatever cfg

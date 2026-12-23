@@ -4,8 +4,8 @@
 # is the clean working tree's, `push-check` leaves its tests to this
 # (gates/push-covered.sh), and check's `test` is their one run. No hook runs mutation; the
 # weekly CI pass (`just mutants-all`, .github/workflows/mutation.yml) holds
-# every crate to its kill-rate threshold, and `mutants-push` and
-# `mutants-staged` judge a change by hand.
+# every crate to its kill-rate threshold; `mutants-push` and
+# `mutants-staged` are for the owner's own use.
 #
 #     gates/pre-push.sh <remote> [files]
 #
