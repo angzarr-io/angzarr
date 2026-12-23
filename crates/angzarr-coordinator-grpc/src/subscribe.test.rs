@@ -954,9 +954,13 @@ impl Time for ByHand {
     }
 }
 
-/// A gate of one caller, who owns every stream until it is revoked.
+/// A gate of one caller, who owns every stream until it is revoked, or until
+/// they are taken away.
 #[derive(Clone, Default)]
-struct Revocable(Arc<std::sync::atomic::AtomicBool>);
+struct Revocable(
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl Gate for Revocable {
     type Identity = ();
@@ -970,7 +974,7 @@ impl Gate for Revocable {
     }
 
     fn owns(&self, _identity: &(), _cover: &Cover) -> bool {
-        true
+        !self.1.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn still_valid<'a>(&'a self, _identity: &'a ()) -> BoxFuture<'a, bool> {
@@ -1024,4 +1028,37 @@ async fn a_caller_revoked_during_a_long_catch_up_is_cut() {
     };
     assert_eq!(ended, Some(tonic::Code::Unauthenticated), "after {sent}");
     assert!(sent <= 2 * WINDOW, "what it was sent already: {sent}");
+}
+
+/// Why: a book that is read waits for room in its subscriber's buffer, as long
+/// as the subscriber takes. The caller is judged when there is room, not before
+/// the wait: what it has lost meanwhile is not sent, and is not taken for sent
+/// if it is given back.
+#[tokio::test]
+async fn a_book_that_waited_for_room_is_judged_when_there_is_some() {
+    let gate = Revocable::default();
+    let held = Arc::new(Held::default());
+    let reads = Paged::new(vec![(order(1, None), 3 * WINDOW)]);
+    let commits = reads.commits.clone();
+    let coordinator = angzarr_coordinator::Coordinator::new((), reads, gate.clone());
+    let time = Arc::new(ByHand::default());
+    let edge = Edge::new(Arc::new(coordinator), held.clone(), time).with_follow(one_held());
+    let request = SubscribeRequest {
+        target: Some(subscribe_request::Target::Aggregate(every_from(Vec::new()))),
+    };
+    let subscribed = edge.subscribe(Request::new(request)).await;
+    let mut stream = subscribed.expect("subscribed").into_inner();
+    let mut task = served_half(&held);
+    run_until_it_waits(&mut task);
+    assert_eq!(edge.coordinator.reads().books(), 2, "one waits for room");
+    gate.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(taken(&mut stream).map(|book| book.pages.len()), Some(1000));
+    run_until_it_waits(&mut task);
+    assert_eq!(taken(&mut stream), None, "taken away as it waited");
+
+    gate.1.store(false, std::sync::atomic::Ordering::SeqCst);
+    commits.wrote(&[touched(order(1, None), 3 * WINDOW)]);
+    run_until_it_waits(&mut task);
+    let next = taken(&mut stream).expect("given back");
+    assert_eq!(sequences(&next)[0], WINDOW, "from where it was");
 }
