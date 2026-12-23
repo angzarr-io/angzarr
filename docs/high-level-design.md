@@ -150,7 +150,7 @@ Every bus passes one shared set of tests, and so does every store.
 No start, connection or read lists or replays the store. The alternative, comparing every stream at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet stream waits for its next event or for a person.
 
 ### A reader reads what is there
-A reader never asks for a read model to be brought up to date. A read model that lists many things is kept in files or a database, so it is whole after a restart. One used to look up a single thing may be a bounded cache in memory: when an event arrives, its stream alone catches up. A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
+A reader never asks for a read model to be brought up to date. A read model that lists many things is kept in files or a database, so it is whole after a restart. One used to look up a single thing may be a small cache in memory. A lookup that misses loads that one thing and then answers; if there is nothing to load, it does not exist. There is no third answer, "not loaded". A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
