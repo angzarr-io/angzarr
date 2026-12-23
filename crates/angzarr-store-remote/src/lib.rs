@@ -23,6 +23,7 @@
 //! Events only: no presence, and no credit protocol beyond the transport's
 //! own flow control.
 
+mod feed;
 mod remote;
 mod transport;
 
@@ -34,5 +35,6 @@ mod writer;
 #[path = "on_tokio.test.rs"]
 mod on_tokio;
 
+pub use feed::SubscribeFeed;
 pub use remote::RemoteStore;
 pub use transport::{SubscribeSettings, SubscribeTransport};

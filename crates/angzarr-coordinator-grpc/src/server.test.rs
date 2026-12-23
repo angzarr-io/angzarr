@@ -9,7 +9,7 @@ use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
 
-use super::{BoundEndpoint, Listener, Server};
+use super::{undelayed, BoundEndpoint, Listener, Server};
 use crate::ListenError;
 
 /// The host's spawner, counted: each task handed to it is counted, then
@@ -266,4 +266,17 @@ async fn a_listener_that_ends_early_is_logged_and_turns_health_not_serving() {
         Some("true")
     );
     running.shutdown().await.expect("shuts down");
+}
+
+/// Why: a remote handler reads its events a call at a time. A connection left
+/// at the system's default holds the end of an answer back until the client
+/// acknowledges its beginning, 40 ms a call, however short the answer.
+#[tokio::test]
+async fn an_accepted_connection_sends_each_write_at_once() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _client = tokio::net::TcpStream::connect(address).await.unwrap();
+    let (accepted, _) = listener.accept().await.unwrap();
+    assert!(!accepted.nodelay().unwrap(), "the system's default");
+    assert!(undelayed(Ok(accepted)).unwrap().nodelay().unwrap());
 }

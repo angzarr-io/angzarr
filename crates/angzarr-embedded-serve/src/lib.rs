@@ -68,8 +68,9 @@ pub fn reads<S: ReadPorts, R: Stores + 'static>(
 
 /// The command half `commands` and the reads `reads` behind `gate`: the
 /// edge [`serve`] serves, each task it starts (a subscription's served
-/// half) handed to `spawn`, the host's spawner, and each wait it keeps (a
-/// subscription's poll and patience) on `time`, the host's.
+/// half) handed to `spawn`, the host's spawner, and each wait it keeps
+/// (between two questions to the gate about a subscription's caller, and for
+/// a slow subscriber) on `time`, the host's.
 pub fn edge<C, Q, G: Gate>(
     commands: C,
     reads: Q,

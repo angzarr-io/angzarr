@@ -200,8 +200,7 @@ async fn subject(allowlist: Allowlist) -> Subject {
         Arc::new(TokioTime::new()),
     )
     .with_follow(Follow {
-        poll: Duration::from_millis(1),
-        revalidate_every: std::num::NonZeroU32::MIN,
+        revalidate: Duration::from_millis(1),
         ..Follow::DEFAULT
     });
     Subject {

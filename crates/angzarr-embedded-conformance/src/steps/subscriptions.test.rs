@@ -16,7 +16,7 @@
 //! slow subscriber's session is let go.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use angzarr_coordinator::{
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{Edge, Follow, Follows, Queries, ServedReads};
-use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait, ListStreams as _};
+use angzarr_embedded::angzarr_ports::{BoxFuture, Follower, ListStreams as _};
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
@@ -56,20 +56,17 @@ type Books = Pin<Box<dyn Stream<Item = Result<EventBook, Status>> + Send>>;
 /// How long a forced wait may take before the step fails.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// The slow subscriber's follow: one book held unsent, for 20 ms; live by
-/// the push alone.
+/// The slow subscriber's follow: one book held unsent, for 20 ms.
 const HOLDS_ONE: Follow = Follow {
-    poll: Duration::from_secs(3600),
-    revalidate_every: NonZeroU32::new(1000).expect("non-zero"),
+    revalidate: Duration::from_secs(3600),
     buffer: NonZeroUsize::new(1).expect("non-zero"),
     patience: Duration::from_millis(20),
 };
 
 /// A client that reads only when a step asks: its books are held, for as
-/// long as a step may take; live by the push alone.
+/// long as a step may take.
 const PATIENT: Follow = Follow {
-    poll: Duration::from_secs(3600),
-    revalidate_every: NonZeroU32::new(1000).expect("non-zero"),
+    revalidate: Duration::from_secs(3600),
     buffer: NonZeroUsize::new(64).expect("non-zero"),
     patience: PATIENCE,
 };
@@ -134,18 +131,17 @@ impl Queries for Counted {
     }
 
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        self.events.fetch_add(1, Ordering::SeqCst);
-        self.reads.events(query)
+        Box::pin(async move {
+            let read = self.reads.events(query).await;
+            self.events.fetch_add(1, Ordering::SeqCst);
+            read
+        })
     }
 }
 
 impl Follows for Counted {
-    fn next_commit(&self) -> Option<CommitWait> {
-        self.reads.next_commit()
-    }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        self.reads.change_token()
+    fn follow(&self) -> Follower {
+        self.reads.follow()
     }
 }
 
