@@ -57,9 +57,9 @@ use super::state_cache::StateCache;
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, Store, StoreError, StreamRef, Watch, Write, Written,
+    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position,
+    PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
+    Slice, SnapshotStore, Store, StoreError, StreamRef, Waiting, Watch, Write, Written,
 };
 
 /// The purge port, in every build; without the `purge` feature every
@@ -88,6 +88,7 @@ impl<'a> Advance<'a> {
             stream: StreamRef::try_from(self.stream)?,
             expected: self.held,
             next: self.next,
+            waiting: None,
         })
     }
 }
@@ -164,7 +165,7 @@ async fn mark_covered<S: PositionStore>(
         handler: owner,
         stream: mark.stream,
     };
-    Ok(store.position(key).await? >= mark.next)
+    Ok(store.position(key).await?.next >= mark.next)
 }
 
 /// `advance`'s mark alone, as `advance.handler`'s step write
@@ -495,7 +496,10 @@ impl<S: Store> StorePort<'_, S> {
         stream: &Cover,
     ) -> Result<u64, StoreError> {
         let stream = StreamRef::try_from(stream)?;
-        self.store.position(PositionKey { handler, stream }).await
+        self.store
+            .position(PositionKey { handler, stream })
+            .await
+            .map(|at| at.next)
     }
 
     /// A step's positions, each handler's in a write of its own with that

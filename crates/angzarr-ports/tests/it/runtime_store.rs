@@ -252,6 +252,10 @@ impl EventStore for Kept {
     ) -> Result<Vec<EventPage>, StoreError> {
         self.events.find_command(stream, command_id).await
     }
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.events.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.events.covers(aggregate).await
     }
@@ -280,8 +284,19 @@ impl angzarr_ports::SnapshotStore for Kept {
 }
 
 impl angzarr_ports::PositionStore for Kept {
-    async fn position(&self, key: angzarr_ports::PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(
+        &self,
+        key: angzarr_ports::PositionKey<'_>,
+    ) -> Result<angzarr_ports::Position, StoreError> {
         self.events.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, angzarr_ports::Position, Vec<angzarr_ports::LetterId>)>, StoreError>
+    {
+        self.events.waiting(handler).await
     }
 }
 

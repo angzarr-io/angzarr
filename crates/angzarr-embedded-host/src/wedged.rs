@@ -13,16 +13,21 @@
 //! lock of this process's ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
 //! `None`) never ticks: nothing of it can wedge. WRITER_WEDGED's failure
 //! names the wedged store ([`angzarr_embedded::WriterWedged`]).
+//!
+//! Beside it, on a task of its own for as long, the store's medium is
+//! tested whenever it refuses writes ([`recovering`]; decision 14.200):
+//! UNWRITABLE clears, and the bus goes on, with no call made to the App.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, StopHandle};
-use angzarr_embedded::{Spawn, Time, WriteWatch};
+use angzarr_embedded::{Backoff, EventStore, Observed, Spawn, Time, WriteWatch};
 
 use crate::spawn::{spawned, Joined};
 
-/// The watch ticking on its task: stopped at shutdown, or when dropped.
+/// A store's watch on a task of the host's: stopped at shutdown, or when
+/// dropped.
 pub(crate) struct Watching {
     stop: StopHandle,
     task: Option<Joined<()>>,
@@ -39,6 +44,28 @@ pub(crate) fn start(
     let (stop, stopped) = angzarr_bus::stop();
     let task = spawned(spawn, async move {
         watch.watch(&*time, bound, stopped.fired()).await;
+    });
+    Watching {
+        stop,
+        task: Some(task),
+    }
+}
+
+/// `store`'s medium tested whenever it refuses writes
+/// ([`Observed::recover`]), each test after a wait of `backoff` on `time`,
+/// the host's, on a task handed to `spawn`, the host's spawner.
+pub(crate) fn recovering<S>(
+    store: Arc<Observed<S>>,
+    time: Arc<dyn Time>,
+    backoff: Backoff,
+    spawn: &dyn Spawn,
+) -> Watching
+where
+    S: EventStore + Send + Sync + 'static,
+{
+    let (stop, stopped) = angzarr_bus::stop();
+    let task = spawned(spawn, async move {
+        store.recover(&*time, backoff, stopped.fired()).await;
     });
     Watching {
         stop,

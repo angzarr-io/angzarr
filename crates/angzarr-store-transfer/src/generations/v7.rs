@@ -1,8 +1,6 @@
 //! Schema version 7: version 6's records, and each reactor's state on each
 //! stream it reacts to (spec 14.181; angzarr-ports' `Write::reactor_state`),
-//! counted by the end; and the step that brings version 6 to it. The
-//! current version: what an import lands, through the build's descriptors,
-//! and what an upgrade writes.
+//! counted by the end; and the step that brings version 6 to it.
 //!
 //! Every other record is spelled as version 6 spells it, so its types are
 //! version 6's; [`Record`], [`ReactorStateRecord`], [`End`] and

@@ -68,8 +68,9 @@ pub async fn mark<S: crate::Store>(
     let key = crate::PositionKey { handler, stream };
     let marks = [crate::Mark {
         stream,
-        expected: store.position(key).await?,
+        expected: store.position(key).await?.next,
         next,
+        waiting: None,
     }];
     store.write(Write::marks(handler, &marks)).await.map(drop)
 }

@@ -70,7 +70,7 @@ fn a_streams_pages_land_in_sequence_order_whatever_the_rows_order() {
     given.push(ImportRow::Position {
         stream: main_cover(),
         handler: "h".to_string(),
-        next: 3,
+        position: stands(3),
     });
     let planned = plan(&given).unwrap();
     let sequences: Vec<u64> = planned.streams[0]
@@ -209,7 +209,7 @@ fn a_position_needs_its_edition_and_zero_is_none() {
     let lone = [ImportRow::Position {
         stream: edition_cover("x"),
         handler: "h".to_string(),
-        next: 1,
+        position: stands(1),
     }];
     assert_eq!(
         plan(&lone),
@@ -220,7 +220,7 @@ fn a_position_needs_its_edition_and_zero_is_none() {
     let zero = [ImportRow::Position {
         stream: main_cover(),
         handler: "h".to_string(),
-        next: 0,
+        position: stands(0),
     }];
     assert!(plan(&zero).unwrap().is_empty());
 }
@@ -248,11 +248,18 @@ fn snapshot_at(sequence: u64) -> ImportRow {
     }
 }
 
+fn stands(next: u64) -> Position {
+    Position {
+        next,
+        waiting: None,
+    }
+}
+
 fn position(next: u64) -> ImportRow {
     ImportRow::Position {
         stream: main_cover(),
         handler: "h".to_string(),
-        next,
+        position: stands(next),
     }
 }
 

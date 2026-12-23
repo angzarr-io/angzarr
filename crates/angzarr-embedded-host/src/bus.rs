@@ -438,8 +438,8 @@ impl Rejoin<'_> {
 /// and reads set and clear the runtime's conditions as a call's do, and
 /// each write made with `watch`, its store's wedge watch (decision 14.164;
 /// angzarr-project's `health.md` §3 to §5; [`Observed`]). A write the
-/// medium refuses is not kept for a retry: the bus holds the delivery and
-/// retries it in place.
+/// medium refuses fails its delivery, which the bus holds and retries in
+/// place.
 pub(crate) fn observed<S>(store: Arc<S>, core: &Core, watch: Arc<WriteWatch>) -> Observed<Arc<S>> {
     Observed::new(store, core.conditions()).watched(watch)
 }

@@ -253,6 +253,10 @@ mod dedup {
             Ok(pages)
         }
 
+        async fn probe(&self) -> Result<(), crate::StoreError> {
+            self.store.probe().await
+        }
+
         async fn covers(
             &self,
             aggregate: &str,
@@ -278,8 +282,25 @@ mod dedup {
     }
 
     impl crate::PositionStore for CommitLandsAfterFirstRead {
-        async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, crate::StoreError> {
+        async fn position(
+            &self,
+            key: crate::PositionKey<'_>,
+        ) -> Result<crate::Position, crate::StoreError> {
             self.store.position(key).await
+        }
+
+        async fn waiting(
+            &self,
+            handler: &str,
+        ) -> Result<
+            Vec<(
+                angzarr_proto::v1::Cover,
+                crate::Position,
+                Vec<crate::LetterId>,
+            )>,
+            crate::StoreError,
+        > {
+            self.store.waiting(handler).await
         }
     }
 
@@ -1975,6 +1996,10 @@ mod rules_version {
             self.store.find_command(stream, command_id).await
         }
 
+        async fn probe(&self) -> Result<(), crate::StoreError> {
+            self.store.probe().await
+        }
+
         async fn covers(
             &self,
             aggregate: &str,
@@ -2001,8 +2026,25 @@ mod rules_version {
     }
 
     impl crate::PositionStore for CountsSnapshotReads {
-        async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, crate::StoreError> {
+        async fn position(
+            &self,
+            key: crate::PositionKey<'_>,
+        ) -> Result<crate::Position, crate::StoreError> {
             self.store.position(key).await
+        }
+
+        async fn waiting(
+            &self,
+            handler: &str,
+        ) -> Result<
+            Vec<(
+                angzarr_proto::v1::Cover,
+                crate::Position,
+                Vec<crate::LetterId>,
+            )>,
+            crate::StoreError,
+        > {
+            self.store.waiting(handler).await
         }
     }
 

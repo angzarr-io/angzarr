@@ -12,8 +12,8 @@ use angzarr_proto::v1::{EventPage, Snapshot};
 use super::*;
 use crate::Caught;
 use crate::{
-    ChangeToken, EventStore, PositionKey, PositionStore, ReadStore, ReadUnit, Slice, SnapshotStore,
-    StoreError, StreamRef, Watch, Write, Written,
+    ChangeToken, EventStore, Position, PositionKey, PositionStore, ReadStore, ReadUnit, Slice,
+    SnapshotStore, StoreError, StreamRef, Watch, Write, Written,
 };
 use angzarr_ports::{ChangeCursor, Changed, Changes};
 
@@ -127,6 +127,10 @@ impl EventStore for Counting {
         self.inner.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.inner.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.count(|calls| calls.covers += 1);
         self.inner.covers(aggregate).await
@@ -147,9 +151,16 @@ impl SnapshotStore for Counting {
 }
 
 impl PositionStore for Counting {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.stream(key.stream);
         self.inner.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<crate::LetterId>)>, StoreError> {
+        self.inner.waiting(handler).await
     }
 }
 

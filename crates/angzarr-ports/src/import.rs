@@ -11,7 +11,7 @@ use crate::error::StoreError;
 use crate::runtime_store::Suspension;
 use crate::store::{
     is_ended, is_fork, parent_of, DeadLetterAt, ImportRow, Imported, KeptLetter, LetterId,
-    NO_ORIGIN,
+    Position, NO_ORIGIN,
 };
 use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
@@ -25,13 +25,13 @@ pub struct PlannedStream {
 
 /// What an import lands, checked: each stream's pages, every parent
 /// edition's stream before the streams forked from it; each stream's
-/// snapshot; each handler's position above 0 on a stream; each reactor's
+/// snapshot; each handler's position on a stream, above 0 or waiting; each reactor's
 /// state on a stream; each dead letter; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
     pub snapshots: Vec<(Cover, Snapshot)>,
-    pub positions: Vec<(Cover, String, u64)>,
+    pub positions: Vec<(Cover, String, Position)>,
     pub reactor_states: Vec<(Cover, String, Snapshot)>,
     pub dead_letters: Vec<KeptLetter>,
     pub suspensions: Vec<Suspension>,
@@ -83,7 +83,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     }
     let order = parents_first(&pages)?;
     below_heads(&snapshots, &pages)?;
-    positions.retain(|_, next| *next > 0);
+    positions.retain(|_, position| position.says_anything());
     for (k, _) in positions.keys().chain(reactor_states.keys()) {
         if let Some(name) = &k.1 {
             if !pages.keys().any(|p| p.1.as_ref() == Some(name)) {
@@ -118,7 +118,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
             .map(|(k, s)| (cover(&k), s))
             .collect(),
         positions: (positions.into_iter())
-            .map(|((k, handler), next)| (cover(&k), handler, next))
+            .map(|((k, handler), position)| (cover(&k), handler, position))
             .collect(),
         reactor_states: (reactor_states.into_iter())
             .map(|((k, reactor), state)| (cover(&k), reactor, state))
@@ -136,7 +136,7 @@ type LetterPlace = (Key, DeadLetterAt, String);
 struct Gathered {
     pages: BTreeMap<Key, Vec<EventPage>>,
     snapshots: BTreeMap<Key, Snapshot>,
-    positions: BTreeMap<(Key, String), u64>,
+    positions: BTreeMap<(Key, String), Position>,
     reactor_states: BTreeMap<(Key, String), Snapshot>,
     letters: BTreeMap<LetterPlace, KeptLetter>,
     suspensions: BTreeSet<Suspension>,
@@ -189,10 +189,10 @@ impl Gathered {
             ImportRow::Position {
                 stream,
                 handler,
-                next,
+                position,
             } => {
                 let place = (key(StreamRef::try_from(stream)?), handler.clone());
-                if self.positions.insert(place, *next).is_some() {
+                if self.positions.insert(place, position.clone()).is_some() {
                     return twice(stream, "position", handler);
                 }
             }

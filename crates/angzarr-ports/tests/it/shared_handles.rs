@@ -12,7 +12,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-#[cfg(not(all(feature = "contract", feature = "memory")))]
+#[cfg(not(all(feature = "contract", feature = "memory", feature = "faulty")))]
 compile_error!("run `just test` (every feature)");
 
 use std::sync::Arc;
@@ -197,6 +197,10 @@ async fn an_event_read_head_is_the_stores_own_head() {
         ) -> Result<Vec<angzarr_ports::angzarr_proto::v1::EventPage>, StoreError> {
             EventStore::find_command(&self.0, stream, id).await
         }
+        async fn probe(&self) -> Result<(), StoreError> {
+            EventStore::probe(&self.0).await
+        }
+
         async fn covers(
             &self,
             aggregate: &str,
@@ -307,4 +311,17 @@ async fn arc_forwards_edition_known() {
     let names = Arc::new(Names(&["a"]));
     assert!(known(&names, "a").await);
     assert!(!known(&names, "b").await);
+}
+
+/// Why: a host shares its store as an `Arc`. One that answered a test write
+/// itself, and did not ask the store it shares, would report a full disk
+/// writable.
+#[tokio::test]
+async fn an_arc_forwards_the_probe() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+    let full = StoreError::unwritable(angzarr_ports::Cause::new("x-disk-full", []));
+    store.refuse_writes(Some(full.clone()));
+    assert_eq!(EventStore::probe(&store).await, Err(full));
+    assert_eq!(store.probes(), 1);
 }

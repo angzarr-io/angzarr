@@ -10,8 +10,8 @@ use std::sync::Arc;
 use angzarr_embedded::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::{
     ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, FeedCursors,
-    Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore,
-    Slice, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write, Written,
+    Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
+    ReadStore, Slice, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write, Written,
 };
 use angzarr_store_sqlite::{connect, SqliteStore};
 
@@ -93,6 +93,10 @@ impl EventStore for Followed {
         self.inner.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        EventStore::probe(&self.inner).await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         EventStore::covers(&self.inner, aggregate).await
     }
@@ -116,8 +120,15 @@ impl SnapshotStore for Followed {
 }
 
 impl PositionStore for Followed {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.inner.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
+        self.inner.waiting(handler).await
     }
 }
 

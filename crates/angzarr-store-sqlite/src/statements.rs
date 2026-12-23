@@ -17,8 +17,9 @@ use angzarr_ports::angzarr_proto::v1::{
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    DeadLetter, DeadLetterKey, FeedPark, KeptLetter, LetterId, Mark, OutboxEntry, PositionKey,
-    Replay, ReplayOutcome, StoreError, StreamRef, Suspension, Uuid, WireVersion,
+    DeadLetter, DeadLetterKey, FeedPark, KeptLetter, LetterId, Mark, OutboxEntry, Position,
+    PositionKey, Replay, ReplayOutcome, StoreError, StreamRef, Suspension, Uuid, Waiting,
+    WireVersion,
 };
 use prost::Message;
 #[cfg(feature = "purge")]
@@ -491,12 +492,13 @@ pub(crate) fn correlated_streams(correlation_id: Uuid, aggregate: Option<&str>) 
 
 /// The columns a position is written in: its stream, its handler, where
 /// it stands.
-const POSITION: [Positions; 5] = [
+const POSITION: [Positions; 6] = [
     Positions::Domain,
     Positions::Edition,
     Positions::Root,
     Positions::Handler,
     Positions::Next,
+    Positions::Waiting,
 ];
 
 /// Whether a `positions` row is `key`'s: its handler's, on its stream.
@@ -504,12 +506,33 @@ fn position_of(key: PositionKey<'_>) -> Condition {
     keyed::<Positions>(stream_key(key.stream)).add(Expr::col(Positions::Handler).eq(key.handler))
 }
 
-/// Row `(next)`: a handler's position on a stream.
+/// Row `(next, waiting)`: a handler's position on a stream.
 pub(crate) fn position(key: PositionKey<'_>) -> SelectStatement {
     Query::select()
-        .column(Positions::Next)
+        .columns([Positions::Next, Positions::Waiting])
         .from(Positions::Table)
         .cond_where(position_of(key))
+        .to_owned()
+}
+
+/// Whether a position says anything one never written does not: above 0, or
+/// waiting.
+fn says_anything() -> Condition {
+    Cond::any()
+        .add(Expr::col(Positions::Next).gt(literal(0)))
+        .add(Expr::col(Positions::Waiting).is_not_null())
+}
+
+/// Rows `(domain, edition, root, next, waiting)`: the streams `handler`
+/// waits on, in stream order.
+pub(crate) fn waiting(handler: &str) -> SelectStatement {
+    Query::select()
+        .columns(Positions::KEY)
+        .columns([Positions::Next, Positions::Waiting])
+        .from(Positions::Table)
+        .cond_where(Expr::col(Positions::Handler).eq(handler))
+        .cond_where(Expr::col(Positions::Waiting).is_not_null())
+        .order_by_columns(ascending(Positions::KEY))
         .to_owned()
 }
 
@@ -526,17 +549,29 @@ pub(crate) fn handler_positions(handler: &str) -> SelectStatement {
         .to_owned()
 }
 
-/// Move `owner`'s position on `mark`'s stream to `mark.next`, only if it
+/// `waiting` as its column holds it: NULL for none, else its code
+/// ([`Waiting::code`]).
+fn waiting_column(waiting: Option<&Waiting>) -> Option<String> {
+    waiting.map(|waiting| waiting.code().to_string())
+}
+
+/// Move `owner`'s position on `mark`'s stream to `mark.next`, with what it
+/// says of the owner's wait there, only if it
 /// stands at `mark.expected` (no row standing at 0): one row changed when
 /// it moved, none when the position is elsewhere (another instance moved
 /// it).
-pub(crate) fn put_position(owner: &str, mark: Mark<'_>) -> Result<InsertStatement, StoreError> {
+pub(crate) fn put_position(owner: &str, mark: &Mark<'_>) -> Result<InsertStatement, StoreError> {
     let (aggregate, edition, root) = stream_key(mark.stream);
     let key = PositionKey {
         handler: owner,
         stream: mark.stream,
     };
-    let standing = Func::coalesce([scalar(position(key)), literal(0)]);
+    let stored = Query::select()
+        .column(Positions::Next)
+        .from(Positions::Table)
+        .cond_where(position_of(key))
+        .to_owned();
+    let standing = Func::coalesce([scalar(stored), literal(0)]);
     let moved = Query::select()
         .exprs([
             Expr::val(aggregate),
@@ -544,6 +579,7 @@ pub(crate) fn put_position(owner: &str, mark: Mark<'_>) -> Result<InsertStatemen
             Expr::val(root),
             Expr::val(owner),
             Expr::val(sequence_column(mark.next)),
+            Expr::val(waiting_column(mark.waiting.as_ref())),
         ])
         .cond_where(Expr::expr(standing).eq(sequence_column(mark.expected)))
         .to_owned();
@@ -559,7 +595,7 @@ pub(crate) fn put_position(owner: &str, mark: Mark<'_>) -> Result<InsertStatemen
                 Positions::Root,
                 Positions::Handler,
             ])
-            .update_column(Positions::Next)
+            .update_columns([Positions::Next, Positions::Waiting])
             .to_owned(),
         )
         .to_owned())
@@ -659,14 +695,15 @@ pub(crate) fn export_snapshots<T: KeepsSnapshots>() -> SelectStatement {
     snapshot_columns::<T>().column(T::WIRE).to_owned()
 }
 
-/// Rows `(domain, edition, root, handler, next)`: every position above 0,
+/// Rows `(domain, edition, root, handler, next, waiting)`: every position
+/// above 0 or waiting,
 /// by stream and handler.
 pub(crate) fn export_positions() -> SelectStatement {
     Query::select()
         .columns(Positions::KEY)
-        .columns([Positions::Handler, Positions::Next])
+        .columns([Positions::Handler, Positions::Next, Positions::Waiting])
         .from(Positions::Table)
-        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .cond_where(says_anything())
         .order_by_columns(ascending(Positions::KEY))
         .order_by(Positions::Handler, Order::Asc)
         .to_owned()
@@ -1016,13 +1053,13 @@ pub(crate) fn owned_letter(id: LetterId, owner: &str) -> Condition {
 }
 
 /// One row if the store holds anything an import refuses to land over: an
-/// event, a snapshot, a position above 0, a reactor's state, a pending
+/// event, a snapshot, a position above 0 or waiting, a reactor's state, a pending
 /// outbox entry, a dead letter or any runtime state.
 pub(crate) fn holds_any_row() -> SelectStatement {
     let one = || Query::select().expr(literal(1)).to_owned();
     let positions = one()
         .from(Positions::Table)
-        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .cond_where(says_anything())
         .to_owned();
     Query::select()
         .expr(literal(1))
@@ -1059,7 +1096,7 @@ pub(crate) fn bulk_load_end() -> DeleteStatement {
 pub(crate) fn import_position(
     stream: StreamRef<'_>,
     handler: &str,
-    next: u64,
+    position: &Position,
 ) -> Result<InsertStatement, StoreError> {
     let (aggregate, edition, root) = stream_key(stream);
     Ok(Query::insert()
@@ -1070,7 +1107,8 @@ pub(crate) fn import_position(
             edition.into(),
             root.into(),
             handler.into(),
-            sequence_column(next).into(),
+            sequence_column(position.next).into(),
+            waiting_column(position.waiting.as_ref()).into(),
         ])
         .map_err(unavailable)?
         .to_owned())
@@ -1362,6 +1400,15 @@ pub(crate) fn store_identity() -> SelectStatement {
     Query::select()
         .column(StoreIdentity::Identity)
         .from(StoreIdentity::Table)
+        .to_owned()
+}
+
+/// The store's identity set to `identity`, sixteen bytes: a test write's,
+/// changed and then put back.
+pub(crate) fn set_identity(identity: [u8; 16]) -> UpdateStatement {
+    Query::update()
+        .table(StoreIdentity::Table)
+        .value(StoreIdentity::Identity, identity.to_vec())
         .to_owned()
 }
 

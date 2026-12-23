@@ -35,9 +35,10 @@ use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Follower,
     Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark,
-    Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError,
-    StreamChange, StreamRef, Touched, Unlanded, Uuid, Watch, Write, Written,
+    Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore,
+    StateWrite, StoreError, StreamChange, StreamRef, Touched, Unlanded, Uuid, Waiting, Watch,
+    Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -88,6 +89,32 @@ enum Bug {
     PositionIgnoresHandler,
     /// A mark lands over whatever position is stored: no condition.
     MarkUnconditional,
+    /// A mark lands without what it says of the wait.
+    WaitingDropped,
+    /// A step that moves its position clears the wait, whatever its mark says.
+    MoveClearsTheWait,
+    /// The streams waited on are every handler's.
+    WaitingOfAnyHandler,
+    /// Every stream the handler is on is listed as waited on.
+    WaitingListsEveryPosition,
+    /// A stream waited on at its first event is not listed.
+    WaitingMissesTheFirstEvent,
+    /// The streams waited on are listed backwards.
+    WaitingReversed,
+    /// A stream waited on is listed without its letters.
+    WaitingHidesLetters,
+    /// A mark at 0 takes the reactor's state, though it moves nothing.
+    FailureForgetsState,
+    /// The last letter's leaving changes nothing of what the position says.
+    ReleaseKeepsTheCode,
+    /// The last letter's leaving clears the wait.
+    ReleaseClearsTheWait,
+    /// Any letter's leaving is taken for the last one's.
+    AnyLetterReleases,
+    /// A removed letter's release lands over the same write's mark.
+    ReleaseOutranksTheMark,
+    /// A mark written with a letter quotes why the letter was kept.
+    MarkQuotesItsLetter,
     /// A write lands another component's outbox entries and letters.
     ForeignRowsTaken,
     /// A write clears its cleared ids whoever's entries they are.
@@ -188,6 +215,10 @@ enum Bug {
     PositionOnlyDropped,
     /// A writer that lost a race lands its pages after the winner's.
     LastWriterWins,
+    /// A sound store refuses its test write.
+    ProbeRefused,
+    /// A test write leaves an event of its own.
+    ProbeLeavesAnEvent,
     // ---- purge
     #[cfg(feature = "purge")]
     /// A purge keeps the snapshot.
@@ -446,6 +477,8 @@ enum Bug {
     ExportPositionsOfEventStreamsOnly,
     /// The export gives a position put back to 0.
     ExportKeepsZeroPositions,
+    /// It exports a position without what it says of the wait.
+    ExportDropsWaiting,
     /// The export gives dead letters only about streams holding events.
     ExportLettersOfEventStreamsOnly,
     /// The export gives a stream's letters by component first.
@@ -486,6 +519,8 @@ enum Bug {
     ImportDropsUnkept,
     /// An import drops the positions.
     ImportDropsPositions,
+    /// It lands a position without what it says of the wait.
+    ImportDropsWaiting,
     /// An import drops the snapshots.
     ImportDropsSnapshots,
     /// An import drops the dead letters.
@@ -946,26 +981,43 @@ impl Broken {
             return Ok(Vec::new());
         }
         let mut positions = Vec::new();
-        for &mark in given {
+        for mark in given {
             let key = self.position_key(PositionKey {
                 handler: owner,
                 stream: mark.stream,
             });
             let next = match self.bug {
-                Bug::PositionNeverLowers => mark.next.max(self.inner.position(key).await?),
+                Bug::PositionNeverLowers => mark.next.max(self.inner.position(key).await?.next),
                 _ => mark.next,
             };
             let expected = match self.bug {
-                Bug::MarkUnconditional => self.inner.position(key).await?,
+                Bug::MarkUnconditional => self.inner.position(key).await?.next,
                 _ => mark.expected,
+            };
+            let waiting = match self.bug {
+                Bug::WaitingDropped => None,
+                Bug::MoveClearsTheWait if next != expected => None,
+                _ => mark.waiting.clone(),
             };
             positions.push(Mark {
                 expected,
                 next,
-                ..mark
+                waiting,
+                ..*mark
             });
         }
         Ok(positions)
+    }
+
+    /// `marks`, each saying why the first of `letters` was kept where the bug
+    /// quotes it.
+    fn quoting<'a>(&self, mut marks: Vec<Mark<'a>>, letters: &[DeadLetter]) -> Vec<Mark<'a>> {
+        if let (Bug::MarkQuotesItsLetter, Some(letter)) = (self.bug, letters.first()) {
+            for mark in &mut marks {
+                mark.waiting = Some(Waiting::Failed(format!("{:?}", letter.letter.why)));
+            }
+        }
+        marks
     }
 
     /// A write's outbox entries, as the bug bends them.
@@ -1070,6 +1122,7 @@ impl Broken {
                 | Bug::ReactorStateNeverDeleted
                 | Bug::ForgetTakesEveryReactorsState
                 | Bug::EndTakesReactorStates
+                | Bug::FailureForgetsState
         )
     }
 
@@ -1173,7 +1226,7 @@ impl Broken {
             contract::append(&self.inner, stream, head, &[contract::page(head, 0)]).await?;
         }
         self.keep_state(bent).await?;
-        if self.is(Bug::ForgetTakesEveryReactorsState) {
+        if self.is(Bug::ForgetTakesEveryReactorsState) || self.is(Bug::FailureForgetsState) {
             for forgot in bent.positions.iter().filter(|mark| mark.next == 0) {
                 self.states_taken(|_, stream| stream.get() == forgot.stream);
             }
@@ -1310,6 +1363,7 @@ impl EventStore for Broken {
         let positions = self
             .bent_positions(write.owner, write.marks, stream.is_some())
             .await?;
+        let positions = self.quoting(positions, write.dead_letters);
         let outbox = self.bent_outbox(write.outbox).await?;
         let letters = self
             .bent_letters(write.dead_letters, !positions.is_empty())
@@ -1353,6 +1407,7 @@ impl EventStore for Broken {
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
             return Ok(Written::default());
         }
+        let waited = self.waits().await?;
         let written = match self.inner.write(bent.write()).await {
             Ok(written) => written,
             Err(refused) if self.is(Bug::PushesRefusals) => {
@@ -1370,6 +1425,7 @@ impl EventStore for Broken {
         };
         self.landed(&bent).await;
         self.rows_after(&bent).await?;
+        self.released(waited).await?;
         if self.is(Bug::PushPerHandle) || self.is(Bug::PushesRefusals) {
             self.local.signal.notify();
         }
@@ -1459,6 +1515,17 @@ impl EventStore for Broken {
         (!self.is(Bug::LetterReadsHidden)).then_some(offered)
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        if self.is(Bug::ProbeRefused) {
+            return Err(StoreError::unwritable(angzarr_ports::Cause::new("x", [])));
+        }
+        if self.is(Bug::ProbeLeavesAnEvent) {
+            let own = contract::main_stream("account", 9);
+            contract::append(&self.inner, own, 0, &[contract::page(0, 1)]).await?;
+        }
+        self.inner.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         let mut covers = self.inner.covers(aggregate).await?;
         if self.is(Bug::EmptyAppendCreates) {
@@ -1505,8 +1572,109 @@ impl SnapshotStore for Broken {
 }
 
 impl PositionStore for Broken {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.inner.position(self.position_key(key)).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<angzarr_ports::LetterId>)>, StoreError> {
+        let mut listed = self.inner.waiting(handler).await?;
+        let puts = self.shared.positions.lock().unwrap().clone();
+        for (of, stream) in puts {
+            let stream = stream.get();
+            let of = PositionKey {
+                handler: &of,
+                stream,
+            };
+            let at = self.inner.position(of).await?;
+            let stray = match self.bug {
+                Bug::WaitingOfAnyHandler => of.handler != handler && at.waiting.is_some(),
+                Bug::WaitingListsEveryPosition => of.handler == handler && at.waiting.is_none(),
+                _ => false,
+            };
+            if stray {
+                listed.push((stream.to_cover(), at, Vec::new()));
+            }
+        }
+        match self.bug {
+            Bug::WaitingMissesTheFirstEvent => listed.retain(|(_, at, _)| at.next > 0),
+            Bug::WaitingReversed => listed.reverse(),
+            Bug::WaitingHidesLetters => listed.iter_mut().for_each(|(.., l)| l.clear()),
+            _ => {}
+        }
+        Ok(listed)
+    }
+}
+
+/// What a store said of a handler's wait on a stream, and how many letters
+/// parked it.
+type Waited = (String, Cover, Position, usize);
+
+impl Broken {
+    /// Whether the bug is of what a letter's leaving says of the wait.
+    fn bends_releases(&self) -> bool {
+        matches!(
+            self.bug,
+            Bug::ReleaseKeepsTheCode
+                | Bug::ReleaseClearsTheWait
+                | Bug::AnyLetterReleases
+                | Bug::ReleaseOutranksTheMark
+        )
+    }
+
+    /// Every stream parked, for whom, before a change: what the bugs of a
+    /// release set right, or wrong, after it.
+    async fn waits(&self) -> Result<Vec<Waited>, StoreError> {
+        let mut waits: Vec<Waited> = Vec::new();
+        if !self.bends_releases() {
+            return Ok(waits);
+        }
+        for kept in self.inner.kept_letters(None, usize::MAX).await? {
+            let owner = kept.letter.letter.source_component;
+            let Some(stream) = kept.parks else { continue };
+            if let Some(held) = (waits.iter_mut()).find(|w| w.0 == owner && w.1 == stream) {
+                held.3 += 1;
+                continue;
+            }
+            let key = PositionKey {
+                handler: &owner,
+                stream: StreamRef::try_from(&stream)?,
+            };
+            let at = self.inner.position(key).await?;
+            waits.push((owner, stream, at, 1));
+        }
+        Ok(waits)
+    }
+
+    /// What the bug leaves beside the position of each stream `waited`
+    /// lists, once a change has let letters of it go.
+    async fn released(&self, waited: Vec<Waited>) -> Result<(), StoreError> {
+        for (owner, cover, before, letters) in waited {
+            let stream = StreamRef::try_from(&cover)?;
+            let left = self.inner.park_mark(&owner, stream).await?.len();
+            let waiting = match self.bug {
+                Bug::ReleaseKeepsTheCode if left == 0 => before.waiting,
+                Bug::ReleaseClearsTheWait if left == 0 => None,
+                Bug::ReleaseOutranksTheMark if left == 0 => Some(Waiting::Unfinished),
+                Bug::AnyLetterReleases if left < letters => Some(Waiting::Unfinished),
+                _ => continue,
+            };
+            let key = PositionKey {
+                handler: &owner,
+                stream,
+            };
+            let next = self.inner.position(key).await?.next;
+            let marks = [Mark {
+                stream,
+                expected: next,
+                next,
+                waiting,
+            }];
+            self.inner.write(Write::marks(&owner, &marks)).await?;
+        }
+        Ok(())
     }
 }
 
@@ -1538,7 +1706,7 @@ impl Broken {
                 handler,
                 stream: s.get(),
             };
-            found.push((handler.clone(), self.inner.position(key).await?));
+            found.push((handler.clone(), self.inner.position(key).await?.next));
         }
         Ok(found)
     }
@@ -1555,11 +1723,12 @@ impl Broken {
                 handler: &handler,
                 stream,
             };
-            let expected = self.inner.position(key).await?;
+            let expected = self.inner.position(key).await?.next;
             let marks = [Mark {
                 stream,
                 expected,
                 next,
+                waiting: None,
             }];
             self.inner.write(Write::marks(&handler, &marks)).await?;
         }
@@ -1630,6 +1799,7 @@ impl Purge for Broken {
                 return Err(StoreError::edition_ended(stream));
             }
         }
+        let waited = self.waits().await?;
         let deleted = match self.inner.purge(stream, expected).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
                 self.taken_despite_refusal(stream, actual).await?;
@@ -1660,6 +1830,7 @@ impl Purge for Broken {
         }
         let zeroed = taken.into_iter().map(|(handler, _)| (handler, 0));
         self.put_positions(stream, zeroed.collect()).await?;
+        self.released(waited).await?;
         Ok(deleted)
     }
 }
@@ -2118,7 +2289,7 @@ impl Processed for Broken {
                 handler: &of,
                 stream: stream.get(),
             };
-            let next = self.inner.position(key).await?;
+            let next = self.inner.position(key).await?.next;
             let stray = match self.bug {
                 Bug::ProcessedAnyHandler => of != handler && next > 0,
                 Bug::ProcessedKeepsZero => of == handler && next == 0,
@@ -2268,7 +2439,12 @@ impl DeadLetterStore for Broken {
                 }
                 Ok(drained)
             }
-            _ => self.inner.drain_dead_letters(stream).await,
+            _ => {
+                let waited = self.waits().await?;
+                let drained = self.inner.drain_dead_letters(stream).await?;
+                self.released(waited).await?;
+                Ok(drained)
+            }
         }
     }
 
@@ -2286,7 +2462,12 @@ impl DeadLetterStore for Broken {
                 }
                 self.inner.remove_dead_letters(keys).await
             }
-            _ => self.inner.remove_dead_letters(keys).await,
+            _ => {
+                let waited = self.waits().await?;
+                let removed = self.inner.remove_dead_letters(keys).await?;
+                self.released(waited).await?;
+                Ok(removed)
+            }
         }
     }
 
@@ -2333,7 +2514,9 @@ impl DeadLetterStore for Broken {
             true => self.feed_parked(id).await?,
             false => None,
         };
+        let waited = self.waits().await?;
         let recorded = self.inner.record_replay(id, replay).await?;
+        self.released(waited).await?;
         if let Some((letter, mark)) = feed_parked {
             let parks = [angzarr_ports::FeedPark {
                 feed: &mark.feed,
@@ -2615,6 +2798,13 @@ impl Broken {
             Bug::ExportReactorStatesFirst => {
                 group.sort_by_key(|r| !matches!(r, ExportRow::ReactorState { .. }));
             }
+            Bug::ExportDropsWaiting => {
+                for row in group {
+                    if let ExportRow::Position { position, .. } = row {
+                        position.waiting = None;
+                    }
+                }
+            }
             Bug::ExportKeepsZeroPositions => self.zero_positions(group, &stream).await?,
             _ => {}
         }
@@ -2638,13 +2828,13 @@ impl Broken {
                 handler: &handler,
                 stream: owned.get(),
             };
-            if owned.get().to_cover() == *stream && self.inner.position(key).await? == 0 {
+            if owned.get().to_cover() == *stream && self.inner.position(key).await?.next == 0 {
                 group.insert(
                     at,
                     ExportRow::Position {
                         stream: stream.clone(),
                         handler: handler.clone(),
-                        next: 0,
+                        position: Position::default(),
                     },
                 );
             }
@@ -2721,6 +2911,14 @@ fn holed(rows: &[ImportRow]) -> Option<(Cover, u64, u64)> {
             .find(|w| w[1] != w[0] + 1)
             .map(|w| (stream.clone(), w[0] + 1, w[1]))
     })
+}
+
+/// `row` waiting on nothing, if it is a position: what ImportDropsWaiting
+/// lands.
+fn wait_dropped(row: &mut ImportRow) {
+    if let ImportRow::Position { position, .. } = row {
+        position.waiting = None;
+    }
 }
 
 /// `row` with no replay, if it is a letter: what ImportDropsReplays lands.
@@ -2822,6 +3020,7 @@ impl Broken {
                 });
             }
             Bug::ImportDropsPositions => rows.retain(|r| !matches!(r, ImportRow::Position { .. })),
+            Bug::ImportDropsWaiting => rows.iter_mut().for_each(wait_dropped),
             Bug::ImportDropsSnapshots => rows.retain(|r| !matches!(r, ImportRow::Snapshot { .. })),
             Bug::ImportDropsLetters => rows.retain(|r| !matches!(r, ImportRow::DeadLetter(_))),
             Bug::ImportDropsReactorStates => {
@@ -2987,6 +3186,16 @@ fn the_append_checks_catch_a_gap_and_an_unchecked_expected_length() {
 }
 
 #[test]
+fn the_probe_check_catches_a_sound_store_refusing_it_and_one_that_leaves_something() {
+    catches!(
+        a_probe_lands_and_leaves_the_store_as_it_was,
+        broken,
+        ProbeRefused,
+        ProbeLeavesAnEvent
+    );
+}
+
+#[test]
 fn the_empty_append_check_catches_one_that_skips_the_check_or_creates() {
     catches!(
         an_empty_append_checks_and_creates_nothing,
@@ -3077,6 +3286,107 @@ fn the_snapshot_and_position_checks_catch_a_store_that_judges_or_merges() {
         a_writes_marks_are_its_owners_positions,
         broken,
         PositionIgnoresHandler
+    );
+}
+
+/// Why: a handler's wait lost, misplaced or misread is a stream no start
+/// ever carries on with, and nothing else in the store would say so.
+#[test]
+fn the_waiting_checks_catch_a_wait_lost_misplaced_or_unlisted() {
+    catches!(
+        a_mark_says_its_root_waits_beside_its_position,
+        broken,
+        WaitingDropped,
+        PositionIgnoresHandler,
+    );
+    catches!(
+        a_slow_copy_cannot_mark_a_root_that_moved,
+        broken,
+        MarkUnconditional
+    );
+    catches!(
+        a_mark_outlives_a_first_book_that_did_not_reach_the_end,
+        broken,
+        MoveClearsTheWait
+    );
+    catches!(
+        the_streams_a_handler_waits_on_are_listed_in_stream_order,
+        broken,
+        WaitingOfAnyHandler,
+        WaitingListsEveryPosition,
+        WaitingMissesTheFirstEvent,
+        WaitingReversed,
+    );
+    catches!(
+        a_failure_at_the_first_event_keeps_the_reactors_state,
+        broken,
+        FailureForgetsState,
+        ReactorStateNeverDeleted,
+    );
+}
+
+/// Why: when the letters parking a stream go, what is beside the position is
+/// all that is left to find it by.
+#[test]
+fn the_parked_stream_checks_catch_a_release_that_loses_the_stream() {
+    catches!(
+        a_stream_waited_on_names_the_letters_that_park_it,
+        broken,
+        WaitingHidesLetters
+    );
+    catches!(
+        a_crash_after_the_last_letter_leaves_does_not_lose_the_root,
+        broken,
+        ReleaseKeepsTheCode,
+        ReleaseClearsTheWait,
+        AnyLetterReleases,
+    );
+    catches!(
+        a_removing_writes_own_mark_is_the_last_word,
+        broken,
+        ReleaseOutranksTheMark
+    );
+    catches!(
+        a_mark_holds_no_content_of_the_event,
+        broken,
+        MarkQuotesItsLetter
+    );
+    #[cfg(feature = "purge")]
+    catches!(
+        a_purge_leaves_a_parked_stream_unfinished,
+        broken,
+        ReleaseKeepsTheCode,
+        ReleaseClearsTheWait,
+        PurgeTakesPositions,
+    );
+}
+
+/// Why: a store moved by its file must not leave behind what its handlers
+/// wait on.
+#[test]
+fn the_carried_wait_checks_catch_a_wait_left_behind() {
+    catches!(
+        export_gives_what_a_handler_waits_on_with_its_position,
+        broken,
+        ExportDropsWaiting,
+        ExportPositionsOfEventStreamsOnly,
+    );
+    catches!(
+        an_import_into_a_store_holding_only_a_wait_at_0_is_refused,
+        broken,
+        ImportFenceEventsOnly
+    );
+    catches!(
+        an_imported_position_waits_as_it_did,
+        broken,
+        ImportDropsWaiting,
+        ImportDropsPositions,
+    );
+    catches!(
+        export_of_an_import_is_its_rows,
+        broken,
+        ExportDropsWaiting,
+        ImportDropsWaiting,
     );
 }
 
@@ -3641,6 +3951,13 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         HandsOverNothing
     );
     catches!(
+        a_released_stream_is_left_unfinished_and_handed_over,
+        broken,
+        HandsOverNothing,
+        ReleaseKeepsTheCode,
+        ReleaseClearsTheWait,
+    );
+    catches!(
         every_stream_imported_is_handed_over,
         broken,
         HandsOverNothing
@@ -3790,6 +4107,7 @@ fn an_honest_broken_store_passes_every_check() {
         append_checks_the_expected_length_and_continuity,
         append_refuses_a_stale_first_sequence,
         an_empty_append_checks_and_creates_nothing,
+        a_probe_lands_and_leaves_the_store_as_it_was,
         read_is_bounded_by_from_and_to,
         a_read_of_no_such_stream_is_empty_at_zero,
         a_read_past_the_end_is_empty_but_knows_the_end,
@@ -4014,8 +4332,8 @@ mod migrations {
     use angzarr_ports::migrate::{latest, plan_run, plan_undo, validate};
     use angzarr_ports::{
         AppliedMigration, Backup, ChangeCursor, Changed, Changes, EventStore, Migration,
-        Migrations, PositionKey, PositionStore, Slice, SnapshotStore, StoreError, StreamRef, Uuid,
-        Write, Written,
+        Migrations, Position, PositionKey, PositionStore, Slice, SnapshotStore, StoreError,
+        StreamRef, Uuid, Write, Written,
     };
     use prost_types::Timestamp;
 
@@ -4349,6 +4667,10 @@ mod migrations {
             self.data.find_command(stream, command_id).await
         }
 
+        async fn probe(&self) -> Result<(), StoreError> {
+            self.data.probe().await
+        }
+
         async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
             self.data.covers(aggregate).await
         }
@@ -4371,8 +4693,15 @@ mod migrations {
     }
 
     impl PositionStore for SimStore {
-        async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
             self.data.position(key).await
+        }
+
+        async fn waiting(
+            &self,
+            handler: &str,
+        ) -> Result<Vec<(Cover, Position, Vec<angzarr_ports::LetterId>)>, StoreError> {
+            self.data.waiting(handler).await
         }
     }
 

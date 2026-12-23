@@ -44,12 +44,14 @@
 //! migration and undo, where the connections say: beside the store, as
 //! [`connect`] makes them, named by the host's time and made on its
 //! filesystem, the host's [`connect::Backer`], without which such a
-//! migration is refused). A store opens no connection: it reads and
+//! migration is refused). A store opens no connection for a call: it reads and
 //! writes with the host's ([`SqliteConnections`], sqlx pools, one
 //! connection for a store in memory), which [`connect`] makes for a host
 //! that wants them made as the store's guarantees want, every one at
 //! once and held until the host closes them; [`SqliteStore::over`] puts
-//! a store over them. Every port takes
+//! a store over them. Its test write alone
+//! ([`EventStore::probe`](angzarr_ports::EventStore::probe)) opens one, on
+//! connections [`connect`] made to a file, and closes it. Every port takes
 //! `&self` and calls run side by side; write ordering is the database's:
 //! SQLite's write lock, the expected sequence checked under it, and
 //! migration 0010's trigger, which refuses an event row that does not

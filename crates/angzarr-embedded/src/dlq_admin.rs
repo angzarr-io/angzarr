@@ -237,6 +237,7 @@ impl<'k> Kernel<'k> {
                 stream: held.stream,
                 expected: held.position,
                 next: held.past,
+                waiting: None,
             })
             .collect();
         let write = Write {
@@ -780,7 +781,11 @@ impl<'k> Kernel<'k> {
             handler,
             stream: at,
         };
-        let held = store.position(key).await.map_err(|e| Report::of(&e))?;
+        let held = store
+            .position(key)
+            .await
+            .map(|at| at.next)
+            .map_err(|e| Report::of(&e))?;
         let pages = store
             .read(at, held, None)
             .await
@@ -1010,7 +1015,7 @@ impl Kernel<'_> {
             None => {
                 let stream = StreamRef::try_from(stream)?;
                 let key = angzarr_ports::PositionKey { handler, stream };
-                store.position(key).await
+                store.position(key).await.map(|at| at.next)
             }
         }
     }

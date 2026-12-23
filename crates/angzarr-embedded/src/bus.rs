@@ -743,7 +743,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                     handler: name,
                     stream,
                 };
-                self.store.position(position).await
+                self.store.position(position).await.map(|at| at.next)
             }
             Err(error) => Err(error),
         };

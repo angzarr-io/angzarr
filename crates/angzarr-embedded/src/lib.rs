@@ -127,6 +127,7 @@ mod kept;
 pub mod log;
 mod managed;
 pub mod markup;
+mod medium;
 mod misconfigured;
 mod observed;
 mod outputs;
@@ -135,8 +136,8 @@ mod policy;
 mod projector;
 mod publish;
 mod reactor;
+mod recover;
 mod registry;
-mod retained;
 mod root;
 mod route;
 mod snapshot_policy;
@@ -281,16 +282,15 @@ pub use policy::{
 pub use projector::{CatchUp, Caught, HeldRecord};
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
-pub use retained::{KeptWrite, Retained, Retention};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
 pub use state_cache::StateCache;
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, Store, StoreError, StreamRef, Watch, Write, Written,
+    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position,
+    PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
+    Slice, SnapshotStore, Store, StoreError, StreamRef, Waiting, Watch, Write, Written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;

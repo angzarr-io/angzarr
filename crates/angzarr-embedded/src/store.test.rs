@@ -29,6 +29,7 @@ fn store_at(at: u64) -> MemoryStore {
         stream,
         expected: 0,
         next: at,
+        waiting: None,
     }];
     if at > 0 {
         crate::testing::block_on_ready(store.write(Write::marks(READER, &marks))).unwrap();

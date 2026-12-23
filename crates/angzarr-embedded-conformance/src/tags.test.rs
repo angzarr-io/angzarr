@@ -295,20 +295,20 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 };
 
 /// What decision 14.164 asks of an App beyond reporting its conditions
-/// that is built: the failed write retained and retried until it commits
-/// (C-1188: `angzarr_embedded::Retained`, the App's calls), no new
+/// that is built: the test write that finds a refused write's store takes
+/// writes again (C-1188: `Observed::recover`, a task of the App's), no new
 /// delivery while unwritable (C-1190: the App's bus), the gauge of
 /// halted handlers (C-1195), and a store damaged alerted and conditioned
 /// by the App's store (`Observed`) and never dead-lettered for, its step
 /// held or its output owed to be run again (C-1192:
 /// `handle_retries.test.rs`, `bus.test.rs`), each proved by
 /// angzarr-embedded's and angzarr-embedded-host's own tests
-/// (`retained.test.rs`, `observed.test.rs`, `app.test.rs`, `bus.test.rs`,
+/// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`, `bus.test.rs`,
 /// `failures.test.rs`); this runner drives the kernel over a store and
 /// binds no App, bus, meter or alert.
 const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_app_runtime_health",
-    why: "decision 14.164's retained write retry, delivery pause while unwritable, halted-handler gauge and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
+    why: "decision 14.164's test write after a refused one, delivery pause while unwritable, halted-handler gauge and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,

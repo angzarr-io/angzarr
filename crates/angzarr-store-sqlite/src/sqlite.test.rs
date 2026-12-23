@@ -1262,6 +1262,19 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
     }
 }
 
+/// Why: a start reads the streams its handlers wait on, and must cost what
+/// is waiting: read off the positions, it would cost every stream ever
+/// handled. It reads the index that holds the waiting ones alone, already
+/// in the order it answers in.
+#[tokio::test]
+async fn a_start_reads_the_streams_that_wait_and_no_other() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let plan = plan_of(&database, &crate::statements::waiting("order-ledger")).await;
+    let index = "SEARCH positions USING INDEX positions_waiting (handler=?)";
+    assert_eq!(plan, [index], "no sort beside it");
+}
+
 // ------------------------------------------------- opening, by those who read
 
 /// What a reader that answers empty for a store never written does: `list`
@@ -1403,7 +1416,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -1959,7 +1972,11 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         handler: "any",
         stream: s,
     };
-    assert_eq!(store.position(key).await, Ok(0), "no handler positioned");
+    assert_eq!(
+        store.position(key).await.map(|at| at.next),
+        Ok(0),
+        "no handler positioned"
+    );
     assert_eq!(store.pending(10).await, Ok(vec![]), "the outbox empty");
     let next = correlated(2, 3, 0xC1);
     assert_eq!(
@@ -2391,6 +2408,7 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         stream: source,
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     let outbox = [angzarr_ports::contract::entry(1, "stepper", 1)];
     let written = store
@@ -2416,7 +2434,11 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         handler: "stepper",
         stream: source,
     };
-    assert_eq!(store.position(key).await, Ok(0), "no position");
+    assert_eq!(
+        store.position(key).await.map(|at| at.next),
+        Ok(0),
+        "no position"
+    );
     assert_eq!(store.pending(9).await, Ok(vec![]), "no outbox entry");
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     drop(store);
@@ -2920,7 +2942,11 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
         assert_eq!(store.head(stream(n)).await.map(|h| h.next_sequence), Ok(1));
     }
     assert_eq!(store.read(stream(1), 0, None).await, Ok(kept), "events");
-    assert_eq!(store.position(key).await, Ok(0), "positions");
+    assert_eq!(
+        store.position(key).await.map(|at| at.next),
+        Ok(0),
+        "positions"
+    );
     assert_eq!(store.purge_snapshots().await, Ok(0), "nothing left");
 }
 
@@ -3256,6 +3282,7 @@ async fn a_policy_steps_entries_order_on_its_triggers_stream() {
         stream: a,
         expected: 0,
         next: 3,
+        waiting: None,
     }];
     store
         .write(Write {
@@ -3339,6 +3366,7 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         stream: s,
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     store
         .write(Write {
@@ -3355,7 +3383,7 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         Ok(vec![letter]),
         "kept on the file"
     );
-    assert_eq!(store.position(key).await, Ok(1));
+    assert_eq!(store.position(key).await.map(|at| at.next), Ok(1));
 }
 
 /// A stored letter that does not decode is the port's

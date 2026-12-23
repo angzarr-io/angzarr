@@ -19,7 +19,7 @@ use serde_json::Value;
 use tidemark::{Registry, Version};
 
 use crate::error::ImportError;
-use crate::generations::{self, v1, v2, v3, v4, v5, v6, v7, Count, Lined};
+use crate::generations::{self, v1, v2, v3, v4, v5, v6, v7, v8, Count, Lined};
 use crate::import::Decoder;
 use crate::SCHEMA_VERSION;
 
@@ -75,16 +75,17 @@ impl From<Digest<v2::Cover>> for Digest<v3::Cover> {
 }
 
 /// The digest's steps, as the export's ([`generations::registry`]).
-/// Versions 4 to 7 spell a cover as version 3 does (the same type), so
+/// Versions 4 to 8 spell a cover as version 3 does (the same type), so
 /// their steps change nothing.
-fn registry() -> Registry<Digest<v7::Cover>> {
-    Registry::<Digest<v7::Cover>>::builder(generations::OLDEST, SCHEMA_VERSION)
+fn registry() -> Registry<Digest<v8::Cover>> {
+    Registry::<Digest<v8::Cover>>::builder(generations::OLDEST, SCHEMA_VERSION)
         .forward::<Digest<v1::Cover>, Digest<v2::Cover>>(1)
         .forward::<Digest<v2::Cover>, Digest<v3::Cover>>(2)
         .forward::<Digest<v3::Cover>, Digest<v4::Cover>>(3)
         .forward::<Digest<v4::Cover>, Digest<v5::Cover>>(4)
         .forward::<Digest<v5::Cover>, Digest<v6::Cover>>(5)
         .forward::<Digest<v6::Cover>, Digest<v7::Cover>>(6)
+        .forward::<Digest<v7::Cover>, Digest<v8::Cover>>(7)
         .build()
         .expect("the steps run from the oldest version to the current one by one")
 }
@@ -156,7 +157,7 @@ pub fn compare_digests<R1: BufRead, R2: BufRead>(
 /// head and state.
 type Streams = BTreeMap<Vec<u8>, (Cover, u64, Option<angzarr_ports::angzarr_proto::Any>)>;
 
-fn streams(decoder: &Decoder<'_>, digest: Digest<v7::Cover>) -> Result<Streams, ImportError> {
+fn streams(decoder: &Decoder<'_>, digest: Digest<v8::Cover>) -> Result<Streams, ImportError> {
     let mut streams = BTreeMap::new();
     for Lined { line, record } in digest.lines {
         let cover: Cover = decoder.cover(&record.cover, line)?;
@@ -171,7 +172,7 @@ fn streams(decoder: &Decoder<'_>, digest: Digest<v7::Cover>) -> Result<Streams, 
 
 /// A digest read and stepped to the current version: at its header's
 /// version, or at `version` without a header.
-fn read<R: BufRead>(input: R, version: Version) -> Result<Digest<v7::Cover>, ImportError> {
+fn read<R: BufRead>(input: R, version: Version) -> Result<Digest<v8::Cover>, ImportError> {
     let mut lines = Vec::new();
     for (number, line) in (1u64..).zip(input.lines()) {
         let line = line.map_err(|e| ImportError::Read {
@@ -203,7 +204,7 @@ fn read<R: BufRead>(input: R, version: Version) -> Result<Digest<v7::Cover>, Imp
     let migrated = match version {
         1 => registry.migrate_from(parsed::<v1::Cover>(&lines)?, 1),
         2 => registry.migrate_from(parsed::<v2::Cover>(&lines)?, 2),
-        _ => registry.migrate_from(parsed::<v7::Cover>(&lines)?, version),
+        _ => registry.migrate_from(parsed::<v8::Cover>(&lines)?, version),
     };
     Ok(migrated
         .map_err(|cause| ImportError::Migrate { line: 0, cause })?
