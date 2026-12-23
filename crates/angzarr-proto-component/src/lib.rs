@@ -61,3 +61,7 @@ pub mod v1 {
 /// serves for these services.
 pub const FILE_DESCRIPTOR_SET: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/file_descriptor_set.bin"));
+
+#[cfg(target_arch = "wasm32")]
+#[path = "service_wasm.test.rs"]
+mod wasm_contract;

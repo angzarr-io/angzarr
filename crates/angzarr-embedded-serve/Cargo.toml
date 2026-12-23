@@ -36,9 +36,13 @@ angzarr-reads = { path = "../angzarr-reads" }
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 # The services' clients the tests call the served edge through.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
-# The served edge's runtime, and a loopback client's channel.
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
+# `CodedError` and `Deadline`, what a service's trait answers and takes
+# (dual_client.test.rs).
+angzarr-proto = { path = "../angzarr-proto" }
+# The served edge's runtime, and a loopback client's channel; and a server
+# of one service on its own listener (dual_client.test.rs).
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "router", "server"] }
 
 [lints]
 workspace = true

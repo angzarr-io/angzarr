@@ -26,10 +26,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use angzarr_coordinator_base::CodedError;
 use angzarr_ports::{BoxFuture, Time, UnixTime};
-use angzarr_proto::v1::{reason_args, AngzarrReason};
-use angzarr_proto_status::to_status;
+use angzarr_proto_status::{call, to_status};
 use tonic::body::Body;
 use tonic::codegen::{http, Service};
 
@@ -109,12 +107,7 @@ where
 /// The answer to a call whose deadline, `fell`, passed:
 /// `ANGZARR_REASON_DEADLINE_PASSED` with the instant.
 fn deadline_passed(fell: UnixTime) -> http::Response<Body> {
-    let deadline = prost_types::Timestamp::from(fell).to_string();
-    let coded = CodedError::spec(
-        AngzarrReason::DeadlinePassed,
-        [(reason_args::DEADLINE.to_string(), deadline)],
-    );
-    to_status(&coded).into_http()
+    to_status(&call::deadline_passed(fell)).into_http()
 }
 
 /// The shorter of two deadlines, or the one there is.
@@ -125,27 +118,11 @@ fn shorter(caller: Option<Duration>, limit: Option<Duration>) -> Option<Duration
     }
 }
 
-/// The caller's `grpc-timeout`, read as tonic's server reads it (at most
-/// eight digits, then `H`, `M`, `S`, `m`, `u` or `n`), so every deadline
-/// tonic keeps is kept here, for the same time. None when there is none or
-/// it cannot be read, as for tonic.
+/// The caller's `grpc-timeout`, read as tonic's server reads it, so every
+/// deadline tonic keeps is kept here, for the same time. None when there is
+/// none or it cannot be read, as for tonic.
 fn grpc_timeout(headers: &http::HeaderMap) -> Option<Duration> {
-    let value = headers.get(GRPC_TIMEOUT)?.to_str().ok()?;
-    let unit = value.chars().last()?;
-    let digits = &value[..value.len() - unit.len_utf8()];
-    if digits.len() > 8 {
-        return None;
-    }
-    let amount: u64 = digits.parse().ok()?;
-    match unit {
-        'H' => Some(Duration::from_secs(amount * 3600)),
-        'M' => Some(Duration::from_secs(amount * 60)),
-        'S' => Some(Duration::from_secs(amount)),
-        'm' => Some(Duration::from_millis(amount)),
-        'u' => Some(Duration::from_micros(amount)),
-        'n' => Some(Duration::from_nanos(amount)),
-        _ => None,
-    }
+    call::timeout(headers.get(GRPC_TIMEOUT)?.to_str().ok()?)
 }
 
 #[cfg(test)]

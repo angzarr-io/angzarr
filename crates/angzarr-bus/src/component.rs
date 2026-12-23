@@ -95,7 +95,8 @@ use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
 
-pub use local::{Deadline, LocalClient};
+pub use angzarr_proto::Deadline;
+pub use local::LocalClient;
 
 use dispatcher::{Dispatcher, Parts};
 use instance::Instance;

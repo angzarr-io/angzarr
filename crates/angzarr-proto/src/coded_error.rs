@@ -196,6 +196,15 @@ impl CodedError {
         Self::bug(AngzarrReason::HandlerPanicked.as_str_name(), [])
     }
 
+    /// A call the service does not implement (UNIMPLEMENTED): what a gRPC
+    /// server without the method answers, as angzarr-proto-status reads it.
+    pub fn unimplemented() -> Self {
+        CodedError {
+            code: Code::Unimplemented,
+            ..Self::bug(Code::Unimplemented.as_str_name(), [])
+        }
+    }
+
     /// A bug: a defect, never a business answer, an aggregate's own key
     /// included (a rejection that is not a typed refusal is a bug). It
     /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL), with `code` and `details` as its cause, flattened as

@@ -124,6 +124,7 @@ mod handle;
 mod hatch;
 mod ingester;
 mod kept;
+pub mod local;
 pub mod log;
 mod managed;
 pub mod markup;

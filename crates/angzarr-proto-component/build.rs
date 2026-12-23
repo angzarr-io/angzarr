@@ -19,6 +19,8 @@
 
 use std::path::PathBuf;
 
+#[path = "../angzarr-proto/build_services.rs"]
+mod services;
 #[path = "../angzarr-proto/build_support.rs"]
 mod support;
 
@@ -37,15 +39,14 @@ fn main() {
         .enable_type_names()
         .file_descriptor_set_path(out.join("file_descriptor_set.bin"))
         .bytes(["."]);
-    // The stubs only with feature `services`: without it, the messages alone.
-    let services = std::env::var_os("CARGO_FEATURE_SERVICES").is_some();
-    tonic_prost_build::configure()
-        .build_client(services)
-        .build_server(services)
-        .build_transport(false)
+    // The stubs only with feature `services`: without it, the messages and
+    // the services' traits alone.
+    let stubs = std::env::var_os("CARGO_FEATURE_SERVICES").is_some();
+    services::write_services(&mut config, stubs);
+    config
         .extern_path(".io.angzarr.v1", "::angzarr_proto::v1")
         // angzarr-proto's `Any`, whose value is a `Bytes`.
         .extern_path(".google.protobuf.Any", "::angzarr_proto::Any")
-        .compile_with_config(config, &files, std::slice::from_ref(&root))
-        .expect("tonic: compile angzarr's io.angzarr.component.v1 services");
+        .compile_protos(&files, std::slice::from_ref(&root))
+        .expect("prost: compile angzarr's io.angzarr.component.v1 services");
 }

@@ -103,3 +103,13 @@ mod tests;
 #[cfg(test)]
 #[path = "exposure.test.rs"]
 mod exposure;
+
+// One service's suite over its client in process and its gRPC client.
+#[cfg(test)]
+#[path = "dual_client.test.rs"]
+mod dual_client;
+
+// A stored older shape, read over gRPC.
+#[cfg(test)]
+#[path = "upcast_reads.test.rs"]
+mod upcast_reads;
