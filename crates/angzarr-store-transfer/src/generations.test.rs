@@ -696,6 +696,67 @@ fn version_7_steps_to_8_marking_each_parked_stream_in_its_place() {
     assert_eq!(lines, [7, 10, 9], "each at the letter that parks it");
 }
 
+/// WHY (ruling 86): a file from before parks were carried says a stream is
+/// held only by a letter at the sequence its receiver's position is at, 0
+/// where it has none. Imported unmarked, no start would find it. The step
+/// leaves it unfinished, main's or an edition's, as a store's own upgrade
+/// does. A letter moved past, or not come to, marks nothing, nor does a
+/// command's, nor another handler's; and where a letter parks the stream,
+/// its park is what is said.
+#[test]
+fn a_stream_held_before_parks_were_carried_steps_to_8_unfinished() {
+    let main = |n| json!({"aggregate": "tasks", "root": uuid(n)});
+    let mut edition = main(1);
+    edition["edition"] = json!("what-if");
+    let position = |cover: &Value, handler: &str, next: &str, waiting: Option<&str>| {
+        let mut position = json!({"position": {"cover": cover, "handler": handler, "next": next}});
+        if let Some(waiting) = waiting {
+            position["position"]["waiting"] = json!(waiting);
+        }
+        position
+    };
+    let letter = |cover: &Value, id: &str, at: Value| {
+        json!({"deadLetter": {"cover": cover, "at": at,
+            "letter": {"sourceComponent": "b"}, "id": id}})
+    };
+    let sequence = |n: &str| json!({"sequence": n});
+    let mut parks = letter(&main(5), "7", sequence("1"));
+    parks["deadLetter"]["parks"] = main(5);
+    let file = |upgraded: bool| {
+        let held = upgraded.then_some("");
+        let first = upgraded.then(|| position(&main(4), "b", "0", held));
+        let parked = upgraded.then_some("dead-lettered");
+        let end = json!({"end": {"records": if upgraded { "15" } else { "14" }, "streams": []}});
+        let mut records = vec![
+            position(&main(1), "a", "1", None),
+            position(&main(1), "b", "1", held),
+            letter(&main(1), "1", sequence("1")),
+            position(&edition, "b", "300", held),
+            letter(&edition, "2", sequence("300")),
+            position(&main(2), "b", "5", None),
+            letter(&main(2), "3", sequence("4")),
+            letter(&main(2), "4", sequence("6")),
+        ];
+        records.push(position(&main(3), "b", "1", None));
+        records.push(letter(&main(3), "5", json!({"commandId": uuid(1)})));
+        records.extend(first);
+        records.push(letter(&main(4), "6", sequence("0")));
+        records.push(position(&main(5), "b", "1", parked));
+        records.push(parks.clone());
+        records.push(json!({"suspension": {"aggregate": "tasks"}}));
+        records.push(end);
+        records
+    };
+    let migrated = registry()
+        .migrate_from(v7_file(&file(false)), 7)
+        .expect("version 7 migrates");
+    let mut expected = file(true);
+    let count = json!({"cover": main(4), "pages": "0", "head": "0", "positions": "1",
+        "reactorStates": "0", "deadLetters": "0"});
+    expected.last_mut().unwrap()["end"]["streams"] = json!([count]);
+    assert_eq!(json_of(&migrated.object), expected);
+}
+
 /// WHY: a version 7 suspension held its root in main and in every edition,
 /// and a version 8 one holds a stream in its edition alone (decision
 /// 14.180): read as main's, an edition's stream an operator stopped would
