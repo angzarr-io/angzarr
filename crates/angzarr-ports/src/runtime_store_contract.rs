@@ -16,11 +16,16 @@
 //! | `shared_handles` | [`RuntimeStore`] | two handles |
 //! | `export` | [`RuntimeStore`], [`Export`], [`Store`] | a store |
 //! | `import` | [`RuntimeStore`], [`Import`], [`Store`] | a store |
+//! | `follow` | [`RuntimeStore`], [`CommitNotify`], [`Store`] | a store |
 
 use angzarr_proto::uuid::Uuid;
 
-use super::{export_of, main_stream, page, page_rows, pages_of, pages_read, Exported};
+use super::{
+    append, assert_handed, export_of, fork, main_stream, page, page_rows, pages_of, pages_read,
+    Exported,
+};
 use crate::error::StoreError;
+use crate::notify::CommitNotify;
 use crate::runtime_store::{RuntimeStore, Suspension};
 use crate::store::{EventStore, Export, Import, ImportRow, Store};
 use crate::stream::StreamRef;
@@ -40,6 +45,7 @@ pub const CHECKS: &[&str] = &[
     "an_export_carries_every_suspension_after_the_streams_in_order",
     "an_imported_suspension_is_in_place",
     "an_import_into_a_store_holding_only_a_suspension_is_refused",
+    "a_lifted_suspension_hands_over_its_streams",
 ];
 
 /// Root `n`.
@@ -369,6 +375,29 @@ where
     assert_eq!(pages_read(&store, s).await, [], "nothing of it landed");
 }
 
+/// Why: a suspended stream's events wait, and no event need come after
+/// them: once the suspension is lifted, nothing but this hand-over starts
+/// them. A suspension holds its root in main and in every edition, so each
+/// of those streams is named; one alone would leave the others waiting.
+/// Another root's is not.
+pub async fn a_lifted_suspension_hands_over_its_streams<S>(store: S)
+where
+    S: Store + CommitNotify + RuntimeStore,
+{
+    let (main, other) = (main_stream("order", 1), main_stream("order", 2));
+    let forked = in_edition("order", 1, "what-if");
+    append(&store, main, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
+    append(&store, other, 0, &[page(0, 1)]).await.unwrap();
+    fork(&store, forked).await;
+    let suspension = Suspension::of_stream("order", main.root).for_component("summary");
+    suspend(&store, &suspension).await;
+    let mut follower = store.follow();
+    store.resume_suspension(&suspension).await.unwrap();
+    assert_handed(&mut follower, &[(main, 2), (forked, 1)], "lifted");
+}
+
 /// One test per check of an arm, under the caller's test attribute, each
 /// on a fresh store (or pair) from the last argument, evaluated once per
 /// test inside its `async fn`. `runtime_store_contract!(#[tokio::test],
@@ -403,6 +432,11 @@ macro_rules! runtime_store_contract {
         $crate::runtime_store_contract!(@each [$(#[$t])+], $f;
             an_imported_suspension_is_in_place,
             an_import_into_a_store_holding_only_a_suspension_is_refused,
+        );
+    };
+    (follow, $(#[$t:meta])+, $f:expr) => {
+        $crate::runtime_store_contract!(@each [$(#[$t])+], $f;
+            a_lifted_suspension_hands_over_its_streams,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

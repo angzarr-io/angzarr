@@ -37,8 +37,8 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
-    EventStore, Export, ExportRow, FeedCursors, FeedParkMark, Head, Import, ImportRow, Imported,
-    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
+    EventStore, Export, ExportRow, FeedCursors, FeedParkMark, Follower, Head, Import, ImportRow,
+    Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
     PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
     Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
     Suspension, Unlanded, Uuid, Watch, WireStamp, Write, Written,
@@ -2038,6 +2038,10 @@ impl CommitNotify for SqliteStore {
     /// ([`Watch`]) sees those.
     fn next_commit(&self) -> CommitWait {
         self.signal().wait()
+    }
+
+    fn follow(&self) -> Follower {
+        self.signal().follow()
     }
 }
 

@@ -46,7 +46,7 @@ use prost_types::Timestamp;
 use crate::changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
-use crate::notify::{CommitNotify, CommitSignal, CommitWait};
+use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower};
 use crate::store::{
     edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
     DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import,
@@ -1299,6 +1299,10 @@ impl CommitNotify for MemoryStore {
     /// counts them.
     fn next_commit(&self) -> CommitWait {
         self.signal.wait()
+    }
+
+    fn follow(&self) -> Follower {
+        self.signal.follow()
     }
 }
 

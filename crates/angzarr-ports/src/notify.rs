@@ -24,7 +24,19 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
+use angzarr_proto::v1::Cover;
+
 use crate::send::{MaybeSend, MaybeSync};
+
+/// One stream a commit wrote, and its head after it: the sequence its next
+/// event gets, as [`Head::next_sequence`](crate::Head) says it. It says
+/// where to read, not what was written: a follower reads from its own place
+/// to the head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touched {
+    pub stream: Cover,
+    pub head: u64,
+}
 
 /// A store's commit signal: clones share one. See the module.
 #[derive(Clone, Default)]
@@ -63,6 +75,18 @@ impl CommitSignal {
         for waker in woken.into_values() {
             waker.wake();
         }
+    }
+
+    /// A commit that wrote the streams of `touched` landed: each follower is
+    /// told of them, and every wait resolves as for [`notify`](Self::notify).
+    /// It never waits on a follower.
+    pub fn wrote(&self, _touched: &[Touched]) {
+        todo!("the commit hand-over")
+    }
+
+    /// A follower told of every commit from this call on.
+    pub fn follow(&self) -> Follower {
+        Follower {}
     }
 
     /// The signal, held without keeping it: for a registry of the signals
@@ -143,6 +167,19 @@ impl Drop for CommitWait {
     }
 }
 
+/// The streams a store's commits wrote, as they land
+/// ([`CommitNotify::follow`]).
+pub struct Follower {}
+
+impl Follower {
+    /// The streams written since the last call, each once at its highest
+    /// head, in no order; it waits until there is one. Dropped while it
+    /// waits, it loses nothing: the next call has it.
+    pub async fn next(&mut self) -> Vec<Touched> {
+        todo!("the commit hand-over")
+    }
+}
+
 /// Opt-in: a push when this store commits, through this handle or any
 /// other in this process that shares its commits. Never for another
 /// process's commit: [`Watch`](crate::Watch) is the fallback that sees
@@ -152,11 +189,25 @@ pub trait CommitNotify: MaybeSend + MaybeSync {
     /// call. Arm it before reading, so a commit between the read and the
     /// wait is not missed.
     fn next_commit(&self) -> CommitWait;
+
+    /// A follower attached now: told of every stream a commit writes from
+    /// this call on, by the time the call that committed answers, and even
+    /// when that call's caller has gone. A stream whose events may be handled
+    /// again is told too, at the head it has: a letter that parked it
+    /// removed or replayed, a suspension of it lifted (every edition's stream
+    /// of its root). So a stream may be told of at a head already given. A
+    /// suspension of a whole aggregate names no stream, so lifting one tells
+    /// nothing; nor does a position moved, or a refused write.
+    fn follow(&self) -> Follower;
 }
 
 impl<T: CommitNotify + ?Sized> CommitNotify for Arc<T> {
     fn next_commit(&self) -> CommitWait {
         (**self).next_commit()
+    }
+
+    fn follow(&self) -> Follower {
+        (**self).follow()
     }
 }
 
