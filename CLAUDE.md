@@ -140,7 +140,7 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   what a test would watch.
 - **One integration-test binary per crate**, `tests/it/main.rs`, a `mod` per subject; a separate target only for `harness = false` or process isolation, its `[[test]]` saying why.
 - Contract tests must break the build: `angzarr-ports` carries the conformance
-  suite every store runs; `angzarr-bus` the bus's; the spec's features run under
+  suite every store runs; the spec's features run under
   cucumber (`angzarr-router-conformance`, `angzarr-embedded-conformance`).
 - The generator's end-to-end apps run in three places. `angzarr-build-buyin-app`,
   `-kinds-app` and `-surface-app` are test-only workspace members (in the
