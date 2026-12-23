@@ -225,12 +225,11 @@ fn a_readiness_read_settling_the_letter_while_a_replay_is_asked_leaves_it_duplic
     assert_eq!(crashed.handed_one(), 2, "never handed again");
 }
 
-/// Why: a SKIP letter's projector was moved past its event without
-/// applying it (`ProjectorService.Advance`), so its position says nothing
-/// of a replay; settling it APPLIED would record an event applied that
-/// never was. It parks nothing, and is never settled.
+/// Why: a letter that parks nothing says nothing of whether its event was
+/// applied, though the projector's own position is past it; settling it APPLIED would record an event applied that
+/// never was.
 #[test]
-fn a_skip_letter_below_the_projectors_position_is_never_settled() {
+fn a_letter_that_parks_nothing_is_never_settled() {
     let store = MemoryStore::new();
     let viewed = Viewed::default();
     let registry = Arc::new(viewing(&viewed));
@@ -239,17 +238,16 @@ fn a_skip_letter_below_the_projectors_position_is_never_settled() {
         crate::Driven::serving(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
-                .on_retryable(no_retries())
-                .on_handler_failure(OnHandlerFailure::Skip),
+                .on_retryable(no_retries()),
         ))
     };
     handled(&store, &registry, nth(1), 1);
     viewed.db().fails_on = Some(1);
-    for n in 2..=3 {
-        let _answered = (kernel().handle::<Account, _>(&store, nth(n), &at(n as i64))).ready();
-    }
-    viewed.db().fails_on = None;
-    assert_eq!(viewed.holds(&cover("account", 1)), Some(2), "moved past 1");
+    let _answered = (kernel().handle::<Account, _>(&store, nth(2), &at(2))).ready();
+    let kept = (crate::DeadLetterStore::kept_letters(&store, None, usize::MAX)).ready();
+    crate::toys::unparked(&store, VIEW, &kept.unwrap()[0], &[]);
+    let viewed = viewed.applied(&cover("account", 1), &[0, 1]);
+    assert_eq!(viewed.holds(&cover("account", 1)), Some(1), "past it");
     let settled = (kernel().settle_replays(&store, VIEW, &at(50))).ready();
     assert_eq!(settled, Ok(vec![]));
     let kept = (kernel().list_dead_letters(&store, None, usize::MAX)).ready();

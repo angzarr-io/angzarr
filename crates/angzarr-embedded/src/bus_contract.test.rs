@@ -53,7 +53,7 @@ impl ProjectorService for Sinking {
             };
             match self.sink.handle(delivery).await {
                 Ok(()) => Ok(ProjectResponse::default()),
-                Err(Failing::Bug(report)) => Err(CodedError::bug(report.code(), [])),
+                Err(Failing::Bug(report)) => Err(passed_failure(report.code())),
                 Err(Failing::Retryable(report)) => Err(CodedError::retryable_bug(
                     RetryableStatus::Unavailable,
                     report.code(),
@@ -68,6 +68,14 @@ impl crate::toys::Named for Sinking {
     fn name(&self) -> &str {
         &self.name
     }
+}
+
+/// The failure of a component's own the served bus dead-letters and passes,
+/// which is what the suite states of one: an input it cannot read. Any other
+/// parks its stream (decision 14.163), handed nothing more.
+fn passed_failure(why: &str) -> CodedError {
+    let kind = angzarr_router::error::PayloadKind::Event;
+    CodedError::undecodable(kind, "/toy", "toy", why)
 }
 
 /// The suite's policy, as the router's policy component: each root it
@@ -92,7 +100,7 @@ impl PolicyService for Reacting {
                 sequence: cause,
             };
             let roots = (self.react.react(&trigger).await)
-                .map_err(|report| CodedError::bug(report.code(), []))?;
+                .map_err(|report| passed_failure(report.code()))?;
             let record = pack(&ledger::Record {
                 source_sequence: cause.as_ref().map_or(0, |s| s.sequence),
                 cents: 0,
@@ -204,14 +212,10 @@ impl Embedded {
     fn new() -> Embedded {
         let registry = Arc::new(crate::toys::registry());
         let letters = Arc::new(MemoryDeadLetters::new());
-        // SKIP: the bus contract's policy bug either moves past or is
-        // handed again; a parked stream, handed nothing, is neither
-        // (decision 14.163), so the harness runs its policies under SKIP.
         let kernel = Kernel::new(
             Settings::new(registry)
                 .log_with(letters.clone())
-                .on_retryable(no_retries())
-                .on_handler_failure(crate::OnHandlerFailure::Skip),
+                .on_retryable(no_retries()),
         );
         Embedded {
             store: FaultyStore::new(MemoryStore::new()),

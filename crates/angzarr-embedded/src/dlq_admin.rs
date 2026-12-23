@@ -11,8 +11,7 @@
 //! again, or is still pending, releases nothing. A letter a replay of
 //! which landed is handled: a second replay is recorded DUPLICATE and
 //! delivers nothing (decision 14.168). A letter whose events are below
-//! its handler's position (SKIP, or a failure found after an outbox
-//! write) is resequenced: validated against the handler's state as it is
+//! its handler's position (a failure found after an outbox write) is resequenced: validated against the handler's state as it is
 //! now and reattempted on it, the handler alone, its position left past
 //! it, the replay warned that it ran out of order; a projector is handed
 //! it only when it declares accepts_resequenced. One of a stream another
@@ -521,7 +520,7 @@ impl Kernel {
     }
 
     /// `kept`'s events, `book`, below its handler's position (it was moved
-    /// past them: SKIP, or a failure found after an outbox write),
+    /// past them: a failure found after an outbox write),
     /// RESEQUENCED (decision 14.168, event-receivers.md §4.1): validated
     /// against `receiver`'s current state ([`Kernel::resequence_refused`]),
     /// then reattempted on it as a new input, its position left where it
@@ -841,9 +840,7 @@ impl Kernel {
         };
         let setting = self.failure_setting(handler);
         let halted = setting.halts_at(held.len());
-        if setting.mode != crate::OnHandlerFailure::Skip {
-            self.measured_by().handler_halted(handler, halted);
-        }
+        self.measured_by().handler_halted(handler, halted);
         if halted || self.handler_named(handler).is_err() {
             return;
         }

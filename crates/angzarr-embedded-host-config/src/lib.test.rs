@@ -503,23 +503,19 @@ fn exposures_widen_from_none_to_loopback_to_ip() {
     assert!(Expose::Loopback < Expose::Ip);
 }
 
-/// `handlers.on_handler_failure` is `skip`, `park` (the default, when the
+/// `handlers.on_handler_failure` is `park` (the default, when the
 /// key or the mapping is left out) or `halt`, every event handler's
 /// failure setting (decision 14.163); anything else is refused at its key.
 #[test]
 fn the_handlers_mapping_sets_what_a_handlers_failure_does() {
     let mode = |body: &str| read(body).map(|c| c.handlers.on_handler_failure);
-    for (text, want) in [
-        ("skip", OnFailure::Skip),
-        ("park", OnFailure::Park),
-        ("halt", OnFailure::Halt),
-    ] {
+    for (text, want) in [("park", OnFailure::Park), ("halt", OnFailure::Halt)] {
         let body = format!("handlers:\n  on_handler_failure: {text}\n");
         assert_eq!(mode(&body), Ok(want), "{text}");
     }
     assert_eq!(mode("handlers: {}\n"), Ok(OnFailure::Park));
     assert_eq!(mode(""), Ok(OnFailure::Park));
-    for bad in ["sometimes", "Park", "move_past"] {
+    for bad in ["sometimes", "Park", "skip"] {
         assert_eq!(
             refused_at(&format!("handlers:\n  on_handler_failure: {bad}\n")).1,
             "handlers.on_handler_failure".to_string(),

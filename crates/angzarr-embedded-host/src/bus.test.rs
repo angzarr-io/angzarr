@@ -609,7 +609,7 @@ impl angzarr_embedded::Spawn for LoggedSpawn {
 
 /// Why (silent-error audit F1): an item a bus-run handler fails is
 /// reported by the serve only to the host's report callback, which a host
-/// that gave none leaves told nothing; under SKIP its letter is kept, but
+/// that gave none leaves told nothing; its letter is kept, but
 /// under the in-place retry a held item had no record at all. Each item
 /// failed is logged under the bus's target whatever the callback, naming
 /// the subscription, the stream and what became of it.
@@ -621,7 +621,6 @@ async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(Arc::new(LoggedSpawn(logged.clone())))
-        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
         .bus_over(Flaky::over(&store, 0))
         .start()
         .await
@@ -636,7 +635,7 @@ async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
     let failed = logged.of(angzarr_embedded::log::BUS);
     assert_eq!(failed[0].level.to_string(), "WARN", "{failed:?}");
     assert_eq!(failed[0].field("subscription"), Some(BROKEN));
-    assert_eq!(failed[0].field("outcome"), Some("passed"));
+    assert_eq!(failed[0].field("outcome"), Some("held"));
     assert!(failed[0].field("reason").is_some(), "{failed:?}");
     drop(app.shutdown(std::time::Duration::ZERO).await);
 }

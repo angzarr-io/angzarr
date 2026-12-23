@@ -6,7 +6,7 @@
 //! change-feed cursor taken when the projector was declared, before any
 //! event was written: each stream is handed from where the projector
 //! answers it is. A scenario of a failure setting (a letter parking the
-//! stream, SKIP) runs on a served bus, made deterministic, as the async
+//! stream) runs on a served bus, made deterministic, as the async
 //! configuration's failure handling does ([`crate::SERVED`]).
 
 use std::collections::BTreeMap;

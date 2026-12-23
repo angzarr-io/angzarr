@@ -330,7 +330,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
 async fn a_config_in_hand_runs_as_its_file_does() {
     use angzarr_embedded::OnHandlerFailure;
     let dir = TestDir::new("angzarr-host-app");
-    let body = "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: skip\n";
+    let body = "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: halt\n";
     let path = written(&dir, body);
     let text = crate::disk::read_to_string(&path).unwrap();
     let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
@@ -345,7 +345,7 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     .unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
     let mode = |app: &App<_>| app.kernel().failure_setting("any").mode;
-    assert_eq!(mode(&in_hand), OnHandlerFailure::Skip);
+    assert_eq!(mode(&in_hand), OnHandlerFailure::Halt);
     assert_eq!(mode(&in_hand), mode(&from_file));
     assert_eq!(in_hand.kernel().retryable(), from_file.kernel().retryable());
 }

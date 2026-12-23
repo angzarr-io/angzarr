@@ -43,7 +43,7 @@
 //!   malformed: no root, no record id; one its destination cannot decode)
 //!   is dead-lettered (rejected_fact, the ingester its component) and
 //!   follows its failure setting ([`OnHandlerFailure`](super::OnHandlerFailure)):
-//!   SKIP advances the feed past it and goes on; PARK advances the feed to
+//!   PARK advances the feed to
 //!   the record before it and parks it there, the rest of the ingester's
 //!   feeds read on; HALT parks it and ends the serve.
 //!
@@ -75,7 +75,6 @@ use super::book::ReferenceBookExt;
 use super::check::Sampled;
 use super::dead_letter::Component;
 use super::error::{Failure, KernelError, Recovery};
-use super::failures::OnHandlerFailure;
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
 use super::registry::IngesterEntry;
@@ -542,8 +541,7 @@ impl<'h, S: Store> Ingest<'h, S> {
     /// What the ingester's failure setting makes of its bug (`letter`: the
     /// fact, its record's id and the error) on `feed`, read from `held`,
     /// `handled` past the facts before it, `after` past the fact itself:
-    /// SKIP keeps its letter and advances past it (`None`: the batch goes
-    /// on); PARK advances to `handled`, then keeps its letter and parks the
+    /// PARK advances to `handled`, then keeps its letter and parks the
     /// feed in one write, halting the ingester past its park bound; HALT
     /// parks the feed and halts it. Held when the letter is not kept or the
     /// advance fails: read again, the letter raised again.
@@ -559,12 +557,6 @@ impl<'h, S: Store> Ingest<'h, S> {
     ) -> Option<Batch> {
         let setting = self.kernel.failure_setting(&on.entry.name);
         let lettered = (book, Component::ingester(&on.entry.name), (error, 0));
-        if setting.mode == OnHandlerFailure::Skip {
-            if !self.lettered(on, feed, external_id, lettered, None).await {
-                return Some(Batch::Held);
-            }
-            return self.advanced_to(on, (feed, held), after).await;
-        }
         // Advanced first: a crash before the park reads the record again.
         if let Some(batch) = self.advanced_to(on, (feed, &mut *held), handled).await {
             return Some(batch);

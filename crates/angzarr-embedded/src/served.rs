@@ -283,8 +283,8 @@ impl Kernel {
     /// on its `last` attempt dead-lettered at its cap (`attempt` its
     /// retries so far); any other dead-lettered at once. Its letter is
     /// kept in the store, placed at `at`, stamped `now`. Failed, the
-    /// failure as the bus settles it: passed, its letter kept and its
-    /// failure setting SKIP, or the run not decoding (decision 14.163);
+    /// failure as the bus settles it: passed, its letter kept, when
+    /// the run does not decode (decision 14.163);
     /// else held. Under PARK and HALT the letter kept parks the stream in
     /// the same write (its park mark, decision 14.168), and the bus holds
     /// it, handing nothing more while the mark names a letter
@@ -369,7 +369,7 @@ impl Kernel {
             };
         }
         let mut port = self.port(store, &letters);
-        let passes = self.projector_passes(name, &failure.cause);
+        let passes = Self::projector_passes(&failure.cause);
         let park = match (passes, at) {
             (false, Some((stream, _))) => Some(Parking {
                 handler: name,
@@ -472,8 +472,7 @@ impl Run<'_> {
     /// command's outbox `entry` in one write, and are relayed in turn.
     /// HandleRefusal's failure is the policy's bug, the refused command
     /// dead-lettered and its entry cleared, the letter parking the
-    /// trigger's stream as the policy's failure setting says
-    /// ([`Run::parked_after`]; decision 14.168). Of the failures, a store failure
+    /// trigger's stream (decision 14.168). Of the failures, a store failure
     /// whatever failed before it, else the first ([`keep_failure`]); the
     /// entry is done either way.
     pub(super) async fn translated<S: Store>(
@@ -491,7 +490,7 @@ impl Run<'_> {
             Err(failed) => {
                 let trigger = trigger_of(delivered);
                 let at = process_manager::placed_at(&trigger);
-                let park = self.parked_after(policy.name(), at);
+                let park = at.map(|(stream, _)| stream);
                 let cleared = port.clear_entry(policy.name(), &entry.id, (at, park), true);
                 if let Err(e) = cleared.await {
                     return store(e);

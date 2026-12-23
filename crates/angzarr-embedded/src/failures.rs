@@ -35,9 +35,6 @@ use crate::handle::OutboxOwner;
 /// (`EventStore::letter_reads` offers none) parks nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OnHandlerFailure {
-    /// Move the position past the failed event: the stream goes on, the
-    /// letter the record to replay.
-    Skip,
     /// Hold that stream at the failed event: its later events wait behind
     /// it, in order, while every other stream of the handler flows. While
     /// more streams are parked than the park bound
@@ -81,13 +78,11 @@ impl Default for FailureSetting {
 
 impl FailureSetting {
     /// Whether `held` streams held by a handler's park marks halt it:
-    /// under HALT any; under PARK more than its bound; under SKIP never (a
-    /// stream parked under another setting stays parked). The halt itself,
+    /// under HALT any; under PARK more than its bound. The halt itself,
     /// read from the marks whenever it is asked, running or restarted:
     /// nothing else halts a handler or keeps it halted (decision 14.176).
     pub(crate) fn halts_at(self, held: usize) -> bool {
         match self.mode {
-            OnHandlerFailure::Skip => false,
             OnHandlerFailure::Park => held > self.park_bound.get() as usize,
             OnHandlerFailure::Halt => held > 0,
         }

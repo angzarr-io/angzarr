@@ -1962,6 +1962,53 @@ pub fn streams(store: &MemoryStore) -> Vec<Cover> {
     listed.into_iter().map(|(cover, _)| cover).collect()
 }
 
+/// The position just past the events `letter` holds.
+pub fn letter_past(letter: &crate::angzarr_ports::KeptLetter) -> u64 {
+    use crate::v1::angzarr_dead_letter::Payload;
+    let Some(Payload::RejectedEvents(book)) = &letter.letter.letter.payload else {
+        panic!("events: {letter:?}");
+    };
+    book.pages.last().expect("an event").plain_sequence() + 1
+}
+
+/// `letter` of `owner`'s kept again under a new id, parking nothing, and
+/// `marks` written with it.
+pub fn unparked(
+    store: &(impl EventStore + crate::DeadLetterStore),
+    owner: &str,
+    letter: &crate::angzarr_ports::KeptLetter,
+    marks: &[crate::angzarr_ports::Mark<'_>],
+) {
+    let keys = [letter.letter.key().expect("a key")];
+    let removed = crate::DeadLetterStore::remove_dead_letters(store, &keys);
+    removed.ready().expect("the parking letter removed");
+    let letters = [letter.letter.clone()];
+    let write = crate::Write {
+        marks,
+        dead_letters: &letters,
+        ..crate::Write::by(owner)
+    };
+    EventStore::write(store, write).ready().expect("kept");
+}
+
+/// `letter` of `owner`'s left below its position, parking nothing
+/// ([`unparked`]): what a failure found after the step's own write leaves
+/// once its park is lifted.
+pub fn moved_past(
+    store: &(impl EventStore + PositionStore + crate::DeadLetterStore),
+    owner: &str,
+    letter: &crate::angzarr_ports::KeptLetter,
+) {
+    let stream = &letter.letter.stream;
+    let mark = crate::angzarr_ports::Mark {
+        stream: StreamRef::try_from(stream).expect("a stream"),
+        expected: position(store, owner, stream),
+        next: letter_past(letter),
+        waiting: None,
+    };
+    unparked(store, owner, letter, &[mark]);
+}
+
 /// `handler`'s position on `stream`.
 pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u64 {
     let stream = StreamRef::try_from(stream).expect("a well-formed cover");

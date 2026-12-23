@@ -12,17 +12,14 @@ use crate::angzarr_router::Deadline;
 use crate::Settings;
 use std::sync::{Arc, Mutex};
 
-use angzarr_ports::faulty::{At, Fault, FaultyStore};
+use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::Uuid;
 use angzarr_proto::v1::{Cover, Snapshot};
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
 use crate::toys::prelude::*;
-use crate::toys::{
-    at, command, cover, ledger, ledger_root, no_retries, registry, Account, AccountCmd,
-    AccountEvent, Edit as _, Ledger,
-};
+use crate::toys::{at, command, cover, no_retries, registry, Account, AccountCmd, Edit as _};
 use crate::v1::{CommandBook, EventPage};
 use crate::{
     DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Payload as _, Position,
@@ -131,8 +128,7 @@ fn projecting(projector: &Sequences) -> Registry {
 }
 
 /// `book` handled through `registry` over `store` at `seconds`, on a
-/// served bus with no retries, under SKIP: a dead-lettered failure moves
-/// the mark past (a projector's hold under PARK and HALT is
+/// served bus with no retries (a projector's own failures are
 /// `projector_failures.test.rs`'s). What the call answered, and the
 /// failures the bus reported.
 fn handled(
@@ -151,8 +147,7 @@ fn handled(
     let kernel = Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(crate::OnHandlerFailure::Skip),
+            .on_retryable(no_retries()),
     );
     let answered = crate::Driven::serving(kernel)
         .told(reports.told())
@@ -294,30 +289,6 @@ fn a_projector_behind_a_gap_is_caught_up_before_the_commit() {
     sound(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0], vec![1], vec![2]]);
     assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
-}
-
-/// Why: under SKIP a projector's failure is dead-lettered and the stream
-/// goes on: its mark moves past the failed book with the dead letter, so the event is
-/// kept as a letter and never handed again (a mark only on success or
-/// with a dead letter), and the failure is the bus's report, the call
-/// answering its own commit (decision 14.171).
-#[test]
-fn a_failing_projectors_mark_moves_past_with_its_dead_letter() {
-    let store = MemoryStore::new();
-    let seen = Sequences::failing_on(0);
-    let ours = Arc::new(projecting(&seen));
-    let failure = stands(&store, &ours, nth(1), 1);
-    assert!(
-        failure.iter().any(|failed| failed.subscription == SEEN),
-        "the projection's failure reported: {failure:?}"
-    );
-    let stream = cover("account", 1);
-    let letters = store.dead_letters(sref(&stream)).ready().unwrap();
-    assert_eq!(letters.len(), 1, "dead-lettered: {letters:?}");
-    assert_eq!(position(&store, SEEN, &stream), 1, "past the letter");
-
-    sound(&store, &ours, nth(2), 2);
-    assert_eq!(seen.books(), [vec![0], vec![1]], "never handed again");
 }
 
 /// What a [`Faulted`] store does at the projector's next position read.
@@ -616,36 +587,6 @@ fn a_retryable_failure_driven_leaves_the_book_owed() {
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
 }
 
-/// Why: another instance can move the mark past a book between this
-/// one's read and its mark: the mark is covered, which is no failure,
-/// and the dead letter of the projector's failure is its own still, so
-/// it is kept, in a write of its own.
-#[test]
-fn a_covered_mark_keeps_the_projectors_dead_letter() {
-    let store = Faulted::default();
-    let seen = Sequences::failing_on(0);
-    let ours = Arc::new(projecting(&seen));
-    store.at_seen(AtSeen::Then(Box::new(|faulty| {
-        faulty.before(At::Write, |memory| {
-            let stream = cover("account", 1);
-            crate::testing::mark(memory, SEEN, sref(&stream), 1)
-                .ready()
-                .unwrap();
-        });
-    })));
-    let failure = stands(&store, &ours, nth(1), 1);
-    assert!(
-        failure.iter().any(|failed| failed.subscription == SEEN),
-        "the projection's failure reported: {failure:?}"
-    );
-    assert!(
-        store.inner.ran(At::Write),
-        "the other instance marked first"
-    );
-    assert_eq!(letters(store.memory()), 1, "the letter kept");
-    assert_eq!(position(store.memory(), SEEN, &cover("account", 1)), 1);
-}
-
 /// Why: a projector's dead letter is kept in the write that moves its mark
 /// past the book, so a write the store refuses keeps neither: the book
 /// stays owed below the mark (at least once) and is handed again (here
@@ -685,68 +626,6 @@ fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
     sound(&store, &ours, nth(2), 2);
     assert_eq!(seen.books(), [vec![0], vec![0], vec![1]], "in order");
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
-}
-
-/// Account deposits, each booked into the ledger twice: one commit, two
-/// ledger books.
-struct Twice;
-
-impl crate::Policy for Twice {
-    type Sources = Account;
-    fn on_event(
-        &self,
-        event: &crate::markup::Received<'_>,
-        ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
-        let event = event.any();
-        let Ok(AccountEvent::Deposited(cents)) = AccountEvent::from_any(event) else {
-            return Ok(None);
-        };
-        let record = ledger::Record {
-            source_sequence: crate::toys::trigger_sequence(ctx),
-            cents,
-        };
-        let commands = crate::markup::Commands::<Ledger>::none().send(ledger_root(), &record);
-        Ok(Some(commands.send(ledger_root(), &record).into_outputs()))
-    }
-}
-
-impl crate::toys::DeclaredPolicy for Twice {
-    const NAME: &'static str = "twice";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<ledger::Record>()];
-}
-
-/// Why: under SKIP a projector's own failure leaves its stream flowing at
-/// once (decision 14.163, C-1157): the book it fails on in a commit is
-/// dead-lettered and passed, and the books after it on the same stream
-/// are handed in that same call, in stream order, not left owed until the
-/// stream's next commit.
-#[test]
-fn the_books_after_a_failed_one_in_a_commit_are_handed_under_skip() {
-    let store = Faulted::default();
-    let seen = Sequences::failing_on(0).once();
-    let mut ours = registry();
-    ours.declared_policy(Twice).unwrap();
-    ours.handler_projector(&["ledger"], seen.clone()).unwrap();
-    let ours = Arc::new(ours);
-    sound(&store, &ours, nth(1), 1);
-    let _failed = stands(&store, &ours, nth(2), 2);
-    let ledger = Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ledger_root()),
-        edition: None,
-    };
-    assert_eq!(seen.books(), [vec![0], vec![1]], "the second book handed");
-    assert_eq!(
-        position(store.memory(), SEEN, &ledger),
-        2,
-        "past the letter and the book after it"
-    );
-
-    sound(&store, &ours, nth(3), 3);
-    assert_eq!(seen.books(), [vec![0], vec![1], vec![2], vec![3]]);
-    assert_eq!(position(store.memory(), SEEN, &ledger), 4);
 }
 
 /// `book` handled as a SIMPLE call through `registry` over `store` at

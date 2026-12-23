@@ -18,9 +18,8 @@
 //! self-positioned projector past the event its letter holds, except a
 //! delete, which tells it to move past (`ProjectorService.Advance`) before
 //! it removes the letter. A crash inside a delete is settled the same way,
-//! recorded APPLIED rather than removed. A SKIP letter parks nothing: the
-//! projector was moved past its event without applying it, and is never
-//! settled.
+//! recorded APPLIED rather than removed. A letter that parks nothing is
+//! never settled.
 //!
 //! A settle and a replay of the same letter, or two settles, can each
 //! read it unreplayed: each records its replay unless one has landed, in

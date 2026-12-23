@@ -40,7 +40,6 @@ use super::check::Sampled;
 use super::dead_letter::{self, CallLetters, Cause, Component};
 use super::driver::Driver;
 use super::error::{class, fault_of, fault_of_kernel, Class, KernelError};
-use super::failures::OnHandlerFailure;
 use super::handle::{Kernel, OutboxOwner, Subscribed};
 use super::hatch::Projector;
 use super::kept::{KeptPositions, OwnPositions};
@@ -326,8 +325,8 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
     }
 
     /// `projector`'s failure `error` on `events`, `book`'s, which will not
-    /// pass: its letter, and what the failure setting says of its position,
-    /// in one write.
+    /// pass: its letter, which parks the stream at them, and the mark that it
+    /// waits there, in one write.
     async fn given_up(
         &self,
         projector: &Projector,
@@ -348,26 +347,17 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         let first = book.next().saturating_sub(1);
         let first = (book.pages.first()).map_or(first, |page| page.plain_sequence());
         let letters = letters.place(Some((book.stream.cover(), first)));
-        let passes = self.kernel.failure_setting(name).mode == OnHandlerFailure::Skip;
-        let (mark, how) = match passes {
-            true => {
-                let next = book.next();
-                (book.mark(next), Handled::To { next, answer: None })
-            }
-            false => (book.parked(&key), Handled::Parked),
-        };
         let parks: Vec<Park<'_>> = (0..letters.len())
-            .filter(|_| !passes)
             .map(|letter| Park {
                 stream: book.stream.at(),
                 letter,
             })
             .collect();
         // One that keeps its own position has no mark of the store's to share
-        // its letter's write: the letter first, so that nothing is passed or
+        // its letter's write: the letter first, so that nothing is
         // parked without it.
         let keeps = projector.keeper().is_some();
-        let own = [mark];
+        let own = [book.parked(&key)];
         let marks: &[_] = if keeps { &[] } else { &own };
         let write = Write {
             marks,
@@ -375,21 +365,17 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             parks: &parks,
             ..Write::by(name)
         };
-        let outcome = match passes {
-            true => Outcome::Passed,
-            false => Outcome::DeadLettered,
-        };
-        self.failed(book, fault_of_kernel(&error), outcome);
+        self.failed(book, fault_of_kernel(&error), Outcome::DeadLettered);
         let mut wrote = self.store.write(write).await.map(drop);
         if keeps && wrote.is_ok() {
             wrote = self.positions.save(&own).await;
         }
-        if wrote.is_ok() && !passes {
+        if wrote.is_ok() {
             let none = CallLetters::new(self.kernel.settings().dead_letters(), None);
             let mut port = self.kernel.port(&*self.store, &none);
             self.kernel.alert_halted(&mut port, name).await;
         }
-        self.landed(wrote, how)
+        self.landed(wrote, Handled::Parked)
     }
 
     // -------------------------------------- a policy's, a process manager's

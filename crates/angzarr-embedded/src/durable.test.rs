@@ -56,11 +56,10 @@ fn kept(store: &Recording, stream: &Cover) -> Vec<crate::DeadLetter> {
     store.inner().dead_letters(at).ready().unwrap()
 }
 
-/// A policy's bug, moved past under SKIP: its letter is kept in the one
-/// write that moves the policy's position past the trigger, no other write
-/// keeps any, and it is the very letter the log was handed.
+/// A policy's bug, its stream parked: its letter is kept in the one write
+/// that marks the policy's position at the trigger, no other write keeps any, and it is the very letter the log was handed.
 #[test]
-fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
+fn a_policys_bug_is_kept_in_the_write_that_holds_its_position_at_it() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
@@ -68,9 +67,7 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::Driven::serving(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Skip),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
     let store = Recording::default();
@@ -113,8 +110,8 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     );
     assert_eq!(
         with_letters[0].positions,
-        [("unlucky".to_string(), account.clone(), trigger + 1)],
-        "the write that moves the position past the trigger"
+        [("unlucky".to_string(), account.clone(), trigger)],
+        "the write that holds the position at the trigger"
     );
     assert_eq!(with_letters[0].letters, [at_trigger]);
     assert!(with_letters[0].landed);
@@ -136,9 +133,7 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::Driven::serving(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Skip),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);

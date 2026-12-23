@@ -883,43 +883,6 @@ async fn a_self_positioned_registry_projector_keeps_its_own_position_driven_or_s
     }
 }
 
-/// Why (decision 14.172 as amended): SKIP moves a handler past the event
-/// it failed on. A self-positioned projector's position is its own, so
-/// the runtime tells it so (Advance, from the position it read); recording
-/// nothing, it was handed the failed event again at its next ask, the SKIP
-/// undone and a second letter kept.
-#[tokio::test]
-async fn skip_advances_a_self_positioned_projector_past_the_event_it_failed_on() {
-    let store = MemoryStore::new();
-    let viewed = Viewed::default();
-    viewed.db().fails_on = Some(1);
-    let ours = Arc::new(viewing(&viewed));
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(
-        Settings::new(ours.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(crate::OnHandlerFailure::Skip),
-    );
-    let driven = crate::Driven::serving(kernel);
-    for n in 1..=3 {
-        let answered = driven
-            .handle::<Account, _>(&store, nth(n), &at(n as i64))
-            .await;
-        assert!(answered.is_ok(), "{answered:?}");
-    }
-    let stream = cover("account", 1);
-    assert_eq!(
-        viewed.db().advanced,
-        [(1, Some(0))],
-        "told to move past 1 from 0, and past nothing it handled"
-    );
-    assert_eq!(viewed.handed(), [0, 1, 2], "1 handed once");
-    assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");
-    assert_eq!(viewed.holds(&stream), Some(2));
-    assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
-}
-
 /// Why (decision 14.172 as amended; dlq-admin.md): deleting the letter that
 /// parks a stream moves the stream past the letter without handing its
 /// events. A self-positioned projector's position is its own, so the

@@ -342,7 +342,7 @@ fn letter_events(letter: &KeptLetter) -> &EventBook {
 
 /// The position just past what `letter` holds.
 fn letter_past(letter: &KeptLetter) -> u64 {
-    letter_events(letter).pages.last().unwrap().plain_sequence() + 1
+    crate::toys::letter_past(letter)
 }
 
 /// dlq-admin.md, replay (C-1159): a replay of the parked stream's letter
@@ -814,7 +814,7 @@ fn a_commands_replay_its_aggregate_refuses_is_recorded_failed_with_the_refusal()
 /// a replay that delivers events twice.
 #[test]
 fn a_letter_its_handler_has_not_reached_is_not_replayable_and_records_nothing() {
-    let parked = Parked::new(OnHandlerFailure::Skip);
+    let parked = Parked::new(OnHandlerFailure::Park);
     let stream = cover("account", 2);
     let ahead = parked.position(2) + 10;
     let page = EventPage {
@@ -860,23 +860,20 @@ fn a_letter_its_handler_has_not_reached_is_not_replayable_and_records_nothing() 
 
 /// dlq-admin.md §4, event entries (decision 14.162): a letter whose
 /// handler, a projector declaring accepts_resequenced, was moved past it
-/// (SKIP) is re-delivered to that handler alone:
+/// is re-delivered to that handler alone:
 /// its events handed once, its position never rewound, and the replay
-/// recorded APPLIED, the letter no longer counting. Guards a SKIP letter
+/// recorded APPLIED, the letter no longer counting. Guards a passed letter
 /// refused replay, one replayed by rewinding the position (handing what
 /// followed it twice), and one handed again by a later run.
 #[test]
 fn a_passed_letters_replay_hands_its_events_once_and_nothing_twice() {
-    let parked = Parked::declaring(OnHandlerFailure::Skip);
-    let letters = parked.kept();
-    let letter = letters[0].clone();
+    let parked = Parked::declaring(OnHandlerFailure::Park);
+    let letter = passed_letter(&parked);
     let Some(Letter::RejectedEvents(book)) = &letter.letter.letter.payload else {
         panic!("events: {letter:?}");
     };
     let handed: Vec<u64> = book.pages.iter().map(EventPage::plain_sequence).collect();
     let passed = parked.position(1);
-    assert!(passed >= letter_past(&letter), "passed");
-    parked.projector.mended();
     let kernel = parked.kernel();
     let replayed = answered(
         kernel
@@ -913,16 +910,20 @@ fn a_passed_letters_replay_hands_its_events_once_and_nothing_twice() {
         .unwrap();
     assert_eq!(
         counts.of("summary").unreplayed_letters,
-        letters.len() as u64 - 1,
+        0,
         "the replayed letter stops counting"
     );
 }
 
-/// The SKIP letter of [`Parked`]'s projector on account 1, below its
-/// position, and the projector mended: what a resequenced replay replays.
+/// The letter of [`Parked`]'s projector on account 1, below its position
+/// ([`crate::toys::moved_past`]), which is at the stream's head, and the projector mended: what a resequenced replay
+/// replays.
 fn passed_letter(parked: &Parked) -> KeptLetter {
-    let letter = parked.kept()[0].clone();
-    assert!(parked.position(1) >= letter_past(&letter), "passed");
+    crate::toys::moved_past(&parked.store, "summary", &parked.letter());
+    let letter = parked.letter();
+    let stream = cover("account", 1);
+    let head = pages(&parked.store, &stream).len() as u64;
+    (crate::testing::mark(&parked.store, "summary", sref(&stream), head).ready()).unwrap();
     parked.projector.mended();
     letter
 }
@@ -936,7 +937,7 @@ fn passed_letter(parked: &Parked) -> KeptLetter {
 /// would ignore it or overwrite newer state with it.
 #[test]
 fn a_projector_not_declaring_accepts_resequenced_is_refused_a_resequenced_replay() {
-    let parked = Parked::new(OnHandlerFailure::Skip);
+    let parked = Parked::new(OnHandlerFailure::Park);
     let letter = passed_letter(&parked);
     let kernel = parked.kernel();
     let replay = &answered(
@@ -983,7 +984,7 @@ fn a_projector_not_declaring_accepts_resequenced_is_refused_a_resequenced_replay
 /// a preview the operator never sees.
 #[test]
 fn a_declaring_projectors_resequenced_replay_is_marked_and_its_preview_kept() {
-    let parked = Parked::declaring(OnHandlerFailure::Skip);
+    let parked = Parked::declaring(OnHandlerFailure::Park);
     let letter = passed_letter(&parked);
     let preview = crate::pack(&crate::toys::ledger::Record {
         source_sequence: 7,
@@ -1119,18 +1120,11 @@ struct Keeping {
     registry: Arc<Registry>,
     store: MemoryStore,
     log: Arc<MemoryDeadLetters>,
-    setting: OnHandlerFailure,
 }
 
 impl Keeping {
-    /// Account 1 opened and the keeper caught up on it, its failures
-    /// moved past (SKIP).
+    /// Account 1 opened and the keeper caught up on it.
     fn new() -> Keeping {
-        Keeping::under(OnHandlerFailure::Skip)
-    }
-
-    /// [`Keeping::new`], its failures under `setting`.
-    fn under(setting: OnHandlerFailure) -> Keeping {
         let keeper = Keeper::default();
         let mut registry = registry();
         registry.component_policy(keeper.clone()).unwrap();
@@ -1140,7 +1134,6 @@ impl Keeping {
             registry,
             store: MemoryStore::new(),
             log: Arc::new(MemoryDeadLetters::new()),
-            setting,
         };
         opened(&keeping.store, &Arc::new(crate::toys::registry()), 1, 0);
         crate::toys::caught_up(&keeping.store, &keeping.registry, &cover("account", 1));
@@ -1152,8 +1145,7 @@ impl Keeping {
         crate::Driven::serving(Kernel::new(
             Settings::new(self.registry.clone())
                 .log_with(self.log.clone())
-                .on_retryable(no_retries())
-                .on_handler_failure(self.setting),
+                .on_retryable(no_retries()),
         ))
     }
 
@@ -1192,21 +1184,17 @@ impl Keeping {
 }
 
 /// dlq-admin.md §4, event entries: a policy that failed on an event and
-/// was moved past it (SKIP) is handed the event again by its replay, its
+/// was moved past it is handed the event again by its replay, its
 /// command sent once; a second replay is recorded DUPLICATE and hands
 /// nothing (decision 14.168), and the position stays past. Guards a
-/// policy's SKIP letter refused replay, or a replay that books the deposit
+/// policy's passed letter refused replay, or a replay that books the deposit
 /// twice.
 #[test]
 fn a_passed_policy_letters_replay_sends_its_command_once() {
     let keeping = Keeping::new();
-    keeping.keeper.failing.store(true, SeqCst);
-    let kernel = keeping.kernel();
-    let _failed = (kernel.handle::<Account, _>(&keeping.store, deposit(1, 5, 3), &at(20))).ready();
-    let letter = keeping.letter();
+    let letter = passed_deposit(&keeping, &cover("account", 1));
     let passed = position(&keeping.store, "keeper", &cover("account", 1));
     assert!(keeping.recorded().is_empty(), "nothing booked");
-    keeping.keeper.failing.store(false, SeqCst);
     let first = keeping.replay(letter.id, 30);
     assert_eq!(first.outcome(), WireOutcome::Applied);
     assert_eq!(
@@ -1225,14 +1213,15 @@ fn a_passed_policy_letters_replay_sends_its_command_once() {
     assert_eq!(keeping.got(letter.id).replays, [first, again]);
 }
 
-/// The keeper's SKIP letter of a deposit to `stream`, below its position,
-/// the keeper failing on it and then mended.
-fn skipped_deposit(keeping: &Keeping, stream: &Cover) -> KeptLetter {
+/// The keeper's letter of a deposit to `stream`, below its position
+/// ([`crate::toys::moved_past`]), the keeper failing on it and then mended.
+fn passed_deposit(keeping: &Keeping, stream: &Cover) -> KeptLetter {
     keeping.keeper.failing.store(true, SeqCst);
     let deposit = command(stream.clone(), AccountCmd::Deposit(5).to_any()).id(3);
     let kernel = keeping.kernel();
     let _failed = (kernel.handle::<Account, _>(&keeping.store, deposit, &at(20))).ready();
     keeping.keeper.failing.store(false, SeqCst);
+    crate::toys::moved_past(&keeping.store, "keeper", &keeping.letter());
     keeping.letter()
 }
 
@@ -1244,15 +1233,10 @@ fn skipped_deposit(keeping: &Keeping, stream: &Cover) -> KeptLetter {
 #[test]
 fn a_failed_resequenced_reattempt_parks_nothing() {
     let keeping = Keeping::new();
-    let letter = skipped_deposit(&keeping, &cover("account", 1));
+    let letter = passed_deposit(&keeping, &cover("account", 1));
     let passed = position(&keeping.store, "keeper", &cover("account", 1));
     keeping.keeper.failing.store(true, SeqCst);
-    let parking = Kernel::new(
-        Settings::new(keeping.registry.clone())
-            .log_with(keeping.log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Park),
-    );
+    let parking = keeping.kernel();
     let replayed = (parking.replay_dead_letter(&keeping.store, letter.id, &at(30))).ready();
     let replay = answered(replayed);
     assert_eq!(replay.outcome(), WireOutcome::Failed);
@@ -1280,14 +1264,11 @@ fn deposited(
     keeping.keeper.failing.store(false, SeqCst);
 }
 
-/// `keeping`'s keeper under PARK.
-fn parking(keeping: &Keeping) -> crate::Driven<'_> {
-    crate::Driven::serving(Kernel::new(
-        Settings::new(keeping.registry.clone())
-            .log_with(keeping.log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Park),
-    ))
+/// [`deposited`], the keeper failing on it and moved past it.
+fn passed_over(keeping: &Keeping, deposit: (i64, u128, i64)) {
+    deposited(keeping, &keeping.kernel(), deposit, true);
+    let kept = kept_all(keeping);
+    crate::toys::moved_past(&keeping.store, "keeper", kept.last().expect("a letter"));
 }
 
 /// Every letter `keeping`'s store keeps, in id order.
@@ -1306,9 +1287,8 @@ fn kept_all(keeping: &Keeping) -> Vec<KeptLetter> {
 #[test]
 fn a_resequenced_replay_of_a_parked_stream_is_held_and_runs_once_released() {
     let keeping = Keeping::new();
-    let skipping = keeping.kernel();
-    deposited(&keeping, &skipping, (5, 3, 20), true);
-    let parking = parking(&keeping);
+    passed_over(&keeping, (5, 3, 20));
+    let parking = keeping.kernel();
     deposited(&keeping, &parking, (6, 4, 21), true);
     deposited(&keeping, &parking, (7, 5, 22), false);
     let [first, second] = kept_all(&keeping).try_into().expect("two letters");
@@ -1367,10 +1347,9 @@ fn a_resequenced_replay_of_a_parked_stream_is_held_and_runs_once_released() {
 #[test]
 fn held_replays_run_in_the_order_they_were_asked_for() {
     let keeping = Keeping::new();
-    let skipping = keeping.kernel();
-    deposited(&keeping, &skipping, (5, 3, 20), true);
-    deposited(&keeping, &skipping, (6, 4, 21), true);
-    let parking = parking(&keeping);
+    passed_over(&keeping, (5, 3, 20));
+    passed_over(&keeping, (6, 4, 21));
+    let parking = keeping.kernel();
     deposited(&keeping, &parking, (7, 5, 22), true);
     let [earlier, later, parked] = kept_all(&keeping).try_into().expect("three letters");
     for (letter, t) in [(&later, 30), (&earlier, 31)] {
@@ -1411,7 +1390,7 @@ fn why_code(replay: &DeadLetterReplay) -> &str {
 fn a_resequenced_replay_of_a_purged_event_is_refused() {
     let keeping = Keeping::new();
     let account = cover("account", 1);
-    let letter = skipped_deposit(&keeping, &account);
+    let letter = passed_deposit(&keeping, &account);
     let head = pages(&keeping.store, &account).len() as u64;
     (keeping.store.purge(sref(&account), head)).ready().unwrap();
     let letters = [letter.letter.clone()];
@@ -1452,7 +1431,7 @@ fn a_resequenced_replay_on_an_ended_edition_is_refused() {
     let keeping = Keeping::new();
     let stream = crate::toys::cover_in("account", 1, "what-if");
     crate::toys::fork(&keeping.store, &stream);
-    let letter = skipped_deposit(&keeping, &stream);
+    let letter = passed_deposit(&keeping, &stream);
     (keeping
         .store
         .end_edition("what-if", &crate::v1::EventMeta::default()))
@@ -1555,7 +1534,7 @@ fn ledger_cover() -> Cover {
 /// or whose failed replay releases the stream.
 #[test]
 fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lands() {
-    let keeping = Keeping::under(OnHandlerFailure::Park);
+    let keeping = Keeping::new();
     keeping.keeper.translating_fails.store(true, SeqCst);
     let kernel = keeping.kernel();
     let refused = deposit(1, crate::toys::LEDGER_LIMIT + 1, 3);
@@ -1772,164 +1751,4 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     assert_eq!(position(&keeping.store, "keeper", &account), keeper_at);
     assert_eq!(position(&keeping.store, "summary", &account), 0);
     assert_eq!(position(&keeping.store, "account", &account), 0);
-}
-
-/// [`Fails`] keeping its own position (decision 14.172): it holds none
-/// (it never commits a view while failing), so the runtime writes no
-/// position for it, and its letters are the call's only write.
-#[derive(Clone, Default)]
-struct SelfPositioned(Fails);
-
-impl crate::angzarr_router::cpb::ProjectorService for SelfPositioned {
-    fn project<'a>(
-        &'a self,
-        request: &'a cpb::ProjectRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        Box::pin(async move {
-            crate::angzarr_router::cpb::ProjectorService::project(&self.0, request, Deadline::NONE)
-                .await
-        })
-    }
-
-    fn positions<'a>(
-        &'a self,
-        _: &'a cpb::PositionsRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
-        Box::pin(std::future::ready(Ok(cpb::PositionsResponse::default())))
-    }
-
-    fn list_positions<'a>(
-        &'a self,
-        _: &'a cpb::ListPositionsRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
-        Box::pin(std::future::ready(
-            Ok(cpb::ListPositionsResponse::default()),
-        ))
-    }
-
-    fn clear<'a>(
-        &'a self,
-        _: &'a cpb::ClearRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
-        Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
-    }
-
-    fn advance<'a>(
-        &'a self,
-        _: &'a cpb::AdvanceRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
-        Box::pin(std::future::ready(Ok(cpb::AdvanceResponse {})))
-    }
-}
-
-impl crate::toys::Named for SelfPositioned {
-    fn name(&self) -> &str {
-        "summary"
-    }
-
-    fn keeps_position(&self) -> bool {
-        true
-    }
-}
-
-/// The registry with `projector` registered for the accounts, keeping its
-/// own position.
-fn self_positioned(projector: &Fails) -> Registry {
-    let mut registry = registry();
-    registry
-        .handler_projector(&["account"], SelfPositioned(projector.clone()))
-        .unwrap();
-    registry
-}
-
-/// Why (silent-error audit F4): a self-positioned projector under SKIP
-/// commits its own position, so the letter its failure raises is the one
-/// record of the event it passed, and the runtime writes nothing else in
-/// that call. A replay of its letter that fails again raises a letter
-/// whose write the store refuses (here for good, a refusal no medium
-/// condition marks); it was dropped with no word, and only the host's
-/// dead-letter log, which by default keeps nothing, had it. The loss is
-/// logged at error, naming the component, the stream and the store's
-/// failure.
-#[test]
-fn a_letter_a_self_positioned_projectors_replay_cannot_keep_is_logged() {
-    let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
-    let letter = parked.kept()[0].clone();
-    parked.projector.failing_with("toy-view-gone");
-    let faulty = FaultyStore::new(parked.store.clone());
-    faulty.fail([Fault::Discontinuous]);
-    let logged = crate::testing::Logged::new();
-    let replayed = tracing::dispatcher::with_default(&logged.dispatch(), || {
-        (parked
-            .kernel()
-            .replay_dead_letter(&faulty, letter.id, &at(30)))
-        .ready()
-    });
-
-    let writes = faulty.writes();
-    let refused = writes.first().expect("a write");
-    assert!(
-        !refused.landed && !refused.letters.is_empty(),
-        "the refused write is the replay's letter: {writes:?} {replayed:?}"
-    );
-    let lost = logged.of(crate::log::LETTER);
-    assert_eq!(lost.len(), 1, "{lost:?}");
-    assert_eq!(lost[0].level.to_string(), "ERROR");
-    assert_eq!(lost[0].field("component"), Some("summary"));
-    assert!(
-        lost[0]
-            .field("stream")
-            .is_some_and(|stream| stream.starts_with("account/")),
-        "{lost:?}"
-    );
-    assert_eq!(
-        lost[0].field("reason"),
-        Some("angzarr-ports-store-discontinuous")
-    );
-}
-
-/// Why (silent-error audit F4, the catch-up's site): a catch-up writes
-/// its call's letters after its drive and discards that write's answer
-/// (`Kernel::caught_up_on`). It drops nothing: the drive keeps every
-/// letter its steps raise (a refused letter write holds the item, which
-/// is handed again and lettered again), and the call's own letters are
-/// never handed a step, so that write has none to keep. A self-positioned
-/// projector failing on account 1 under SKIP, caught up over a store that
-/// refuses the first letter write: each of the stream's events is
-/// lettered and kept, the refused one on its retry, and no letter is
-/// written twice once kept.
-#[test]
-fn a_catch_ups_own_letter_write_has_no_letter_to_lose() {
-    let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
-    let faulty = FaultyStore::new(parked.store.clone());
-    faulty.fail([Fault::Discontinuous]);
-    let scope = crate::toys::Scope::Stream(cover("account", 1));
-    let caught = (parked.kernel().catch_up(&faulty, "summary", scope, &at(30))).ready();
-
-    let writes = faulty.writes();
-    let lettered = |landed: bool| -> Vec<DeadLetterAt> {
-        (writes.iter())
-            .filter(|write| write.landed == landed)
-            .flat_map(|write| write.letters.iter().map(|(_, at, _)| *at))
-            .collect()
-    };
-    let places: Vec<DeadLetterAt> = (0..4).map(DeadLetterAt::Sequence).collect();
-    assert_eq!(
-        lettered(false),
-        places[..1],
-        "the first refused: {writes:?}"
-    );
-    assert_eq!(lettered(true), places, "each kept once: {writes:?}");
-    let caught = caught.expect("caught up");
-    assert_eq!(caught[0].dead_lettered, 4, "{caught:?}");
-    let kept: Vec<DeadLetterAt> = (parked.kept().into_iter())
-        .filter(|kept| kept.letter.stream == cover("account", 1))
-        .map(|kept| kept.letter.at)
-        .collect();
-    assert_eq!(kept, places, "every letter kept in the store");
 }

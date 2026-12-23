@@ -620,11 +620,7 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
         "ledger: ANGZARR_REASON_HANDLER_UNAVAILABLE aggregate=ledger cause=not-running stream={} retry_count=3",
         crate::error::cover_text(&ledger_cover())
     );
-    for setting in [
-        OnHandlerFailure::Skip,
-        OnHandlerFailure::Park,
-        OnHandlerFailure::Halt,
-    ] {
+    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let (registry, calls) = recovering(usize::MAX);
         let store = MemoryStore::new();
         let log = Arc::new(MemoryDeadLetters::new());
@@ -1253,7 +1249,7 @@ fn open() -> CommandBook {
 /// bug), so a resume sends nothing again.
 #[test]
 fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
-    for setting in [OnHandlerFailure::Skip, OnHandlerFailure::Park] {
+    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
         let log = Arc::new(MemoryDeadLetters::new());
         let kernel = crate::Driven::serving(Kernel::new(

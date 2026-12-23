@@ -269,7 +269,6 @@ fn the_retry_and_policy_settings_are_the_kernels() {
     );
     let mode = |m| on_handler_failure(m);
     assert_eq!(mode(OnFailure::default()), OnHandlerFailure::default());
-    assert_eq!(mode(OnFailure::Skip), OnHandlerFailure::Skip);
     assert_eq!(mode(OnFailure::Park), OnHandlerFailure::Park);
     assert_eq!(mode(OnFailure::Halt), OnHandlerFailure::Halt);
 }
@@ -310,30 +309,30 @@ fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {
 fn a_components_own_failure_setting_reaches_the_kernel() {
     use angzarr_embedded::OnHandlerFailure;
     use std::num::NonZeroU32;
-    let mut halting = aggregate("summary", "rust");
-    halting.on_handler_failure = Some(OnFailure::Halt);
+    let mut parking = aggregate("summary", "rust");
+    parking.on_handler_failure = Some(OnFailure::Park);
     let mut bounded = aggregate("ledger", "rust");
     bounded.park_bound = NonZeroU32::new(2);
     let config = HostConfig {
-        components: vec![halting, bounded, aggregate("plain", "rust")],
+        components: vec![parking, bounded, aggregate("plain", "rust")],
         handlers: HandlersConfig {
-            on_handler_failure: OnFailure::Skip,
+            on_handler_failure: OnFailure::Halt,
             park_bound: NonZeroU32::new(7).unwrap(),
         },
         ..HostConfig::default()
     };
     let (app, own) = handler_failures(&config);
-    assert_eq!(app.mode, OnHandlerFailure::Skip);
+    assert_eq!(app.mode, OnHandlerFailure::Halt);
     assert_eq!(app.park_bound.get(), 7);
     let summary = own.of("summary").expect("its own");
     assert_eq!(
         (summary.mode, summary.park_bound.get()),
-        (OnHandlerFailure::Halt, 7)
+        (OnHandlerFailure::Park, 7)
     );
     let ledger = own.of("ledger").expect("its own");
     assert_eq!(
         (ledger.mode, ledger.park_bound.get()),
-        (OnHandlerFailure::Skip, 2)
+        (OnHandlerFailure::Halt, 2)
     );
     assert_eq!(own.of("plain"), None, "the application's");
 }

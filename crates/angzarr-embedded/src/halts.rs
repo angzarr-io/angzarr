@@ -8,7 +8,7 @@ use angzarr_ports::metrics::Metrics;
 use angzarr_proto::v1::Cover;
 
 use super::dead_letter::CallLetters;
-use super::failures::{FailureSetting, OnHandlerFailure, RuntimeMemory};
+use super::failures::{FailureSetting, RuntimeMemory};
 use super::handle::Kernel;
 use super::log;
 use super::registry::Registry;
@@ -131,15 +131,12 @@ pub(crate) fn halt_sources(
 
 /// Whether `handler`, under `setting`, is halted now (decision 14.176):
 /// its streams of `sources` that the park marks `port` reads hold call
-/// for a halt. Under SKIP nothing is read: SKIP never halts.
+/// for a halt.
 pub(crate) async fn halted_by_marks<S: Store>(
     port: &mut StorePort<'_, S>,
     handler: &str,
     (setting, sources): (FailureSetting, &[String]),
 ) -> Result<bool, StoreError> {
-    if setting.mode == OnHandlerFailure::Skip {
-        return Ok(false);
-    }
     let held = port.held_streams(handler, sources).await?;
     Ok(setting.halts_at(held.len()))
 }
@@ -158,9 +155,6 @@ pub(crate) async fn alert_if_halted<S: Store>(
     (setting, sources): (FailureSetting, &[String]),
     metrics: &dyn Metrics,
 ) {
-    if setting.mode == OnHandlerFailure::Skip {
-        return;
-    }
     let Ok(held) = port.held_streams(handler, sources).await else {
         return;
     };

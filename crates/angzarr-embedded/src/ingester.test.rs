@@ -560,27 +560,9 @@ fn lettered_pi_3(served: &Served) {
     assert_eq!(origin.external_id, "pi_3");
 }
 
-/// C-1300, SKIP. WHY: an ingester's failure setting is every handler's
-/// (decision 14.173): its bug (a fact with no root) is dead-lettered and
-/// alerted, and under SKIP the feed moves past it (an advance to its
-/// record) and goes on: pi_4 is recorded.
-#[test]
-fn a_fact_the_ingester_got_wrong_is_skipped_under_skip() {
-    let (served, store, db) = rootless_pi_3(OnHandlerFailure::Skip);
-
-    assert_eq!(served.ended, Ok(Ingested::Stopped));
-    lettered_pi_3(&served);
-    assert_eq!(recorded(&store), ["pi_4"]);
-    let db = db.lock().unwrap();
-    assert!(
-        db.calls.iter().any(|call| call == "advance 3 from 2"),
-        "{:?}",
-        db.calls
-    );
-    assert_eq!(db.held, Some(4));
-}
-
-/// C-1300, PARK. WHY: under PARK, the default, the feed is advanced to the
+/// C-1300. WHY: an ingester's failure setting is every handler's (decision
+/// 14.173): its bug (a fact with no root) is dead-lettered and alerted, and
+/// under PARK, the default, the feed is advanced to the
 /// record before the failing one and parked there: nothing after it is
 /// read or recorded, the ingester holding the feed past pi_2.
 #[test]
@@ -817,7 +799,7 @@ fn a_fact_its_sends_do_not_list_is_the_ingesters_bug() {
         &store,
         &registry,
         &db,
-        (OnHandlerFailure::Skip, no_retries()),
+        (OnHandlerFailure::Park, no_retries()),
     );
 
     let [letter] = served.letters.as_slice() else {
@@ -828,7 +810,7 @@ fn a_fact_its_sends_do_not_list_is_the_ingesters_bug() {
     };
     assert_eq!(reason.code, "ANGZARR_REASON_UNDECLARED_OUTPUT");
     assert!(recorded(&store).is_empty());
-    assert_eq!(db.lock().unwrap().held, Some(4));
+    assert_eq!(db.lock().unwrap().held, Some(3), "parked");
 }
 
 /// WHY: a Read that fails (the feed unreachable) holds the feed: it is

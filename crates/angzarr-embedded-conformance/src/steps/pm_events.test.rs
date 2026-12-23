@@ -912,17 +912,12 @@ fn nothing_appended_or_sent(w: &mut Coordinator, aggregate: String, root: String
 }
 
 fn position_follows_bug(w: &mut Coordinator, name: String, order: String) {
-    // Past the trigger under SKIP; at it under PARK (the default) and
-    // HALT, the stream parked (decision 14.163).
+    // At the trigger, the stream parked (decision 14.163).
     let source = w.cover("order", &order);
     let head = w.pages(&source).len() as u64;
-    let expected = match w.failure_setting {
-        angzarr_embedded::OnHandlerFailure::Skip => head,
-        _ => head - 1,
-    };
     assert_eq!(
         w.position(&name, &source),
-        expected,
+        head - 1,
         "{:?}",
         w.failure_setting
     );

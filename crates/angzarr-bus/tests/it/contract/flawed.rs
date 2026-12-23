@@ -1271,12 +1271,6 @@ mod bus_checks {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_poison_check_fails_a_bus_that_keeps_no_letter() {
-        let check = kit::a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap;
-        catches(Flaw::NoLetters, "dead-lettered", check).await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn the_long_gap_check_fails_a_bus_that_skips_an_event() {
         let check = kit::a_long_gap_is_recovered_within_credit;
         catches(Flaw::Skips, "in order, once each", check).await;

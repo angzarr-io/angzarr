@@ -1,5 +1,5 @@
 //! handler_failure.feature (decision 14.163): an event handler's own
-//! failure under its own setting, SKIP, PARK or HALT, each handler's in
+//! failure under its own setting, PARK or HALT, each handler's in
 //! `Coordinator::failures` (`Settings::handler_failures`). The policies and
 //! projectors here run inline, in their trigger's chain, so an event a
 //! Given records is handed to them as it is recorded; a When that hands
@@ -30,10 +30,9 @@ use crate::tests::policy::{bare, locked};
 use crate::tests::readiness::{event_names, inline_named, run_inline};
 use crate::tests::world::Coordinator;
 
-/// `said`, SKIP, PARK or HALT, as a mode.
+/// `said`, PARK or HALT, as a mode.
 pub(crate) fn mode(said: &str) -> OnHandlerFailure {
     match said {
-        "SKIP" => OnHandlerFailure::Skip,
         "PARK" => OnHandlerFailure::Park,
         "HALT" => OnHandlerFailure::Halt,
         other => panic!("no failure setting {other}"),
@@ -226,21 +225,21 @@ async fn records(w: &mut Coordinator, order: &str, event: &str) {
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose failure setting is (SKIP|PARK|HALT)$"#,
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose failure setting is (PARK|HALT)$"#,
         |w, c| {
             policy_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
     given(
-        r#"^a policy "(\w+)" whose failure setting is (SKIP|PARK|HALT) and whose park bound is (\d+)$"#,
+        r#"^a policy "(\w+)" whose failure setting is (PARK|HALT) and whose park bound is (\d+)$"#,
         |w, c| {
             bounded_policy(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose failure setting is (?:left at its default|(SKIP|PARK|HALT)(?: and whose park bound is (\d+))?)$"#,
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose failure setting is (?:left at its default|(PARK|HALT)(?: and whose park bound is (\d+))?)$"#,
         |w, c| {
             projector_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
@@ -314,7 +313,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
-        r#"^a policy "(\w+)" whose failure setting is (SKIP|PARK|HALT) and whose park bound is (\d+), its stream order "([\w-]+)" parked by a letter$"#,
+        r#"^a policy "(\w+)" whose failure setting is (PARK|HALT) and whose park bound is (\d+), its stream order "([\w-]+)" parked by a letter$"#,
         |w, c| {
             Box::pin(async move {
                 bounded_policy_parked(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await
@@ -349,7 +348,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         Box::pin(restarts(w))
     }),
     when(
-        r#"^a projector "(\w+)" is configured with failure setting (PARK|SKIP|HALT) and park bound (\d+)$"#,
+        r#"^a projector "(\w+)" is configured with failure setting (PARK|HALT) and park bound (\d+)$"#,
         |w, c| {
             configured(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -439,7 +438,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^an? (policy|projector) "(\w+)" subscribed to "([\w-]+)" whose (?:failure setting is (SKIP|PARK|HALT)|retry policy has (?:a cap of (\d+) attempts|no cap))$"#,
+        r#"^an? (policy|projector) "(\w+)" subscribed to "([\w-]+)" whose (?:failure setting is (PARK|HALT)|retry policy has (?:a cap of (\d+) attempts|no cap))$"#,
         |w, c| {
             subscribed_with(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
             done()
@@ -465,7 +464,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { delivered_to_projector(w, c.arg(0), c.arg(1)).await }),
     ),
     given(
-        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose failure setting is (SKIP|PARK|HALT), whose business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+")$"#,
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose failure setting is (PARK|HALT), whose business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+")$"#,
         |w, c| {
             policy_sending_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
             done()

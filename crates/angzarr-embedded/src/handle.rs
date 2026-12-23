@@ -32,8 +32,8 @@
 //!   dead-lettered by its code and args), and the kernel's refusal of its
 //!   answer (a malformed or undeclared output), and an output its
 //!   destination rejects as the policy's own, follow the failure setting
-//!   ([`OnHandlerFailure`]: SKIP moves the position past the trigger, PARK
-//!   holds that stream, HALT the whole policy); a handler that cannot
+//!   ([`OnHandlerFailure`](super::OnHandlerFailure): PARK holds that stream, HALT the whole
+//!   policy); a handler that cannot
 //!   parse its input (its trigger, or a process manager's history) moves
 //!   it past whatever that says, and so does a destination's failure of a
 //!   command or fact the policy sent (decision 14.163). A
@@ -118,7 +118,7 @@ use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::error::{class, Class};
 use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
-use super::failures::{FailureSetting, OnHandlerFailure, RuntimeMemory};
+use super::failures::{FailureSetting, RuntimeMemory};
 use super::halts::{alert_if_halted, halt_sources};
 use super::log;
 use super::policy::{
@@ -385,14 +385,13 @@ impl Kernel {
         &self.memory
     }
 
-    /// Whether projector `name`'s failure `failure`, dead-lettered, moves
-    /// its position past the run (decision 14.163): under SKIP, and for a
-    /// run that does not decode under every setting (bad parsing never
-    /// retries). Otherwise the position stays at the run, and its letter
-    /// there parks the stream ([`Self::held_at_letter`]).
-    fn projector_passes(&self, name: &str, failure: &Report) -> bool {
-        self.failure_setting(name).mode == OnHandlerFailure::Skip
-            || super::route::is_unparseable_report(failure)
+    /// Whether a projector's failure `failure`, dead-lettered, moves
+    /// its position past the run (decision 14.163): only for a run that does
+    /// not decode (bad parsing never retries). Otherwise the position stays
+    /// at the run, and its letter there parks the stream
+    /// ([`Self::held_at_letter`]).
+    fn projector_passes(failure: &Report) -> bool {
+        super::route::is_unparseable_report(failure)
     }
 
     pub fn registry(&self) -> &Registry {
@@ -1179,8 +1178,8 @@ impl Kernel {
     }
 
     /// `book`, behind which `entry`'s catch-up failed with `failure`:
-    /// handed all the same when the catch-up's events were passed (SKIP,
-    /// or events that do not decode; decision 14.163), the stream going
+    /// handed all the same when the catch-up's events were passed (they
+    /// do not decode; decision 14.163), the stream going
     /// on, else left owed behind them. The catch-up's failure, the first.
     async fn past_catch_up<S: Store>(
         &self,
@@ -1299,7 +1298,7 @@ impl Kernel {
         }
         let passed = match &handed {
             Ok(()) => true,
-            Err(failure) => lettered && self.projector_passes(&entry.name, failure),
+            Err(failure) => lettered && Self::projector_passes(failure),
         };
         if lettered && !passed {
             let _owed = self.held_at_letter(port, &entry.name, cover).await;
@@ -2212,7 +2211,7 @@ impl<'k> Run<'k> {
     /// [`Run::unlanded`]), past it whatever the failure setting says; an
     /// output its destination rejects as the policy's own, and a malformed
     /// output (a refusal callback's: React's are checked whole,
-    /// [`Run::orders`]), as the setting says ([`Run::past_bug`]); a
+    /// [`Run::orders`]), as the setting says ([`Run::held_at_bug`]); a
     /// failure the kernel would run again (a fact not recorded among them:
     /// decision 14.120) holds it.
     async fn output<S: Store>(
@@ -2227,7 +2226,7 @@ impl<'k> Run<'k> {
             Ok(checked) => checked,
             Err(m) => {
                 let error = StepError::Kernel(KernelError::Malformed(m));
-                self.past_bug(port, positions, error.code())
+                self.held_at_bug(port, positions, error.code())
                     .await
                     .map_err(|e| (e, Moves::Held))?;
                 return Err((error, Moves::BySetting));
@@ -2261,7 +2260,7 @@ impl<'k> Run<'k> {
     /// as any input, [`Order::check_logged`]: one for an aggregate it cannot
     /// route, C-0736), is refused whole, nothing sent (policies.md §2),
     /// dead-lettered, `position` following
-    /// the bug setting ([`Run::past_bug`]); a retryable failure is run again
+    /// the bug setting ([`Run::held_at_bug`]); a retryable failure is run again
     /// under the retry policy ([`Run::retried`], C-0444) and at its retries
     /// dead-lettered with them, `position` doing what a bug's does; a
     /// refused answer (an undeclared output among them) is a bug too,
@@ -2286,7 +2285,7 @@ impl<'k> Run<'k> {
                 let error = KernelError::Router(error);
                 let payload = Payload::RejectedEvents(event.clone());
                 dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
-                self.past_bug(port, position, error.code()).await?;
+                self.held_at_bug(port, position, error.code()).await?;
                 return Err(StepError::Kernel(error));
             }
         };
@@ -2298,7 +2297,7 @@ impl<'k> Run<'k> {
         match malformed {
             None => Ok(orders),
             Some(malformed) => {
-                self.past_bug(port, position, malformed.code()).await?;
+                self.held_at_bug(port, position, malformed.code()).await?;
                 Err(StepError::Kernel(KernelError::Malformed(malformed)))
             }
         }
@@ -2310,7 +2309,7 @@ impl<'k> Run<'k> {
     /// as the handler's bug, `book`, the events it was handed,
     /// dead-lettered as rejected_events from `component` (at its retries
     /// when it was retried), `position` following the bug setting
-    /// ([`Run::past_bug`]); what becomes of an input the handler could not
+    /// ([`Run::held_at_bug`]); what becomes of an input the handler could not
     /// parse ([`route::is_unparseable`]: its trigger, or a process manager's
     /// history), and of a failure that may pass once its retries are spent,
     /// is the driver's to say (`super::driver`).
@@ -2443,7 +2442,7 @@ impl<'k> Run<'k> {
 
     /// Write `positions` as far as a failed output `moves` them: past the
     /// trigger (what cannot be parsed, a destination's failure), as the
-    /// failure setting says for a failure of `code` ([`Run::past_bug`]), or
+    /// failure setting says for a failure of `code` ([`Run::held_at_bug`]), or
     /// not at all.
     async fn moved<S: Store>(
         &self,
@@ -2459,23 +2458,20 @@ impl<'k> Run<'k> {
                 .write_positions(positions)
                 .await
                 .map_err(|e| StepError::Kernel(KernelError::Store(e))),
-            Moves::BySetting => self.past_bug(port, positions, code).await,
+            Moves::BySetting => self.held_at_bug(port, positions, code).await,
             Moves::Held => Ok(()),
         }
     }
 
-    /// Write `positions` as the failure setting says once an event
-    /// handler's own failure is dead-lettered: past the trigger under
-    /// [`OnHandlerFailure::Skip`]; held at it under
-    /// [`OnHandlerFailure::Park`] and [`OnHandlerFailure::Halt`], the
-    /// letters raised placed at the trigger, the handler's parking the
+    /// Hold `positions` at the trigger once an event handler's own failure is
+    /// dead-lettered: the letters raised placed at the trigger, the handler's parking the
     /// stream in the same write (its park mark, decision 14.168), which also
     /// moves the position up to the trigger (past framework pages before it)
     /// and says beside it that the handler waits there for `code`. Under
     /// PARK a failure that parks a stream past the park bound halts the
     /// handler, and is alerted ([`log::halted`]); under HALT every failure
     /// that holds is.
-    async fn past_bug<S: Store>(
+    async fn held_at_bug<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         positions: &[Advance<'_>],
@@ -2487,16 +2483,7 @@ impl<'k> Run<'k> {
             return Ok(());
         }
         let store = |e| StepError::Kernel(KernelError::Store(e));
-        let skips = |a: &&Advance<'_>| {
-            self.kernel.failure_setting(a.handler).mode == OnHandlerFailure::Skip
-        };
-        let (past, held): (Vec<&Advance<'_>>, Vec<&Advance<'_>>) =
-            positions.iter().partition(skips);
-        if !past.is_empty() {
-            let past: Vec<Advance<'_>> = past.into_iter().copied().collect();
-            port.write_positions(&past).await.map_err(store)?;
-        }
-        for advance in held {
+        for advance in positions {
             let trigger = advance.next.saturating_sub(1);
             let park = Parking {
                 handler: advance.handler,
@@ -2527,24 +2514,6 @@ impl<'k> Run<'k> {
             self.kernel.measured_by(),
         )
         .await;
-    }
-
-    /// The stream `handler`'s failure found after its outbox write parks,
-    /// as its failure setting says (decision 14.168, event-receivers.md
-    /// §5): the trigger's, placed at `at`, under PARK and HALT; none under
-    /// SKIP. Its position is already past the trigger, and stays there.
-    /// The write that parks it alerts its halt after
-    /// ([`Run::alert_halted`]), as at any failure that holds.
-    pub(super) fn parked_after<'c>(
-        &self,
-        handler: &str,
-        at: Option<(&'c Cover, u64)>,
-    ) -> Option<&'c Cover> {
-        let (stream, _) = at?;
-        if self.kernel.failure_setting(handler).mode == OnHandlerFailure::Skip {
-            return None;
-        }
-        Some(stream)
     }
 
     /// `checked`, an output `sender` sent for its trigger, as a step of its
@@ -2669,7 +2638,7 @@ impl<'k> Run<'k> {
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER` and an answer failing its checks
     /// included, is the policy's bug: the request it was handed
     /// dead-lettered (rejected_refusal), and `positions` written as the
-    /// failure setting says ([`Run::past_bug`]). A failure comes with
+    /// failure setting says ([`Run::held_at_bug`]). A failure comes with
     /// whether it moves the position past the trigger, as [`Run::output`]'s.
     async fn refusal_step<S: Store>(
         &mut self,
@@ -2682,7 +2651,7 @@ impl<'k> Run<'k> {
         let orders = match self.handle_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {
-                self.past_bug(port, positions, failed.code())
+                self.held_at_bug(port, positions, failed.code())
                     .await
                     .map_err(|e| (e, Moves::Held))?;
                 return Err((failed, Moves::BySetting));
@@ -3102,7 +3071,7 @@ mod projectors_tests;
 #[path = "projector_positions.test.rs"]
 mod projector_positions_tests;
 
-// An inline projector's own failure under its failure setting: SKIP,
+// An inline projector's own failure under its failure setting:
 // PARK and HALT, a run that does not decode, a transient held in memory.
 #[cfg(test)]
 #[path = "projector_failures.test.rs"]

@@ -290,8 +290,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"(\w+)" failed (?:during its catch-up )?on an event of order "([\w-]+)", which was dead-lettered( and passed)?(?: and its stream parked)?$"#,
-        |w, c| Box::pin(async move { failed_on_an_event(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+        r#"^"(\w+)" failed (?:during its catch-up )?on an event of order "([\w-]+)", which was dead-lettered(?: and its stream parked)?$"#,
+        |w, c| Box::pin(async move { failed_on_an_event(w, c.arg(0), c.arg(1)).await }),
     ),
     given(
         r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is caught up(?:, its outputs going through a message outbox)?$"#,
@@ -471,7 +471,6 @@ fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
 
 fn degraded_projector(w: &mut Coordinator, name: String, letters: u64) {
     caught_up_projector(w, name.clone(), "order".to_string());
-    skipping(w, &name);
     for n in 0..letters {
         let order = format!("0192a6b0-0000-7000-8000-0000000001{n:02}");
         projector_fails(
@@ -485,16 +484,6 @@ fn degraded_projector(w: &mut Coordinator, name: String, letters: u64) {
     let (readiness, _) = w.readied.read.take().expect("read");
     assert_eq!(conditions(&readiness), [ReadinessCondition::Degraded]);
     assert_eq!(readiness.unreplayed_letters, letters);
-}
-
-/// `name` set to SKIP (decision 14.163): a failure it dead-letters is
-/// passed, where PARK, the default, would hold the stream at it.
-fn skipping(w: &mut Coordinator, name: &str) {
-    let skip = FailureSetting {
-        mode: OnHandlerFailure::Skip,
-        ..FailureSetting::default()
-    };
-    w.failures = std::mem::take(&mut w.failures).component(name, skip);
 }
 
 /// `name` fails on order `order`'s event with `failure`: one more letter,
@@ -516,19 +505,16 @@ fn projector_fails(w: &mut Coordinator, name: &str, order: &str, failure: CodedE
     w.readied.letters += 1;
 }
 
-async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, passed: String) {
+async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String) {
     let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     if projector_named(w, &name).is_some() {
         projector_fails(w, &name, &order, bug);
-        match passed.is_empty() {
-            true => w.readied.held.push(w.cover("order", &order)),
-            false => skipping(w, &name),
-        }
+        w.readied.held.push(w.cover("order", &order));
         return;
     }
     locked(&named_policy(w, &name)).fails = Some(bug);
     let cover = w.cover("order", &order);
-    if passed.is_empty() && w.readied.on_bus(&name) {
+    if w.readied.on_bus(&name) {
         // Kept at the trigger: the policy is the bus's, its held stream
         // named.
         w.write(&cover, &[EVENT]);
@@ -536,9 +522,7 @@ async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, pa
         w.readied.held.push(cover);
         return;
     }
-    if passed.is_empty() {
-        w.readied.inline_owed.push(name);
-    }
+    w.readied.inline_owed.push(name);
     w.speak_of(&order);
     w.begin();
     w.record(&cover, EVENT, None).await;

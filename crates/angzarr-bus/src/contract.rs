@@ -33,7 +33,6 @@
 //! | [`a_held_delivery_is_settled_held_and_delivered_again`] | every delivery settled; a nack redelivered |
 //! | [`seventy_delivered_last_first_are_handled_in_order`] | recovery in batches, order from the store |
 //! | [`a_missing_predecessor_holds_and_is_never_skipped`] | a miss holds; at the cap dead-lettered, never skipped |
-//! | [`a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap`] | attempts counted across sources |
 //! | [`a_long_gap_is_recovered_within_credit`] | recovery within credit |
 //! | [`a_held_delivery_carries_its_delay`] | held with the retry policy's delay |
 //! | [`a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped`] | no idle: a serve ends when it is stopped |
@@ -1636,38 +1635,6 @@ pub async fn a_missing_predecessor_holds_and_is_never_skipped<H: Harness>(
     assert_eq!(harness.position(PROBE, &b).await, 0, "the stream held");
 }
 
-/// A poison event recovered from the store, not delivered by the
-/// transport, counts its attempts all the same: it is handed up to the
-/// retry cap, then dead-lettered, and its stream goes on.
-pub async fn a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap<H: Harness>(
-    harness: H,
-    carry: Carry,
-) {
-    let aggregates = harness.aggregates();
-    let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 2).await;
-    let script = Scripted::new([(a.clone(), 1, Body::Reference)]);
-    let probe = Probe::new();
-    let cap = harness.retry_cap();
-    for _ in 0..=cap {
-        probe.lock().failing.push((event(&a, 0), false));
-    }
-    let mut bus = harness.bus_over(script.clone(), carry);
-    let scope = Scope::aggregate(&aggregates.first);
-    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    let (watched, second) = (probe.clone(), event(&a, 1));
-    let done = move |_: &Totals| watched.done().contains(&second);
-    serve(&harness, &mut bus, "a poison event", done).await;
-    let tried = probe
-        .handed()
-        .into_iter()
-        .filter(|d| *d == event(&a, 0))
-        .count();
-    assert_eq!(tried, cap as usize + 1, "handed up to the cap");
-    assert!(harness.dead_letters().await >= 1, "dead-lettered");
-    assert_eq!(harness.position(PROBE, &a).await, 2, "its stream went on");
-}
-
 /// A gap longer than a recovery batch is recovered in batches within the
 /// credit, another stream going on meanwhile.
 pub async fn a_long_gap_is_recovered_within_credit<H: Harness>(harness: H, carry: Carry) {
@@ -2050,7 +2017,6 @@ macro_rules! bus_contract {
             a_held_delivery_is_settled_held_and_delivered_again,
             seventy_delivered_last_first_are_handled_in_order,
             a_missing_predecessor_holds_and_is_never_skipped,
-            a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap,
             a_long_gap_is_recovered_within_credit,
             a_held_delivery_carries_its_delay,
             an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_position,

@@ -348,34 +348,25 @@ pub(crate) fn dead_lettered_trigger(w: &Coordinator) -> (angzarr_embedded::v1::C
 }
 
 /// Where `policy`'s failure setting leaves its position at the trigger it
-/// dead-lettered (decision 14.163): past it under SKIP, its dead letter
-/// its record; at it under PARK (the default) and HALT, the stream parked.
+/// dead-lettered (decision 14.163): the stream parked.
 pub(crate) fn follows_the_setting(w: &Coordinator, policy: &str) {
     let (cover, at) = dead_lettered_trigger(w);
     let position = w.position(policy, &cover);
-    match w.failure_setting {
-        angzarr_embedded::OnHandlerFailure::Skip => {
-            assert!(position > at, "past the trigger at {at}: {position}");
-        }
-        // As far as the outbox write lets it (decisions 14.168 and
-        // 14.171): parked by its park mark where the position is, at the
-        // trigger for a failure found before the write, past it for one
-        // found after the write moved it.
-        setting => {
-            let parked_where = [at, at + 1];
-            assert!(
-                parked_where.contains(&position),
-                "{position} not at or past {at}, {setting:?}"
-            );
-            let stream = StreamRef::try_from(&cover).expect("a stream");
-            let letters = (w.store.letter_reads()).expect("the store keeps letters");
-            let parked = angzarr_embedded::angzarr_ports::parked(letters, policy, stream);
-            assert!(
-                parked.ready().expect("read"),
-                "parked by its park mark, {setting:?}"
-            );
-        }
-    }
+    // As far as the outbox write lets it (decisions 14.168 and 14.171): parked
+    // by its park mark where the position is, at the trigger for a failure
+    // found before the write, past it for one found after the write moved it.
+    let setting = w.failure_setting;
+    assert!(
+        [at, at + 1].contains(&position),
+        "{position} not at or past {at}, {setting:?}"
+    );
+    let stream = StreamRef::try_from(&cover).expect("a stream");
+    let letters = (w.store.letter_reads()).expect("the store keeps letters");
+    let parked = angzarr_embedded::angzarr_ports::parked(letters, policy, stream);
+    assert!(
+        parked.ready().expect("read"),
+        "parked by its park mark, {setting:?}"
+    );
 }
 
 fn order_position_follows(w: &mut Coordinator, policy: String) {

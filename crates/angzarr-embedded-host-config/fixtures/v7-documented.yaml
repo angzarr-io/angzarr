@@ -77,7 +77,7 @@ store:
 
 handlers:
   on_handler_failure: park    # an event handler's own failure, dead-lettered:
-                              # skip moves past it, park holds its stream,
+                              # park holds its stream,
                               # halt stops the handler
   park_bound: 100             # streams one handler may park (at least 1);
                               # one more halts it

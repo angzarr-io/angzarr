@@ -73,7 +73,7 @@
 //!                               # is wedged: liveness fails (at least 2)
 //! handlers:
 //!   on_handler_failure: park    # an event handler's own failure, dead-lettered:
-//!                               # skip moves past it, park holds its stream,
+//!                               # park holds its stream,
 //!                               # halt stops the handler; every handler's
 //!                               # but one whose entry sets its own
 //!   park_bound: 100             # streams one handler may park (at least 1);
@@ -273,12 +273,10 @@ impl Default for HandlersConfig {
     }
 }
 
-/// The `handlers` mapping's `on_handler_failure`: `skip`, `park` or `halt`.
+/// The `handlers` mapping's `on_handler_failure`: `park` or `halt`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnFailure {
-    /// Past the failed event: the dead letter is the record to replay.
-    Skip,
     /// That stream held at the failed event, the handler's other streams
     /// flowing, until the letter is cleared.
     #[default]

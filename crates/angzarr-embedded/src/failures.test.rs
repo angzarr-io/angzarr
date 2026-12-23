@@ -28,8 +28,8 @@ fn a_handler_parks_at_most_a_hundred_streams_by_default() {
 }
 
 /// Decision 14.176: the halt is a function of the parked streams alone,
-/// read the same counting up or down: HALT at any, PARK past its bound,
-/// SKIP never. Guards the halt and the bound disagreeing by one.
+/// read the same counting up or down: HALT at any, PARK past its bound.
+/// Guards the halt and the bound disagreeing by one.
 #[test]
 fn a_halt_starts_where_the_setting_says() {
     let halts = |mode| -> Vec<bool> {
@@ -37,7 +37,6 @@ fn a_halt_starts_where_the_setting_says() {
             .map(|held| setting(mode, 2).halts_at(held))
             .collect()
     };
-    assert_eq!(halts(OnHandlerFailure::Skip), [false; 4]);
     assert_eq!(halts(OnHandlerFailure::Park), [false, false, false, true]);
     assert_eq!(halts(OnHandlerFailure::Halt), [false, true, true, true]);
 }

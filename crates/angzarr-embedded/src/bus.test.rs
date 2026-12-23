@@ -603,7 +603,7 @@ async fn a_failed_event_holds_its_stream_and_is_handed_again() {
 
 /// With retries on, a retryable failure is held and handed again by the bus
 /// on the kernel's backoff, and at the cap dead-lettered, its letter kept at
-/// the event, and the event passed (under SKIP; PARK holds it at its letter).
+/// the event, and the stream parked at it.
 #[tokio::test]
 async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
     let registry = Arc::new(registry());
@@ -620,13 +620,19 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
     let kernel = Kernel::new(
         Settings::new(registry.clone())
             .on_retryable(retry)
-            .on_handler_failure(crate::OnHandlerFailure::Skip)
             .time_with(Arc::new(Soon)),
     );
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
     let live = || opened(&store, &registry, 1, 5);
-    let asked = [serve_live(&mut bus, live, |served| served.handled() >= 1).await];
+    let parked = |_: &_| {
+        !store
+            .dead_letters(sref(&at_cap))
+            .ready()
+            .unwrap()
+            .is_empty()
+    };
+    let asked = [serve_live(&mut bus, live, parked).await];
     let held = (failures(&asked).into_iter())
         .filter(|(_, stream, at)| *stream == at_cap && *at == Some(0));
     assert_eq!(
@@ -635,9 +641,9 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
         "failed three times, the last dead-lettered"
     );
     let handed: Vec<Handed> = worker.handed();
-    assert_eq!(handed, [0, 0, 0, 1].map(|s| (at_cap.clone(), vec![s])));
-    assert_eq!(worker.done_of(&at_cap), [vec![1]]);
-    assert_eq!(position(&store, "worker", &at_cap), 2, "passed");
+    assert_eq!(handed, [0, 0, 0].map(|s| (at_cap.clone(), vec![s])));
+    assert!(worker.done_of(&at_cap).is_empty());
+    assert_eq!(position(&store, "worker", &at_cap), 0, "parked");
     assert_eq!(store.dead_letters(sref(&at_cap)).ready().unwrap().len(), 1);
 }
 
@@ -805,29 +811,29 @@ async fn a_failed_tombstone_book_is_held_and_handed_again() {
 }
 
 #[cfg(feature = "purge")]
-/// A tombstone's book that fails with a bug is dead-lettered and, under
-/// SKIP, the position moves past it, as an event's does.
+/// A tombstone's book that fails with a bug is dead-lettered and
+/// parks its stream, as an event's does.
 #[tokio::test]
-async fn a_tombstone_books_bug_is_dead_lettered_and_passed() {
+async fn a_tombstone_books_bug_is_dead_lettered_and_parks() {
     let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let purged = cover("account", 1);
     let worker = Worker::new("worker").fail(purged.clone(), 2).buggy();
-    let kernel = Kernel::new(settings(&registry).on_handler_failure(crate::OnHandlerFailure::Skip));
+    let kernel = Kernel::new(settings(&registry));
     let mut bus = bus_on(&store, &kernel, &Never);
     work(&mut bus, &worker, 1).unwrap();
     drain(&mut bus).await;
     store.purge(sref(&purged), 2).ready().unwrap();
-    let asked = drain(&mut bus).await;
+    owed(&bus).await;
+    let asked = [serve_until(&mut bus, |served| !served.failures().is_empty()).await];
     assert_eq!(
         failures(&asked),
         [("worker".to_string(), purged.clone(), Some(2))]
     );
-    assert_eq!(position(&store, "worker", &purged), 3, "passed");
-    drain(&mut bus).await;
+    assert_eq!(position(&store, "worker", &purged), 2, "parked");
     let books = worker.handed().into_iter().filter(|(_, s)| s == &[2]);
-    assert_eq!(books.count(), 1, "not handed again");
+    assert_eq!(books.count(), 1, "handed once");
 }
 
 /// A name is its own on a bus: a second subscription of it is refused.
@@ -3196,7 +3202,7 @@ impl crate::toys::Named for Faulting {
     }
 }
 
-/// `projector` served on the bus under SKIP, handed account 1's first
+/// `projector` served on the bus under PARK, handed account 1's first
 /// event on the first of several attempts: its failure, whether it was
 /// passed (its letter kept) or held, and the letters raised.
 fn served_first(
@@ -3205,7 +3211,7 @@ fn served_first(
     Option<(coded_diagnostic::Report, bool)>,
     Vec<crate::v1::AngzarrDeadLetter>,
 ) {
-    served_first_under(projector, crate::OnHandlerFailure::Skip)
+    served_first_under(projector, crate::OnHandlerFailure::Park)
 }
 
 /// [`served_first`] under the failure setting `setting`.
@@ -3251,7 +3257,7 @@ fn served_first_under(
 
 /// A bus-served projector's own ABORTED is its bug, as an inline one's is
 /// (ABORTED is the coordinator's alone, the owner's ruling Q1): dead-lettered
-/// at once, under its bug's code, and passed. Guards it held and retried to
+/// at once, under its bug's code. Guards it held and retried to
 /// the cap as a retryable failure, then dead-lettered with a retry count
 /// (review r3 F4).
 #[test]
@@ -3260,7 +3266,7 @@ fn a_served_projectors_own_aborted_is_its_bug_dead_lettered_at_once() {
     let Some((_, passed)) = failure else {
         panic!("its failure: {failure:?}");
     };
-    assert!(passed, "dead-lettered and passed, never held");
+    assert!(!passed, "dead-lettered, its stream parked");
     let letter = crate::toys::one_letter(letters);
     assert_eq!(letter.retry_count, 0, "at once: {letter:?}");
     assert_eq!(letter.source_component, "faulting");
@@ -3275,7 +3281,7 @@ fn a_served_projector_that_panics_is_its_bug_dead_lettered_at_once() {
     let Some((report, passed)) = failure else {
         panic!("its failure: {failure:?}");
     };
-    assert!(passed, "dead-lettered and passed, never held");
+    assert!(!passed, "dead-lettered, its stream parked");
     let code = coded_diagnostic::Diagnostic::code(&report).to_string();
     assert_eq!(code, "angzarr-embedded-projector-panicked");
     assert_eq!(crate::toys::one_letter(letters).retry_count, 0);
@@ -3631,43 +3637,9 @@ impl crate::toys::Named for BadFact {
     }
 }
 
-/// [`BadFact`] served on a bus over account 1, opened (two events), on a
-/// kernel doing `on_bug`: the store after, and its pending entries.
-async fn served_bad_fact(on_bug: crate::OnHandlerFailure) -> (MemoryStore, usize) {
-    let store = MemoryStore::new();
-    let registry = Arc::new(registry());
-    opened(&store, &registry, 1, 0);
-    {
-        let kernel = Kernel::new(settings(&registry).on_handler_failure(on_bug));
-        let bad = crate::toys::serving_component(BadFact);
-        let mut bus = bus_on(&store, &kernel, &Never);
-        bus.subscribe(owned(&bad)).unwrap();
-        drain(&mut bus).await;
-    }
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap().len();
-    (store, pending)
-}
-
 /// The served relay follows the bad-fact rule the inline chain follows: a
 /// policy's fact its destination takes in no handler is the policy's bad
-/// output, never a fact to send again (C-1068, C-1076). Its trigger is
-/// dead-lettered in the store with the destination's reason, nothing
-/// records the fact, and under `OnHandlerFailure::Skip` its outbox entry is
-/// cleared, done.
-#[tokio::test]
-async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
-    let (store, pending) = served_bad_fact(crate::OnHandlerFailure::Skip).await;
-    assert_eq!(pending, 0, "done, not sent again");
-    assert_eq!(
-        stored_letters(&store),
-        ["ANGZARR_REASON_NO_FACT_HANDLER"; 2],
-        "each trigger dead-lettered with the destination's reason"
-    );
-    assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
-}
-
-/// Under `OnHandlerFailure::Park` the same bad fact is still done, and
-/// parks: a relayed entry was written with the position past its trigger,
+/// output, never a fact to send again (C-1068, C-1076), and it parks: a relayed entry was written with the position past its trigger,
 /// so its trigger is dead-lettered and the entry cleared, never sent
 /// again, and the letter parks the stream there (decision 14.168,
 /// event-receivers.md §5: an output its destination rejects as the
@@ -4025,7 +3997,7 @@ async fn a_served_process_managers_refusal_callback_failing_retryably_is_run_aga
 /// fact left owed, sent again each time it is served.
 #[tokio::test]
 async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared() {
-    for on_bug in [crate::OnHandlerFailure::Skip, crate::OnHandlerFailure::Park] {
+    for on_bug in [crate::OnHandlerFailure::Park, crate::OnHandlerFailure::Halt] {
         served_process_managers_bad_fact(on_bug).await;
     }
 }
@@ -4097,34 +4069,20 @@ async fn served_process_managers_bad_fact(on_bug: crate::OnHandlerFailure) {
         record_as_fact: true,
         ..Onboarding::default()
     };
-    let parks = on_bug != crate::OnHandlerFailure::Skip;
-    for _served in 0..2 {
-        let managed = served_onboarding(&pm);
-        let mut bus = bus_on(&store, &kernel, &Never);
-        bus.subscribe(owned(&managed)).unwrap();
-        match parks {
-            // Parked at its trigger (decision 14.168), the stream never
-            // reaches its head: the first serve ends on its failure, and
-            // the second is not asked for.
-            true => {
-                owed(&bus).await;
-                serve_until(&mut bus, |served| !served.failures().is_empty()).await;
-            }
-            false => {
-                drain(&mut bus).await;
-            }
-        }
-        let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-        assert!(
-            pending.is_empty(),
-            "{on_bug:?}: done, not sent again: {pending:?}"
-        );
-        if parks {
-            let marks = crate::DeadLetterStore::park_marks(&store, ONBOARDING).ready();
-            assert_eq!(marks.unwrap().len(), 1, "its trigger's stream parked");
-            break;
-        }
-    }
+    let managed = served_onboarding(&pm);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    bus.subscribe(owned(&managed)).unwrap();
+    // Parked at its trigger (decision 14.168), the stream never reaches its
+    // head: the serve ends on its failure.
+    owed(&bus).await;
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(
+        pending.is_empty(),
+        "{on_bug:?}: done, not sent again: {pending:?}"
+    );
+    let marks = crate::DeadLetterStore::park_marks(&store, ONBOARDING).ready();
+    assert_eq!(marks.unwrap().len(), 1, "its trigger's stream parked");
     assert_eq!(pm.handed.lock().unwrap().len(), 1, "run once");
     assert_eq!(
         stored_letters(&store),

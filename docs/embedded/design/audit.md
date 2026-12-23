@@ -940,8 +940,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   callback's failure; an output its destination refuses as the sender's,
   a caller-class status, `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
   `ANGZARR_REASON_NO_FACT_HANDLER` or `ANGZARR_REASON_NOT_ITS_STREAM`) is
-  dead-lettered under every setting. Under `OnHandlerFailure::Skip` its
-  position moves past the trigger, the letter the record to replay. Under
+  dead-lettered under either setting. Under
   `OnHandlerFailure::Park` (the default) the position stays at the trigger
   and the letter there parks the stream: nothing hands the handler that
   stream again while the letter stands, and its other streams run on.
@@ -949,7 +948,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   the handler is halted: it is handed no stream. Under
   `OnHandlerFailure::Halt` it is halted while any stream is parked. A
   park is read from the park marks (`EventStore::letter_reads`), never
-  kept beside them; under SKIP none is read. A halt is read from the
+  kept beside them. A halt is read from the
   marks too, never kept (decision 14.176): clearing letters down to the
   bound lets the handler run again at once, the release catching it up
   on every stream it is behind on, and a restart finds it as the running
@@ -1134,8 +1133,8 @@ reads the predecessors from the store and hands them first.
 - **Failures are classed as an inline projector's**
   (`Kernel::project_served`): retried to the cap and dead-lettered (the
   letter kept at the event), then passed or held as the projector's
-  failure setting says (decision 14.163): passed under SKIP and for an
-  event that does not decode; under PARK and HALT the letter holds the
+  failure setting says (decision 14.163): passed for an
+  event that does not decode; otherwise the letter holds the
   stream, and the bus hands it nothing more while the letter stands
   (`Kernel::stopped`, as a served policy's); one not yet dead-lettered is
   held (`Held { after }`, the retry policy's delay) and handed again, its
@@ -1874,8 +1873,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   carry its derived id and its produced provenance as causation; **a refused
   reaction keeps the command's commit and is Translated, or dead-lettered**;
   **a policy's error is dead-lettered as `PolicyFailed`, by its code and
-  args, and its position moves past the trigger under
-  `OnHandlerFailure::Skip`, or under PARK parks the stream at it**; a chain deeper than its limit is
+  args, and parks the stream at its trigger**; a chain deeper than its limit is
   refused; an input to an edition never forked is refused before business
   code and writes nothing; a policy's target is in its source's edition;
   each step loads what the steps before it committed; **every policy on a

@@ -656,16 +656,12 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
 
 /// Decision 14.173: a verdict that fails (the outside system unreachable)
 /// is the step's failure, under the reactor's failure setting, the effect
-/// not run: dead-lettered at the retry cap, then SKIP moves the position
-/// past the trigger, and PARK and HALT hold it (C-1291; HALT's stop of the
+/// not run: dead-lettered at the retry cap, the position held at the
+/// trigger (C-1291; HALT's stop of the
 /// whole handler is the shared step's, as a policy's).
 #[tokio::test]
-async fn a_failed_verdict_follows_the_failure_setting() {
-    for (mode, held) in [
-        (OnHandlerFailure::Skip, 2),
-        (OnHandlerFailure::Park, 0),
-        (OnHandlerFailure::Halt, 0),
-    ] {
+async fn a_failed_verdict_holds_the_position_at_its_trigger() {
+    for mode in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let store = MemoryStore::new();
         let booker = Booker::new(|_| {
             let unreachable = RetryableStatus::Unavailable;
@@ -681,10 +677,7 @@ async fn a_failed_verdict_follows_the_failure_setting() {
                 .on_retryable(crate::toys::no_retries())
                 .on_handler_failure(mode),
         );
-        let settled = || match mode {
-            OnHandlerFailure::Skip => position(&store, BOOKER, &account()) >= 2,
-            _ => !letters(&store).is_empty(),
-        };
+        let settled = || !letters(&store).is_empty();
         served(
             (&store, &store),
             &kernel,
@@ -696,8 +689,8 @@ async fn a_failed_verdict_follows_the_failure_setting() {
         assert_eq!(ledger_records(&store), [], "{mode:?}: nothing sent");
         assert_eq!(
             position(&store, BOOKER, &account()),
-            held,
-            "{mode:?}: the position as the setting says"
+            0,
+            "{mode:?}: the position held"
         );
         let lettered = letters(&store);
         assert!(!lettered.is_empty(), "{mode:?}: dead-lettered");

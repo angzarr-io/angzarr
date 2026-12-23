@@ -48,7 +48,7 @@ impl Driver {
         self != Driver::Driven
     }
 
-    /// Whether a handler's failure setting (SKIP, PARK, HALT) decides where
+    /// Whether a handler's failure setting (PARK, HALT) decides where
     /// its position goes after a failure. Driven: not, the position stays.
     /// A setting configured on a handler run sync is ignored, never refused
     /// at start (the owner's ruling on decision 14.171, Q2).

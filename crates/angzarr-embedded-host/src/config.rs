@@ -156,7 +156,6 @@ pub fn snapshot_policy(snapshots: &SnapshotsConfig) -> SnapshotPolicy {
 /// An `on_handler_failure` as the kernel's [`OnHandlerFailure`].
 pub fn on_handler_failure(mode: OnFailure) -> OnHandlerFailure {
     match mode {
-        OnFailure::Skip => OnHandlerFailure::Skip,
         OnFailure::Park => OnHandlerFailure::Park,
         OnFailure::Halt => OnHandlerFailure::Halt,
     }

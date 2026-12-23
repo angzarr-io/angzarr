@@ -1,6 +1,5 @@
 //! A projector's own failure under its failure setting, on a served bus
-//! (decision 14.163): SKIP moves its position past the run it
-//! dead-lettered; PARK, the default, holds that stream at the run, its
+//! (decision 14.163): PARK, the default, holds that stream at the run, its
 //! later events waiting while its other streams flow; HALT, or a park past
 //! the bound, stops it on every stream. A run that does not decode moves
 //! past under every setting. And on a driven bus, which retries nothing,
@@ -172,60 +171,6 @@ fn under_park_a_projectors_failure_parks_its_stream() {
     assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2], "flows");
 }
 
-/// Decision 14.163, SKIP (C-1157): a call whose projector first catches
-/// up on events it was never handed (it was registered after them), fails
-/// on them and is moved past them, is handed the call's own book in that
-/// same call: the stream goes on. Guards the committed book left owed
-/// behind a passed catch-up, handed only by the stream's next commit or
-/// a resume.
-#[test]
-fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
-    let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = Arc::new(with(&projector));
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::serving(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Skip),
-    ));
-    let store = MemoryStore::new();
-    opened(&store, &Arc::new(registry_without()), 1, 0);
-    let handled = kernel
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
-        .ready();
-    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
-    let lettered: Vec<Vec<u64>> = (log.letters().iter())
-        .map(|letter| match &letter.payload {
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) => book
-                .pages
-                .iter()
-                .map(|page| page.plain_sequence())
-                .collect(),
-            other => panic!("events: {other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        lettered,
-        [vec![0], vec![1], vec![2]],
-        "the catch-up, then the call's own event, an event at a time"
-    );
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 3);
-}
-
-/// Decision 14.163, SKIP: the projector moves past each run it
-/// dead-lettered, and is handed the stream's later events, to the
-/// stream's head. Guards SKIP taken as PARK.
-#[test]
-fn under_skip_a_projector_moves_past_its_failure() {
-    let (_, store, letters) = after_account_1_fails(OnHandlerFailure::Skip, How::Bug);
-    assert_eq!(
-        letters, 4,
-        "each event, an event at a time, dead-lettered and moved past"
-    );
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
-}
-
 /// Decision 14.163, HALT: the projector's first failure stops it on every
 /// stream: account 2's deposit is not projected. Guards HALT taken as
 /// PARK (C-1163's halt, C-1161's for a projector).
@@ -323,7 +268,6 @@ fn a_projector_follows_its_own_setting() {
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Skip)
             .handler_failures(own.clone()),
     ));
     let store = MemoryStore::new();
@@ -333,42 +277,6 @@ fn a_projector_follows_its_own_setting() {
         .ready();
     assert_eq!(position(&store, "summary", &cover("account", 1)), 0, "held");
     assert!(kernel.halted("summary", 1));
-}
-
-/// Decision 14.163, SKIP: the stream flows at once after a projector's
-/// own failure (C-1157). One call handing a projector two streams' owed
-/// books, its failure on the first stream dead-lettered and passed, the
-/// second is projected in that same call. Guards a run that stops the
-/// projector at its first failure, leaving the rest owed.
-#[test]
-fn under_skip_one_call_projects_what_follows_a_failure() {
-    let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = Arc::new(with(&projector));
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Skip),
-    );
-    let store = MemoryStore::new();
-    let plain = Arc::new(registry_without());
-    opened(&store, &plain, 1, 0);
-    opened(&store, &plain, 2, 0);
-    let caught = crate::toys::triggered(&kernel, &store, "summary", &at(30));
-    let outcomes: Vec<_> = caught
-        .iter()
-        .map(|c| (c.outcome(), c.dead_lettered))
-        .collect();
-    let caught_up = crate::toys::CatchUpOutcome::CaughtUp;
-    assert_eq!(
-        outcomes,
-        [(caught_up, 2), (caught_up, 0)],
-        "one call, both; each failing event dead-lettered, an event at a time"
-    );
-    assert_eq!(log.letters().len(), 2);
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 2);
-    assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1], "same call");
 }
 
 /// Decision 14.163, PARK: a stream parked for a projector is handed

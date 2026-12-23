@@ -393,43 +393,19 @@ async fn a_bug_parks_the_stream_with_its_letter_until_it_is_released() {
     }
 }
 
-/// Why: a person who chose to have failures passed is told by a letter all
-/// the same, and nothing waits.
-#[tokio::test(start_paused = true)]
-async fn a_bug_is_passed_with_its_letter_where_the_setting_says_so() {
-    let view = Scripted::failing([bug()]);
-    let world = World::projecting_so(&view, |settings| {
-        settings.on_handler_failure(OnHandlerFailure::Skip)
-    });
-    let hub = world.hub(PROJECTOR);
-    world.commit(1).await;
-    assert_eq!(hub.tell(&key(), 1).await, Turned::To { next: 1 });
-    assert_eq!(world.row(PROJECTOR), at_rest(1));
-    let letters = world.letters();
-    assert_eq!(letters.len(), 1);
-    assert_eq!(letters[0].parks, None);
-}
-
 /// Why (the owner's ruling 44): an event this build cannot read may be one a
 /// newer build can. Passing it would lose it for this handler with nothing
-/// but a letter to say so, so it stops the stream as any bug does, and only
-/// the setting passes it.
+/// but a letter to say so, so it stops the stream as any bug does.
 #[tokio::test(start_paused = true)]
-async fn an_undecodable_event_pauses_by_the_setting() {
+async fn an_undecodable_event_pauses_its_stream() {
     let unread = || CodedError::undecodable(PayloadKind::Event, "t", "m", "bad varint");
-    for (mode, turned) in [
-        (OnHandlerFailure::Park, Turned::Paused),
-        (OnHandlerFailure::Skip, Turned::To { next: 1 }),
-    ] {
-        let set = |settings: Settings| settings.on_handler_failure(mode);
-        let projecting = World::projecting_so(&Scripted::failing([unread()]), set);
-        let reacting = World::reacting_so(&Scripted::failing([unread()]), set);
-        for (name, world) in [(PROJECTOR, projecting), (POLICY, reacting)] {
-            let hub = world.hub(name);
-            world.commit(1).await;
-            assert_eq!(hub.tell(&key(), 1).await, turned, "{name} {mode:?}");
-            assert_eq!(world.letters().len(), 1);
-        }
+    let projecting = World::projecting(&Scripted::failing([unread()]));
+    let reacting = World::reacting(&Scripted::failing([unread()]));
+    for (name, world) in [(PROJECTOR, projecting), (POLICY, reacting)] {
+        let hub = world.hub(name);
+        world.commit(1).await;
+        assert_eq!(hub.tell(&key(), 1).await, Turned::Paused, "{name}");
+        assert_eq!(world.letters().len(), 1);
     }
 }
 

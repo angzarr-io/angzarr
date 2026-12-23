@@ -300,7 +300,7 @@ impl Run<'_> {
                 Ok(managed) => managed,
                 Err(error) => {
                     self.manager_bug(manager, &book, &error);
-                    self.past_bug(port, position, error.code())
+                    self.held_at_bug(port, position, error.code())
                         .await
                         .map_err(failed)?;
                     return Err(failed(StepError::Kernel(error)));
@@ -499,7 +499,7 @@ impl Run<'_> {
             if done {
                 let at = placed_at(order.trigger());
                 let park = match clearing.parks {
-                    true => self.parked_after(owner.name(), at),
+                    true => at.map(|(stream, _)| stream),
                     false => None,
                 };
                 let claim = clearing.claims;
@@ -541,8 +541,7 @@ impl Run<'_> {
     /// position already past it in the outbox write, whatever the failure
     /// setting says, process-managers.md §6), its failure, and whether the
     /// failure is the owner's own bug found after its outbox write, which
-    /// parks the trigger's stream as its setting says ([`Run::parked_after`];
-    /// decision 14.168). A fact not recorded and a failure the kernel would run
+    /// parks the trigger's stream (decision 14.168). A fact not recorded and a failure the kernel would run
     /// again leave the entry pending; so does a policy's refused command, whose entry
     /// its refusal callback's answer replaces ([`Run::translated`]).
     async fn send_owed<S: Store>(
@@ -599,8 +598,8 @@ impl Run<'_> {
 /// ([`StorePort::clear_entry`]).
 #[derive(Clone, Copy)]
 pub(super) struct Clearing {
-    /// The step's letter parks its trigger's stream as the sender's
-    /// failure setting says ([`Run::parked_after`]).
+    /// The step's letter parks its trigger's stream (decision
+    /// 14.168), its position already past the trigger.
     pub(super) parks: bool,
     /// The clear is conditional on the entry still pending: the write
     /// records a refusal, which is handled once (decision 14.168).
@@ -639,8 +638,7 @@ impl Run<'_> {
     /// it: whether the refused command's entry is still to clear (a store's
     /// failure leaves it pending; a claim cleared it), its failure, and how
     /// the entry is cleared ([`Clearing`]): a failure that is its own bug
-    /// parks the trigger's stream as its failure setting says
-    /// ([`Run::parked_after`]), claiming the entry.
+    /// parks the trigger's stream, claiming the entry.
     pub(super) async fn refused_managed<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,

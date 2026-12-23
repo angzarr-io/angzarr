@@ -15,7 +15,7 @@
 //!   it for one stream's where a drive reads that stream's mark, records
 //!   nothing after it answers an event handled (the bus reads its mark
 //!   back, and reports one not past the event), and tells it to move past
-//!   an event it did not handle (SKIP, a letter deleted:
+//!   an event it did not handle (a letter deleted:
 //!   `ProjectorService.Advance`). [`Bus`](super::Bus) gives a
 //!   self-positioned projector's subscription this tracker itself;
 //! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
@@ -173,7 +173,7 @@ impl KeptPositions {
     /// The projector told to move past the event before `moved.1` on
     /// `stream`, from `moved.0`, the mark the runtime read
     /// (`ProjectorService.Advance`, decision 14.172 as amended): what a
-    /// handler that did not handle the event (SKIP, a letter deleted) is
+    /// handler that did not handle the event (a letter deleted) is
     /// recorded by. A move to 0 forgets nothing it holds: nothing is asked.
     async fn advanced(&self, stream: &Cover, (from, to): (u64, u64)) -> Result<(), StoreError> {
         let (Some(keeper), Some(past)) = (self.projector.keeper(), to.checked_sub(1)) else {
