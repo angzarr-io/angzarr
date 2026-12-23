@@ -3,17 +3,12 @@
 
 use std::time::Duration;
 
-use angzarr_ports::{Touched, UnixTime};
+use angzarr_ports::Touched;
 use angzarr_proto::v1::Cover;
 
 use super::super::fixture::{ended, held, ledger, more, unreachable_target};
 use super::super::{Behind, Hold, Outcome};
 use super::{Lanes, Work};
-
-/// The instant `seconds` after the epoch.
-fn at(seconds: u64) -> UnixTime {
-    UnixTime::from_since_epoch(Duration::from_secs(seconds))
-}
 
 fn wrote(root: u8, head: u64) -> Touched {
     let stream = ledger(root);
@@ -24,7 +19,7 @@ fn seconds(count: u64) -> Duration {
     Duration::from_secs(count)
 }
 
-/// What the lanes give next at `now`, in short.
+/// What the lanes give next, in short.
 #[derive(Debug, PartialEq)]
 enum Next {
     Book(Cover, u64),
@@ -40,29 +35,29 @@ fn call(root: u8, name: char) -> Next {
     Next::Call(ledger(root), name)
 }
 
-fn next(lanes: &mut Lanes<char>, now: u64) -> Next {
-    match lanes.next(at(now)) {
+fn next(lanes: &mut Lanes<char>) -> Next {
+    match lanes.next() {
         Some(Work::Book(behind)) => Next::Book(behind.stream, behind.head),
-        Some(Work::Call { stream, call }) => Next::Call(stream, call),
+        Some(Work::Call { stream, call, .. }) => Next::Call(stream, call),
         None => Next::Nothing,
     }
 }
 
 /// The hold the next book of the lanes follows.
-fn next_hold(lanes: &mut Lanes<char>, now: u64) -> Option<Hold> {
-    match lanes.next(at(now)) {
+fn next_hold(lanes: &mut Lanes<char>) -> Option<Hold> {
+    match lanes.next() {
         Some(Work::Book(Behind { hold, .. })) => hold,
         other => panic!("a book, not {other:?}"),
     }
 }
 
 /// Lanes told of a stream of root 1 up to 3, its book given and `how` its
-/// outcome at 0.
+/// outcome.
 fn after(how: Outcome) -> Lanes<char> {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, 3));
-    assert_eq!(next(&mut lanes, 0), book(1, 3));
-    lanes.finished(&ledger(1), how, at(0));
+    assert_eq!(next(&mut lanes), book(1, 3));
+    lanes.finished(&ledger(1), how);
     lanes
 }
 
@@ -75,9 +70,9 @@ fn a_thousand_notices_of_one_stream_are_one_entry() {
     for head in (1..=1000).rev() {
         lanes.notice(wrote(1, head));
     }
-    assert_eq!(next(&mut lanes, 0), book(1, 1000));
-    lanes.finished(&ledger(1), ended(1000), at(0));
-    assert_eq!(next(&mut lanes, 0), Next::Nothing);
+    assert_eq!(next(&mut lanes), book(1, 1000));
+    lanes.finished(&ledger(1), ended(1000));
+    assert_eq!(next(&mut lanes), Next::Nothing);
     assert!(lanes.lanes.is_empty(), "and nothing is kept of it");
 }
 
@@ -88,16 +83,16 @@ fn a_thousand_notices_of_one_stream_are_one_entry() {
 fn a_stream_an_instance_has_is_given_to_no_other_and_keeps_what_arrives() {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, 3));
-    assert_eq!(next(&mut lanes, 0), book(1, 3));
+    assert_eq!(next(&mut lanes), book(1, 3));
     lanes.notice(wrote(1, 5));
     lanes.call(ledger(1), 'a');
-    assert_eq!(next(&mut lanes, 0), Next::Nothing);
+    assert_eq!(next(&mut lanes), Next::Nothing);
 
-    lanes.finished(&ledger(1), ended(3), at(0));
+    lanes.finished(&ledger(1), ended(3));
 
-    assert_eq!(next(&mut lanes, 0), call(1, 'a'));
-    lanes.finished(&ledger(1), ended(3), at(0));
-    assert_eq!(next(&mut lanes, 0), book(1, 5));
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    lanes.abandoned(&ledger(1));
+    assert_eq!(next(&mut lanes), book(1, 5));
 }
 
 /// Why: a component away for long has streams thousands of events behind.
@@ -109,12 +104,12 @@ fn a_long_gap_lets_other_streams_in() {
     lanes.notice(wrote(1, 900));
     lanes.notice(wrote(2, 1));
     lanes.notice(wrote(3, 1));
-    assert_eq!(next(&mut lanes, 0), book(1, 900));
-    lanes.finished(&ledger(1), more(200), at(0));
+    assert_eq!(next(&mut lanes), book(1, 900));
+    lanes.finished(&ledger(1), more(200));
 
-    assert_eq!(next(&mut lanes, 0), book(2, 1));
-    assert_eq!(next(&mut lanes, 0), book(3, 1));
-    assert_eq!(next(&mut lanes, 0), book(1, 900), "and then goes on");
+    assert_eq!(next(&mut lanes), book(2, 1));
+    assert_eq!(next(&mut lanes), book(3, 1));
+    assert_eq!(next(&mut lanes), book(1, 900), "and then goes on");
 }
 
 /// Why: a stream told of again keeps the place it has: were it moved to the
@@ -125,7 +120,7 @@ fn a_stream_told_of_again_keeps_its_place() {
     lanes.notice(wrote(1, 1));
     lanes.notice(wrote(2, 1));
     lanes.notice(wrote(1, 2));
-    assert_eq!(next(&mut lanes, 0), book(1, 2));
+    assert_eq!(next(&mut lanes), book(1, 2));
 }
 
 /// Why: a call that moved the position past what the stream was told of has
@@ -136,15 +131,15 @@ fn a_call_that_moved_the_position_leaves_the_notice_nothing() {
     let mut lanes = Lanes::new();
     lanes.call(ledger(1), 'a');
     lanes.notice(wrote(1, 4));
-    assert_eq!(next(&mut lanes, 0), call(1, 'a'));
-    lanes.finished(&ledger(1), ended(4), at(0));
-    assert_eq!(next(&mut lanes, 0), Next::Nothing);
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    lanes.finished(&ledger(1), ended(4));
+    assert_eq!(next(&mut lanes), Next::Nothing);
 
     lanes.call(ledger(1), 'b');
     lanes.notice(wrote(1, 6));
-    assert_eq!(next(&mut lanes, 0), call(1, 'b'));
-    lanes.finished(&ledger(1), more(5), at(0));
-    assert_eq!(next(&mut lanes, 0), book(1, 6));
+    assert_eq!(next(&mut lanes), call(1, 'b'));
+    lanes.finished(&ledger(1), more(5));
+    assert_eq!(next(&mut lanes), book(1, 6));
 }
 
 /// Why: neither kind may starve the other on one stream. Calls that keep
@@ -159,8 +154,8 @@ fn a_streams_calls_and_its_books_take_turns() {
     lanes.notice(wrote(1, 9));
     let mut given = Vec::new();
     for _ in 0..5 {
-        given.push(next(&mut lanes, 0));
-        lanes.finished(&ledger(1), more(1), at(0));
+        given.push(next(&mut lanes));
+        lanes.finished(&ledger(1), more(1));
     }
     let turns = [
         call(1, 'a'),
@@ -178,12 +173,12 @@ fn a_streams_calls_and_its_books_take_turns() {
 fn a_held_stream_gives_its_place_to_another_and_comes_back() {
     let mut lanes = after(held(seconds(5)));
     lanes.notice(wrote(2, 1));
-    assert_eq!(next(&mut lanes, 0), book(2, 1));
-    assert_eq!(next(&mut lanes, 4), Next::Nothing);
-    assert_eq!(lanes.wake_at(), Some(at(5)));
+    assert_eq!(next(&mut lanes), book(2, 1));
+    assert_eq!(next(&mut lanes), Next::Nothing);
 
-    assert_eq!(next(&mut lanes, 5), book(1, 3));
-    assert_eq!(lanes.wake_at(), None);
+    lanes.over(&ledger(1));
+
+    assert_eq!(next(&mut lanes), book(1, 3));
 }
 
 /// Why: an event that arrives says nothing about the failure, so it does not
@@ -193,8 +188,9 @@ fn a_held_stream_gives_its_place_to_another_and_comes_back() {
 fn a_notice_to_a_held_stream_waits_with_it() {
     let mut lanes = after(held(seconds(5)));
     lanes.notice(wrote(1, 7));
-    assert_eq!(next(&mut lanes, 4), Next::Nothing);
-    assert_eq!(next(&mut lanes, 5), book(1, 7));
+    assert_eq!(next(&mut lanes), Next::Nothing);
+    lanes.over(&ledger(1));
+    assert_eq!(next(&mut lanes), book(1, 7));
 }
 
 /// Why: the delay grows with the failures in a row, and "in a row" ends with
@@ -202,18 +198,20 @@ fn a_notice_to_a_held_stream_waits_with_it() {
 #[test]
 fn an_attempt_is_told_of_the_failures_in_a_row_before_it() {
     let mut lanes = after(held(seconds(1)));
+    lanes.over(&ledger(1));
     let first = Hold {
         failures: 1,
         error: unreachable_target(),
     };
-    assert_eq!(next_hold(&mut lanes, 1), Some(first));
-    lanes.finished(&ledger(1), held(seconds(1)), at(1));
-    let second = next_hold(&mut lanes, 2).expect("held again");
+    assert_eq!(next_hold(&mut lanes), Some(first));
+    lanes.finished(&ledger(1), held(seconds(1)));
+    lanes.over(&ledger(1));
+    let second = next_hold(&mut lanes).expect("held again");
     assert_eq!(second.failures, 2);
 
-    lanes.finished(&ledger(1), more(1), at(2));
+    lanes.finished(&ledger(1), more(1));
 
-    assert_eq!(next_hold(&mut lanes, 2), None, "it moved");
+    assert_eq!(next_hold(&mut lanes), None, "it moved");
 }
 
 /// Why: a caller asks now; its failure is its own to hear, so a hold does
@@ -223,16 +221,27 @@ fn an_attempt_is_told_of_the_failures_in_a_row_before_it() {
 fn a_call_to_a_held_stream_is_tried_at_once() {
     let mut lanes = after(held(seconds(5)));
     lanes.call(ledger(1), 'a');
-    assert_eq!(next(&mut lanes, 1), call(1, 'a'));
-    assert_eq!(lanes.wake_at(), None, "an instance has it");
+    assert_eq!(next(&mut lanes), call(1, 'a'));
     lanes.abandoned(&ledger(1));
-    assert_eq!(next(&mut lanes, 4), Next::Nothing, "still held");
-    assert_eq!(lanes.wake_at(), Some(at(5)), "to the same end");
+    assert_eq!(next(&mut lanes), Next::Nothing, "still held");
 
     lanes.call(ledger(1), 'b');
-    assert_eq!(next(&mut lanes, 4), call(1, 'b'));
-    lanes.finished(&ledger(1), more(2), at(4));
-    assert_eq!(next(&mut lanes, 4), book(1, 3), "it moved");
+    assert_eq!(next(&mut lanes), call(1, 'b'));
+    lanes.finished(&ledger(1), more(2));
+    assert_eq!(next(&mut lanes), book(1, 3), "it moved");
+}
+
+/// Why: a hold can be over while a call runs on its stream. If the call then
+/// leaves the stream as it was, nothing says again that the hold is over, and
+/// the stream would wait for ever.
+#[test]
+fn a_hold_that_ends_during_a_call_has_ended() {
+    let mut lanes = after(held(seconds(5)));
+    lanes.call(ledger(1), 'a');
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    lanes.over(&ledger(1));
+    lanes.abandoned(&ledger(1));
+    assert_eq!(next(&mut lanes), book(1, 3));
 }
 
 /// Why: events that arrive while a book fails are owed as the book is. Were
@@ -242,10 +251,11 @@ fn a_call_to_a_held_stream_is_tried_at_once() {
 fn what_arrives_during_a_failing_book_is_held_with_it() {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, 3));
-    assert_eq!(next(&mut lanes, 0), book(1, 3));
+    assert_eq!(next(&mut lanes), book(1, 3));
     lanes.notice(wrote(1, 7));
-    lanes.finished(&ledger(1), held(seconds(5)), at(0));
-    assert_eq!(next(&mut lanes, 5), book(1, 7));
+    lanes.finished(&ledger(1), held(seconds(5)));
+    lanes.over(&ledger(1));
+    assert_eq!(next(&mut lanes), book(1, 7));
 }
 
 /// Why: only the step knows where the stream ends: a root resumed from its
@@ -256,14 +266,14 @@ fn what_arrives_during_a_failing_book_is_held_with_it() {
 fn a_stream_read_to_its_end_is_owed_nothing_whatever_head_was_told() {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, u64::MAX));
-    assert_eq!(next(&mut lanes, 0), book(1, u64::MAX));
-    lanes.finished(&ledger(1), ended(3), at(0));
-    assert_eq!(next(&mut lanes, 0), Next::Nothing);
+    assert_eq!(next(&mut lanes), book(1, u64::MAX));
+    lanes.finished(&ledger(1), ended(3));
+    assert_eq!(next(&mut lanes), Next::Nothing);
 
     lanes.call(ledger(1), 'a');
-    assert_eq!(next(&mut lanes, 0), call(1, 'a'));
-    lanes.finished(&ledger(1), more(4), at(0));
-    assert_eq!(next(&mut lanes, 0), book(1, 4), "a call says so as well");
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    lanes.finished(&ledger(1), more(4));
+    assert_eq!(next(&mut lanes), book(1, 4), "a call says so as well");
 }
 
 /// Why: whoever tells of a stream may have left something for the step to
@@ -274,12 +284,12 @@ fn a_stream_read_to_its_end_is_owed_nothing_whatever_head_was_told() {
 fn a_stream_told_of_while_an_instance_has_it_gets_one_more_turn() {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, 8));
-    assert_eq!(next(&mut lanes, 0), book(1, 8));
+    assert_eq!(next(&mut lanes), book(1, 8));
     lanes.notice(wrote(1, 8));
-    lanes.finished(&ledger(1), ended(8), at(0));
-    assert_eq!(next(&mut lanes, 0), book(1, 8));
-    lanes.finished(&ledger(1), ended(8), at(0));
-    assert_eq!(next(&mut lanes, 0), Next::Nothing, "one, not for ever");
+    lanes.finished(&ledger(1), ended(8));
+    assert_eq!(next(&mut lanes), book(1, 8));
+    lanes.finished(&ledger(1), ended(8));
+    assert_eq!(next(&mut lanes), Next::Nothing, "one, not for ever");
 }
 
 /// Why: a call can be the first to find a stream stuck. It is held as if a
@@ -288,9 +298,11 @@ fn a_stream_told_of_while_an_instance_has_it_gets_one_more_turn() {
 fn a_call_can_hold_a_stream_nobody_told_of() {
     let mut lanes = Lanes::new();
     lanes.call(ledger(1), 'a');
-    assert_eq!(next(&mut lanes, 0), call(1, 'a'));
-    lanes.finished(&ledger(1), held(seconds(5)), at(0));
-    assert_eq!(next(&mut lanes, 5), book(1, 0));
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    lanes.finished(&ledger(1), held(seconds(5)));
+    assert_eq!(next(&mut lanes), Next::Nothing);
+    lanes.over(&ledger(1));
+    assert_eq!(next(&mut lanes), book(1, 0));
 }
 
 /// Why: a parked stream waits for a person, not for a delay, so it takes no
@@ -298,10 +310,10 @@ fn a_call_can_hold_a_stream_nobody_told_of() {
 #[test]
 fn a_parked_stream_is_forgotten_until_it_is_told_of_again() {
     let mut lanes = after(Outcome::Parked);
-    assert_eq!(next(&mut lanes, 9), Next::Nothing);
+    assert_eq!(next(&mut lanes), Next::Nothing);
     assert!(lanes.lanes.is_empty());
     lanes.notice(wrote(1, 3));
-    assert_eq!(next(&mut lanes, 9), book(1, 3));
+    assert_eq!(next(&mut lanes), book(1, 3));
 }
 
 /// Why: the release of a park can come while the step that found it parked
@@ -312,10 +324,10 @@ fn a_parked_stream_is_forgotten_until_it_is_told_of_again() {
 fn a_release_during_the_step_that_found_a_park_is_not_lost() {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, 3));
-    assert_eq!(next(&mut lanes, 0), book(1, 3));
+    assert_eq!(next(&mut lanes), book(1, 3));
     lanes.notice(wrote(1, 3));
-    lanes.finished(&ledger(1), Outcome::Parked, at(0));
-    assert_eq!(next(&mut lanes, 0), book(1, 3));
+    lanes.finished(&ledger(1), Outcome::Parked);
+    assert_eq!(next(&mut lanes), book(1, 3));
 }
 
 /// Why: an instance dropped in the middle of a book has handled nothing for
@@ -324,10 +336,10 @@ fn a_release_during_the_step_that_found_a_park_is_not_lost() {
 fn a_book_whose_instance_was_dropped_is_owed_again() {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, 3));
-    assert_eq!(next(&mut lanes, 0), book(1, 3));
+    assert_eq!(next(&mut lanes), book(1, 3));
     lanes.notice(wrote(1, 4));
     lanes.abandoned(&ledger(1));
-    assert_eq!(next(&mut lanes, 0), book(1, 4));
+    assert_eq!(next(&mut lanes), book(1, 4));
 }
 
 /// Why: a call taken back must leave nothing: neither itself, nor a turn its
@@ -339,40 +351,37 @@ fn a_call_withdrawn_leaves_nothing_behind() {
     lanes.call(ledger(1), 'a');
     lanes.call(ledger(1), 'b');
     lanes.withdraw(&ledger(1), |call| *call == 'a');
-    assert_eq!(next(&mut lanes, 0), call(1, 'b'));
-    lanes.finished(&ledger(1), ended(0), at(0));
+    assert_eq!(next(&mut lanes), call(1, 'b'));
+    lanes.finished(&ledger(1), ended(0));
 
     lanes.call(ledger(1), 'c');
     lanes.withdraw(&ledger(1), |_| true);
     lanes.withdraw(&ledger(2), |_| true);
 
-    assert_eq!(next(&mut lanes, 0), Next::Nothing);
+    assert_eq!(next(&mut lanes), Next::Nothing);
     assert!(lanes.lanes.is_empty() && lanes.ready.is_empty());
 }
 
-/// Why: "held for ever" is a delay a step may answer; it must hold, not
-/// overflow into a hold already over.
+/// Why: a call is refused by how many wait, so the count must follow every
+/// way a call stops waiting, or the component is busy for ever or never.
 #[test]
-fn a_hold_past_what_the_clock_counts_does_not_end() {
-    let mut lanes = after(held(Duration::MAX));
-    assert_eq!(next(&mut lanes, u64::from(u32::MAX)), Next::Nothing);
-}
-
-/// Why: two streams held to the same instant are two holds; the second must
-/// not take the first one's place and leave it held for ever.
-#[test]
-fn two_holds_that_end_together_both_end() {
-    let mut lanes = after(held(seconds(5)));
-    lanes.notice(wrote(2, 1));
-    assert_eq!(next(&mut lanes, 0), book(2, 1));
-    lanes.finished(&ledger(2), held(seconds(5)), at(0));
-    assert_eq!(next(&mut lanes, 5), book(1, 3));
-    assert_eq!(next(&mut lanes, 5), book(2, 1));
+fn the_calls_that_wait_are_counted_until_they_start_or_leave() {
+    let mut lanes = Lanes::new();
+    for (root, name) in [(1, 'a'), (1, 'b'), (2, 'c')] {
+        lanes.call(ledger(root), name);
+    }
+    assert_eq!(lanes.waiting(), 3);
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    assert_eq!(lanes.waiting(), 2);
+    lanes.withdraw(&ledger(1), |call| *call == 'b');
+    assert_eq!(lanes.waiting(), 1);
+    assert!(lanes.is_taken(&ledger(1)) && !lanes.is_taken(&ledger(2)));
 }
 
 /// Why: a stop answers the calls it accepted, on a stream with a book owed
-/// too, and starts no book; it wakes for no hold; and it names every book
-/// owed once: waiting, held, or with an instance that never came back.
+/// too, and starts no book, not even one whose hold is over; and it names
+/// every book owed once: waiting, held, or with an instance that never came
+/// back.
 #[test]
 fn closed_lanes_give_calls_alone_and_name_every_book_owed() {
     let mut lanes = after(held(seconds(5)));
@@ -381,15 +390,16 @@ fn closed_lanes_give_calls_alone_and_name_every_book_owed() {
     lanes.call(ledger(3), 'a');
     lanes.call(ledger(3), 'b');
     lanes.notice(wrote(4, 4));
-    assert_eq!(next(&mut lanes, 0), book(2, 1));
+    assert_eq!(next(&mut lanes), book(2, 1));
     lanes.close();
 
-    assert_eq!(next(&mut lanes, 0), call(3, 'a'));
-    lanes.finished(&ledger(3), ended(0), at(0));
-    assert_eq!(next(&mut lanes, 9), call(3, 'b'));
-    lanes.finished(&ledger(3), ended(0), at(9));
-    assert_eq!(next(&mut lanes, 9), Next::Nothing);
-    assert_eq!(lanes.wake_at(), None);
+    assert_eq!(next(&mut lanes), call(3, 'a'));
+    lanes.abandoned(&ledger(3));
+    assert_eq!(next(&mut lanes), call(3, 'b'));
+    lanes.abandoned(&ledger(3));
+    assert_eq!(next(&mut lanes), Next::Nothing);
+    lanes.over(&ledger(1));
+    assert_eq!(next(&mut lanes), Next::Nothing);
 
     let mut owed = lanes.unhandled();
     owed.sort_by_key(|behind| behind.head);

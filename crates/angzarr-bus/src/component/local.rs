@@ -3,12 +3,11 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, MaybeSend, Time, UnixTime};
+use angzarr_ports::{BoxFuture, MaybeSend, Time, Touched, UnixTime};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_proto::CodedError;
 use futures_channel::mpsc::UnboundedSender;
@@ -32,52 +31,29 @@ impl Deadline {
     }
 }
 
-/// What a client sends the dispatcher.
+/// What the dispatcher is sent.
 pub(super) enum Message<Req, Resp> {
-    /// A call accepted.
+    /// A call made.
     Call {
         stream: Cover,
-        waiting: Waiting<Req, Resp>,
+        call: Call<Req, Resp>,
     },
     /// A caller of the stream left before its answer.
     Left { stream: Cover },
+    /// The stream is to be looked at.
+    Told(Touched),
 }
 
-/// A call accepted and not yet started, and its place among them.
-pub(super) struct Waiting<Req, Resp> {
-    call: Call<Req, Resp>,
-    _place: Place,
-}
-
-impl<Req, Resp> Waiting<Req, Resp> {
-    /// The call, started: its place is free.
-    pub(super) fn start(self) -> Call<Req, Resp> {
-        self.call
-    }
-
-    /// Whether nobody waits for its answer.
-    pub(super) fn left(&self) -> bool {
-        self.call.reply.is_canceled()
-    }
-}
-
-/// One of the places for a waiting call; dropped, it is free.
-struct Place {
-    taken: Arc<AtomicUsize>,
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.taken.fetch_sub(1, Ordering::AcqRel);
-    }
+/// The refusal `reason` of `component`, naming it.
+pub(super) fn refusal(component: &str, reason: AngzarrReason) -> CodedError {
+    let component = (reason_args::COMPONENT.to_string(), component.to_string());
+    CodedError::spec(reason, [component])
 }
 
 /// What the clients of a component share.
 pub(super) struct Reach<Req, Resp> {
     component: String,
     inbox: UnboundedSender<Message<Req, Resp>>,
-    waiting: usize,
-    taken: Arc<AtomicUsize>,
     time: Arc<dyn Time>,
 }
 
@@ -85,63 +61,46 @@ impl<Req, Resp> Reach<Req, Resp> {
     pub(super) fn new(
         component: &str,
         inbox: UnboundedSender<Message<Req, Resp>>,
-        waiting: usize,
         time: Arc<dyn Time>,
     ) -> Reach<Req, Resp> {
         Reach {
             component: component.to_string(),
             inbox,
-            waiting,
-            taken: Arc::default(),
             time,
         }
     }
 
-    /// Take no more calls. What was accepted is still the dispatcher's.
+    /// Take no more calls and notices. What was sent is still the
+    /// dispatcher's.
     pub(super) fn close(&self) {
         self.inbox.close_channel();
     }
 
-    /// A place for one more waiting call, unless all are taken.
-    fn place(&self) -> Option<Place> {
-        let one_more = |taken: usize| (taken < self.waiting).then_some(taken + 1);
-        let taken = (self.taken).fetch_update(Ordering::AcqRel, Ordering::Acquire, one_more);
-        taken.ok().map(|_| Place {
-            taken: Arc::clone(&self.taken),
-        })
-    }
-
-    /// The refusal `reason` of a call, naming the component.
-    fn refusal(&self, reason: AngzarrReason) -> CodedError {
-        let component = (reason_args::COMPONENT.to_string(), self.component.clone());
-        CodedError::spec(reason, [component])
-    }
-
     fn stopped(&self) -> CodedError {
-        self.refusal(AngzarrReason::ComponentStopped)
+        refusal(&self.component, AngzarrReason::ComponentStopped)
     }
 
-    /// `request` accepted into the inbox, or refused. A stopped component
-    /// says so even when its places are taken.
-    fn accept(
+    /// Tell the component of `touched`; given back once it stops.
+    pub(super) fn tell(&self, touched: Touched) -> Result<(), Touched> {
+        let sent = self.inbox.unbounded_send(Message::Told(touched.clone()));
+        sent.map_err(|_| touched)
+    }
+
+    /// `request` sent to the dispatcher, unless the component stops.
+    fn send(
         self: Arc<Self>,
         stream: Cover,
         request: Req,
+        deadline: Option<UnixTime>,
     ) -> Result<Pending<Req, Resp>, CodedError> {
-        if self.inbox.is_closed() {
-            return Err(self.stopped());
-        }
-        let Some(place) = self.place() else {
-            return Err(self.refusal(AngzarrReason::ComponentBusy));
-        };
         let (reply, answer) = oneshot::channel();
-        let waiting = Waiting {
-            call: Call { request, reply },
-            _place: place,
-        };
         let call = Message::Call {
             stream: stream.clone(),
-            waiting,
+            call: Call {
+                request,
+                deadline,
+                reply,
+            },
         };
         if self.inbox.unbounded_send(call).is_err() {
             return Err(self.stopped());
@@ -155,8 +114,8 @@ impl<Req, Resp> Reach<Req, Resp> {
     }
 }
 
-/// An accepted call's answer, awaited. Dropped before it, the caller has
-/// left: the dispatcher is told, to take back a call not yet started.
+/// A call's answer, awaited. Dropped before it, the caller has left: the
+/// dispatcher is told, to take back a call not yet started.
 struct Pending<Req, Resp> {
     reach: Arc<Reach<Req, Resp>>,
     stream: Cover,
@@ -210,15 +169,23 @@ impl<Req, Resp> LocalClient<Req, Resp> {
 }
 
 impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> LocalClient<Req, Resp> {
-    /// Ask `request` of `stream`, and await its one answer. The call is made
-    /// when the future is first polled, and a refusal is ready at that poll:
-    /// it never waits for a place. The future borrows nothing.
+    /// Ask `request` of `stream`, and await its one answer. The request is
+    /// sent when the future is first polled, and its `deadline` counts from
+    /// now. A call never waits for a place: a component that stops refuses it
+    /// at that poll, a busy one as soon as its dispatcher has the request.
+    /// The future borrows nothing.
+    ///
+    /// `stream` is the key the component orders by: one stream has to be
+    /// named the same way by every caller and by whoever tells of it, or it
+    /// has two lanes. The main timeline is `edition: None`, never an empty
+    /// name.
     ///
     /// # Errors
     ///
     /// The step's own, or one of the component's:
     ///
-    /// - `ANGZARR_REASON_COMPONENT_BUSY`: too many calls wait; nothing ran.
+    /// - `ANGZARR_REASON_COMPONENT_BUSY`: it could not start at once and too
+    ///   many calls wait; nothing ran.
     /// - `ANGZARR_REASON_COMPONENT_STOPPED`: it was stopped, or a task of it
     ///   was dropped with the call.
     /// - `ANGZARR_REASON_DEADLINE_PASSED`: the call was not answered in time.
@@ -231,31 +198,62 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> LocalClient<Req, Resp>
         deadline: Deadline,
     ) -> BoxFuture<'static, Result<Resp, CodedError>> {
         let reach = Arc::clone(&self.reach);
-        let time = Arc::clone(&reach.time);
         // Past the last instant a clock can name: no deadline at all.
-        let fell = deadline.0.and_then(|span| time.now().checked_add(span));
+        let timed = deadline.0.and_then(|span| {
+            let fell = reach.time.now().checked_add(span)?;
+            Some((fell, Timer::start(Arc::clone(&reach.time), span)))
+        });
         Box::pin(async move {
-            let answer = reach.accept(stream, request)?;
-            match fell {
-                Some(fell) => cut_at(answer, time, fell).await,
-                None => answer.await,
-            }
+            let Some((fell, timer)) = timed else {
+                return reach.send(stream, request, None)?.await;
+            };
+            let answer = reach.send(stream, request, Some(fell))?;
+            cut_at(answer, timer, fell).await
         })
     }
 }
 
-/// `answer`, or that the deadline `fell` passed on `time` before it.
+/// A sleep counted from when it is started, on what passes: the wall clock
+/// set back meanwhile does not move its end.
+struct Timer {
+    /// None once it has ended.
+    sleep: Option<BoxFuture<'static, ()>>,
+}
+
+impl Timer {
+    fn start(time: Arc<dyn Time>, span: Duration) -> Timer {
+        let mut timer = Timer {
+            sleep: Some(Box::pin(async move { time.sleep(span).await })),
+        };
+        // The future owns the time it borrows, so the sleep is made at its
+        // first poll: this one, with nobody to wake yet.
+        let _ = timer.poll(&mut Context::from_waker(Waker::noop()));
+        timer
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(sleep) = &mut self.sleep else {
+            return Poll::Ready(());
+        };
+        let ended = sleep.as_mut().poll(cx);
+        if ended.is_ready() {
+            self.sleep = None;
+        }
+        ended
+    }
+}
+
+/// `answer`, or that the deadline `fell` passed on `timer` before it.
 async fn cut_at<Req, Resp>(
     mut answer: Pending<Req, Resp>,
-    time: Arc<dyn Time>,
+    mut timer: Timer,
     fell: UnixTime,
 ) -> Result<Resp, CodedError> {
-    let mut timer = time.sleep(fell.duration_since(time.now()));
     std::future::poll_fn(|cx| {
         if let Poll::Ready(answer) = Pin::new(&mut answer).poll(cx) {
             return Poll::Ready(answer);
         }
-        timer.as_mut().poll(cx).map(|()| Err(deadline_passed(fell)))
+        timer.poll(cx).map(|()| Err(deadline_passed(fell)))
     })
     .await
 }

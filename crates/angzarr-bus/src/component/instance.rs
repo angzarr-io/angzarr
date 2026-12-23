@@ -1,26 +1,32 @@
 //! An instance: one task that does what it is given, one thing at a time,
 //! and tells the dispatcher what each came to.
 
-use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Context, Poll};
 
-use angzarr_ports::Time;
+use angzarr_ports::{BoxFuture, Time, UnixTime};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_channel::oneshot;
 
 use super::lanes::Work;
-use super::{Answered, Asked, Behind, Cancellation, Outcome, Step};
+use super::{Answered, Asked, Behind, Cancellation, Hold, Outcome, Step};
 use crate::RetryPolicy;
 
 /// A call an instance is given: what it asks, and where its answer goes.
 pub(super) struct Call<Req, Resp> {
     pub(super) request: Req,
+    pub(super) deadline: Option<UnixTime>,
     pub(super) reply: Reply<Resp>,
+}
+
+impl<Req, Resp> Call<Req, Resp> {
+    /// Whether nobody waits for its answer.
+    pub(super) fn left(&self) -> bool {
+        self.reply.is_canceled()
+    }
 }
 
 /// Where a call's answer goes. It knows whether the caller is still there.
@@ -92,7 +98,7 @@ impl<S: Step> Instance<S> {
         while let Ok(work) = given.recv().await {
             match work {
                 Work::Book(behind) => self.hand(behind).await,
-                Work::Call { stream, call } => self.call(stream, call).await,
+                Work::Call { stream, hold, call } => self.call(stream, hold, call).await,
             }
         }
         self.end.dropped = false;
@@ -100,8 +106,9 @@ impl<S: Step> Instance<S> {
 
     async fn hand(&self, behind: Behind) {
         let hold = behind.hold.clone();
-        let handed = caught(async { self.step.hand(behind).await }).await;
-        let how = handed.unwrap_or_else(|Panicked| {
+        let handing = Box::pin(async { self.step.hand(behind).await });
+        let handed = ran(handing, |_| false).await;
+        let how = handed.unwrap_or_else(|_| {
             let failures = hold.as_ref().map_or(0, |hold| hold.failures);
             Outcome::Held {
                 after: RetryPolicy::default().after(failures, self.time.draw()),
@@ -111,28 +118,27 @@ impl<S: Step> Instance<S> {
         self.free(Some(how));
     }
 
-    async fn call(&self, stream: Cover, call: Call<S::Request, S::Response>) {
-        let Call { request, mut reply } = call;
+    async fn call(&self, stream: Cover, hold: Option<Hold>, call: Call<S::Request, S::Response>) {
+        let Call {
+            request,
+            deadline,
+            mut reply,
+        } = call;
         let cancellation = Cancellation::default();
         let asked = Asked {
             stream,
             request,
-            hold: None,
-            deadline: None,
+            hold,
+            deadline,
             cancellation: cancellation.clone(),
         };
-        let answering = caught(async { self.step.call(asked).await });
-        let answered = unless_left(answering, &mut reply, &cancellation).await;
-        let (answer, how) = match answered {
-            Some(Ok(Answered { answer, outcome })) => (
-                Some(answer),
-                outcome.or(Some(Outcome::At {
-                    next: 0,
-                    more: false,
-                })),
-            ),
-            Some(Err(Panicked)) => (Some(Err(CodedError::panicked())), None),
-            None => (None, None),
+        let answering = Box::pin(async { self.step.call(asked).await });
+        let left =
+            |cx: &mut Context<'_>| !cancellation.is_closed() && reply.poll_canceled(cx).is_ready();
+        let (answer, how) = match ran(answering, left).await {
+            Ok(Answered { answer, outcome }) => (Some(answer), outcome),
+            Err(Cut::Panicked) => (Some(Err(CodedError::panicked())), None),
+            Err(Cut::Left) => (None, None),
         };
         self.free(how);
         if let Some(answer) = answer {
@@ -147,38 +153,36 @@ impl<S: Step> Instance<S> {
     }
 }
 
-/// What `answering` comes to, or none, and it is dropped, once the caller of
-/// `reply` has left while `cancellation` is open. The caller is looked for
-/// first, so one that left before the call started has no step begun.
-async fn unless_left<T, Resp>(
-    answering: impl Future<Output = T>,
-    reply: &mut Reply<Resp>,
-    cancellation: &Cancellation,
-) -> Option<T> {
-    let mut answering = pin!(answering);
-    std::future::poll_fn(|cx| {
-        if !cancellation.is_closed() && reply.poll_canceled(cx).is_ready() {
-            return Poll::Ready(None);
-        }
-        answering.as_mut().poll(cx).map(Some)
-    })
-    .await
+/// Why a step did not come to its end.
+enum Cut {
+    /// Its caller left.
+    Left,
+    /// It panicked. The message is the panic hook's, the host's.
+    Panicked,
 }
 
-/// A step panicked. Its message is the panic hook's, the host's.
-struct Panicked;
-
-/// `step`, its panic caught where panics unwind. A panicked future is not
-/// polled again, so nothing it left half-changed is seen by it; what a step
-/// shares with others is its own to keep whole.
-async fn caught<T>(step: impl Future<Output = T>) -> Result<T, Panicked> {
-    let mut step = pin!(step);
-    std::future::poll_fn(|cx| {
-        let polled = catch_unwind(AssertUnwindSafe(|| step.as_mut().poll(cx)));
-        match polled {
+/// What `step` comes to, unless it panics, where panics unwind, or `left`
+/// says that nobody waits for it. That is asked first, so a caller that left
+/// before the step started has none begun. The step is dropped here, and a
+/// panic as it goes is caught as well.
+///
+/// A panicked step is not polled again, so nothing it left half-changed is
+/// seen by it; what a step shares with others is its own to keep whole.
+async fn ran<T>(
+    mut step: BoxFuture<'_, T>,
+    mut left: impl FnMut(&mut Context<'_>) -> bool,
+) -> Result<T, Cut> {
+    let ran = std::future::poll_fn(|cx| {
+        if left(cx) {
+            return Poll::Ready(Err(Cut::Left));
+        }
+        match catch_unwind(AssertUnwindSafe(|| step.as_mut().poll(cx))) {
             Ok(polled) => polled.map(Ok),
-            Err(_) => Poll::Ready(Err(Panicked)),
+            Err(_) => Poll::Ready(Err(Cut::Panicked)),
         }
     })
-    .await
+    .await;
+    // What it came to is known; its going changes nothing.
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(step)));
+    ran
 }

@@ -9,27 +9,38 @@
 //!
 //! Two things reach a component:
 //!
-//! - **A notice**: a stream was written ([`Touched`](angzarr_ports::Touched)),
-//!   from the [`Follower`] it is started with. It waits for nothing and is
-//!   never refused: the notices of one stream merge into one entry at the
-//!   highest head, and the component's own [`Step::hand`] reads the events
-//!   from its position on.
+//! - **A notice**: a stream is to be looked at ([`Touched`]), because it was
+//!   written, from the [`Follower`] the component is started with, or for a
+//!   reason of its own (a stream marked in an earlier run, one released, a
+//!   broker's message), through [`Notices`]. If the component wants the
+//!   stream ([`Step::wants`]), it waits for nothing and is never refused: the
+//!   notices of one stream merge into one entry at the highest head, and the
+//!   component's own [`Step::hand`] reads the events from its position on.
 //! - **A call**: a request that wants an answer, through a [`LocalClient`].
-//!   At most [`Limits::waiting`] calls wait to start; one more is answered
-//!   `ANGZARR_REASON_COMPONENT_BUSY` at once.
+//!   One that can start at once does, whatever waits elsewhere. Of the others
+//!   at most [`Limits::waiting`] wait; one more the dispatcher answers
+//!   `ANGZARR_REASON_COMPONENT_BUSY` as it takes it in.
 //!
 //! What holds for both:
 //!
 //! - **One stream, one thing at a time.** Its calls run in the order they
 //!   were made and share their turns with its notices, so a call and the
-//!   notice of the same events never run side by side, and the notice finds
-//!   nothing left if the call moved the position past it. Two streams run at
+//!   notice of the same events never run side by side. Two streams run at
 //!   once, up to the instances.
-//! - **Longest waiting first.** A stream with more to do goes to the back,
-//!   so a long gap, read book by book, keeps no other stream out.
+//! - **The step says where the stream ends.** [`Outcome::At`] says whether
+//!   something was left; the head told of does not, for a teller may not know
+//!   it. A stream told of while an instance has it always gets one more turn,
+//!   which may find nothing: what it was told for may have come after the
+//!   step last looked.
+//! - **Longest waiting first**, whatever waits, a book or a call. A stream
+//!   with more to do goes to the back, so a long gap, read book by book,
+//!   keeps no other stream out. A call to a stream with nothing waiting can
+//!   wait behind a book of every stream that is behind: a component back
+//!   after a long absence answers slowly at first.
 //! - **A hold waits alone.** [`Outcome::Held`] frees the instance and keeps
-//!   the stream's entry until the delay has passed on the host's [`Time`];
-//!   other streams go on. A call to a held stream is tried at once.
+//!   the stream's entry until the delay has passed, on a sleep of its own
+//!   made then on the host's [`Time`]; other streams go on. A call to a held
+//!   stream is tried at once and told of the hold ([`Asked::hold`]).
 //!
 //! How things end:
 //!
@@ -40,7 +51,8 @@
 //!   [`Outcome`] counts, and its answer is discarded.
 //! - **A stop** ([`Running::stop`]) refuses new calls from the moment it is
 //!   asked, answers the calls already accepted, lets a book being handed
-//!   finish, starts no other, and names what is left ([`Stopped`]).
+//!   finish, starts no other, and names what is left ([`Stopped`]). It gives
+//!   the follower back, for what is committed after the component ended.
 //! - **A panic** in a step ends that step alone, where panics unwind. A call
 //!   is answered `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, caused by
 //!   `ANGZARR_REASON_HANDLER_PANICKED`; a book is held with that error, on
@@ -66,6 +78,7 @@
 //! as calls.
 
 mod dispatcher;
+mod holds;
 mod instance;
 mod lanes;
 mod local;
@@ -84,12 +97,19 @@ use futures_channel::{mpsc, oneshot};
 
 pub use local::{Deadline, LocalClient};
 
-use dispatcher::Dispatcher;
+use dispatcher::{Dispatcher, Parts};
 use instance::Instance;
 use local::Reach;
 
 /// What a component does with what waits for it. Its instances share it. A
 /// future of either method is one whole step: load, business code, write.
+///
+/// A step never awaits a call that can come back to its own component: not to
+/// itself, not through another. It has its stream and its instance while it
+/// waits, so a call to that stream, or to any with every instance waiting so,
+/// is never started, and neither ends; with no deadline that is for ever, and
+/// a stop waits for them. A handler that wants something of a component that
+/// may call it answers with a message instead.
 pub trait Step: MaybeSend + MaybeSync + 'static {
     /// What a call asks: owned, it moves to the instance. A component that
     /// takes no calls names [`Infallible`](std::convert::Infallible).
@@ -100,7 +120,8 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
     /// Whether the component reads `stream`: asked of every stream it is told
     /// of, on the way in. One it does not want takes no turn, no room and no
     /// place in what a stop leaves. A component that is only called answers
-    /// false.
+    /// false. It is asked on the dispatcher's task, so it looks at nothing but
+    /// the stream's name; should it panic, the stream is taken as wanted.
     fn wants(&self, stream: &Cover) -> bool;
 
     /// Read the stream `behind` names from the component's position and hand
@@ -202,7 +223,8 @@ pub struct Answered<Resp> {
 pub struct Limits {
     /// The streams it works on at once, each on an instance task.
     pub instances: NonZeroUsize,
-    /// The calls accepted and not yet started.
+    /// The calls accepted that could not start at once and still wait. 0: a
+    /// call starts at once or is refused.
     pub waiting: usize,
 }
 
@@ -232,10 +254,18 @@ pub fn start<S: Step>(
         let instance = Instance::new(place, Arc::clone(&step), notes.clone(), time.clone());
         spawn.spawn(Box::pin(instance.run(given)));
     }
-    let dispatcher = Dispatcher::new(asked, noted, events, instances, time.clone(), lost.clone());
+    let parts = Parts {
+        component: name.to_string(),
+        step,
+        waiting: limits.waiting,
+        events,
+        time: Arc::clone(&time),
+        lost: Arc::clone(&lost),
+    };
+    let dispatcher = Dispatcher::new(parts, asked, noted, instances);
     spawn.spawn(Box::pin(dispatcher.run(end)));
     Running {
-        reach: Arc::new(Reach::new(name, inbox, limits.waiting, time)),
+        reach: Arc::new(Reach::new(name, inbox, time)),
         ended,
         lost,
     }
@@ -309,14 +339,14 @@ impl<Req, Resp> Clone for Notices<Req, Resp> {
 impl<Req, Resp> Notices<Req, Resp> {
     /// `touched` is to be looked at, as if a commit had written it: it is
     /// merged into the stream's one entry and never refused for room. A head
-    /// that is not known may be any that is far enough.
+    /// that is not known may be any that is far enough. The stream is named
+    /// as the commits and the callers name it ([`LocalClient::call`]).
     ///
     /// # Errors
     ///
     /// `touched` itself, once the component stops: it is still the teller's.
     pub fn tell(&self, touched: Touched) -> Result<(), Touched> {
-        let _ = (&self.reach, touched);
-        unimplemented!("Notices::tell")
+        self.reach.tell(touched)
     }
 }
 
@@ -327,7 +357,9 @@ pub struct Stopped {
     pub unhandled: Vec<Behind>,
     /// How many of its tasks the host's executor dropped before their end.
     pub lost: usize,
-    /// The follower it was started with: a stream committed since is in it.
+    /// The follower it was started with. A stream committed since the
+    /// component ended is in it, wanted or not: components end one after
+    /// another, and one still finishing its calls commits.
     pub events: Follower,
 }
 

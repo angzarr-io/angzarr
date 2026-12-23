@@ -282,7 +282,9 @@ remove.
   runtime.
 - **Q4. A full inbox sheds the call**: a new core key,
   `ANGZARR_REASON_COMPONENT_BUSY {component}`, UNAVAILABLE, retryable,
-  answered at once, never queued and never blocked. Shed, not block, as
+  answered by the dispatcher as it takes the call in, never queued and never
+  blocked. A call that can start at once is not refused, however many wait
+  on other streams. Shed, not block, as
   Akka's non-blocking bounded mailbox and Orleans' load shedding do (§7). The
   spec text is drafted in §4.
 - **Q7. The host supplies `Time`.** A component's deadlines and backoff are
@@ -322,7 +324,7 @@ remove.
   Accepting a call is a promise to serve it.
 - **The channels.** S2's inbox is `futures-channel`'s mpsc and its reply a
   `futures-channel` oneshot: executor-free and wasm-safe. The inbox is
-  unbounded and the calls waiting are counted, because the dispatcher
+  unbounded and the dispatcher counts the calls waiting, because it
   empties it to look past a stream that is busy, so a full channel would say
   nothing of what waits. It is a dependency of angzarr-bus, named with its
   reason in the crate's manifest, and it passes `just lint-deps`.
@@ -430,7 +432,7 @@ harness, waits for S3:
 
 | Test | Fixes |
 |---|---|
-| `local.test.rs::a_full_inbox_answers_component_busy_at_once_and_never_blocks` | `waiting` counts requests accepted and not yet started (in flight is `instances`'); the refusal is ready at the first poll; `CodedError { code: Unavailable, key: ANGZARR_REASON_COMPONENT_BUSY, args: {component} }`; accepted requests still run, the refused one never does |
+| `local.test.rs::a_full_inbox_answers_component_busy_at_once_and_never_blocks` | `waiting` counts requests accepted that could not start at once (in flight is `instances`'); the refusal is ready once the dispatcher has run, while the others still wait; `CodedError { code: Unavailable, key: ANGZARR_REASON_COMPONENT_BUSY, args: {component} }`; accepted requests still run, the refused one never does |
 | `local.test.rs::the_component_busy_key_is_the_specs_and_names_the_component` | the key is the spec's, args `["component"]` (`angzarr_proto::reason_key_args`) |
 | `local.test.rs::each_call_receives_its_own_answer_once` | one-shot reply per call; each request served once |
 | `local.test.rs::two_requests_for_one_stream_run_in_order_on_one_instance` | per-stream FIFO, one stream on one instance, however many are free |
@@ -501,18 +503,26 @@ finished and dropped, and whose books come to what the test scripts),
   - `start(name, step, events, limits, spawn, time) -> Running`: one
     dispatcher and `Limits::instances` instances on the host's `Spawn`,
     told of the streams written by an angzarr-ports `Follower`;
-  - `Step`: the component's own code, `hand` for a stream's next book and
-    `call` for a request, each answering where it left the stream
-    (`Outcome`). Two methods, not one over both: a call's answer is part of
-    what `call` returns, so a step cannot forget it;
-  - `Running::{client, lost, stop}`; `stop` answers `Stopped`, the streams
-    still owed and the tasks the host's executor dropped;
+  - `Step`: the component's own code, `wants` for the streams it reads,
+    `hand` for a stream's next book and `call` for a request. `hand` answers
+    where it left the stream (`Outcome`), and `call` may, or leaves it as it
+    was; `Outcome::At` says whether something is left to read. Two methods,
+    not one over both: a call's answer is part of what `call` returns, so a
+    step cannot forget it;
+  - `Running::{client, notices, lost, stop}`; `stop` answers `Stopped`, the
+    streams still owed, the tasks the host's executor dropped, and the
+    follower, for what is committed after the component ended;
+  - `Notices::tell(touched)`: this one component told of a stream, whoever
+    has the reason;
   - `LocalClient::call(stream, request, Deadline) -> Result<Response, CodedError>`;
   - `Lanes`, private: what waits, stream by stream, as plain state with no
     lock, waker, clock or executor.
 - **Semantics** (each one a test):
-  - too many calls waiting: `COMPONENT_BUSY` at once (Q4); a notice is never
-    refused, it merges into its stream's one entry;
+  - too many calls waiting: `COMPONENT_BUSY` (Q4), but not for a call that
+    can start at once; a notice is never refused, it merges into its stream's
+    one entry;
+  - a stream told of while an instance has it gets one more turn; else the
+    step alone says whether there is more to read, not the head told;
   - one stream on one instance at a time, its calls in order, its calls and
     books in turns; different streams in parallel, the longest waiting first;
   - a caller that leaves takes back a call not yet started, and drops the
@@ -524,16 +534,19 @@ finished and dropped, and whose books come to what the test scripts),
   - a stopped component answers `COMPONENT_STOPPED`, UNAVAILABLE (Q13);
   - stop drains the calls: what was accepted is served, new calls are
     refused (Q16); no further book is started, and what is owed is named;
-  - a hold is measured by what passed, not by the wall clock, which can be
-    set back;
+  - a hold is a sleep of its own, made when the stream is held: measured by
+    what passed, not by the wall clock, which can be set back;
+  - a step never awaits a call that can come back to its component: neither
+    would end (the contract of `Step`);
   - a panic is one step's failure, where panics unwind: a call is answered
     with it, a book is held with it; a task the executor drops leaves no
     caller waiting and no stream taken.
 - **Dependency:** `futures-channel` (§3, the channels).
 - **Acceptance tests:** S0's, with angzarr-bus's `component/lanes.test.rs`
   (the lanes alone), `component.test.rs` (notices, holds, panics, dropped
-  tasks, the stop) and `component_wasm.test.rs` (a step that is not `Send`,
-  a compile contract under `just wasm`).
+  tasks, the stop), `component_threads.test.rs` (all of it racing on several
+  threads) and `component_wasm.test.rs` (a step that is not `Send`, a compile
+  contract under `just wasm`).
 
 ### S3. Generated local clients and the `MaybeSend` service twins, plus the dual-client harness (remains)
 

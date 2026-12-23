@@ -3,135 +3,124 @@
 //! free instance the next thing to do.
 
 use std::future::Future;
-use std::pin::{pin, Pin};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use angzarr_ports::{BoxFuture, CommitSignal, Follower, Time, UnixTime};
-use angzarr_proto::v1::Cover;
+use angzarr_ports::{Follower, Time, Touched};
+use angzarr_proto::v1::{AngzarrReason, Cover};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_channel::oneshot;
 
-use super::instance::{Given, Note};
+use super::holds::Holds;
+use super::instance::{Call, Given, Note};
 use super::lanes::{Lanes, Work};
-use super::local::{Message, Waiting};
-use super::Stopped;
+use super::local::{refusal, Message};
+use super::{Outcome, Step, Stopped};
 
-/// The host's clock as the holds are measured on: it never goes back, and it
-/// is at least where a sleep that has ended says it is. So a wall clock set
-/// back while a hold sleeps does not start the hold again.
-struct Clock {
-    time: Arc<dyn Time>,
-    latest: UnixTime,
-}
+/// What a component's calls are, as its dispatcher has them.
+type CallOf<S> = Call<<S as Step>::Request, <S as Step>::Response>;
 
-impl Clock {
-    fn now(&mut self) -> UnixTime {
-        self.reached(self.time.now());
-        self.latest
-    }
+/// What the dispatcher of a component is sent.
+type MessageOf<S> = Message<<S as Step>::Request, <S as Step>::Response>;
 
-    fn reached(&mut self, at: UnixTime) {
-        self.latest = self.latest.max(at);
-    }
+/// What a component's instance is given.
+type GivenOf<S> = Given<<S as Step>::Request, <S as Step>::Response>;
 
-    /// Sleeps from now until `at`.
-    fn sleep_until(&mut self, at: UnixTime) -> BoxFuture<'static, ()> {
-        let left = at.duration_since(self.now());
-        let time = Arc::clone(&self.time);
-        Box::pin(async move { time.sleep(left).await })
-    }
-}
-
-pub(super) struct Dispatcher<Req, Resp> {
-    lanes: Lanes<Waiting<Req, Resp>>,
-    inbox: UnboundedReceiver<Message<Req, Resp>>,
+pub(super) struct Dispatcher<S: Step> {
+    component: String,
+    step: Arc<S>,
+    lanes: Lanes<CallOf<S>>,
+    holds: Holds,
+    /// How many calls may wait.
+    waiting: usize,
+    inbox: UnboundedReceiver<MessageOf<S>>,
     /// No more calls come: the component stops.
     closed: bool,
     notes: UnboundedReceiver<Note>,
     events: Follower,
     /// Where each instance is given its work, by place; emptied to end them.
-    instances: Vec<UnboundedSender<Given<Req, Resp>>>,
+    instances: Vec<UnboundedSender<GivenOf<S>>>,
     /// The stream each instance has, by place.
     has: Vec<Option<Cover>>,
     /// The places of the instances with nothing to do.
     free: Vec<usize>,
     /// How many instances are not over.
     alive: usize,
-    clock: Clock,
-    /// The sleep until the first hold ends.
-    timer: Option<(UnixTime, BoxFuture<'static, ()>)>,
     lost: Arc<AtomicUsize>,
 }
 
 /// Tells how the component ended, however the dispatcher's task does: dropped
 /// by the executor included.
-struct Ending<Req, Resp> {
-    dispatcher: Dispatcher<Req, Resp>,
-    end: Option<oneshot::Sender<Stopped>>,
+struct Ending<S: Step> {
+    /// The dispatcher, and who is told; none once they were.
+    open: Option<(Dispatcher<S>, oneshot::Sender<Stopped>)>,
     dropped: bool,
 }
 
-impl<Req, Resp> Ending<Req, Resp> {
+impl<S: Step> Ending<S> {
     /// Run until no instance is left, which a stop comes to once nothing is
     /// accepted and unanswered.
     async fn run(mut self) {
-        while self.dispatcher.alive > 0 {
-            self.dispatcher.give();
-            std::future::poll_fn(|cx| self.dispatcher.heard(cx)).await;
+        if let Some((dispatcher, _)) = &mut self.open {
+            while dispatcher.alive > 0 {
+                dispatcher.give();
+                std::future::poll_fn(|cx| dispatcher.heard(cx)).await;
+            }
         }
         self.dropped = false;
     }
 }
 
-impl<Req, Resp> Drop for Ending<Req, Resp> {
+impl<S: Step> Drop for Ending<S> {
     fn drop(&mut self) {
-        let dispatcher = &mut self.dispatcher;
+        let Some((dispatcher, end)) = self.open.take() else {
+            return;
+        };
         if self.dropped {
             dispatcher.lost.fetch_add(1, Ordering::AcqRel);
         }
-        // What was told of and not heard yet is owed as well.
-        dispatcher.told(&mut Context::from_waker(Waker::noop()));
-        let stopped = Stopped {
-            unhandled: dispatcher.lanes.unhandled(),
-            lost: dispatcher.lost.load(Ordering::Acquire),
-            events: CommitSignal::new().follow(),
-        };
-        if let Some(end) = self.end.take() {
-            // Refused only when nobody waits for the stop.
-            let _ = end.send(stopped);
-        }
+        // Refused only when nobody waits for the stop.
+        let _ = end.send(dispatcher.stopped());
     }
 }
 
-impl<Req, Resp> Dispatcher<Req, Resp> {
+/// What a dispatcher is made of, beside its channels.
+pub(super) struct Parts<S> {
+    pub(super) component: String,
+    pub(super) step: Arc<S>,
+    pub(super) waiting: usize,
+    pub(super) events: Follower,
+    pub(super) time: Arc<dyn Time>,
+    pub(super) lost: Arc<AtomicUsize>,
+}
+
+impl<S: Step> Dispatcher<S> {
     pub(super) fn new(
-        inbox: UnboundedReceiver<Message<Req, Resp>>,
+        parts: Parts<S>,
+        inbox: UnboundedReceiver<MessageOf<S>>,
         notes: UnboundedReceiver<Note>,
-        events: Follower,
-        instances: Vec<UnboundedSender<Given<Req, Resp>>>,
-        time: Arc<dyn Time>,
-        lost: Arc<AtomicUsize>,
+        instances: Vec<UnboundedSender<GivenOf<S>>>,
     ) -> Self {
         let count = instances.len();
         Dispatcher {
+            component: parts.component,
+            step: parts.step,
             lanes: Lanes::new(),
+            holds: Holds::new(parts.time),
+            waiting: parts.waiting,
             inbox,
             closed: false,
             notes,
-            events,
+            events: parts.events,
             instances,
             has: vec![None; count],
             // Taken from the end: the first place first.
             free: (0..count).rev().collect(),
             alive: count,
-            clock: Clock {
-                time,
-                latest: UnixTime::EPOCH,
-            },
-            timer: None,
-            lost,
+            lost: parts.lost,
         }
     }
 
@@ -140,19 +129,40 @@ impl<Req, Resp> Dispatcher<Req, Resp> {
     /// tells it too.
     pub(super) fn run(self, end: oneshot::Sender<Stopped>) -> impl Future<Output = ()> {
         let ending = Ending {
-            dispatcher: self,
-            end: Some(end),
+            open: Some((self, end)),
             dropped: true,
         };
         ending.run()
     }
 
+    /// How it ended. What it was sent and told of and has not heard is owed
+    /// as well; a call it was sent is answered by being dropped.
+    fn stopped(mut self) -> Stopped {
+        let cx = &mut Context::from_waker(Waker::noop());
+        self.inbox.close();
+        loop {
+            match received(&mut self.inbox, cx) {
+                Some(Some(Message::Told(touched))) => self.notice(touched),
+                Some(Some(_)) => {}
+                Some(None) => break,
+                // Another thread is within its send, which was let in before
+                // the close: a few instructions from being here.
+                None => std::thread::yield_now(),
+            }
+        }
+        self.told(cx);
+        Stopped {
+            unhandled: self.lanes.unhandled(),
+            lost: self.lost.load(Ordering::Acquire),
+            events: self.events,
+        }
+    }
+
     /// Give each free instance what is next, while there is something; and
     /// end the instances once a stop has nothing left for them.
     fn give(&mut self) {
-        let now = self.clock.now();
         while let Some(place) = self.free.pop() {
-            let Some(work) = self.lanes.next(now) else {
+            let Some(work) = self.lanes.next() else {
                 self.free.push(place);
                 break;
             };
@@ -163,15 +173,12 @@ impl<Req, Resp> Dispatcher<Req, Resp> {
         }
     }
 
-    fn give_to(&mut self, place: usize, work: Work<Waiting<Req, Resp>>) {
-        let (stream, given) = match work {
-            Work::Book(behind) => (behind.stream.clone(), Work::Book(behind)),
-            Work::Call { stream, call } => {
-                let call = call.start();
-                (stream.clone(), Work::Call { stream, call })
-            }
+    fn give_to(&mut self, place: usize, given: GivenOf<S>) {
+        let stream = match &given {
+            Work::Book(behind) => &behind.stream,
+            Work::Call { stream, .. } => stream,
         };
-        self.has[place] = Some(stream);
+        self.has[place] = Some(stream.clone());
         // Refused only by an instance that is over, whose note of it, on its
         // way, puts the stream back.
         let _ = self.instances[place].unbounded_send(given);
@@ -195,7 +202,11 @@ impl<Req, Resp> Dispatcher<Req, Resp> {
             heard = true;
         }
         heard |= self.told(cx);
-        if heard || self.woken(cx) {
+        for stream in self.holds.over(cx) {
+            self.lanes.over(&stream);
+            heard = true;
+        }
+        if heard {
             return Poll::Ready(());
         }
         Poll::Pending
@@ -206,8 +217,18 @@ impl<Req, Resp> Dispatcher<Req, Resp> {
         let Poll::Ready(touched) = pin!(self.events.next()).poll(cx) else {
             return false;
         };
-        touched.into_iter().for_each(|one| self.lanes.notice(one));
+        touched.into_iter().for_each(|one| self.notice(one));
         true
+    }
+
+    /// Take in one stream told of, if the component wants it. One that panics
+    /// when asked is told: nothing is lost, and its step is where a panic is
+    /// kept.
+    fn notice(&mut self, touched: Touched) {
+        let wants = || self.step.wants(&touched.stream);
+        if catch_unwind(AssertUnwindSafe(wants)).unwrap_or(true) {
+            self.lanes.notice(touched);
+        }
     }
 
     fn noted(&mut self, note: Note) {
@@ -217,13 +238,20 @@ impl<Req, Resp> Dispatcher<Req, Resp> {
                 let Some(stream) = self.has[place].take() else {
                     return;
                 };
-                let now = self.clock.now();
                 match how {
-                    Some(how) => self.lanes.finished(&stream, how, now),
+                    Some(how) => self.finished(stream, how),
                     None => self.lanes.abandoned(&stream),
                 }
             }
             Note::Over { place, dropped } => self.over(place, dropped),
+        }
+    }
+
+    fn finished(&mut self, stream: Cover, how: Outcome) {
+        self.lanes.finished(&stream, how.clone());
+        match how {
+            Outcome::Held { after, .. } => self.holds.hold(stream, after),
+            Outcome::At { .. } | Outcome::Parked => self.holds.end(&stream),
         }
     }
 
@@ -238,10 +266,27 @@ impl<Req, Resp> Dispatcher<Req, Resp> {
         }
     }
 
-    fn asked(&mut self, message: Message<Req, Resp>) {
+    fn asked(&mut self, message: MessageOf<S>) {
         match message {
-            Message::Call { stream, waiting } => self.lanes.call(stream, waiting),
-            Message::Left { stream } => self.lanes.withdraw(&stream, Waiting::left),
+            Message::Call { stream, call } => self.called(stream, call),
+            Message::Left { stream } => self.lanes.withdraw(&stream, Call::left),
+            Message::Told(touched) => self.notice(touched),
+        }
+    }
+
+    /// Take `call` if it can start at once or there is room for it to wait;
+    /// else answer it busy. What came before it is given out first, so an
+    /// instance still free then has nothing else to do.
+    fn called(&mut self, stream: Cover, call: CallOf<S>) {
+        self.give();
+        let starts = !self.free.is_empty() && !self.lanes.is_taken(&stream);
+        if starts || self.lanes.waiting() < self.waiting {
+            self.lanes.call(stream, call);
+            self.give();
+        } else {
+            let busy = refusal(&self.component, AngzarrReason::ComponentBusy);
+            // Refused only when the caller has left.
+            let _ = call.reply.send(Err(busy));
         }
     }
 
@@ -249,30 +294,14 @@ impl<Req, Resp> Dispatcher<Req, Resp> {
         self.closed = true;
         self.lanes.close();
     }
-
-    /// Whether the first hold has ended; if not, `cx` is woken when it does.
-    fn woken(&mut self, cx: &mut Context<'_>) -> bool {
-        let Some(at) = self.lanes.wake_at() else {
-            self.timer = None;
-            return false;
-        };
-        let (at, sleep) = match self.timer.take() {
-            Some((armed, sleep)) if armed == at => (at, sleep),
-            _ => (at, self.clock.sleep_until(at)),
-        };
-        let (_, sleep) = self.timer.insert((at, sleep));
-        let woken = Pin::new(sleep).poll(cx).is_ready();
-        if woken {
-            self.timer = None;
-            self.clock.reached(at);
-        }
-        woken
-    }
 }
 
 /// What `channel` holds next: none, nothing yet (`cx` is woken when there
 /// is); an empty some, it is closed and drained.
-fn received<T>(channel: &mut UnboundedReceiver<T>, cx: &mut Context<'_>) -> Option<Option<T>> {
+pub(super) fn received<T>(
+    channel: &mut UnboundedReceiver<T>,
+    cx: &mut Context<'_>,
+) -> Option<Option<T>> {
     match pin!(channel.recv()).poll(cx) {
         Poll::Ready(received) => Some(received.ok()),
         Poll::Pending => None,

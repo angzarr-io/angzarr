@@ -1,6 +1,8 @@
 //! [`Lanes`]: what waits for one component, stream by stream. Plain state
 //! with one owner: no lock, no waker, no clock and no I/O, so every rule of
-//! what runs next is here and is tested with no executor.
+//! what runs next is here and is tested with no executor. How long a hold
+//! lasts is its owner's to measure, which says when it is over
+//! ([`Lanes::over`]).
 //!
 //! A stream's lane holds at most one book owed, whatever it was told of and
 //! how often, and the calls made to it, in the order they were made. One
@@ -8,9 +10,8 @@
 //! waiting longest goes first, and one with more to do goes to the back.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::time::Duration;
 
-use angzarr_ports::{Touched, UnixTime};
+use angzarr_ports::Touched;
 use angzarr_proto::v1::Cover;
 
 use super::{Behind, Hold, Outcome};
@@ -20,21 +21,21 @@ use super::{Behind, Hold, Outcome};
 pub(super) enum Work<C> {
     /// Read the stream from the component's position, and hand one book.
     Book(Behind),
-    /// Answer the call.
-    Call { stream: Cover, call: C },
+    /// Answer the call, made to a stream held so, if it is.
+    Call {
+        stream: Cover,
+        hold: Option<Hold>,
+        call: C,
+    },
 }
-
-/// Where a hold is among the holds: when it ends, then a turn that tells
-/// apart those that end together.
-type Until = (UnixTime, u64);
 
 /// A book owed on a stream.
 struct Owed {
     head: u64,
     /// The failure its next attempt follows.
     hold: Option<Hold>,
-    /// Set while it is held: it does not run before.
-    until: Option<Until>,
+    /// It does not run before the hold is over.
+    held: bool,
 }
 
 impl Owed {
@@ -43,7 +44,7 @@ impl Owed {
         Owed {
             head,
             hold: None,
-            until: None,
+            held: false,
         }
     }
 
@@ -97,7 +98,7 @@ impl<C> Default for Lane<C> {
 impl<C> Lane<C> {
     /// Whether its book may run now: owed, not held, and books still run.
     fn book_may_run(&self, closed: bool) -> bool {
-        !closed && self.owed.as_ref().is_some_and(|owed| owed.until.is_none())
+        !closed && self.owed.as_ref().is_some_and(|owed| !owed.held)
     }
 
     fn may_run(&self, closed: bool) -> bool {
@@ -122,9 +123,9 @@ pub(super) struct Lanes<C> {
     lanes: HashMap<Cover, Lane<C>>,
     /// The streams that may run now, the longest waiting first.
     ready: BTreeMap<u64, Cover>,
-    /// The streams held, the first to end first.
-    holds: BTreeMap<Until, Cover>,
-    /// The next turn to give.
+    /// How many calls wait, of all streams.
+    waiting: usize,
+    /// The last turn given.
     turns: u64,
     /// No book is given any more ([`Lanes::close`]).
     closed: bool,
@@ -136,7 +137,7 @@ impl<C> Lanes<C> {
         Lanes {
             lanes: HashMap::new(),
             ready: BTreeMap::new(),
-            holds: BTreeMap::new(),
+            waiting: 0,
             turns: 0,
             closed: false,
         }
@@ -156,6 +157,7 @@ impl<C> Lanes<C> {
     pub(super) fn call(&mut self, stream: Cover, call: C) {
         let lane = self.lanes.entry(stream.clone()).or_default();
         lane.calls.push_back(call);
+        self.waiting += 1;
         self.settle(&stream);
     }
 
@@ -163,15 +165,27 @@ impl<C> Lanes<C> {
     /// taken out.
     pub(super) fn withdraw(&mut self, stream: &Cover, left: fn(&C) -> bool) {
         if let Some(lane) = self.lanes.get_mut(stream) {
+            let waited = lane.calls.len();
             lane.calls.retain(|call| !left(call));
+            self.waiting -= waited - lane.calls.len();
         }
         self.settle(stream);
     }
 
-    /// What runs next, if anything may at `now`. Its stream is taken until
-    /// it is [`finished`](Self::finished) or [`abandoned`](Self::abandoned).
-    pub(super) fn next(&mut self, now: UnixTime) -> Option<Work<C>> {
-        self.end_holds(now);
+    /// How many calls wait to start.
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting
+    }
+
+    /// Whether an instance has `stream`.
+    pub(super) fn is_taken(&self, stream: &Cover) -> bool {
+        let lane = self.lanes.get(stream);
+        lane.is_some_and(|lane| lane.running.is_some())
+    }
+
+    /// What runs next, if anything may. Its stream is taken until it is
+    /// [`finished`](Self::finished) or [`abandoned`](Self::abandoned).
+    pub(super) fn next(&mut self) -> Option<Work<C>> {
         let (_, stream) = self.ready.pop_first()?;
         let lane = self.lanes.get_mut(&stream)?;
         lane.turn = None;
@@ -179,39 +193,36 @@ impl<C> Lanes<C> {
         lane.book_next = call.is_some();
         let owed = lane.owed.take();
         let behind = owed.as_ref().map(|owed| owed.behind(&stream));
-        if let Some(until) = owed.as_ref().and_then(|owed| owed.until) {
-            self.holds.remove(&until);
-        }
         lane.running = Some(owed);
-        match call {
-            Some(call) => Some(Work::Call { stream, call }),
-            None => behind.map(Work::Book),
-        }
+        let Some(call) = call else {
+            return behind.map(Work::Book);
+        };
+        self.waiting -= 1;
+        let hold = behind.and_then(|behind| behind.hold);
+        Some(Work::Call { stream, hold, call })
     }
 
-    /// What `stream` was given came to `how`, at `now`.
-    pub(super) fn finished(&mut self, stream: &Cover, how: Outcome, now: UnixTime) {
+    /// What `stream` was given came to `how`. What it was told of since then
+    /// is always worth another turn: who told of it may have left something
+    /// that the step, near its end, did not see.
+    pub(super) fn finished(&mut self, stream: &Cover, how: Outcome) {
         let Some((before, since)) = self.back(stream) else {
             return;
         };
         let owed = match how {
-            Outcome::At { next, .. } => merged(before, since)
-                .filter(|owed| owed.head > next)
-                .map(|owed| Owed::to(owed.head)),
-            Outcome::Held { after, error } => {
-                let hold = Hold {
+            Outcome::At { next, more: true } => {
+                let head = merged(before, since).map_or(0, |owed| owed.head);
+                Some(Owed::to(head.max(next)))
+            }
+            Outcome::At { more: false, .. } | Outcome::Parked => since,
+            Outcome::Held { error, .. } => Some(Owed {
+                hold: Some(Hold {
                     failures: failures(before.as_ref()).saturating_add(1),
                     error,
-                };
-                Some(Owed {
-                    head: merged(before, since).map_or(0, |owed| owed.head),
-                    hold: Some(hold),
-                    until: Some(self.until(now, after)),
-                })
-            }
-            // What it was told of meanwhile may be the park's own end, so it
-            // is looked at again.
-            Outcome::Parked => since,
+                }),
+                held: true,
+                head: merged(before, since).map_or(0, |owed| owed.head),
+            }),
         };
         self.owe(stream, owed);
     }
@@ -224,10 +235,17 @@ impl<C> Lanes<C> {
         }
     }
 
-    /// When the first hold ends.
-    pub(super) fn wake_at(&self) -> Option<UnixTime> {
-        let first = self.holds.first_key_value().map(|((at, _), _)| *at);
-        first.filter(|_| !self.closed)
+    /// The hold on `stream` is over: its book may run again. An instance may
+    /// have the stream, for a call; if that leaves it as it was, it runs then.
+    pub(super) fn over(&mut self, stream: &Cover) {
+        let Some(lane) = self.lanes.get_mut(stream) else {
+            return;
+        };
+        let given = lane.running.as_mut().and_then(Option::as_mut);
+        if let Some(owed) = given.or(lane.owed.as_mut()) {
+            owed.held = false;
+        }
+        self.settle(stream);
     }
 
     /// Give no book from now on: only the calls already waiting.
@@ -257,48 +275,18 @@ impl<C> Lanes<C> {
         Some((before, lane.owed.take()))
     }
 
-    /// `owed` on `stream`, in its place among the holds if it is held.
+    /// `owed` on `stream`, back from its instance.
     fn owe(&mut self, stream: &Cover, owed: Option<Owed>) {
-        if let Some(until) = owed.as_ref().and_then(|owed| owed.until) {
-            self.holds.insert(until, stream.clone());
-        }
         if let Some(lane) = self.lanes.get_mut(stream) {
             lane.owed = owed;
         }
         self.settle(stream);
     }
 
-    /// The holds that end by `now`, ended.
-    fn end_holds(&mut self, now: UnixTime) {
-        while let Some(first) = self.holds.first_entry() {
-            if first.key().0 > now {
-                return;
-            }
-            let stream = first.remove();
-            let owed = self.lanes.get_mut(&stream).and_then(|l| l.owed.as_mut());
-            if let Some(owed) = owed {
-                owed.until = None;
-            }
-            self.settle(&stream);
-        }
-    }
-
-    /// A hold of `after` from `now`; one past what the clock counts ends
-    /// with the clock.
-    fn until(&mut self, now: UnixTime, after: Duration) -> Until {
-        let last = UnixTime::from_since_epoch(Duration::MAX);
-        (now.checked_add(after).unwrap_or(last), self.turn())
-    }
-
-    fn turn(&mut self) -> u64 {
-        self.turns += 1;
-        self.turns
-    }
-
     /// `stream` among the ready if it may run and not if it may not, and
     /// forgotten if nothing waits there.
     fn settle(&mut self, stream: &Cover) {
-        let turn = self.turn();
+        self.turns += 1;
         let Some(lane) = self.lanes.get_mut(stream) else {
             return;
         };
@@ -307,8 +295,8 @@ impl<C> Lanes<C> {
                 self.ready.remove(&turn);
             }
         } else if lane.turn.is_none() {
-            lane.turn = Some(turn);
-            self.ready.insert(turn, stream.clone());
+            lane.turn = Some(self.turns);
+            self.ready.insert(self.turns, stream.clone());
         }
         if lane.is_empty() {
             self.lanes.remove(stream);

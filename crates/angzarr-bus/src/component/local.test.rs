@@ -19,9 +19,10 @@ use futures_channel::mpsc;
 use super::super::fixture::{
     at_once, held, ledger, poll_once, unreachable_target, Book, ManualTime, Rig, COMPONENT,
 };
+use super::super::instance::Call;
 use super::super::local_pool::locked;
 use super::super::Hold;
-use super::{Deadline, LocalClient, Message, Reach, Waiting};
+use super::{Deadline, LocalClient, Message, Reach};
 
 /// `refused` is `reason` as the spec declares it: its key and status, naming
 /// the component.
@@ -420,6 +421,10 @@ fn callers_of_one_stuck_stream_do_not_shut_out_the_others() {
     rig.run();
 
     assert_eq!(other.take(), Some(Ok(9)));
+    let idle = rig.ask(1, 5);
+    rig.run();
+    let refused = idle.take().expect("answered").expect_err("no place");
+    assert_names_the_component(&refused, AngzarrReason::ComponentBusy);
     let refused = more.take().expect("answered").expect_err("no place");
     assert_names_the_component(&refused, AngzarrReason::ComponentBusy);
 }
@@ -535,7 +540,7 @@ fn a_component_that_stops_while_full_says_stopped_not_busy() {
 /// A dispatcher on another thread, as fast as can be: it looks whether the
 /// caller of the call it has is gone, the moment it is woken.
 struct Looking {
-    has: Waiting<u32, u32>,
+    has: Call<u32, u32>,
     left: Mutex<Option<bool>>,
 }
 
@@ -553,13 +558,13 @@ impl Wake for Looking {
 fn the_dispatcher_told_that_a_caller_left_finds_it_gone() {
     let (inbox, mut asked) = mpsc::unbounded();
     let time = Arc::new(ManualTime::default());
-    let reach = Arc::new(Reach::<u32, u32>::new(COMPONENT, inbox, 1, time));
-    let pending = reach.accept(ledger(1), 1).expect("there is room");
-    let Ok(Message::Call { waiting, .. }) = asked.try_recv() else {
+    let reach = Arc::new(Reach::<u32, u32>::new(COMPONENT, inbox, time));
+    let pending = reach.send(ledger(1), 1, None).expect("it runs");
+    let Ok(Message::Call { call, .. }) = asked.try_recv() else {
         panic!("the call was sent");
     };
     let looking = Arc::new(Looking {
-        has: waiting,
+        has: call,
         left: Mutex::new(None),
     });
     let waker = Waker::from(looking.clone());
