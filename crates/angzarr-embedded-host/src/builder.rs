@@ -114,10 +114,11 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// The host's report callback: told what its bus's serve reports of
-    /// each item, and each failure a serve ends on before it rejoins
+    /// The host's report callback: told each event a handler failed, what a
+    /// stop left ([`crate::bus::Report::Unfinished`]), what its bus's serve
+    /// reports of each item, and each failure a serve ends on before it rejoins
     /// (decision 14.164; angzarr-project's `health.md` §6), so none is
-    /// discarded ([`crate::bus::Report`]). Called on the serve's task, as
+    /// discarded ([`crate::bus::Report`]). Called on the handler's or the serve's task, as
     /// each happens: it must not block. Until given, told nothing. Whether
     /// given or not, each failure a serve ends on is logged
     /// (`angzarr_embedded::log::serve_failed`) and counted
@@ -254,24 +255,29 @@ impl<R: Stores> AppBuilder<R> {
     /// left unsent in each of those stores are sent
     /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)) sampled from the host's time
     /// ([`App::sample`]), listing no stream and
-    /// reading no history (decision 14.166). What
-    /// else a crash left owed is run when an event of its stream next
-    /// arrives, or at a catch-up an operator triggers
-    /// ([`App::catch_up`]). A send that fails does not stop the start: the
+    /// reading no history (decision 14.166). A send that fails does not stop the start: the
     /// entry stays owed, and the failure is the application's to read
     /// ([`App::resumed`]).
     ///
-    /// Then its bus is started. Served ([`AppBuilder::bus_over`],
-    /// [`AppBuilder::bus_from_store`]), it is built, the registry's
-    /// receivers subscribed and its serve handed to the host's spawner
-    /// ([`crate::bus`]); given no bus, the App runs them sync inline and
-    /// the start drives the restart read ([`crate::driven`]). A receiver
-    /// the bus refuses (a policy whose positions are kept in memory) fails
+    /// Its event handlers run on tasks of their own beside each store from
+    /// its opening, fed by its commits, each stream in order; no call waits
+    /// for one but those that name it ([`App::handle_sync`],
+    /// [`App::caught_up`]). They go on by themselves with the streams they
+    /// were left waiting on. Any other event not handled (committed by a
+    /// process that crashed before it was) is handled when its stream's next
+    /// event arrives, or at a catch-up an operator triggers
+    /// ([`App::catch_up`]).
+    ///
+    /// Given a transport instead ([`AppBuilder::bus_over`],
+    /// [`AppBuilder::bus_from_store`]), a bus over it feeds them: it is
+    /// built, the registry's receivers subscribed and its serve handed to the
+    /// host's spawner ([`crate::bus`]). A receiver that cannot be fed (one
+    /// with no aggregate to handle, or of another application's) fails
     /// the start with the bus's [`Misconfigured`] ([`HostError::Register`]): no
     /// application runs with half its components, the host's children
     /// stopped and its stores closed again first ([`App::shutdown`]).
     ///
-    /// Then each handler its park marks hold within its park bound (not
+    /// Then, on a bus over a transport, each handler its park marks hold within its park bound (not
     /// halted: a halt is read from the marks, decision 14.176) is caught up
     /// on every stream it is behind on, as the release that lifts a halt
     /// catches it up, for a crash between the two ([`App::lifted`];
@@ -412,8 +418,8 @@ where
     /// Its failures reach the bus as the store's `Unavailable`
     /// ([`crate::bus`]).
     ///
-    /// Every receiver of the registry runs on the bus, as given no bus it
-    /// runs sync inline ([`crate::driven`]): one call is the switch.
+    /// Every receiver of the registry runs on the bus, where given none it
+    /// runs beside the store, fed by its commits: one call is the switch.
     /// NATS JetStream delivery, the client the host's own:
     ///
     /// ```ignore

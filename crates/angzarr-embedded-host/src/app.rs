@@ -18,7 +18,8 @@
 //!     let app = angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, register).await?;
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.kernel(), ...
-//!     app.shutdown().await; // the App, then the store run opened; or drop it
+//!     // Ten seconds for what its handlers have pending.
+//!     app.shutdown(Duration::from_secs(10)).await; // the App, then the store run opened
 //!     Ok(())
 //! }
 //!
@@ -40,7 +41,7 @@
 //!     .start()
 //!     .await?;                                  // the store resumed; a bus refused fails it
 //! app.handle(book, &sampled).await;
-//! let stopped = app.shutdown().await;           // bus, children: never the host's store
+//! let stopped = app.shutdown(within).await;     // handlers, children: never the host's store
 //! store.close().await?;                         // the host closes what it opened
 //! ```
 //!
@@ -64,12 +65,13 @@
 //!
 //! The App has no runtime and no thread of its own, and is given the host's
 //! spawner, which it cannot start without ([`AppBuilder::spawn_on`]): its
-//! bus, when it hosts one ([`AppBuilder::bus_over`],
+//! event handlers run on tasks handed to it; its bus, when it hosts one ([`AppBuilder::bus_over`],
 //! [`AppBuilder::bus_from_store`]), is served on a task handed to it, and
 //! its host's children are supervised on tasks handed to the spawner that
 //! host was started with ([`crate::Launcher::spawn_on`]); its calls are
 //! awaited on the caller's runtime, which is tokio's, with its timer.
-//! [`App::shutdown`] drains the bus, stops the children, then closes the
+//! [`App::shutdown`] drains the bus, stops the handlers, marking what they
+//! still owe, stops the children, then closes the
 //! stores its [`Stores`] opened itself, each awaited, and never a store the
 //! host handed it: the host closes that after the shutdown. Dropping the
 //! App tells the bus and the children to stop and drops its handles of
@@ -506,10 +508,9 @@ impl<R: Stores> App<R> {
     ///
     /// Purges the stream `cover` names in the store of `key` of the events
     /// after its last tombstone, guarded by the head `expected` the caller
-    /// read ([`Kernel::purge`]); its readers are handed the tombstone by
-    /// the bus, driven after the purge when the App serves none, as after
-    /// any call. The purge an embedder makes, never [`Purge::purge`] on
-    /// [`App::stores`]' store, which a driven App does not drive after.
+    /// read ([`Kernel::purge`]); its readers are handed the tombstone, as
+    /// any event. The purge an embedder makes, never [`Purge::purge`] on
+    /// [`App::stores`]' store, which knows of none of the App's conditions.
     /// Answers how many events were removed.
     pub async fn purge_in(
         &self,

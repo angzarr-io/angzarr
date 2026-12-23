@@ -161,7 +161,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         let none = CallLetters::new(self.kernel.settings().dead_letters(), None);
         let mut port = self.kernel.port(&*self.store, &none);
         let parked = port.held_streams(self.name(), &self.sources).await?;
-        if !parked.is_empty() && cfg!(any()) {
+        if !parked.is_empty() {
             let halted = self.kernel.halted(self.name(), parked.len());
             (self.kernel.measured_by()).handler_halted(self.name(), halted);
         }
@@ -195,7 +195,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             if !conditions.holds(Unwritable) {
                 return Ok(());
             }
-            if conditions.holds(Stopping) && cfg!(any()) {
+            if conditions.holds(Stopping) {
                 let cause = angzarr_ports::Cause::new(StoppedUnwritable.code(), []);
                 return Err(StoreError::unwritable(cause));
             }

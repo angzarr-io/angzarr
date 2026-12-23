@@ -62,7 +62,10 @@ where
         let store = self.store.inner();
         let letters = store.letter_counts().await?.of(component);
         let catalog = self.kernel.registry().catalog();
-        let waiting = store.waiting(component).await?;
+        let mut waiting = store.waiting(component).await?;
+        // A stream of an aggregate the application no longer has is waited on
+        // by nobody.
+        waiting.retain(|(stream, ..)| catalog.aggregates().any(|one| one == stream.aggregate));
         let parks = waiting.iter().filter(|(_, _, letters)| !letters.is_empty());
         let mut parked: Vec<Cover> = parks.map(|(stream, ..)| stream.clone()).collect();
         // One parked by the failure of an output its step had already written
@@ -130,14 +133,10 @@ where
     /// store of `key` (`DeadLetterStore::letter_counts`): a bus
     /// subscription's held streams as its bus says
     /// (`Standing::readiness`); no condition says a component is behind
-    /// (decision 14.166), and for one the kernel runs inline a stream it
-    /// holds at a failure,
-    /// its position kept at a trigger it dead-lettered
-    /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
-    /// streams (decision 14.161), as is a stream it holds in the runtime's
-    /// memory at a retryable failure it did not retry, which no letter
-    /// records ([`Kernel::held_in_memory`](angzarr_embedded::Kernel::held_in_memory); decision 14.165); either way it
-    /// is HALTED while the streams its park marks hold call for its failure
+    /// (decision 14.166). For any other handler the store says it: a stream
+    /// whose waiting mark names a failure, or that a letter parks, is among
+    /// its held streams, with the failure's code and whether a person is
+    /// awaited, and it is DEGRADED (decision 14.161); it is HALTED while the streams its park marks hold call for its failure
     /// setting's halt ([`Kernel::halted`](angzarr_embedded::Kernel::halted); decisions 14.163 and 14.176);
     /// an aggregate's is empty. A served handler's held
     /// streams and its letters are read as one state: a hold is never

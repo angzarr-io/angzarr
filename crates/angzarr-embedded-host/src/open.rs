@@ -100,7 +100,7 @@ impl Opening {
         let store = Arc::new(observed);
         let recovering = wedged::recovering(Arc::clone(&store), time(), self.backoff, &*self.spawn);
         crate::owed::resend_on(self, name, &kernel, Arc::clone(&store));
-        let handlers = (self.in_process && cfg!(any())).then(|| {
+        let handlers = self.in_process.then(|| {
             let spawn = OffWorker {
                 spawn: Arc::clone(&self.spawn),
                 may_block: self.may_block,

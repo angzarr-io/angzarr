@@ -3,12 +3,12 @@
 //! events over a transport the host hands it, the bus built, served and
 //! stopped by the App ([`AppBuilder::bus_over`](crate::AppBuilder::bus_over),
 //! [`AppBuilder::bus_from_store`](crate::AppBuilder::bus_from_store)). The
-//! host never builds or drives angzarr's bus itself.
+//! host never builds angzarr's bus itself.
 //!
 //! What runs on the bus is every event receiver of the App's registry:
 //! its projectors, policies and process managers, registered once and run
-//! unchanged whether the bus is served (here) or driven by each call (an
-//! App given no bus, [`crate::driven`]; decision 14.171), their positions
+//! unchanged whether a bus over a transport feeds them (here) or their
+//! store's commits do (an App given none), their positions
 //! the bus's under their own names. The rules are angzarr-embedded's bus's
 //! (`angzarr_embedded::Bus::registered`): a policy whose positions are
 //! kept in memory refused.
