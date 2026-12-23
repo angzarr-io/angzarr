@@ -9,8 +9,10 @@ use angzarr_embedded::{
 
 use super::*;
 use crate::config::{HostConfig, Languages};
+use crate::error::HostError;
 use crate::fake_child::{aggregate, config, mode, noted, SOCKETS};
 use crate::run::{run, run_with, RunApp};
+use coded_diagnostic::Report;
 use test_dir::TestDir;
 
 /// `body` stamped at the current version, written as `angzarr.yaml` into

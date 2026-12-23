@@ -96,8 +96,9 @@ use angzarr_embedded::{
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
 
-use crate::app::{Core, Held};
+use crate::app::Core;
 use crate::error::HostError;
+use crate::open::Held;
 use crate::spawn::{spawned, Joined};
 
 /// What a transport's failure is, as the store's `Unavailable`'s cause.

@@ -70,12 +70,13 @@ use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
+use super::answer::Handled;
 use super::book::ReferenceBookExt;
 use super::check::Sampled;
 use super::dead_letter::Component;
 use super::error::{Failure, KernelError, Recovery};
 use super::failures::OnHandlerFailure;
-use super::handle::{Handled, Kernel};
+use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
 use super::registry::IngesterEntry;
 

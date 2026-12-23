@@ -70,8 +70,9 @@ use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
+use super::answer::Handled;
 use super::error::KernelError;
-use super::handle::{keep_failure, Handled, Weighed};
+use super::handle::{keep_failure, Weighed};
 use super::registry::Registry;
 use super::route::Handed;
 

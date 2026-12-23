@@ -102,14 +102,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
-    CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef, ReferenceBook, Sequence,
-    TargetMoved,
+    CommandBook, Cover, EventBook, EventPage, EventRef, ReferenceBook, Sequence, TargetMoved,
 };
 use angzarr_router::cpb;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload;
 
 use super::aggregate::Aggregate;
+use super::answer::{answer, lettered, recorded, unrefused, Answer, Handled, Recorded};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Identified, Input, Sampled};
@@ -119,6 +119,7 @@ use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, Dead
 use super::error::{class, Class};
 use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
 use super::failures::{FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory};
+use super::halts::{alert_if_halted, halt_sources};
 use super::log;
 use super::policy::{
     addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, Order, Returned,
@@ -128,8 +129,8 @@ use super::route::{self, Handed, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
 use super::state_cache::StateCache;
 use super::store::StreamRef;
-use super::store::{Advance, DeadLetter, Parking, Store, StoreError, StorePort};
-use super::stream::{Envelope, Stream};
+use super::store::{Advance, Parking, Store, StoreError, StorePort};
+use super::stream::Stream;
 use super::sync::Waited;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
@@ -152,13 +153,13 @@ static NO_OWN_SETTINGS: HandlerFailures = HandlerFailures::new();
 /// What the application builds once and handles every command through: the
 /// registry, where dead letters go, and how its steps are retried.
 pub struct Kernel<'k> {
-    registry: &'k Registry,
-    dead_letters: &'k dyn DeadLetterLog,
+    pub(crate) registry: &'k Registry,
+    pub(crate) dead_letters: &'k dyn DeadLetterLog,
     /// The application's failure setting, which every event handler
     /// follows but one `failures` names.
     failure: FailureSetting,
     failures: &'k HandlerFailures,
-    memory: Arc<RuntimeMemory>,
+    pub(crate) memory: Arc<RuntimeMemory>,
     retry: OnRetryable,
     /// The host's time ([`Kernel::time_with`]), else [`Inert`].
     time: &'k dyn Time,
@@ -174,20 +175,20 @@ pub struct Kernel<'k> {
     cache: Option<StateCache>,
     publish: Option<&'k dyn crate::Publishes>,
     window_cap: u64,
-    metrics: &'k dyn Metrics,
+    pub(crate) metrics: &'k dyn Metrics,
     /// The one letter a replay re-delivers past ([`Replaying`]): none
     /// but in a replay's own run.
-    replaying: Option<Replaying>,
+    pub(crate) replaying: Option<Replaying>,
 }
 
 /// The letter a replay re-delivers (docs/design/dlq-admin.md): its
 /// handler, handed the event its stream is parked at once more, the park
 /// and a halt notwithstanding, that one step alone.
 #[derive(Clone, PartialEq, Debug)]
-struct Replaying {
-    handler: String,
-    stream: Cover,
-    position: u64,
+pub(crate) struct Replaying {
+    pub(crate) handler: String,
+    pub(crate) stream: Cover,
+    pub(crate) position: u64,
 }
 
 /// What the kernel does with a step's retryable failure (decision 14.37:
@@ -261,149 +262,6 @@ pub use angzarr_ports::jitter::hasher_draw;
 #[cfg(target_arch = "wasm32")]
 #[path = "handle_wasm.test.rs"]
 mod wasm_contract;
-
-/// What a command's handling answers (decision 14.124): accepted, with
-/// what its acceptance came to (`A`: a [`Handled`], or a SIMPLE call's
-/// [`HandledSync`](super::HandledSync)), or refused with one of its typed
-/// refusals. A status is no answer: it is the call's [`Failure`].
-pub enum Answer<A = Handled> {
-    Accepted(A),
-    Refused(Rejected),
-}
-
-impl<A> std::fmt::Debug for Answer<A> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Answer::Accepted(_) => f.write_str("Accepted(..)"),
-            Answer::Refused(rejected) => f.debug_tuple("Refused").field(rejected).finish(),
-        }
-    }
-}
-
-impl<A> Answer<A> {
-    /// The acceptance, if the command was accepted.
-    pub fn accepted(self) -> Option<A> {
-        match self {
-            Answer::Accepted(accepted) => Some(accepted),
-            Answer::Refused(_) => None,
-        }
-    }
-
-    /// The refusal, if the command was refused.
-    pub fn refused(&self) -> Option<&Rejected> {
-        match self {
-            Answer::Accepted(_) => None,
-            Answer::Refused(rejected) => Some(rejected),
-        }
-    }
-}
-
-/// The kernel's internal outcome `outcome` of a command, as its caller is
-/// answered: its refusal the answer's refused arm, every other failure the
-/// call's.
-fn answer<A>(outcome: Result<A, Failure<Rejected>>) -> Result<Answer<A>, Failure<Infallible>> {
-    match outcome {
-        Ok(accepted) => Ok(Answer::Accepted(accepted)),
-        Err(Failure::Rejected(rejected)) => Ok(Answer::Refused(rejected)),
-        Err(failure) => Err(unrefused(failure)),
-    }
-}
-
-/// The kernel's internal outcome `outcome` of a fact, as its sender is
-/// answered: accepted, or the call's failure. A fact cannot be refused
-/// (decision 14.121): a refusal reaching one (a remote coordinator's
-/// answer) is a bug, `ANGZARR_REASON_UNDECLARED_REFUSAL`.
-fn recorded<A>(outcome: Result<A, Failure<Rejected>>) -> Result<A, Failure<Infallible>> {
-    match outcome {
-        Ok(accepted) => Ok(accepted),
-        Err(Failure::Rejected(rejected)) => {
-            Err(Failure::Kernel(KernelError::Router(route::spec_coded(
-                angzarr_proto::v1::AngzarrReason::UndeclaredRefusal,
-                [(
-                    angzarr_proto::v1::reason_args::REFUSAL_TYPE.to_string(),
-                    super::payload::type_name(&rejected.refusal_object().type_url).to_string(),
-                )],
-            ))))
-        }
-        Err(failure) => Err(unrefused(failure)),
-    }
-}
-
-/// `failure`, any but a refusal, as the call's.
-fn unrefused<R, Q>(failure: Failure<R>) -> Failure<Q> {
-    match failure {
-        Failure::Rejected(_) => unreachable!("a refusal is an answer, never the call's failure"),
-        Failure::Kernel(error) => Failure::Kernel(error),
-        Failure::Downstream(downstream) => Failure::Downstream(downstream),
-        Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        } => Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        },
-    }
-}
-
-/// What an accepted input came to (angzarr's `DeliveryOutcome`).
-pub enum Handled {
-    /// Business code ran, and the chain committed: everything it recorded
-    /// (possibly nothing: a decision with no events).
-    Applied(Recorded),
-    /// Step 3 found the command's events already on its stream: these, in
-    /// sequence order. No business code of it ran and none of its events
-    /// was written; the policy steps its stream still owed ran, and these
-    /// are the dead letters they wrote.
-    Duplicate(EventBook, Vec<DeadLetter>),
-}
-
-impl Handled {
-    /// As angzarr's `DeliveryOutcome`: APPLIED or DUPLICATE. A projector's
-    /// failure is the call's [`Failure::Projection`], never an applied
-    /// outcome's.
-    pub fn delivery(&self) -> DeliveryOutcome {
-        match self {
-            Handled::Applied(_) => DeliveryOutcome::Applied,
-            Handled::Duplicate(..) => DeliveryOutcome::Duplicate,
-        }
-    }
-
-    /// The events to answer with: every stream the chain appended to, or
-    /// the duplicate's.
-    pub fn books(&self) -> Vec<EventBook> {
-        match self {
-            Handled::Applied(recorded) => recorded.books.clone(),
-            Handled::Duplicate(book, _) => vec![book.clone()],
-        }
-    }
-
-    /// The state of the `D` stream `stream` as the call left it
-    /// ([`Recorded::state`]): from the commit itself, never read after it.
-    /// `None` for a duplicate, which recorded nothing (a duplicate's stream
-    /// is the caller's to [`Kernel::load`]).
-    pub fn state<D: Aggregate>(
-        &self,
-        stream: &Cover,
-        registry: &Registry,
-    ) -> Result<Option<D::State>, KernelError> {
-        match self {
-            Handled::Applied(recorded) => recorded.state::<D>(stream, registry),
-            Handled::Duplicate(..) => Ok(None),
-        }
-    }
-
-    /// The dead letters the call wrote, whole and keyed as the store keeps
-    /// them (owner ruling Q5): what its steps with no caller left gave up
-    /// on.
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        match self {
-            Handled::Applied(recorded) => recorded.dead_letters(),
-            Handled::Duplicate(_, letters) => letters,
-        }
-    }
-}
 
 /// The kernel's log when it is given none: it keeps nothing, since the
 /// store keeps each dead letter and the call answers it.
@@ -674,66 +532,6 @@ impl<'k> Kernel<'k> {
         &self.memory
     }
 
-    /// Whether event handler `handler`, its position at `position` on
-    /// `stream`, is handed nothing there (decision 14.163): its stream
-    /// parked, or the handler halted, under its failure setting. What a
-    /// bus serving it asks before each step.
-    pub(crate) async fn stopped<S: Store>(
-        &self,
-        store: &S,
-        handler: &str,
-        stream: &Cover,
-        position: u64,
-    ) -> Result<bool, StoreError> {
-        let letters = CallLetters::new(self.dead_letters, None);
-        let mut port = self.port(store, &letters);
-        self.stopped_in(&mut port, (handler, stream, position))
-            .await
-    }
-
-    /// Whether `handler`, at `position` on `stream`, is handed nothing
-    /// there, as `port`'s store says ([`Kernel::stopped`]): never at the
-    /// letter a replay re-delivers; its stream parked (its park mark names
-    /// a letter, whatever the setting now: decision 14.168); or the
-    /// handler halted ([`Kernel::halted_in`]).
-    async fn stopped_in<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        (handler, stream, position): (&str, &Cover, u64),
-    ) -> Result<bool, StoreError> {
-        let replays = (self.replaying.as_ref())
-            .is_some_and(|r| r.handler == handler && &r.stream == stream && r.position == position);
-        if replays {
-            return Ok(false);
-        }
-        if port.parked(handler, stream).await? {
-            return Ok(true);
-        }
-        self.halted_in(port, handler).await
-    }
-
-    /// Whether event handler `handler` is halted now (decisions 14.163 and
-    /// 14.176): its streams parked, as the park marks in `port`'s store
-    /// stand, call for a halt under its failure setting. Read, never
-    /// remembered: running and restarted alike.
-    pub(crate) async fn halted_in<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        handler: &str,
-    ) -> Result<bool, StoreError> {
-        let sources = halt_sources(self.registry, &self.memory, handler);
-        let setting = self.failure_setting(handler);
-        halted_by_marks(port, handler, (setting, &sources)).await
-    }
-
-    /// The halt alerted and gauged when the write that has just parked a
-    /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
-    async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        let sources = halt_sources(self.registry, &self.memory, handler);
-        let setting = self.failure_setting(handler);
-        alert_if_halted(port, handler, (setting, &sources), self.metrics).await;
-    }
-
     /// Whether projector `name`'s failure `failure`, dead-lettered, moves
     /// its position past the run (decision 14.163): under SKIP, and for a
     /// run that does not decode under every setting (bad parsing never
@@ -742,42 +540,6 @@ impl<'k> Kernel<'k> {
     fn projector_passes(&self, name: &str, failure: &Report) -> bool {
         self.failure_setting(name).mode == OnHandlerFailure::Skip
             || super::route::is_unparseable_report(failure)
-    }
-
-    /// Projector `name`'s stream `stream` held at its letter (decisions
-    /// 14.163 and 14.168): the letter kept, where its run starts, parking
-    /// the stream in the same write, then the halt alerted when the letter
-    /// halts it; the position is not moved. A letter not kept leaves the
-    /// run owed, handed again, and halts nothing.
-    async fn held_at_letter<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        name: &str,
-        stream: &Cover,
-    ) -> Result<(), StoreError> {
-        let park = Parking {
-            handler: name,
-            stream,
-        };
-        port.park_letters(None, Some(park)).await?;
-        self.alert_halted(port, name).await;
-        Ok(())
-    }
-
-    /// Whether event handler `component`, `held` of its streams parked (its
-    /// park marks), is halted (decisions 14.163, 14.168 and 14.176): under
-    /// HALT if any is, under PARK if more are than its park bound. What a
-    /// host reports as HALTED: a function of the marks alone, running or
-    /// restarted.
-    pub fn halted(&self, component: &str, held: usize) -> bool {
-        self.failure_setting(component).halts_at(held)
-    }
-
-    /// The streams event handler `component`, run inline, holds in memory
-    /// at a retryable failure it did not retry (decision 14.165): no
-    /// letter records them. What a host names among its held streams.
-    pub fn held_in_memory(&self, component: &str) -> Vec<Cover> {
-        self.memory.held_streams(component)
     }
 
     pub fn registry(&self) -> &'k Registry {
@@ -1901,38 +1663,6 @@ fn downstream<R>((path, error): (Vec<Step>, StepError)) -> Failure<R> {
         error,
         dead_letters: Vec::new(),
     }))
-}
-
-/// `handled`, answering `letters`, the dead letters the call wrote: in
-/// what it recorded or its duplicate, or its failure further down the chain
-/// or at a projector. A command that failed itself ([`Failure::Rejected`],
-/// [`Failure::Kernel`]) answers none: its own are its caller's, never kept,
-/// but for a dead-lettered fact's, which the store keeps.
-fn lettered<R>(
-    handled: Result<Handled, Failure<R>>,
-    letters: Vec<DeadLetter>,
-) -> Result<Handled, Failure<R>> {
-    match handled {
-        Ok(Handled::Applied(mut recorded)) => {
-            recorded.dead_letters = letters;
-            Ok(Handled::Applied(recorded))
-        }
-        Ok(Handled::Duplicate(events, _)) => Ok(Handled::Duplicate(events, letters)),
-        Err(Failure::Downstream(mut downstream)) => {
-            downstream.dead_letters = letters;
-            Err(Failure::Downstream(downstream))
-        }
-        Err(Failure::Projection {
-            committed,
-            failures,
-            ..
-        }) => Err(Failure::Projection {
-            committed,
-            failures,
-            dead_letters: letters,
-        }),
-        failed @ Err(Failure::Rejected(_) | Failure::Kernel(_)) => failed,
-    }
 }
 
 /// The path to a failing step, and why it failed.
@@ -3339,59 +3069,6 @@ fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
     matches!(failure, Failure::Kernel(error) if senders_own(error) || unparsed_output(error))
 }
 
-/// The aggregates event handler `handler` reads, over which its park
-/// marks are counted: the registry's, else those of the bus `memory`
-/// holds that serves it; none when neither knows it.
-fn halt_sources(registry: &Registry, memory: &RuntimeMemory, handler: &str) -> Vec<String> {
-    match registry.sources_of(handler) {
-        sources if !sources.is_empty() => sources,
-        _ => (memory.served_by(handler))
-            .and_then(|standing| standing.sources(handler))
-            .unwrap_or_default(),
-    }
-}
-
-/// Whether `handler`, under `setting`, is halted now (decision 14.176):
-/// its streams of `sources` that the park marks `port` reads hold call
-/// for a halt. Under SKIP nothing is read: SKIP never halts.
-async fn halted_by_marks<S: Store>(
-    port: &mut StorePort<'_, S>,
-    handler: &str,
-    (setting, sources): (FailureSetting, &[String]),
-) -> Result<bool, StoreError> {
-    if setting.mode == OnHandlerFailure::Skip {
-        return Ok(false);
-    }
-    let held = port.held_streams(handler, sources).await?;
-    Ok(setting.halts_at(held.len()))
-}
-
-/// `handler`'s halt alerted (decision 14.163) and gauged on `metrics`
-/// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt)
-/// when the write that has just parked one of its streams leaves it
-/// halted under `setting`: its parked streams of `sources`, read after
-/// the write, call for it (decision 14.176). A release landing before the
-/// read may leave it within its bound: then it is not halted, and nothing
-/// is alerted. A store that cannot be read alerts nothing; its failure is
-/// the next read's.
-async fn alert_if_halted<S: Store>(
-    port: &mut StorePort<'_, S>,
-    handler: &str,
-    (setting, sources): (FailureSetting, &[String]),
-    metrics: &dyn Metrics,
-) {
-    if setting.mode == OnHandlerFailure::Skip {
-        return;
-    }
-    let Ok(held) = port.held_streams(handler, sources).await else {
-        return;
-    };
-    if setting.halts_at(held.len()) {
-        log::halted(handler, setting.park_bound.get(), held.len());
-        metrics.handler_halted(handler, true);
-    }
-}
-
 /// Whether `error`, a destination's answer to an event handler's output,
 /// rejects it as the sender's own failure (decision 14.163;
 /// command-handling.md §3): malformed (INVALID_ARGUMENT from its
@@ -3441,95 +3118,6 @@ fn edition_ended(failure: &Failure<Rejected>) -> bool {
         _ => return false,
     };
     angzarr_coordinator_base::rules::skips_fact(reason)
-}
-
-/// Everything a call or a step recorded, every stream, after commit:
-/// angzarr's `CommandResponse.events`, one `EventBook` per stream here,
-/// since a step's outputs touch several. It holds the pages as written, and each stream's
-/// history as its last step loaded it; their typed events and states are
-/// decoded only when asked for ([`Recorded::events`], [`Recorded::state`]).
-#[derive(Default)]
-pub struct Recorded {
-    /// Each stream a step decided on, as that stream's last step left it:
-    /// the history it loaded, then what it wrote.
-    histories: Vec<(Cover, History)>,
-    /// One book per stream touched, in the order first touched: the pages
-    /// appended, `next_sequence` the new length.
-    books: Vec<EventBook>,
-    /// Each step's events, one book per step that wrote any, in the order
-    /// written.
-    steps: Vec<EventBook>,
-    /// The dead letters the chain's steps and its projectors wrote.
-    dead_letters: Vec<DeadLetter>,
-}
-
-impl Recorded {
-    /// Each committed step's events, one book per step (a step that wrote
-    /// no event is not listed), in the order written: a call's, its
-    /// command's alone (its receivers are the bus's, decision 14.171); a
-    /// step the bus ran, each output's and refusal fact's it sent.
-    pub fn steps(&self) -> &[EventBook] {
-        &self.steps
-    }
-
-    /// What the chain appended, as `EventBook`s: every page with its
-    /// `EventMeta`.
-    pub fn books(&self) -> &[EventBook] {
-        &self.books
-    }
-
-    /// The events the chain recorded in `stream`, decoded as `D`'s
-    /// ([`Stream::decode_book`]), when asked: none for a stream the chain
-    /// did not touch; [`KernelError::Replay`] for one that is not a `D`
-    /// stream.
-    pub fn events<D: Aggregate>(
-        &self,
-        stream: &Cover,
-        registry: &Registry,
-    ) -> Result<Vec<Envelope<D::Event>>, KernelError> {
-        match self.books.iter().find(|b| b.cover.as_ref() == Some(stream)) {
-            Some(book) => Stream::<D>::decode_book(book, registry),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    /// The dead letters the chain's steps and its projectors wrote, whole
-    /// and keyed as the store keeps them (owner ruling Q5).
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        &self.dead_letters
-    }
-
-    /// The state of the `D` stream `stream` as the chain left it: the
-    /// history its last step in the chain was decided on, then what that
-    /// step wrote, folded as replay folds it ([`Stream::resume`],
-    /// [`Stream::replay`]), the history as its aggregate's upcast port
-    /// answered it for that step (a sidecar's answer included). From the commit itself: never read after it, so
-    /// a write landing after the commit is not in it. `None` for a stream
-    /// no step of the chain decided on (one of an aggregate in another
-    /// process included); [`KernelError::Replay`] for a stream that is not
-    /// a `D` stream. The originating command's stream has a state even
-    /// when its decision recorded no event.
-    pub fn state<D: Aggregate>(
-        &self,
-        stream: &Cover,
-        registry: &Registry,
-    ) -> Result<Option<D::State>, KernelError> {
-        let Some((cover, history)) = self.histories.iter().find(|(cover, _)| cover == stream)
-        else {
-            return Ok(None);
-        };
-        let (_, _, state) = history.stream::<D>(cover.clone(), registry)?.into_parts();
-        Ok(Some(state))
-    }
-
-    /// `history`, the stream `cover` as a step left it, in place of any
-    /// earlier step's.
-    fn keep(&mut self, cover: &Cover, history: History) {
-        match self.histories.iter_mut().find(|(kept, _)| kept == cover) {
-            Some((_, kept)) => *kept = history,
-            None => self.histories.push((cover.clone(), history)),
-        }
-    }
 }
 
 // A bus's handlers through the kernel: a served projector's item, and a

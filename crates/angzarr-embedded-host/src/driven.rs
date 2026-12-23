@@ -41,8 +41,9 @@ use angzarr_embedded::angzarr_bus::MaybeSync;
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes, FeedCursors};
 use angzarr_embedded::{Driven, Observed, Outbox, Processed, Store, Undriven};
 
-use crate::app::{Core, Held};
+use crate::app::Core;
 use crate::bus::Report;
+use crate::open::Held;
 
 /// The bus over `store`, every receiver of the registry subscribed, driven
 /// from `since` (the start's restart read, when `None`) until it is quiet

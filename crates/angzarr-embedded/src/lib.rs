@@ -106,6 +106,7 @@
 //! records each as an external fact, keyed by the record's own id.
 
 mod aggregate;
+mod answer;
 mod book;
 mod bus;
 mod catalog;
@@ -120,6 +121,7 @@ mod driver;
 mod error;
 mod failures;
 mod fixture;
+mod halts;
 mod handle;
 mod hatch;
 mod ingester;
@@ -238,6 +240,7 @@ pub use angzarr_router::PageContext;
 /// feature, off by default: it brings sqlx and SQLite.
 #[cfg(feature = "sqlite")]
 pub use angzarr_store_sqlite;
+pub use answer::{Answer, Handled, Recorded};
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
 pub use bus::{Bus, Host, KernelDispatch, StoreFed, Undelivered};
 pub use catalog::{Catalog, Description};
@@ -264,8 +267,7 @@ pub use handle::catch_up::CatchUpError;
 pub use handle::dlq_admin::DlqAdminError;
 pub use handle::restart_lift::Lifted;
 pub use handle::{
-    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_METRICS,
-    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
+    hasher_draw, Kernel, OnRetryable, DEFAULT_METRICS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::{GeneratedDescriptors, Projector};
 pub use ingester::{Ingest, Ingested, Ingesting};

@@ -32,7 +32,8 @@ use angzarr_embedded::angzarr_bus::Lost as _;
 use angzarr_embedded::{Spawn, Store};
 use angzarr_proto::v1::RuntimeCondition;
 
-use crate::app::{Core, Held};
+use crate::app::Core;
+use crate::open::Held;
 
 /// `held`'s memory told to start the host's resend when an owner of it is
 /// left owing: on a task of `spawn`, the host's spawner, through `core`'s
