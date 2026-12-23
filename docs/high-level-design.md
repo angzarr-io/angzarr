@@ -4,15 +4,21 @@ Lines marked `[inferred]` are not yet confirmed by the owner.
 
 ## Problem
 
-An application that records what happened, rather than only its latest state, gets history, audit and independent readers. It also needs plumbing: storing events, delivering them in order, retrying, detecting repeats, and recovering. Written again in each application, that plumbing is large, subtly wrong, and mixed into the business rules. `[inferred]`
+Recording what happened, rather than only the latest state, gives a system its history, its audit trail, and as many views as its readers need. Keeping changes apart from reads lets each be simple. Few teams work this way, because the plumbing is hard: storing events, delivering them in order, retrying, spotting repeats, recovering. It is harder still outside the few languages that have a framework for it. `[inferred]`
+
+Our own applications (ctxloom, taskloom, cherenkov) need the same plumbing, and none of them should write it for itself.
 
 ## Approach
 
-angzarr is a CQRS and event-sourcing framework, supplied as a library. The application writes small pieces of business code; angzarr stores their events, routes messages between them, and delivers each root's events in order.
+angzarr is two things at once:
+
+- **A CQRS and event-sourcing framework for any language.** The gRPC contract between angzarr and business logic is the product. The Rust runtime is one implementation of it.
+- **The foundation of our own applications**, which use it in earnest and show whether it works.
+
+The application writes small pieces of business logic. angzarr stores their events, routes messages between them, and delivers each root's events in order.
 
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader touches the write side, and no command writes a read model.
-
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
 - **Components pass messages.** Handlers are told of events and react with commands and facts. Direct calls, through the coordinator, are the exception.
 - **Business logic sits behind gRPC.** angzarr drives all of it by calling gRPC services, so it can be written in any language and run in angzarr's process or its own.
@@ -20,7 +26,8 @@ angzarr is a CQRS and event-sourcing framework, supplied as a library. The appli
 
 ## Target Users
 
-- **Application authors**, who write business code and choose how it is hosted. Today: ctxloom and taskloom, both in one process.
+- **Our own applications**: ctxloom, taskloom and cherenkov, each running in one process.
+- **Teams building event-sourced systems**, in any language, who write business logic and choose how it is hosted.
 - **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not. `[inferred]`
 
 ## Goals
