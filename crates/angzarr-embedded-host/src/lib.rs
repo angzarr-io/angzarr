@@ -101,6 +101,8 @@ pub mod coordinator;
 mod driven;
 pub mod error;
 pub mod host;
+#[cfg(test)]
+mod open;
 pub mod output;
 mod owed;
 pub mod probe;
