@@ -116,7 +116,7 @@ impl<H: Handler> Stopping<H> {
             Poll::Ready(since) => since,
             Poll::Pending => Vec::new(),
         };
-        for Touched { stream, head } in since {
+        for Touched { stream, head, .. } in since {
             match StreamKey::try_from(&stream) {
                 Ok(key) if self.handler.wants(&stream) => tell(&mut told, key, head, None),
                 _ => {}

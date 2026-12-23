@@ -1,35 +1,35 @@
 //! A handler of another process, whole: the daemon that owns the events
 //! ([`Daemon`]), a real connection, [`SubscribeFeed`], and the hub that feeds
 //! a handler of the daemon's own process as well. Only the connection is
-//! different, so what is held here is what only it can get wrong: what a
-//! handler that was away is sent, what it is sent twice, and how it hears that
-//! the connection is gone.
+//! different, so what is held here is what only it can get wrong: that a
+//! handler that was away reads what it missed and nothing else, what it is sent
+//! twice, and how it hears that the connection is gone.
 //!
 //! The runner is the other process: its handler, and a store of its own for
 //! the positions. What the handler is given is told to the test as its step
 //! ends, so no test waits for a time.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{
     positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
-    StreamKey,
+    StreamKey, Turned,
 };
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventStore, Opaque, PositionKey,
-    PositionStore, Processed, Purge, StoreError, StreamRef, Waiting, Write,
+    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventRead, EventStore, Opaque,
+    PositionKey, PositionStore, Purge, Slice, StoreError, StreamRef, Waiting, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::split::splice;
 use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use angzarr_proto::{Any, CodedError};
 use angzarr_reads::angzarr_coordinator_base::UpcastPages;
-use angzarr_reads::Reads;
+use angzarr_reads::Reads as Served;
 use angzarr_store_remote::{RemoteStore, SubscribeFeed};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -159,10 +159,33 @@ impl Handler for Runner {
     }
 }
 
+/// The daemon's store as the hub reads it, and each stream it read.
+struct Reads {
+    remote: RemoteStore,
+    read: Mutex<Vec<Cover>>,
+}
+
+impl EventRead for Reads {
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.read.lock().unwrap().push(stream.to_cover());
+        self.remote.read(stream, from, to).await
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        panic!("{aggregate} is listed, and nothing asks for that")
+    }
+}
+
 /// The runner's process: started, fed by nothing yet.
 struct Process {
     hub: Hub<Runner>,
     runner: Arc<Runner>,
+    reads: Arc<Reads>,
     remote: RemoteStore,
     given: mpsc::UnboundedReceiver<Given>,
 }
@@ -180,11 +203,15 @@ impl Process {
             given,
             next: Mutex::default(),
         });
+        let reads = Arc::new(Reads {
+            remote: remote.clone(),
+            read: Mutex::default(),
+        });
         let quick = Duration::from_millis(1);
         let parts = Parts {
             handler: Arc::clone(&runner),
             positions: positions_of(Arc::clone(own), RUNNER),
-            events: Arc::new(Events::new(Arc::new(remote.clone()), Arc::new(Opaque))),
+            events: Arc::new(Events::new(Arc::clone(&reads), Arc::new(Opaque))),
             commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::new(2).expect("two"),
             retry: Backoff {
@@ -198,27 +225,28 @@ impl Process {
         Process {
             hub: start(RUNNER, parts, &OnTestRuntime::here(), time),
             runner,
+            reads,
             remote,
             given: books,
         }
     }
 
-    /// Started, and attached from the positions it has.
+    /// Started, and attached: handed what commits from now on.
     async fn attached(daemon: &Daemon, own: &Arc<MemoryStore>) -> (Process, Attachment) {
         let process = Process::started(daemon.remote().await, own);
         let attachment = process.attach().await;
         (process, attachment)
     }
 
-    /// A new connection, from the positions the handler has now.
+    /// A new connection.
     async fn attach(&self) -> Attachment {
-        let positions = self.runner.own.processed(RUNNER).await.expect("read");
-        self.attach_from(&positions).await
+        let feed = SubscribeFeed::open(&self.remote, AGGREGATE).await;
+        tokio::spawn(self.hub.attach(feed.expect("subscribed")))
     }
 
-    async fn attach_from(&self, positions: &[(Cover, u64)]) -> Attachment {
-        let feed = SubscribeFeed::open(&self.remote, AGGREGATE, positions).await;
-        tokio::spawn(self.hub.attach(feed.expect("subscribed")))
+    /// The streams the hub has read, each once.
+    fn read(&self) -> BTreeSet<String> {
+        self.reads.read.lock().unwrap().iter().map(name).collect()
     }
 
     /// The events the handler is given until it has had `count`, by stream,
@@ -282,25 +310,28 @@ async fn ended(attachment: Attachment) -> String {
 
 // ------------------------------------------------------------------- away
 
-/// Why: a runner is stopped and started all the time, and the daemon goes on
-/// without it. What was committed meanwhile is sent as it attaches, with no
-/// new event to bring it and nobody to ask; what it had is not sent again.
+/// Why (ruling 77): a handler of an aggregate of thousands of streams comes back
+/// and connects. Asking for all it missed would bring its daemon down, so it is
+/// sent nothing until a stream is written; then the hub reads what is missing
+/// of that stream, from the handler's position, and of no other. The rest wait
+/// for an event of their own, or for management's backfill.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_component_away_is_served_from_its_positions_on_attaching() {
+async fn what_was_missed_of_a_stream_is_read_at_its_next_event_and_no_other_stream_is() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 2).await;
-    commit(&events, &stream(2), 1).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
-    assert_eq!(
-        runner.given(3).await,
-        just([("1", vec![0, 1]), ("2", vec![0])])
-    );
+    commit(&events, &stream(1), 2).await;
+    assert_eq!(runner.given(2).await, just([("1", vec![0, 1])]));
     runner.stop().await;
 
     commit(&events, &stream(1), 3).await;
+    for root in 2..=9 {
+        commit(&events, &stream(root), 2).await;
+    }
     let (mut runner, _) = Process::attached(&daemon, &own).await;
-    assert_eq!(runner.given(3).await, just([("1", vec![2, 3, 4])]));
+    commit(&events, &stream(1), 1).await;
+    assert_eq!(runner.given(4).await, just([("1", vec![2, 3, 4, 5])]));
+    assert_eq!(runner.read(), BTreeSet::from(["1".to_string()]));
     runner.stop().await;
 }
 
@@ -312,63 +343,54 @@ async fn knows(own: &MemoryStore, name: &str) {
     contract::fork(own, other).await;
 }
 
-/// Why: subscribed "from now" a runner would pass over a stream that began
-/// while it was away, and never know. It has no position on it, so it is sent
-/// it from the first event; an edition's, from its fork, for what is below
-/// is main's.
+/// Why: a stream that began while the runner was away has no position of its,
+/// and its next event is not its first. It is handed from the first; an
+/// edition's, from its fork, for what is below is main's.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stream_begun_while_away_is_handed_from_its_first_event() {
+async fn a_stream_begun_while_away_is_handed_from_its_first_event_at_its_next() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 2).await;
-    let (mut runner, _) = Process::attached(&daemon, &own).await;
-    runner.given(2).await;
-    runner.stop().await;
-
     knows(&own, "what-if").await;
+    commit(&events, &stream(1), 2).await;
     commit(&events, &stream(2), 2).await;
-    write(
-        &events,
-        &in_edition(1, "what-if"),
-        contract::created_page(2),
-    )
-    .await;
-    commit(&events, &in_edition(1, "what-if"), 1).await;
+    let forked = in_edition(1, "what-if");
+    write(&events, &forked, contract::created_page(2)).await;
+    commit(&events, &forked, 1).await;
+
     let (mut runner, _) = Process::attached(&daemon, &own).await;
+    commit(&events, &stream(2), 1).await;
+    commit(&events, &forked, 1).await;
     assert_eq!(
-        runner.given(3).await,
-        just([("2", vec![0, 1]), ("1 in what-if", vec![3])])
+        runner.given(5).await,
+        just([("2", vec![0, 1, 2]), ("1 in what-if", vec![3, 4])])
     );
     runner.stop().await;
 }
 
 /// Why: a purge erases a person, and a handler that keeps rows of its own must
-/// be told, wherever it was. The events it had not reached are gone and the
-/// stream gets no other: if attaching did not tell it, nothing would. One that
-/// never saw the stream is told as well.
+/// be told. One it missed while it was away is still in the stream, and is
+/// handed in its place when the stream is next written. (Where nothing is
+/// written after it, management's backfill tells it.)
 #[tokio::test(flavor = "multi_thread")]
-async fn a_purge_while_away_is_told() {
+async fn a_purge_while_away_is_told_at_the_streams_next_event() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 2).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
+    commit(&events, &stream(1), 2).await;
     runner.given(2).await;
     runner.stop().await;
 
     commit(&events, &stream(1), 3).await;
-    commit(&events, &stream(2), 1).await;
-    for root in [1, 2] {
-        purge(&events, &stream(root)).await;
-    }
+    purge(&events, &stream(1)).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
-    let mut told = BTreeMap::new();
-    for _ in 0..2 {
-        let (stream, pages) = soon(runner.given.recv()).await.expect("told");
-        assert!(pages.iter().all(tombstone::is), "nothing else: {pages:?}");
-        let sequences = pages.iter().map(EventPage::plain_sequence);
-        told.insert(name(&stream), sequences.collect());
+    commit(&events, &stream(1), 1).await;
+    let mut told = Vec::new();
+    while told.len() < 2 {
+        let (_, pages) = soon(runner.given.recv()).await.expect("told");
+        let page = |page: &EventPage| (page.plain_sequence(), tombstone::is(page));
+        told.extend(pages.iter().map(page));
     }
-    assert_eq!(told, just([("1", vec![5]), ("2", vec![1])]));
+    assert_eq!(told, [(5, true), (6, false)]);
     runner.stop().await;
 }
 
@@ -385,11 +407,11 @@ async fn purge(store: &MemoryStore, stream: &Cover) {
 async fn a_held_root_carries_on_after_a_restart_with_no_new_event() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 2).await;
     let died = Process::started(daemon.remote().await, &own);
     died.does(1, Does::Fails);
     let (tries_again, _never) = died.waits_on(1);
     let _attachment = died.attach().await;
+    commit(&events, &stream(1), 2).await;
     soon(tries_again).await.expect("it tries again");
     // Its process dies in that attempt.
     let held = stream(1);
@@ -416,8 +438,8 @@ async fn a_held_root_carries_on_after_a_restart_with_no_new_event() {
 async fn what_is_committed_is_handed_in_order_as_it_comes() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 1).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
+    commit(&events, &stream(1), 1).await;
     assert_eq!(runner.given(1).await, just([("1", vec![0])]));
     knows(&own, "what-if").await;
     commit(&events, &stream(1), 20).await;
@@ -442,19 +464,16 @@ async fn what_is_committed_is_handed_in_order_as_it_comes() {
     runner.stop().await;
 }
 
-/// Why: a connection made again before the last one's events were all handled
-/// is sent them twice, for the positions it states are older than what it was
-/// sent. The position drops the repeats.
+/// Why: a connection made again before the last one is known to be gone is
+/// sent each commit besides it. The position drops the repeats.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_sent_twice_is_handed_once() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 3).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
-    runner.given(3).await;
-    let _again = runner.attach_from(&[]).await;
-    commit(&events, &stream(1), 1).await;
-    assert_eq!(runner.given(1).await, just([("1", vec![3])]));
+    let _again = runner.attach().await;
+    commit(&events, &stream(1), 4).await;
+    assert_eq!(runner.given(4).await, just([("1", vec![0, 1, 2, 3])]));
     runner.stop().await;
 }
 
@@ -480,9 +499,8 @@ impl Feed for Heard {
 }
 
 /// Why (the bus design's B1): one book can take the handler ten minutes. If
-/// the hub stopped reading meanwhile, the daemon would drop it as too slow, it
-/// would attach again, be sent everything past its positions, and be dropped
-/// again. So it is heard to the last while both of the handler's instances are
+/// the hub stopped reading meanwhile, the daemon would drop it as too slow, and
+/// it would miss what commits until it is attached again. So it is heard to the last while both of the handler's instances are
 /// busy, and there is far more than the connection holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_busy_handler_is_never_dropped_as_too_slow() {
@@ -496,7 +514,7 @@ async fn a_busy_handler_is_never_dropped_as_too_slow() {
     let mut runner = Process::started(daemon.remote().await, &own);
     let gates = [runner.waits_on(1), runner.waits_on(2)];
     let (heard, mut told) = mpsc::unbounded_channel();
-    let feed = SubscribeFeed::open(&runner.remote, AGGREGATE, &[]).await;
+    let feed = SubscribeFeed::open(&runner.remote, AGGREGATE).await;
     let feed = feed.expect("subscribed");
     let attachment = tokio::spawn(runner.hub.attach(Heard { feed, heard }));
     let large = Any {
@@ -557,10 +575,10 @@ impl UpcastPages for Splits {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_part_of_an_event_the_daemon_splits_is_handed() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
-    let reads = Reads::new(Arc::clone(&events)).with_upcast(Arc::new(Splits));
+    let reads = Served::new(Arc::clone(&events)).with_upcast(Arc::new(Splits));
     let daemon = Daemon::serve_reads(reads, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 2).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
+    commit(&events, &stream(1), 2).await;
     let mut given = Vec::new();
     while given.len() < 3 {
         let (_, pages) = soon(runner.given.recv()).await.expect("given");
@@ -589,10 +607,10 @@ async fn a_large_event_is_handed_and_stops_no_other_stream() {
         type_url: "type.invalid/contract.v1.Large".to_string(),
         value: vec![7; 5 << 20].into(),
     }));
-    write(&events, &stream(1), page).await;
-    commit(&events, &stream(2), 1).await;
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
     let (mut runner, attachment) = Process::attached(&daemon, &own).await;
+    write(&events, &stream(1), page).await;
+    commit(&events, &stream(2), 1).await;
     assert_eq!(
         runner.given(2).await,
         just([("1", vec![0]), ("2", vec![0])])
@@ -601,19 +619,64 @@ async fn a_large_event_is_handed_and_stops_no_other_stream() {
     runner.stop().await;
 }
 
+/// An application's upcaster that can make nothing of an event of three bytes.
+struct Refuses;
+
+impl UpcastPages for Refuses {
+    fn upcast_pages<'a>(
+        &'a self,
+        _aggregate: &'a str,
+        pages: Vec<EventPage>,
+    ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
+        let refused = pages.iter().any(
+            |page| matches!(&page.body, Some(event_page::Body::Event(any)) if any.value.len() == 3),
+        );
+        let answer = match refused {
+            true => Err(CodedError::new(Code::Internal, "no-upcaster", [])),
+            false => Ok(pages),
+        };
+        Box::pin(std::future::ready(answer))
+    }
+}
+
+/// Why (ruling 81): an event the daemon cannot translate is one stream's
+/// trouble. Were the connection dropped for it, every other stream would stop
+/// with it, at each attempt. The handler's own read of that stream fails, which
+/// holds it and says why; the next stream's event comes on the same connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_the_daemon_cannot_translate_holds_its_stream_alone() {
+    let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
+    let reads = Served::new(Arc::clone(&events)).with_upcast(Arc::new(Refuses));
+    let daemon = Daemon::serve_reads(reads, Follow::DEFAULT).await;
+    let (mut runner, attachment) = Process::attached(&daemon, &own).await;
+    let mut page = contract::page(0, 1);
+    page.body = Some(event_page::Body::Event(Any {
+        type_url: "type.invalid/contract.v1.Old".to_string(),
+        value: vec![7; 3].into(),
+    }));
+    write(&events, &stream(1), page).await;
+    commit(&events, &stream(2), 1).await;
+    assert_eq!(runner.given(1).await, just([("2", vec![0])]));
+    assert!(!attachment.is_finished(), "still attached");
+    let held = StreamKey::try_from(&stream(1)).expect("a stream");
+    let turned = soon(runner.hub.tell(&held, 1)).await;
+    assert!(matches!(turned, Turned::Held(_)), "{turned:?}");
+    runner.stop().await;
+}
+
 // ------------------------------------------------------- the connection
 
 /// Why: a daemon is restarted under its runners. The attachment ends, and
-/// says so; the hub goes on; a new connection, from the positions of that
-/// moment, brings what was committed while there was none.
+/// says so; the hub goes on, and is attached again. What was committed while
+/// there was no connection is handed with its stream's next event.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_daemon_that_restarts_costs_its_runner_nothing() {
+async fn a_daemon_that_restarts_costs_its_runner_no_event_of_a_stream_that_goes_on() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let first = Daemon::serve(&events, Follow::DEFAULT).await;
     let address = Address::of(&first).await;
-    commit(&events, &stream(1), 1).await;
     let mut runner = Process::started(address.remote(), &own);
     let attachment = runner.attach().await;
+    commit(&events, &stream(1), 1).await;
     runner.given(1).await;
     first.die();
     let why = ended(attachment).await;
@@ -623,7 +686,8 @@ async fn a_daemon_that_restarts_costs_its_runner_nothing() {
     let second = Daemon::serve(&events, Follow::DEFAULT).await;
     address.now(&second).await;
     let _again = runner.attach().await;
-    assert_eq!(runner.given(2).await, just([("1", vec![1, 2])]));
+    commit(&events, &stream(1), 1).await;
+    assert_eq!(runner.given(3).await, just([("1", vec![1, 2, 3])]));
     runner.stop().await;
 }
 
@@ -635,7 +699,6 @@ async fn a_daemon_that_restarts_costs_its_runner_nothing() {
 async fn an_attachment_over_a_silent_network_ends_by_the_channels_keepalive() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 1).await;
     let network = daemon.network().await;
     let asked = Duration::from_millis(200);
     let endpoint = (network.endpoint())
@@ -644,6 +707,7 @@ async fn an_attachment_over_a_silent_network_ends_by_the_channels_keepalive() {
     let channel = endpoint.connect().await.expect("connected");
     let mut runner = Process::started(RemoteStore::new(channel), &own);
     let attachment = runner.attach().await;
+    commit(&events, &stream(1), 1).await;
     runner.given(1).await;
     network.goes_silent();
     assert!(!ended(attachment).await.is_empty());
@@ -657,30 +721,29 @@ async fn an_attachment_over_a_silent_network_ends_by_the_channels_keepalive() {
 async fn a_revoked_runner_is_handed_nothing_more_and_told_why() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    commit(&events, &stream(1), 1).await;
     let (mut runner, attachment) = Process::attached(&daemon, &own).await;
+    commit(&events, &stream(1), 1).await;
     runner.given(1).await;
     daemon.door.revoke();
     commit(&events, &stream(1), 1).await;
     let why = ended(attachment).await;
     assert!(why.contains("Unauthenticated"), "{why}");
-    let refused = SubscribeFeed::open(&runner.remote, AGGREGATE, &[]).await;
+    let refused = SubscribeFeed::open(&runner.remote, AGGREGATE).await;
     let why = refused.err().expect("refused").to_string();
     assert!(why.contains("Unauthenticated"), "{why}");
     runner.stop().await;
 }
 
-/// Why: a runner follows its session and no other. The daemon decides that,
-/// for what it sends as the runner attaches and for each commit after; a
-/// stream of another session is neither sent nor told of.
+/// Why: a runner follows its session and no other. The daemon decides that at
+/// each commit; a stream of another session is neither sent nor told of.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_is_handed_the_streams_it_may_read_and_no_other() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
     daemon.door.hold_to(2);
+    let (mut runner, _) = Process::attached(&daemon, &own).await;
     commit(&events, &stream(1), 1).await;
     commit(&events, &stream(2), 1).await;
-    let (mut runner, _) = Process::attached(&daemon, &own).await;
     assert_eq!(runner.given(1).await, just([("2", vec![0])]));
     commit(&events, &stream(1), 1).await;
     commit(&events, &stream(2), 1).await;

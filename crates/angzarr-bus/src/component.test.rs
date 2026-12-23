@@ -535,7 +535,7 @@ fn a_component_is_told_of_a_stream_through_a_handle_of_its_own() {
     let notices = running.notices().clone();
     let tell = |head| {
         let stream = ledger(7);
-        notices.tell(Touched { stream, head })
+        notices.tell(Touched::at(stream, head))
     };
 
     assert_eq!((tell(4), tell(u64::MAX), tell(5)), (Ok(()), Ok(()), Ok(())));
@@ -555,17 +555,11 @@ fn a_component_is_told_of_a_stream_through_a_handle_of_its_own() {
 fn a_stream_told_of_after_the_stop_is_given_back_and_one_before_is_named() {
     let (running, mut rig) = Rig::new(1, 1);
     let notices = running.notices();
-    let before = Touched {
-        stream: ledger(1),
-        head: 3,
-    };
+    let before = Touched::at(ledger(1), 3);
     assert_eq!(notices.tell(before), Ok(()));
     let stop = running.stop();
 
-    let after = Touched {
-        stream: ledger(2),
-        head: 5,
-    };
+    let after = Touched::at(ledger(2), 5);
     assert_eq!(notices.tell(after.clone()), Err(after));
     let stopped = rig.pool.spawn_watched(stop);
     rig.run();
@@ -584,7 +578,7 @@ fn a_stream_told_of_after_the_stop_is_given_back_and_one_before_is_named() {
 fn a_stream_told_of_as_the_dispatcher_is_dropped_is_named_by_the_stop() {
     let (running, mut rig) = Rig::new(1, 1);
     let (stream, head) = (ledger(1), 3);
-    let told = running.notices().tell(Touched { stream, head });
+    let told = running.notices().tell(Touched::at(stream, head));
     assert_eq!(told, Ok(()));
     let mut waiting = rig.client.call(ledger(1), 1, Deadline::NONE);
     assert!(poll_once(&mut waiting).is_pending());
@@ -659,7 +653,7 @@ fn a_commit_after_the_component_ended_is_in_the_follower_it_gives_back() {
 
     assert!(stopped.unhandled.is_empty());
     let (stream, head) = (ledger(26), 10);
-    assert_eq!(told_since(stopped), [Touched { stream, head }]);
+    assert_eq!(told_since(stopped), [Touched::at(stream, head)]);
 }
 
 /// Why: a component that ended by itself, its instances dropped, is stopped
@@ -675,7 +669,7 @@ fn a_commit_after_every_instance_was_lost_is_in_the_follower_too() {
     let stopped = at_once(running.stop());
 
     let (stream, head) = (ledger(1), 3);
-    assert_eq!(told_since(stopped), [Touched { stream, head }]);
+    assert_eq!(told_since(stopped), [Touched::at(stream, head)]);
 }
 
 /// Why: a store tells of every stream written, and a component reads a few of
@@ -690,7 +684,7 @@ fn a_stream_the_component_does_not_want_takes_no_turn_and_is_not_owed() {
     rig.wrote(1, 3);
     rig.run();
     let (stream, head) = (ledger(1), 3);
-    assert_eq!(running.notices().tell(Touched { stream, head }), Ok(()));
+    assert_eq!(running.notices().tell(Touched::at(stream, head)), Ok(()));
     rig.wrote(2, 4);
     rig.run();
     assert_eq!(rig.gated.handed(), [(ledger(2), 4)]);

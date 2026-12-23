@@ -13,4 +13,3 @@ listen-socket-in-use = another process is listening on { $path }
 listen-not-a-socket = { $path } exists and is not a socket
 listen-directory-not-private = the directory of the socket, { $path }, is not a directory we own with mode 0700
 listen-io = { $op } of { $target } failed: { $error }
-subscribe-bad-cursor = a subscription cursor is malformed: { $problem }

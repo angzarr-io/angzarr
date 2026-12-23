@@ -733,9 +733,10 @@ struct State {
     commands: Commands,
     /// The streams recently written or purged, for [`Changes`].
     changes: ChangeLog,
-    /// The streams the commit under way hands to the store's followers:
-    /// taken as it ends ([`MemoryStore::committed`]).
-    touched: Vec<Cover>,
+    /// The streams the commit under way hands to the store's followers, each
+    /// with the first event it wrote, or none where it wrote none: taken as it
+    /// ends ([`MemoryStore::committed`]).
+    touched: Vec<(Cover, Option<u64>)>,
     /// Each follower's place in the feed, by key ([`FeedCursors`]).
     cursors: std::collections::BTreeMap<String, ChangeCursor>,
 }
@@ -826,10 +827,11 @@ impl ChangeLog {
 }
 
 impl State {
-    /// `stream` written, or purged: the change feed's, and the followers'.
-    fn touch(&mut self, stream: Cover, purged: bool) {
+    /// `stream` written, or purged, `first` its first new event: the change
+    /// feed's, and the followers'.
+    fn touch(&mut self, stream: Cover, purged: bool, first: Option<u64>) {
         self.changes.record(stream.clone(), purged);
-        self.touched.push(stream);
+        self.touched.push((stream, first));
     }
 
     /// Remove the dead letters `gone` says, each out of its park mark
@@ -862,7 +864,7 @@ impl State {
         let Some(stream) = &let_go.parks else {
             return;
         };
-        self.touched.push(stream.clone());
+        self.touched.push((stream.clone(), None));
         let owner = &let_go.letter.letter.source_component;
         if !self.data.parking(owner, stream).is_empty() {
             return;
@@ -877,7 +879,8 @@ impl State {
 
     /// Land `pages` on `k`'s own log, and index their commands.
     fn land(&mut self, k: Key, pages: &[EventPage]) {
-        self.touch(cover(&k), false);
+        let first = pages.first().map(EventPage::plain_sequence);
+        self.touch(cover(&k), false, first);
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
@@ -897,7 +900,8 @@ impl State {
     /// edition stream's fork), each page at its sequence and a hole where
     /// a purge left one; its commands indexed; one touch of the feed.
     fn land_imported(&mut self, k: Key, base: u64, pages: &[EventPage]) {
-        self.touch(cover(&k), false);
+        let first = pages.first().map(EventPage::plain_sequence);
+        self.touch(cover(&k), false, first);
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
@@ -935,7 +939,9 @@ impl State {
         let removed = Arc::make_mut(&mut self.data).purge(k);
         // A purge that removed no event lands nothing a follower reads.
         if removed > 0 {
-            self.touch(cover(k), true);
+            let purged = cover(k);
+            let tombstone = self.data.head_of(&purged) - 1;
+            self.touch(purged, true, Some(tombstone));
         }
         removed
     }
@@ -966,9 +972,10 @@ impl MemoryStore {
         Arc::make_mut(&mut state.data).commits += 1;
         let streams = std::mem::take(&mut state.touched);
         let touched: Vec<Touched> = (streams.into_iter())
-            .map(|stream| Touched {
-                head: state.data.head_of(&stream),
-                stream,
+            .map(|(stream, first)| {
+                let head = state.data.head_of(&stream);
+                let from = first.unwrap_or(head);
+                Touched { stream, from, head }
             })
             .filter(|touched| touched.head > 0)
             .collect();

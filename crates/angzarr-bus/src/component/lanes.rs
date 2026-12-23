@@ -146,7 +146,7 @@ impl<C> Lanes<C> {
     /// A stream was written: merged into its lane, the highest head kept. It
     /// ends no hold.
     pub(super) fn notice(&mut self, touched: Touched) {
-        let Touched { stream, head } = touched;
+        let Touched { stream, head, .. } = touched;
         let lane = self.lanes.entry(stream.clone()).or_default();
         lane.owed = merged(lane.owed.take(), Some(Owed::to(head)));
         self.settle(&stream);

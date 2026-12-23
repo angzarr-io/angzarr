@@ -412,7 +412,7 @@ where
     let mut follower = store.follow();
     for (stream, head) in [(forked, 3), (main, 2)] {
         store.resume_suspension(&of(stream)).await.unwrap();
-        assert_handed(&mut follower, &[(stream, head)], "lifted");
+        assert_handed(&mut follower, &[(stream, head..head)], "lifted");
     }
 }
 

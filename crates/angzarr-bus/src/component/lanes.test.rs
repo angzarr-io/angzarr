@@ -12,7 +12,7 @@ use super::{Lanes, Work};
 
 fn wrote(root: u8, head: u64) -> Touched {
     let stream = ledger(root);
-    Touched { stream, head }
+    Touched::at(stream, head)
 }
 
 fn seconds(count: u64) -> Duration {

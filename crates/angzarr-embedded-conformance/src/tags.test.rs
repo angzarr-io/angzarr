@@ -227,6 +227,15 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
     why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
+/// Subscribe sends what commits once the subscription is open, and nothing
+/// older (ruling 80): no catch-up, no resume point and no cursor. The pinned
+/// spec's scenarios ask for all three; the spec bump that removes them removes
+/// these tags. The live behaviour is held by angzarr-coordinator-grpc's tests.
+const LIVE_ONLY: Tag = Tag {
+    name: "divergence_live_only",
+    why: "Subscribe is live only (ruling 80): it sends what commits once open, reads no cursor and no resume point, and the pinned spec's scenarios ask for a catch-up",
+};
+
 /// An outline whose step is a placeholder named with a space
 /// (`<destination failure>`): the runner leaves it unsubstituted, so the
 /// step reaches the bindings as `<destination failure>` and none matches.
@@ -853,6 +862,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0301", UNBOUND_FOLD),
     ("C-0302", UNBOUND_FOLD),
     // subscriptions.feature
+    ("C-0822", LIVE_ONLY),
+    ("C-0823", LIVE_ONLY),
+    ("C-0824", LIVE_ONLY),
+    ("C-0825", LIVE_ONLY),
+    ("C-0826", LIVE_ONLY),
     ("C-0827", NO_CORRELATION_READS),
     ("C-0828", NO_CORRELATION_READS),
     ("C-0829", NO_CORRELATION_READS),
@@ -861,7 +875,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0830#6", NO_CORRELATION_READS),
     ("C-0830#7", NO_CORRELATION_READS),
     ("C-0830#8", NO_CORRELATION_READS),
+    ("C-0830#10", LIVE_ONLY),
+    ("C-0830#11", LIVE_ONLY),
     ("C-0831#2", NO_CORRELATION_READS),
+    ("C-0953", LIVE_ONLY),
+    ("C-0954", LIVE_ONLY),
+    ("C-0955", LIVE_ONLY),
+    ("C-0956", LIVE_ONLY),
+    ("C-1081", LIVE_ONLY),
+    ("C-1082", LIVE_ONLY),
     ("C-1515#1", PENDING_PURGE),
     ("C-1515#2", PENDING_PURGE),
     ("C-1515#3", PENDING_PURGE),

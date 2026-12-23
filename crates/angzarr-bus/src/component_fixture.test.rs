@@ -404,7 +404,7 @@ impl Rig {
     /// A commit that left the ledger of `root` at `head`.
     pub(crate) fn wrote(&self, root: u8, head: u64) {
         let stream = ledger(root);
-        self.commits.wrote(&[Touched { stream, head }]);
+        self.commits.wrote(&[Touched::at(stream, head)]);
     }
 
     pub(crate) fn run(&mut self) {

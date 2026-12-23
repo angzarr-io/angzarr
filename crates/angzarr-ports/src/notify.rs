@@ -10,8 +10,8 @@
 //! sees it, and the wait resolves at once: one extra read) or after (the
 //! wait resolves then). So nothing committed after the arming is missed.
 //!
-//! A [`Follower`] is told, besides, which streams each commit wrote and
-//! their heads ([`CommitSignal::wrote`]), merged stream by stream while it is
+//! A [`Follower`] is told, besides, which streams each commit wrote, from
+//! which event and to which head ([`CommitSignal::wrote`]), merged stream by stream while it is
 //! busy, so what it costs a store is one entry for each stream it is behind
 //! on, and no commit waits for it.
 //!
@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
@@ -33,14 +34,27 @@ use angzarr_proto::v1::Cover;
 
 use crate::send::{MaybeSend, MaybeSync};
 
-/// One stream a commit wrote, and its head after it: the sequence its next
-/// event gets, as [`Head::next_sequence`](crate::Head) says it. It says
-/// where to read, not what was written: a follower reads from its own place
-/// to the head.
+/// One stream a commit wrote: the sequence of the first event it wrote there,
+/// and the stream's head after it, the sequence its next event gets, as
+/// [`Head::next_sequence`](crate::Head) says it. What several commits wrote,
+/// taken as one, begins where the first of them did.
+///
+/// A follower with a place of its own on the stream reads from there to the
+/// head; one that keeps none reads what was written, `from` to `head`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Touched {
     pub stream: Cover,
+    pub from: u64,
     pub head: u64,
+}
+
+impl Touched {
+    /// `stream` told of again at `head`, no event written: it begins where it
+    /// ends.
+    pub fn at(stream: Cover, head: u64) -> Touched {
+        let from = head;
+        Touched { stream, from, head }
+    }
 }
 
 /// A store's commit signal: clones share one. See the module.
@@ -63,20 +77,22 @@ struct Signal {
 /// What one follower has yet to take, and the task that waits for it.
 #[derive(Default)]
 struct Following {
-    /// Each stream written since its last take, at its highest head.
-    behind: HashMap<Cover, u64>,
+    /// Each stream told of since its last take: from where the first event
+    /// written begins to its highest head.
+    behind: HashMap<Cover, Range<u64>>,
     waiting: Option<Waker>,
 }
 
 impl Following {
     /// `touched` added to what is behind: a commit told late, after a later
-    /// one to its stream, lowers no head. The task to wake, if one waits.
+    /// one to its stream, lowers no head, and one told of again with nothing
+    /// written hides nothing that was. The task to wake, if one waits.
     fn told(&mut self, touched: &[Touched]) -> Option<Waker> {
-        for Touched { stream, head } in touched {
+        for Touched { stream, from, head } in touched {
             match self.behind.get_mut(stream) {
-                Some(at) => *at = (*at).max(*head),
+                Some(at) => *at = at.start.min(*from)..at.end.max(*head),
                 None => {
-                    self.behind.insert(stream.clone(), *head);
+                    self.behind.insert(stream.clone(), *from..*head);
                 }
             }
         }
@@ -219,8 +235,8 @@ pub struct Follower {
 }
 
 impl Follower {
-    /// The streams written since the last call, each once at its highest
-    /// head, in no order; it waits until there is one. Dropped while it
+    /// The streams written since the last call, each once, from the first
+    /// event written to its highest head, in no order; it waits until there is one. Dropped while it
     /// waits, it loses nothing: the next call has it.
     pub async fn next(&mut self) -> Vec<Touched> {
         std::future::poll_fn(|cx| self.poll_next(cx)).await
@@ -237,7 +253,11 @@ impl Follower {
             return Poll::Pending;
         }
         let behind = std::mem::take(&mut following.behind);
-        let touched = |(stream, head)| Touched { stream, head };
+        let touched = |(stream, written): (Cover, Range<u64>)| Touched {
+            stream,
+            from: written.start,
+            head: written.end,
+        };
         Poll::Ready(behind.into_iter().map(touched).collect())
     }
 }

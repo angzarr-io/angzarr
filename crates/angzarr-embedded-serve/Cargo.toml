@@ -39,7 +39,7 @@ angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distr
 angzarr-proto = { path = "../angzarr-proto" }
 # The served edge's runtime, and a loopback client's channel; and a server
 # of one service on its own listener (dual_client.test.rs).
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "router", "server"] }
 
 [lints]

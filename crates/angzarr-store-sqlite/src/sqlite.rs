@@ -22,7 +22,7 @@
 //! stream, by sequence.
 
 use std::collections::BTreeMap;
-use std::ops::DerefMut;
+use std::ops::{DerefMut, Range};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1058,7 +1058,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 .await?;
         }
         if !append.pages.is_empty() {
-            self.touch(append.stream, false, next).await?;
+            self.touch(append.stream, false, append.expected..next)
+                .await?;
         }
         Ok(())
     }
@@ -1100,17 +1101,18 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 
     /// The change feed and the store's followers learn `stream` was written
-    /// to, or purged, in this transaction, which leaves it at `head`; the
-    /// feed keeps the last [`statements::CHANGES_KEPT`].
+    /// to, or purged, in this transaction: the events `written`, up to its
+    /// head; the feed keeps the last [`statements::CHANGES_KEPT`].
     async fn touch(
         &mut self,
         stream: StreamRef<'_>,
         purged: bool,
-        head: u64,
+        written: Range<u64>,
     ) -> Result<(), StoreError> {
         self.touched.push(Touched {
             stream: stream.to_cover(),
-            head,
+            from: written.start,
+            head: written.end,
         });
         self.execute(statements::touch(stream, purged)?).await?;
         self.execute(statements::trim()).await.map(drop)
@@ -1131,10 +1133,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn released_stream(&mut self, stream: StreamRef<'_>) -> Result<(), StoreError> {
         let head = self.head(stream).await?;
         if head.next_sequence > 0 {
-            self.touched.push(Touched {
-                stream: stream.to_cover(),
-                head: head.next_sequence,
-            });
+            self.touched
+                .push(Touched::at(stream.to_cover(), head.next_sequence));
         }
         Ok(())
     }
@@ -1412,7 +1412,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             let head = head_after(last.as_ref()).next_sequence;
             self.insert(stream, head, &[edition_ended(head, meta)])
                 .await?;
-            self.touch(stream, false, head + 1).await?;
+            self.touch(stream, false, head..head + 1).await?;
             ended += 1;
         }
         Ok(ended)
@@ -1733,7 +1733,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 // their handlers processed, which a purge never touches (14.68).
                 ex.remove_letters(statements::letters_about(stream)).await?;
                 if deleted > 0 {
-                    ex.touch(stream, true, actual + 1).await?;
+                    ex.touch(stream, true, actual..actual + 1).await?;
                 }
                 self.midway(Point::Purge).await;
                 Ok(deleted)
@@ -2492,7 +2492,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             }
             let stream = StreamRef::try_from(&planned.stream)?;
             let head = head_after(planned.pages.last()).next_sequence;
-            self.touch(stream, false, head).await?;
+            let from = (planned.pages.first()).map_or(head, EventPage::plain_sequence);
+            self.touch(stream, false, from..head).await?;
         }
         self.execute(statements::bulk_load_end()).await?;
         for (stream, snapshot) in &plan.snapshots {

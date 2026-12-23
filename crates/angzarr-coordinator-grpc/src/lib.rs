@@ -29,57 +29,55 @@
 //!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
-//!   every stream of one aggregate (`AggregateFrom`, each listed stream
-//!   from its cursor, any other from its start) in every edition, an
-//!   edition stream its own pages under its edition's cover, or, with
-//!   `OneEdition`, on that one timeline, each stream as the edition reads
-//!   it (decision 14.142), served by
-//!   [`Server::add_event_stream`] for a read half that [`Follows`]. The
-//!   gate is asked as for a subscribe read (`ReadOp::Subscribe`); each
-//!   stream's pages from its resume point (inclusive; a position is the
-//!   stored event's plain sequence, so a split's parts travel whole) are
-//!   delivered through the GetEvents read path (catch-up), then every page
-//!   committed after (live), with no gap and no duplicate: the subscription
-//!   keeps the next sequence it owes each stream, reads from it, and drops
-//!   what it has delivered. An aggregate subscription lists its aggregate's
-//!   streams once, at the opening, and reads those with an event past the
-//!   subscriber's cursors. Live, it is told by the store which streams each
-//!   commit wrote (`angzarr_ports::CommitNotify::follow`, begun before the
-//!   list), a stream that starts later, or is forked later into an edition
-//!   it reads, among them, and reads those alone, each subscription for
-//!   itself. A commit of another process is not told of: the store is
-//!   served by the process that writes it. The gate's `still_valid`
-//!   is asked again before each book is sent, and besides every
-//!   [`Follow::revalidate`], whatever the subscription waits for, and a
-//!   revoked caller's stream ends UNAUTHENTICATED. A subscription the caller may
-//!   not have (the operation, or a stream it names) is refused
-//!   PERMISSION_DENIED at the call; a stream beyond the arrival's reach is
-//!   an absent one that never grows (the call accepted, nothing of it
-//!   delivered, the stream open until the caller leaves or is revoked); an
-//!   aggregate subscription is sent only the streams the caller may follow,
-//!   asked again before each book, and one to a stream the caller may follow
-//!   no longer ends PERMISSION_DENIED. What was committed while it might not
-//!   have a stream given back to it is sent with that stream's next event, or
-//!   when it subscribes again. A cursor past its stream's head (a store
-//!   restored from a backup) is not remarked on: nothing is sent until the
-//!   stream passes it. Each subscriber's server-side
-//!   buffer holds at most [`Follow::buffer`] books, bounded in number and not
-//!   in size (one is up to 3 MiB, or a single larger event), beside one read
-//!   of up to 1000 events; when it is full the
-//!   subscription reads no further until the subscriber takes one
-//!   (backpressure; what the store tells meanwhile is one entry for each
-//!   stream written, however many commits). A buffer that
-//!   stays full for [`Follow::patience`] drops the subscriber: its stream
-//!   ends RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`
-//!   after the books it holds, and it resubscribes from its cursors
-//!   losing nothing (C-0956; EventStoreDB drops a slow subscriber the
-//!   same way). The system over one subscriber: no writer and no other
-//!   subscriber ever waits for a slow one. The stream's last item (that
-//!   drop, a revocation, a failed read) has a slot of its own, so it never
-//!   waits on the subscriber either. A connection closed under it (its age cap) ends the
-//!   stream; the subscriber resumes from the last sequence it received + 1.
-//!   Each subscription's served half is a task handed to the spawner the
-//!   [`Edge`] was given. `CorrelationFrom` is UNIMPLEMENTED.
+//!   every stream of one aggregate (`AggregateFrom`) in every edition, or,
+//!   with `OneEdition`, on that one timeline (decision 14.142), served by
+//!   [`Server::add_event_stream`] for a read half that [`Follows`].
+//!   `CorrelationFrom` is UNIMPLEMENTED.
+//!   - **It is live only.** A subscriber is sent what commits once its call
+//!     is answered, and nothing older: connecting asks the store for nothing,
+//!     and no request names a place to begin at. History is `GetEvents`'. A
+//!     subscriber that was away finds a stream's events past its own position
+//!     when that stream is next written, and reads what it missed of it; one
+//!     never written again, a purge missed among them, is management's
+//!     backfill's to bring.
+//!   - The store tells of each commit which streams it wrote and which events
+//!     (`angzarr_ports::CommitNotify::follow`); each subscription reads those
+//!     alone, through the GetEvents read path, and sends them under their
+//!     stream's cover (an edition's from its fork on). A stream named in an
+//!     edition it is not forked into reads as main's, and is sent main's
+//!     commits until it is. A split's parts travel in one book. A commit of
+//!     another process is not told of: the store is served by the process that
+//!     writes it.
+//!   - An event that cannot be upcast is told of without it: a book of its
+//!     stream's cover and `next_sequence`, with no pages. The subscriber's own
+//!     read of the stream fails, and holds that stream; the subscription goes
+//!     on. A store that cannot be read ends it with why.
+//!   - The gate is asked as for a subscribe read (`ReadOp::Subscribe`). Its
+//!     `still_valid` is asked again before each book is sent, and besides every
+//!     [`Follow::revalidate`], whatever the subscription waits for, and a
+//!     revoked caller's stream ends UNAUTHENTICATED. A subscription the caller
+//!     may not have (the operation, or the stream it names) is refused
+//!     PERMISSION_DENIED at the call; a stream beyond the arrival's reach is
+//!     an absent one that never grows (the call accepted, nothing of it
+//!     delivered, the stream open until the caller leaves or is revoked); an
+//!     aggregate subscription is sent only the streams the caller may follow,
+//!     asked again before each book, and one to a stream the caller may follow
+//!     no longer ends PERMISSION_DENIED.
+//!   - Each subscriber's server-side buffer holds at most [`Follow::buffer`]
+//!     books, bounded in number and not in size (one is up to 3 MiB, or a
+//!     single larger event), beside one read of up to 1000 events; when it is
+//!     full the subscription reads no further until the subscriber takes one
+//!     (backpressure; what the store tells meanwhile is one entry for each
+//!     stream written, however many commits). A buffer that stays full for
+//!     [`Follow::patience`] drops the subscriber: its stream ends
+//!     RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW` after the
+//!     books it holds (C-0956; EventStoreDB drops a slow subscriber the same
+//!     way). The system over one subscriber: no writer and no other subscriber
+//!     ever waits for a slow one. The stream's last item (that drop, a
+//!     revocation, a failed read) has a slot of its own, so it never waits on
+//!     the subscriber either.
+//!   - Each subscription's served half is a task handed to the spawner the
+//!     [`Edge`] was given.
 //! - [`Server`]: the builder, given the host's spawner. Each listener is
 //!   served on a task handed to it; within that task tonic serves each
 //!   connection (and does each TLS handshake) on a task it starts on tokio
@@ -151,7 +149,6 @@
 
 mod arrival;
 mod bearer;
-mod cursor;
 mod deadline;
 mod edge;
 mod error;
@@ -219,10 +216,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let authorization = bearer::samples()
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    let cursor = cursor::samples()
-        .into_iter()
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    listen.chain(authorization).chain(cursor).collect()
+    listen.chain(authorization).collect()
 }
 
 /// The coordinators' shared vocabulary, as this crate uses it.

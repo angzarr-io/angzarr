@@ -50,10 +50,11 @@ async fn handed(follower: &mut Follower) -> Vec<Touched> {
         .expect("the commit is handed over")
 }
 
-/// `stream` at `head`, as a follower is handed it.
+/// `stream`, written from its start to `head`, as a follower is handed it.
 fn touched(stream: StreamRef<'_>, head: u64) -> Touched {
     Touched {
         stream: stream.to_cover(),
+        from: 0,
         head,
     }
 }

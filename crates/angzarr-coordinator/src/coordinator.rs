@@ -204,7 +204,7 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
     }
 
     /// Whether `cover`'s stream stays in a listing for `op` (ListStreams,
-    /// the streams an aggregate subscription finds, the streams a root-less
+    /// the streams an aggregate subscription is sent, the streams a root-less
     /// read by correlation finds): what
     /// [`authorize_streams`](Session::authorize_streams) would allow of a
     /// request naming it alone, and nothing told to the audit sink. A

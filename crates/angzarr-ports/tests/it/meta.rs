@@ -331,6 +331,8 @@ enum Bug {
     // ---- follow
     /// It hands no commit over.
     HandsOverNothing,
+    /// It does not say where what a commit wrote began.
+    HandsOverNoStart,
     /// It hands a stream over at the head it had before the commit.
     HandsOverStaleHead,
     /// It hands a refused write over too.
@@ -1390,6 +1392,7 @@ impl Broken {
         matches!(
             self.bug,
             Bug::HandsOverNothing
+                | Bug::HandsOverNoStart
                 | Bug::HandsOverStaleHead
                 | Bug::HandsOverRefusals
                 | Bug::HandsOverPositions
@@ -1399,10 +1402,9 @@ impl Broken {
 
     /// `stream` handed to this handle's own followers at `head`.
     fn hands_over(&self, stream: StreamRef<'_>, head: u64) {
-        self.local.signal.wrote(&[Touched {
-            stream: stream.to_cover(),
-            head,
-        }]);
+        self.local
+            .signal
+            .wrote(&[Touched::at(stream.to_cover(), head)]);
     }
 
     /// `bent`, landed or refused, handed over as the bug has it.
@@ -1411,7 +1413,7 @@ impl Broken {
             (Bug::HandsOverStaleHead, Some((stream, expected))) => {
                 self.hands_over(stream, expected);
             }
-            (Bug::HandsOverRefusals, Some((stream, expected))) => {
+            (Bug::HandsOverNoStart | Bug::HandsOverRefusals, Some((stream, expected))) => {
                 self.hands_over(stream, expected + bent.pages.len() as u64);
             }
             (Bug::HandsOverPositions, _) => {
@@ -2205,7 +2207,11 @@ impl Editions for Broken {
         let ended = self.inner.end_edition(name, meta).await?;
         if let (Bug::HandsOverOneStream, Some((stream, _))) = (self.bug, streams.first()) {
             let head = self.inner.head(stream.get()).await?.next_sequence;
-            self.hands_over(stream.get(), head);
+            self.local.signal.wrote(&[Touched {
+                stream: stream.get().to_cover(),
+                from: head - 1,
+                head,
+            }]);
         }
         self.shared
             .ended
@@ -4150,12 +4156,14 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         a_follower_misses_no_commit_after_it_attached,
         broken,
         HandsOverNothing,
+        HandsOverNoStart,
         HandsOverStaleHead,
     );
     catches!(
         a_slow_follower_costs_one_entry_for_each_stream_behind,
         broken,
         HandsOverNothing,
+        HandsOverNoStart,
         HandsOverStaleHead,
     );
     catches!(

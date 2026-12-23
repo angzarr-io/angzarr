@@ -72,7 +72,7 @@ const _: fn(&dyn Spawn, Arc<dyn Time>) = |spawn, time| {
             .call(Cover::default(), Rc::new(1), Deadline::NONE)
             .await;
         let stream = Cover::default();
-        let _ = notices.tell(Touched { stream, head: 1 });
+        let _ = notices.tell(Touched::at(stream, 1));
         let _ = running.stop().await;
     }));
 };

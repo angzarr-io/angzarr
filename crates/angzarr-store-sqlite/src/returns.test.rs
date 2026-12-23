@@ -190,10 +190,7 @@ fn a_return_queued_wakes_the_callers_driving_returns() {
 fn owed() -> (HandOver, Follower) {
     let signal = CommitSignal::new();
     let follower = signal.follow();
-    let touched = vec![Touched {
-        stream: main_stream("tasks", 1).to_cover(),
-        head: 1,
-    }];
+    let touched = vec![Touched::at(main_stream("tasks", 1).to_cover(), 1)];
     (HandOver { signal, touched }, follower)
 }
 

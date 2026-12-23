@@ -1,40 +1,43 @@
-//! The broker-free `Subscribe` client: a remote event handler's reads of a
-//! writer in another process, for a subscriber that does not join the bus
-//! (angzarr-project's `docs/design/cross-process-delivery.md`, section 5).
+//! Another process's events, for a handler that does not join a bus: the
+//! client of the coordinators' query and stream services (angzarr-project's
+//! `docs/design/cross-process-delivery.md`, section 5).
 //!
-//! - `SubscribeTransport`: angzarr-bus's push `Transport` over
-//!   `EventStreamService.Subscribe`, one subscription per aggregate of the
-//!   scope, on every timeline (`AggregateFrom` with no `OneEdition`: an
-//!   edition forked later included), opened at the subscriber's marks
-//!   (`Opening::marks`, which the bus reads from the subscription's
-//!   tracker, wherever it keeps them). The writer catches each stream up
-//!   from there, then sends what commits after. The bus (`Hub`) on top of
-//!   it is unchanged: its gap recovery reads the writer's store through
-//!   `RemoteStore`, and it de-duplicates by stream sequence.
-//! - `RemoteStore`: `EventRead` over `EventQueryService.GetEvents` and
-//!   `ListStreams` over its `ListStreams` (with the aggregate filter). It
-//!   writes nothing.
+//! - [`SubscribeFeed`]: one aggregate's events as a feed of the hub
+//!   ([`angzarr_bus::event_hub`]) over `EventStreamService.Subscribe`, in
+//!   every edition: what commits once it is open. A handler here is fed as
+//!   one in the writer's own process is, by the same hub, which reads what
+//!   the handler missed of a stream at that stream's next event; only the
+//!   feed differs.
+//! - [`RemoteStore`]: `EventRead` over `EventQueryService.GetEvents`, which
+//!   the hub reads the events through, and `ListStreams` over its
+//!   `ListStreams` (with the aggregate filter). It writes nothing.
 //!
-//! Neither knows credentials: the writer's gate identifies a subscriber by
-//! what the host's tonic `Interceptor` puts on each call
-//! (`RemoteStore::intercepted`; angzarr-proto-transport-distributed's
+//! A host attaches a feed for each aggregate its handler reads:
+//!
+//! ```no_run
+//! # use angzarr_bus::event_hub::{Handler, Hub};
+//! # use angzarr_ports::StoreError;
+//! # use angzarr_store_remote::{RemoteStore, SubscribeFeed};
+//! # async fn attach<H: Handler>(hub: &Hub<H>, writer: &RemoteStore) -> Result<(), StoreError> {
+//! let feed = SubscribeFeed::open(writer, "order").await?;
+//! // Runs until the connection ends, which it answers with why.
+//! hub.attach(feed).await
+//! # }
+//! ```
+//!
+//! How often and for how long it attaches again is the host's to say.
+//!
+//! Neither knows credentials: the writer's gate identifies a caller by what
+//! the host's tonic `Interceptor` puts on each call
+//! ([`RemoteStore::intercepted`]; angzarr-proto-transport-distributed's
 //! `BearerInterceptor` for a bearer).
-//!
-//! Events only: no presence, and no credit protocol beyond the transport's
-//! own flow control.
 
 mod feed;
 mod remote;
-mod transport;
 
 #[cfg(test)]
 #[path = "writer.test.rs"]
 mod writer;
 
-#[cfg(test)]
-#[path = "on_tokio.test.rs"]
-mod on_tokio;
-
 pub use feed::SubscribeFeed;
 pub use remote::RemoteStore;
-pub use transport::{SubscribeSettings, SubscribeTransport};

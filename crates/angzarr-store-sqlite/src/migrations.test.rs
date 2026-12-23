@@ -739,7 +739,11 @@ async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
             store.resume_suspension(&of(stream)).await.unwrap();
             assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(false));
             let stream = stream.to_cover();
-            assert_eq!(follower.next().await, [Touched { stream, head }], "{level}");
+            assert_eq!(
+                follower.next().await,
+                [Touched::at(stream, head)],
+                "{level}"
+            );
         }
         let left = store.is_suspended(LEDGER, edition("afar")).await;
         assert_eq!(left, Ok(true), "from {level}");

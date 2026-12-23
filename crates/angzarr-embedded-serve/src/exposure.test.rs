@@ -7,7 +7,7 @@
 //! learns nothing from the answer; and a caller outside its scope is
 //! refused, naming the operation alone.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +16,10 @@ use angzarr_coordinator::{
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{Edge, Follow, ServedReads};
-use angzarr_embedded::angzarr_ports::{BoxFuture, Time, UnixTime};
+use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, UnixTime, Write};
 use angzarr_embedded::testing::{MemoryStore, Samples};
-use angzarr_embedded::v1::{Cover, EventBook, Uuid};
+use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
+use angzarr_embedded::Any;
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService as _;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService as _;
@@ -27,6 +28,7 @@ use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, HandleSyncRequest, ListStreamsRequest, Query,
     RecordSyncRequest, StreamFrom, SubscribeRequest,
 };
+use tokio::sync::watch;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::{Code, Request, Status};
 
@@ -124,19 +126,18 @@ impl Call {
 /// How long a subscription goes without asking whether its caller is good.
 const ASKED: Duration = Duration::from_millis(1);
 
-/// The host's time, by which the caller is revoked as the first such span of a
-/// subscription ends, and not before the subscription has waited once: by then
-/// it has caught up, for it waits for nothing until it has.
-struct Revokes(Arc<AtomicBool>, TokioTime);
+/// The host's time, which counts the spans of [`ASKED`] a subscription begins:
+/// it begins one each time it has asked whether its caller is good, and then
+/// sends what it has been told of. So by the second that begins after a commit,
+/// whatever it sends of it is sent.
+struct Rounds(watch::Sender<usize>, TokioTime);
 
-impl Time for Revokes {
+impl Time for Rounds {
     fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            self.1.sleep(after).await;
-            if after == ASKED {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        })
+        if after == ASKED {
+            self.0.send_modify(|begun| *begun += 1);
+        }
+        self.1.sleep(after)
     }
 
     fn now(&self) -> UnixTime {
@@ -181,7 +182,12 @@ impl Gate for Scoped {
 struct Subject {
     edge: Edge<ServedApp<Arc<MemoryStore>>, ServedReads<MemoryStore>, Scoped>,
     app: Arc<TableApp>,
+    store: MemoryStore,
     revoked: Arc<AtomicBool>,
+    /// How many spans subscriptions have begun ([`Rounds`]).
+    rounds: watch::Receiver<usize>,
+    /// How many events the host has committed for a subscription to be sent.
+    by_host: AtomicUsize,
     /// The last input's number: each input is a new one, to a new stream.
     inputs: AtomicU8,
 }
@@ -218,13 +224,14 @@ async fn subject(allowlist: Allowlist) -> Subject {
         allowlist,
         revoked: Arc::clone(&revoked),
     };
-    let reads = crate::reads(store, app.exposure().clone(), &app);
+    let (begun, rounds) = watch::channel(0);
+    let reads = crate::reads(store.clone(), app.exposure().clone(), &app);
     let edge = crate::edge(
         served(Arc::clone(&app)).0,
         reads,
         gate,
         Arc::new(TokioSpawn::current()),
-        Arc::new(Revokes(Arc::clone(&revoked), TokioTime::new())),
+        Arc::new(Rounds(begun, TokioTime::new())),
     )
     .with_follow(Follow {
         revalidate: ASKED,
@@ -233,7 +240,10 @@ async fn subject(allowlist: Allowlist) -> Subject {
     Subject {
         edge,
         app,
+        store,
         revoked,
+        rounds,
+        by_host: AtomicUsize::new(0),
         inputs: AtomicU8::new(1),
     }
 }
@@ -367,11 +377,11 @@ impl Subject {
             }
             Call::SubscribeStream => {
                 let from = StreamFrom {
-                    cover: Some(stream),
-                    from_sequence: None,
+                    cover: Some(stream.clone()),
+                    ..StreamFrom::default()
                 };
                 let target = subscribe_request::Target::Stream(from);
-                self.followed(target, arrival).await
+                self.followed(target, arrival, &stream).await
             }
             Call::SubscribeAggregate => {
                 let from = AggregateFrom {
@@ -379,23 +389,31 @@ impl Subject {
                     ..AggregateFrom::default()
                 };
                 let target = subscribe_request::Target::Aggregate(from);
-                self.followed(target, arrival).await
+                self.followed(target, arrival, &stream).await
             }
         }
     }
 
-    /// What a subscription to `target` is sent until its caller is
-    /// revoked, which ends it, once it has caught up ([`Revokes`]): so what
-    /// it is sent is whole.
+    /// What a subscription to `target` is sent of one event the host commits
+    /// to `stream` while it is open, if the application has its aggregate. Its
+    /// caller is revoked once it has been sent whatever it is sent of it
+    /// ([`Rounds`]), which ends it.
     async fn followed(
         &self,
         target: subscribe_request::Target,
         arrival: Arrival,
+        stream: &Cover,
     ) -> Result<Vec<EventBook>, Status> {
         let request = SubscribeRequest {
             target: Some(target),
         };
         let subscribed = self.edge.subscribe(arrived(request, arrival)).await?;
+        self.commits(stream).await;
+        let mut rounds = self.rounds.clone();
+        let after = *rounds.borrow() + 2;
+        let asked = rounds.wait_for(|begun| *begun >= after).await;
+        asked.expect("the edge lives");
+        self.revoked.store(true, Ordering::SeqCst);
         let mut sent = Vec::new();
         let mut books = subscribed.into_inner();
         let ended = loop {
@@ -409,20 +427,41 @@ impl Subject {
         self.revoked.store(false, Ordering::SeqCst);
         Ok(sent)
     }
-}
 
-/// The events `app` holds of the three aggregates it registers, each
-/// stream these tests write to counted.
-async fn written(app: &TableApp) -> usize {
-    let mut events = 0;
-    for aggregate in [PUBLIC, INSIDE, HIDDEN] {
-        for n in 1..=u8::MAX {
-            let mut cover = command(n, "").cover;
-            name(&mut cover, aggregate);
-            events += app.events(&cover.unwrap()).await.expect("read").len();
+    /// The host commits one event to `stream`, if the application has its
+    /// aggregate.
+    async fn commits(&self, stream: &Cover) {
+        if ![PUBLIC, INSIDE, HIDDEN].contains(&stream.aggregate.as_str()) {
+            return;
         }
+        let stream = StreamRef::try_from(stream).expect("a stream");
+        let head = EventStore::head(&self.store, stream).await.expect("read");
+        let page = EventPage {
+            sequence: Some(Sequence::at(head.next_sequence)),
+            body: Some(event_page::Body::Event(Any::default())),
+            meta: None,
+        };
+        let pages = [page];
+        let append = Write::append("host", stream, head.next_sequence, &pages);
+        self.store.write(append).await.expect("committed");
+        self.by_host.fetch_add(1, Ordering::SeqCst);
     }
-    events
+
+    /// The events that calls wrote to the three aggregates the application
+    /// registers: what the host committed aside, those of each stream these
+    /// tests write to.
+    async fn written(&self) -> usize {
+        let mut events = 0;
+        for aggregate in [PUBLIC, INSIDE, HIDDEN] {
+            for n in 1..=u8::MAX {
+                let mut cover = command(n, "").cover;
+                name(&mut cover, aggregate);
+                let held = self.app.events(&cover.unwrap()).await;
+                events += held.expect("read").len();
+            }
+        }
+        events - self.by_host.load(Ordering::SeqCst)
+    }
 }
 
 /// Why: who may reach an aggregate is one decision, the exposure's, and an
@@ -441,9 +480,9 @@ async fn every_edge_answers_the_table() {
                 admitted,
                 "{aggregate} from {arrival:?}"
             );
-            let before = written(&subject.app).await;
+            let before = subject.written().await;
             let seen = subject.ask(call, aggregate, arrival).await;
-            let wrote = written(&subject.app).await - before;
+            let wrote = subject.written().await - before;
             let row = format!("{call:?} of {aggregate} from {arrival:?}");
             match answer {
                 There => assert_ne!(seen, not_there, "{row}"),
@@ -467,7 +506,7 @@ async fn every_edge_answers_the_table() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_caller_allowed_nothing_is_refused_alike_on_every_row() {
     let subject = subject(Allowlist::none()).await;
-    let before = written(&subject.app).await;
+    let before = subject.written().await;
     for call in CALLS {
         let refused = subject.ask(call, ABSENT, Arrival::Loopback).await;
         assert!(
@@ -479,7 +518,7 @@ async fn a_caller_allowed_nothing_is_refused_alike_on_every_row() {
             assert_eq!(seen, refused, "{call:?} of {aggregate} from {arrival:?}");
         }
     }
-    assert_eq!(written(&subject.app).await, before, "nothing written");
+    assert_eq!(subject.written().await, before, "nothing written");
 }
 
 /// Why: a caller owns some streams and not others. A call naming one it
@@ -490,7 +529,7 @@ async fn a_caller_allowed_nothing_is_refused_alike_on_every_row() {
 async fn a_stream_its_caller_does_not_own_is_refused_where_it_is_served() {
     const NOT_OWNED: u8 = 150;
     let subject = subject(everything()).await;
-    let before = written(&subject.app).await;
+    let before = subject.written().await;
     for call in CALLS.into_iter().filter(|call| call.names_a_stream()) {
         let never_named = (subject.ask_of(call, NOBODY, Arrival::Ip, NOT_OWNED)).await;
         for (aggregate, arrival, admitted, _) in TABLE {
@@ -501,5 +540,5 @@ async fn a_stream_its_caller_does_not_own_is_refused_where_it_is_served() {
             assert!(admitted || seen == never_named, "{row}");
         }
     }
-    assert_eq!(written(&subject.app).await, before, "nothing written");
+    assert_eq!(subject.written().await, before, "nothing written");
 }
