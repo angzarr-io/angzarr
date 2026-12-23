@@ -10,6 +10,8 @@ Recording what happened, rather than only the latest state, gives a system its h
 
 angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. The gRPC contract between angzarr and business logic is the product; the Rust runtime is one implementation of it.
 
+It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The interfaces are the same gRPC services in both.
+
 The application writes small pieces of business logic. angzarr stores their events, routes messages between them, and delivers each root's events in order.
 
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
@@ -21,17 +23,19 @@ The application writes small pieces of business logic. angzarr stores their even
 
 ## Target Users
 
-- **Teams building applications** in any language, who write business logic and choose how it is hosted. ctxloom, taskloom and cherenkov are three such applications.
+- **Teams building applications** in any language, who write business logic and choose how it is hosted. The first users are ctxloom, taskloom and cherenkov, which prove angzarr embedded in one process.
 - **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not. `[inferred]`
 
 ## Goals
 
-- Business code stays minimal: accept or refuse, and what to send.
-- Moving an application between one process and several changes one builder call and no business code.
-- One root's events are never handled out of order by a handler.
-- Once an aggregate has recorded an event, it is handled, or a person can see that it is not.
-- Starting, connecting and reading never cost more as history grows.
-- One person can hold the whole design in their head: this document and one short design for each part.
+What angzarr promises those who build on it:
+
+1. **You write only business logic**: accept or refuse, what happened, and what to send. In any language.
+2. **What is recorded is never lost or changed.** A mistake is corrected by a later event.
+3. **Order holds.** No handler is given one root's events out of order.
+4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The one exception: after a crash, an event may wait unannounced until its root's next event or a backfill.
+5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
+6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day.
 
 ## Non-Goals
 
@@ -44,6 +48,7 @@ The application writes small pieces of business logic. angzarr stores their even
 
 ## Tenets
 
+- **Small enough to hold in one head.** One person can know the whole design: this document and one short design for each part.
 - **Less mechanism over more coverage.** A rare loss that is documented and that a person can repair is better than another moving part.
 - **Order over progress.** A root waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
