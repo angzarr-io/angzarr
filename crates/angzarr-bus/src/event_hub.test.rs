@@ -1224,18 +1224,23 @@ fn a_refused_write_at_the_stop_costs_only_its_own_streams() {
 }
 
 /// Why: a position that cannot be read is not "nothing is owed": the host has
-/// to be told of the stream, and that it is not saved.
+/// to be told of the stream. Its mark may be kept elsewhere than the position
+/// (a projector's own database), so it is written all the same, and only
+/// where that is refused is the stream not saved.
 #[test]
-fn a_stop_that_cannot_read_a_position_says_so() {
-    let mut world = World::new();
-    let hub = world.start(1);
-    world.run();
-    let stopping = world.finish(hub.stop());
-    world.disk.commit(1, 1);
-    world.disk.hide_positions(1);
-    let left = world.finish(stopping.mark());
-    assert_eq!(left.len(), 1);
-    assert_eq!((left[0].from, left[0].saved), (None, Saved::Not));
+fn a_stop_that_cannot_read_a_position_marks_the_stream_and_says_so() {
+    for (faults, saved) in [(vec![], Saved::Now), (vec![Fault::Unavailable], Saved::Not)] {
+        let mut world = World::new();
+        let hub = world.start(1);
+        world.run();
+        let stopping = world.finish(hub.stop());
+        world.disk.commit(1, 1);
+        world.disk.hide_positions(1);
+        world.disk.faulty.fail(faults);
+        let left = world.finish(stopping.mark());
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].from, left[0].saved), (None, saved));
+    }
 }
 
 /// Why: the commits since the stop name every stream of the store. A mark on

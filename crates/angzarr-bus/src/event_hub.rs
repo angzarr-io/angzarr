@@ -154,6 +154,15 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// handler ([`Step`](crate::component::Step)).
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Self::Answer>>;
 
+    /// `stream` is held for `error`, whoever's it is: the handler's own
+    /// ([`Handled::Failed`]), or the hub's, whose read or write of a store
+    /// failed. `next` is where the handler stands on it, none where that is
+    /// what could not be read. Told once an attempt, for the handler's host;
+    /// nothing is done here.
+    fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError) {
+        let _ = (stream, next, error);
+    }
+
     /// `error`, the hub's own on a store, as this runtime codes a store's
     /// failures: what the stream is then held and marked with.
     fn coded(&self, error: &StoreError) -> CodedError;

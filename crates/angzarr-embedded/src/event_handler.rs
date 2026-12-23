@@ -123,15 +123,16 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         }
     }
 
-    /// The host told that `book`'s events failed for `why`, and `outcome`.
-    fn failed(&self, book: &Book, why: Fault, outcome: Outcome) {
+    /// The host told that the handler failed on `stream`, at `sequence`, for
+    /// `why`, and `outcome`.
+    fn failed(&self, (stream, sequence): (&StreamKey, Option<u64>), why: Fault, outcome: Outcome) {
         let Some(told) = &self.told else {
             return;
         };
         told(&Report::Failed(&Failed {
             subscription: self.name().to_string(),
-            stream: book.stream.cover().clone(),
-            sequence: book.pages.first().map(|page| page.plain_sequence()),
+            stream: stream.cover().clone(),
+            sequence,
             cause: why.cause,
             status: why.status,
             outcome,
@@ -260,11 +261,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         }
         match self.shortly(projector, &request, (&handed, book)).await {
             Ok(answer) => self.applied(projector, book, answer).await,
-            Err((error, true)) => {
-                let why = fault_of_kernel(&KernelError::Router(error.clone()));
-                self.failed(book, why, Outcome::Held);
-                Handled::Failed(error)
-            }
+            Err((error, true)) => Handled::Failed(error),
             Err((error, false)) => self.given_up(projector, book, (events, error)).await,
         }
     }
@@ -344,8 +341,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             Component::projector(name),
             Cause::Kernel(&error),
         );
-        let first = book.next().saturating_sub(1);
-        let first = (book.pages.first()).map_or(first, |page| page.plain_sequence());
+        let first = sequence_of(book).unwrap_or(book.next().saturating_sub(1));
         let letters = letters.place(Some((book.stream.cover(), first)));
         let parks: Vec<Park<'_>> = (0..letters.len())
             .map(|letter| Park {
@@ -365,7 +361,11 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             parks: &parks,
             ..Write::by(name)
         };
-        self.failed(book, fault_of_kernel(&error), Outcome::DeadLettered);
+        self.failed(
+            (&book.stream, Some(first)),
+            fault_of_kernel(&error),
+            Outcome::DeadLettered,
+        );
         let mut wrote = self.store.write(write).await.map(drop);
         if keeps && wrote.is_ok() {
             wrote = self.positions.save(&own).await;
@@ -420,10 +420,11 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         let (how, outcome) = match self.left(&book.stream, next).await {
             Ok(Some(Handled::Parked)) => (Handled::Parked, Outcome::DeadLettered),
             Ok(Some(past)) => (past, Outcome::Passed),
-            Ok(None) => (Handled::Failed(error), Outcome::Held),
-            Err(unread) => (Handled::Failed(self.coded(&unread)), Outcome::Held),
+            // The hub tells of what it holds.
+            Ok(None) => return Handled::Failed(error),
+            Err(unread) => return Handled::Failed(self.coded(&unread)),
         };
-        self.failed(book, why, outcome);
+        self.failed((&book.stream, sequence_of(book)), why, outcome);
         how
     }
 
@@ -522,11 +523,21 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
         })
     }
 
+    fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError) {
+        let why = fault_of_kernel(&KernelError::Router(error.clone()));
+        self.failed((stream, next), why, Outcome::Held);
+    }
+
     /// A projector declared to keep its position that has no call about it is
     /// a bug, naming the call: no database is away.
     fn coded(&self, error: &StoreError) -> CodedError {
         super::kept::missing_of(error).unwrap_or_else(|| coded(&KernelError::Store(error.clone())))
     }
+}
+
+/// The sequence of `book`'s first event.
+fn sequence_of(book: &Book) -> Option<u64> {
+    book.pages.first().map(|page| page.plain_sequence())
 }
 
 /// Why a step that waited for its store to take writes again did not begin:

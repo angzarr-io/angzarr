@@ -207,7 +207,8 @@ fn a_message_sent_again_and_again_keeps_one_ticket() {
 }
 
 /// Why: a position that cannot be read says nothing of what is saved. Answered
-/// done, the message is gone with nothing saved.
+/// done while its stream's mark cannot be saved either, the message is gone
+/// with nothing saved.
 #[test]
 fn a_message_is_not_answered_done_when_the_position_cannot_be_read() {
     let mut world = World::new();
@@ -215,6 +216,7 @@ fn a_message_is_not_answered_done_when_the_position_cannot_be_read() {
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
     world.disk.hide_positions(1);
+    world.disk.faulty.fail([Fault::Unavailable]);
     published(&world, &broker, 1, 1);
     world.run();
     assert_eq!(broker.unanswered(), [0]);

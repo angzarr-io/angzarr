@@ -127,6 +127,9 @@ impl<H: Handler> Stopping<H> {
     /// that already stands.
     async fn owed(&self, stream: StreamKey, head: u64, held: Option<Hold>) -> Option<Unhandled> {
         let position = self.positions.position(&stream).await.ok();
+        if position.is_none() {
+            return Some(self.unread(stream, head, held).await);
+        }
         let marked = position.as_ref().is_some_and(|at| at.waiting.is_some());
         let from = position.map(|at| at.next);
         if !marked && from.is_some_and(|from| from >= head) {
@@ -139,6 +142,23 @@ impl<H: Handler> Stopping<H> {
             held,
             saved: if marked { Saved::Before } else { Saved::Not },
         })
+    }
+
+    /// `stream`, the handler's position on which could not be read, marked in a
+    /// write of its own: the mark may be kept elsewhere than the position, and
+    /// a refusal costs no other stream.
+    async fn unread(&self, stream: StreamKey, head: u64, held: Option<Hold>) -> Unhandled {
+        let mut one = Unhandled {
+            stream,
+            from: None,
+            head,
+            held,
+            saved: Saved::Not,
+        };
+        if self.positions.save(&[mark_at(&one, 0)]).await.is_ok() {
+            one.saved = Saved::Now;
+        }
+        one
     }
 
     /// `piece` with those not marked yet marked, in one write; without those
@@ -195,13 +215,18 @@ fn tell(told: &mut Told, stream: StreamKey, head: u64, held: Option<Hold>) {
 /// not known.
 fn mark_of(one: &Unhandled) -> Option<Mark<'_>> {
     let from = one.from.filter(|_| one.saved == Saved::Not)?;
+    Some(mark_at(one, from))
+}
+
+/// What says that `one` waits, the handler at `from` on it.
+fn mark_at(one: &Unhandled, from: u64) -> Mark<'_> {
     let held = one.held.as_ref();
-    Some(Mark {
+    Mark {
         stream: one.stream.at(),
         expected: from,
         next: from,
         waiting: Some(held.map_or(Waiting::Unfinished, |hold| {
             Waiting::of(&hold.error.key, hold.target.as_deref())
         })),
-    })
+    }
 }

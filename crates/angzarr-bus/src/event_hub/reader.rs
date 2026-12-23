@@ -129,10 +129,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     ) -> Stepped<H::Answer> {
         let position = match self.positions.position(stream).await {
             Ok(position) => position,
-            Err(error) => {
-                let (_, held) = self.held(task, (self.handler.coded(&error), None), false);
-                return ((Left::AsItWas, held), None);
-            }
+            Err(error) => return (self.unread(stream, task, &error).await, None),
         };
         let step = Box::pin(self.step(stream, &position, task.clone(), page));
         let ended = unless_panicked(step).await;
@@ -248,6 +245,19 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         Ok(((left, Outcome::At { next, more }), answer))
     }
 
+    /// The stream is held for `error`: nobody could say where the handler is on
+    /// it. It is marked where the mark can be kept, which may be elsewhere
+    /// than the position, so that the next start knows of it.
+    async fn unread(&self, stream: &StreamKey, task: &Task, error: &StoreError) -> Ended {
+        let error = self.handler.coded(error);
+        self.handler.held(stream, None, &error);
+        let failed = Some(Waiting::of(&error.key, None));
+        let marked = self.save(task, stream, (0, 0), failed).await.is_ok();
+        let (left, held) = self.held(task, (error, None), marked);
+        // Refused, a mark that stood stands.
+        (if marked { left } else { Left::AsItWas }, held)
+    }
+
     /// The stream is held for `why`, and marked if it is not yet. A mark
     /// that stands is left: it says why, unless it said only that work is
     /// owed.
@@ -258,6 +268,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         task: &Task,
         why: (CodedError, Option<String>),
     ) -> Ended {
+        self.handler.held(stream, Some(position.next), &why.0);
         if matches!(&position.waiting, Some(waiting) if *waiting != Waiting::Unfinished) {
             return self.held(task, why, true);
         }
