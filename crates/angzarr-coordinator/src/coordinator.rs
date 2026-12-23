@@ -207,6 +207,50 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
     }
 }
 
+#[cfg(feature = "reads")]
+mod reads {
+    use angzarr_coordinator_base::Coded;
+    use angzarr_proto::v1::{Cover, EventBook};
+    use angzarr_reads::Query;
+
+    use super::Session;
+    use crate::{Gate, Queries, ReadOp, Unimplemented};
+
+    impl<C, R: Queries, G: Gate> Session<'_, C, R, G> {
+        /// The books of `query`, through the gate.
+        pub async fn events(&self, _query: &Query) -> Result<Vec<EventBook>, Coded> {
+            Err(Unimplemented {
+                operation: "events",
+            }
+            .coded())
+        }
+
+        /// The streams of `aggregate` the caller may list, through the gate.
+        pub async fn streams(&self, _aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, Coded> {
+            Err(Unimplemented {
+                operation: "streams",
+            }
+            .coded())
+        }
+
+        /// Whether a read `op` of the streams `covers` names goes on.
+        pub fn may_read(&self, op: ReadOp, _covers: &[Cover]) -> Result<bool, Coded> {
+            Err(Unimplemented {
+                operation: op.as_str(),
+            }
+            .coded())
+        }
+
+        /// The caller still good.
+        pub async fn ensure_valid(&self) -> Result<(), Coded> {
+            Err(Unimplemented {
+                operation: "ensure_valid",
+            }
+            .coded())
+        }
+    }
+}
+
 #[cfg(feature = "commands")]
 mod commands {
     use angzarr_coordinator_base::{Answer, Answered};
@@ -265,7 +309,7 @@ mod commands {
         /// list. Refused, it is PERMISSION_DENIED with the operation (the
         /// real reason audited; decision 14.143), and nothing is written.
         pub async fn end_edition(&self, name: String) -> Result<(), C::Failure> {
-            self.ensure_valid().await?;
+            self.ensure_sender_valid().await?;
             if let Err(denied) = self.allowlist().permits_admin(AdminOp::EndEdition) {
                 self.refuse(denied);
                 return Err(PermissionDenied {
@@ -279,7 +323,7 @@ mod commands {
 
         /// The request's own failure as the caller is answered: a revoked
         /// identity is UNAUTHENTICATED, shown.
-        async fn ensure_valid(&self) -> Result<(), C::Failure> {
+        async fn ensure_sender_valid(&self) -> Result<(), C::Failure> {
             if self.still_valid().await {
                 Ok(())
             } else {
@@ -296,7 +340,7 @@ mod commands {
             operation: &'static str,
             book: CommandBook,
         ) -> Result<CommandBook, C::Failure> {
-            self.ensure_valid().await?;
+            self.ensure_sender_valid().await?;
             let aggregate = aggregate_of(book.cover.as_ref());
             let check = |book: &CommandBook| {
                 self.allowlist()
@@ -318,7 +362,7 @@ mod commands {
             operation: &'static str,
             book: ReferenceBook,
         ) -> Result<ReferenceBook, C::Failure> {
-            self.ensure_valid().await?;
+            self.ensure_sender_valid().await?;
             let aggregate = aggregate_of(book.cover.as_ref());
             let check = |book: &ReferenceBook| {
                 self.allowlist()

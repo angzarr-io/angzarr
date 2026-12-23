@@ -212,6 +212,9 @@ async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
 /// writes nothing, while another identity is unaffected.
 #[tokio::test]
 async fn a_request_after_still_valid_goes_false_is_refused() {
+    use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
+    use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
+
     let dir = TestDir::new("handle-revoked");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
@@ -235,6 +238,12 @@ async fn a_request_after_still_valid_goes_false_is_refused() {
     let status = events(&channel, WRITER, from_sequence(7, 0))
         .await
         .expect_err("a revoked identity reads nothing");
+    assert_eq!(status.code(), Code::Unauthenticated);
+    let status = EventQueryServiceClient::new(channel.clone())
+        .list_streams(bearing(ListStreamsRequest { aggregate: None }, WRITER))
+        .await
+        .map(drop)
+        .expect_err("a revoked identity lists nothing");
     assert_eq!(status.code(), Code::Unauthenticated);
     // Only the first fact is in the stream; another identity still reads it.
     let seen = events(&channel, SEVEN, from_sequence(7, 0)).await.unwrap();
