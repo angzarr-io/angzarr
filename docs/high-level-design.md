@@ -68,9 +68,9 @@ What angzarr promises those who build on it:
 
 ### The words
 
-Messages travel in **books**. As in a real one, a book has **pages**, in order, and a **cover** that says which book it is. Each page is a command, an event or a fact. The cover names the aggregate, the **root** (which order, say), and the **edition**, when it is a fork of the main history.
+Messages travel in **books**. As in a real one, a book has **pages**, in order, and a **cover** that says what it belongs to. Each page is a command, an event or a fact. The cover names the aggregate, the **root** (which order, say), and the **edition**, when it is a fork of the main history.
 
-A **stream** is every event recorded under one cover, in order.
+A **stream** has many books: all the events recorded under the same cover, in order. Each time an aggregate accepts something, the events it records are another book of its stream.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
