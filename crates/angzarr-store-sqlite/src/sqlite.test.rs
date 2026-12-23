@@ -3127,8 +3127,7 @@ async fn a_handle_counts_the_statements_it_sends() {
 /// as above; one a mark, which moves it; two for a state, its version and
 /// itself. A fork asks also whether the stream is forked already, and a
 /// forked stream's events that and whether it has ended. A mark on an
-/// edition's stream costs one more where the stream is forked, which says
-/// that its edition exists, and two where it is not.
+/// edition's stream costs what one on main's does, forked here or not.
 #[tokio::test]
 async fn a_step_is_judged_by_the_statements_that_land_it() {
     let store = open_in_memory().await.unwrap();
@@ -3179,9 +3178,9 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
     };
     assert_eq!(cost(write).await, 9, "in an edition, its own stream marked");
     let marks = [mark_of(early, 1)];
-    assert_eq!(cost(Write::marks("wallet", &marks)).await, 4, "forked");
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "forked");
     let marks = [mark_of(unforked, 0)];
-    assert_eq!(cost(Write::marks("wallet", &marks)).await, 5, "unforked");
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "unforked");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head

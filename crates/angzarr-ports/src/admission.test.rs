@@ -49,7 +49,6 @@ fn learn(need: Need<'_>, facts: &mut Facts) {
         Need::Ended(_) => facts.ended = Some(false),
         Need::ParentForked(_) => facts.parent_forked = Some(true),
         Need::Length(_) => facts.length = Some(0),
-        Need::Edition { .. } => facts.editions.push(true),
         Need::Position(_) => facts.positions.push(0),
         Need::StateVersion(_) => facts.state_version = Some(0),
     }

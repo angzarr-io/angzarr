@@ -129,10 +129,9 @@ pub struct Write<'a> {
     /// stream ([`SnapshotStore::read_reactor_state`]), landing with the
     /// rest of the step or not at all. The step need not mark the stream: a
     /// refusal's answer marks none, and clears its entry instead (spec
-    /// 14.181). It is not the stream's own snapshot, and, as a mark, on a
-    /// stream of an edition that does not exist it is refused
-    /// [`StoreError::EditionNotFound`]. `None` leaves the one kept as it
-    /// is.
+    /// 14.181). It is not the stream's own snapshot, and, as a mark, only
+    /// refers to the stream, which need not be one this store holds. `None`
+    /// leaves the one kept as it is.
     pub reactor_state: Option<StateWrite<'a>>,
 }
 
@@ -369,10 +368,10 @@ pub struct Written {
 ///   [`Editions::end_edition`], and any later write of events to it is
 ///   refused [`StoreError::EditionEnded`] (a write of marks on it lands: a
 ///   handler moves past the `EditionEnded` it was handed); ending deletes no
-///   position and no reactor's state. A step's position or reactor's state
-///   on a stream of an edition that does not exist, with no rows
-///   of it, is refused [`StoreError::EditionNotFound`], so only a fork
-///   makes an edition.
+///   position and no reactor's state. Only a fork makes an edition.
+/// - A handler's position, what it waits on beside it and a reactor's state
+///   are its own records and only refer to a stream, which another store may
+///   hold: none is refused for the events or the editions this store has.
 /// - Main is never written by any of it.
 pub trait EventStore: MaybeSend + MaybeSync {
     /// Land `write` at once, or none of it. Refused, writing nothing: its

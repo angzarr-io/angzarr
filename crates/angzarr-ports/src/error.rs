@@ -146,8 +146,8 @@ pub enum StoreError {
     /// neither forked into nor ended (INVALID_ARGUMENT).
     EditionNameRequired,
     /// The edition does not exist: no stream is forked in it (NOT_FOUND).
-    /// Ending it, or a step's position on a stream of it, is refused so:
-    /// only a fork makes an edition (decision 14.107).
+    /// Ending it is refused so: only a fork makes an edition (decision
+    /// 14.107).
     EditionNotFound { name: String },
     /// A store a newer build migrated: its ledger's highest version,
     /// `applied`, is beyond the build's highest, `build` (a

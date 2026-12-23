@@ -5,10 +5,13 @@
 //! 2. each entry it claims is pending;
 //! 3. its events run on from their stream's head (decisions 14.32, 14.36,
 //!    14.107, 14.129, 14.142);
-//! 4. the editions its marks name exist, then its reactor state's;
-//! 5. each mark replaces the position it expects;
-//! 6. its reactor's state replaces the version it expects;
-//! 7. its letters are each about a stream.
+//! 4. each mark replaces the position it expects;
+//! 5. its reactor's state replaces the version it expects;
+//! 6. its letters are each about a stream.
+//!
+//! A mark and a reactor's state are the owner's records and only refer to a
+//! stream, which another store may hold: neither is judged against the
+//! events or the editions here.
 //!
 //! The rule reads nothing. It judges the [`Facts`] a store has fetched and,
 //! where they do not decide, says which it needs next ([`Halt::Needs`]):
@@ -17,7 +20,7 @@
 //! which costs less than a fact fetched for nothing.
 //!
 //! Two stages, because a store lands the first's rows before the second
-//! moves a position: [`lands`] (1 to 4), then [`Landing::moves`] (5 to 7),
+//! moves a position: [`lands`] (1 to 3), then [`Landing::moves`] (4 to 6),
 //! which only an admitted [`Landing`] has. A store may fetch a fact by
 //! doing what it asks about (clearing the entry, moving the position), as
 //! long as a refusal undoes it.
@@ -46,12 +49,6 @@ pub enum Need<'a> {
     ParentForked(StreamRef<'a>),
     /// This stream's head as read in its edition: [`Facts::length`].
     Length(StreamRef<'a>),
-    /// Whether edition `name` exists: next in [`Facts::editions`]. A row of
-    /// `stream`'s own in it says that it does.
-    Edition {
-        name: &'a str,
-        stream: StreamRef<'a>,
-    },
     /// Where the owner is on this mark's stream, the marks before it in the
     /// write made: next in [`Facts::positions`].
     Position(&'a Mark<'a>),
@@ -68,7 +65,6 @@ pub struct Facts {
     pub ended: Option<bool>,
     pub parent_forked: Option<bool>,
     pub length: Option<u64>,
-    pub editions: Vec<bool>,
     pub positions: Vec<u64>,
     pub state_version: Option<u64>,
 }
@@ -94,14 +90,13 @@ pub struct Landing<'a> {
     write: Write<'a>,
 }
 
-/// Judge `write`'s rows, claims, events and editions.
+/// Judge `write`'s rows, claims and events.
 pub fn lands<'a>(write: &Write<'a>, facts: &Facts) -> Result<Landing<'a>, Halt<'a>> {
     write.foreign_row()?;
     claims(write, facts)?;
     if let Some(events) = write.events {
         appends(events, facts)?;
     }
-    editions(write, facts)?;
     Ok(Landing { write: *write })
 }
 
@@ -217,31 +212,6 @@ fn runs_on(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<
                 due,
                 page.plain_sequence(),
             ));
-        }
-    }
-    Ok(())
-}
-
-/// Each edition a mark names exists, then the one the reactor's state
-/// names: a row on a stream of it makes no edition, only a fork does. The
-/// stream the write appends to says so itself, forked or being forked;
-/// a fork beside it does not, since the edition is only then made.
-fn editions<'a>(write: &Write<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
-    let holding = (write.events)
-        .filter(|events| facts.forked == Some(true) || events.pages.first().is_some_and(is_fork))
-        .map(|events| events.stream);
-    let marked = write.marks.iter().map(|mark| mark.stream);
-    let named = (marked.chain(write.reactor_state.map(|kept| kept.stream)))
-        .filter(|stream| holding != Some(*stream))
-        .filter_map(|stream| stream.edition.map(|name| (name, stream)));
-    for (at, (name, stream)) in named.enumerate() {
-        if !known(
-            facts.editions.get(at).copied(),
-            Need::Edition { name, stream },
-        )? {
-            return Err(Halt::Refused(StoreError::EditionNotFound {
-                name: name.into(),
-            }));
         }
     }
     Ok(())

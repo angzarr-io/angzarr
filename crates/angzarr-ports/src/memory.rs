@@ -435,7 +435,6 @@ impl Data {
             Need::Length(stream) => {
                 facts.length = Some(self.view(&key(stream)).len() as u64);
             }
-            Need::Edition { name, .. } => facts.editions.push(self.edition_exists(name)),
             Need::Position(mark) => {
                 let before = write.marks[..facts.positions.len()].iter();
                 let moved = before.rev().find(|moved| moved.stream == mark.stream);
