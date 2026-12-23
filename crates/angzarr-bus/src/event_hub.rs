@@ -83,6 +83,7 @@ mod events;
 mod feed;
 mod key;
 mod positions;
+mod publisher;
 mod reader;
 mod roots;
 mod stopping;
@@ -108,6 +109,7 @@ pub use events::Events;
 pub use feed::{Answer, Feed, Notice};
 pub use key::StreamKey;
 pub use positions::{positions_of, Positions, WaitingStream};
+pub use publisher::Publisher;
 pub use stopping::{Saved, Stopping, Unhandled};
 
 use feed::{attached, Taker};

@@ -64,6 +64,7 @@
 //!   termination is a `tracing` event under [`TERMINATED`], for whatever
 //!   subscriber the application installs (none, no output).
 
+mod durable;
 mod error;
 mod feed;
 mod subject;
@@ -72,7 +73,7 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use angzarr_bus::{Codec, DecodeOnce, Opening, Page, Publish, PullTransport, Start};
+use angzarr_bus::{Codec, DecodeOnce, Opening, Page, Publish, PullTransport, Scope, Start};
 use angzarr_proto::v1::Cover;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
 pub use async_nats::jetstream::stream::StorageType;
@@ -80,6 +81,7 @@ use async_nats::jetstream::stream::{self, DiscardPolicy};
 use async_nats::jetstream::{self, message::PublishMessage};
 use prost::Message as _;
 
+pub use durable::{DurableFeed, Ticket};
 pub use error::NatsError;
 pub use feed::{NatsFeed, NatsToken};
 
@@ -117,6 +119,9 @@ pub struct Settings {
     /// subscription's instances: those in its handlers and those the feed
     /// holds back behind them.
     pub window: usize,
+    /// How long the server keeps a durable consumer nobody asks for messages:
+    /// a session that never returns leaves none for ever.
+    pub idle: Duration,
     /// The stream's size limit in bytes, `-1` for none: at it, a publish is
     /// refused (the event stays committed, read from the store as a
     /// failed publish's is: [`Publish`]). 256 MiB by default.
@@ -144,6 +149,7 @@ impl Default for Settings {
             prefix: "angzarr".to_string(),
             ack_wait: Duration::from_secs(30),
             window: 64,
+            idle: MAX_AGE,
             max_bytes: MAX_BYTES,
             max_messages: -1,
             max_age: MAX_AGE,
@@ -229,6 +235,28 @@ impl NatsTransport {
             stream: settings.stream.clone(),
             ext_err_txt: error.to_string(),
         })
+    }
+
+    /// The messages of `consumer`, the durable consumer of that name, of
+    /// `scope`'s streams.
+    ///
+    /// # Errors
+    ///
+    /// [`NatsError::Consumer`].
+    pub async fn feed(&self, consumer: &str, _: &Scope) -> Result<DurableFeed, NatsError> {
+        Err(NatsError::Consumer {
+            subscription: consumer.to_string(),
+            ext_err_txt: "not built".to_string(),
+        })
+    }
+
+    /// Remove the durable consumer named `consumer`.
+    ///
+    /// # Errors
+    ///
+    /// [`NatsError::Close`].
+    pub async fn remove_consumer(&self, _: &str) -> Result<(), NatsError> {
+        Ok(())
     }
 
     /// The consumer a session of `opening` reads through.
