@@ -17,7 +17,7 @@ use crate::driver::Driver;
 use crate::policy::Returned;
 use crate::registry::ProcessManagerEntry;
 use crate::snapshot_policy::StepState;
-use crate::store::{step_mark, Parking, Stepped};
+use crate::store::{step_mark, Parking, Stands, Stepped};
 
 impl Kernel {
     /// One registered policy a bus serves (`policy`) on
@@ -39,7 +39,7 @@ impl Kernel {
         &self,
         store: &S,
         policy: &PolicyEntry,
-        (source, recorded): (&Cover, u64),
+        (source, recorded): (&Cover, impl Into<Stands>),
         (page, typed): (&EventPage, Option<&Message>),
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
@@ -47,6 +47,7 @@ impl Kernel {
         let mut port = self.port(store, &letters);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
+        let recorded = recorded.into();
         let owner = OutboxOwner::Policy(policy);
         let earlier = run.relay_owed_first(&mut port, owner).await;
         let marked = (source, recorded, page);
@@ -83,14 +84,15 @@ impl Kernel {
         port: &mut StorePort<'_, S>,
         mut run: Run<'_>,
         policy: &PolicyEntry,
-        (source, recorded, page): (&Cover, u64, &EventPage),
+        (source, recorded, page): (&Cover, Stands, &EventPage),
     ) -> Result<Recorded, Failure<Infallible>> {
         let next = page.plain_sequence() + 1;
         let position = [Advance {
             handler: policy.name(),
             stream: source,
-            held: recorded,
+            held: recorded.next,
             next,
+            unfinished: recorded.unfinished,
         }];
         let store_failed = |e| Failure::Kernel(KernelError::Store(e));
         // A stream no mark can name fails the step before it is run.
@@ -372,6 +374,7 @@ impl Kernel {
             (false, Some((stream, _))) => Some(Parking {
                 handler: name,
                 stream,
+                at: None,
             }),
             _ => None,
         };
@@ -401,7 +404,7 @@ impl Kernel {
         &self,
         store: &S,
         manager: &ProcessManagerEntry,
-        (source, recorded): (&Cover, u64),
+        (source, recorded): (&Cover, impl Into<Stands>),
         (page, typed): (&EventPage, Option<&Message>),
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
@@ -409,12 +412,14 @@ impl Kernel {
         let mut port = self.port(store, &letters);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
+        let recorded = recorded.into();
         if angzarr_router::page_event(page).is_none() {
             let position = Advance {
                 handler: &manager.name,
                 stream: source,
-                held: recorded,
+                held: recorded.next,
                 next: page.plain_sequence() + 1,
+                unfinished: recorded.unfinished,
             };
             // Landed or covered, the step is done.
             let marked = step_mark(store, &position).await;

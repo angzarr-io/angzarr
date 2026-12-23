@@ -498,6 +498,7 @@ impl Kernel {
             stream,
             held: position,
             next: past,
+            unfinished: false,
         }];
         let moved: &[Advance<'_>] = if stays { &advance } else { &[] };
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));

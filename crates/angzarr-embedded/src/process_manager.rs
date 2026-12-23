@@ -32,7 +32,7 @@ use crate::policy::{
     Returned,
 };
 use crate::registry::ProcessManagerEntry;
-use crate::store::Stepped;
+use crate::store::{Stands, Stepped};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::v1::AngzarrReason;
 
@@ -202,7 +202,7 @@ impl Run<'_> {
         port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         source: &Cover,
-        (held, parts): (u64, &[EventPage]),
+        (held, parts): (Stands, &[EventPage]),
         path: &[Step],
     ) -> Result<(), Failed> {
         let ran = self
@@ -229,7 +229,7 @@ impl Run<'_> {
         port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         source: &Cover,
-        (held, parts): (u64, &[EventPage]),
+        (held, parts): (Stands, &[EventPage]),
         path: &[Step],
     ) -> Result<(), Failed> {
         let Some(trigger) = parts.first() else {
@@ -238,8 +238,9 @@ impl Run<'_> {
         let position = [Advance {
             handler: &manager.name,
             stream: source,
-            held,
+            held: held.next,
             next: trigger.plain_sequence() + 1,
+            unfinished: held.unfinished,
         }];
         self.manage_at(port, manager, (source, parts), &position, path)
             .await
@@ -299,7 +300,9 @@ impl Run<'_> {
                 Ok(managed) => managed,
                 Err(error) => {
                     self.manager_bug(manager, &book, &error);
-                    self.past_bug(port, position).await.map_err(failed)?;
+                    self.past_bug(port, position, error.code())
+                        .await
+                        .map_err(failed)?;
                     return Err(failed(StepError::Kernel(error)));
                 }
             };

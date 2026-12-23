@@ -48,8 +48,11 @@
 
 use std::sync::Arc;
 
+use angzarr_bus::event_hub::{self, StreamKey, WaitingStream};
 use angzarr_bus::Positions;
-use angzarr_ports::{Arg, BoxFuture, Cause, StoreError};
+use angzarr_ports::{
+    Arg, BoxFuture, Cause, Mark, Position, PositionKey, Store, StoreError, StreamRef, Write,
+};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, Sequence};
 use angzarr_router::cpb::{self, ProjectorService};
 use angzarr_router::error::CodedError;
@@ -198,6 +201,101 @@ impl KeptPositions {
             }
             page_token = page.next_page_token;
         }
+    }
+}
+
+/// Where the hub finds a self-positioned projector: its position is what it
+/// answers, and what it waits on is a row of `store`'s under its name, which
+/// says nothing of a position (its `next` is 0). So the two move in two
+/// writes: a crash between them leaves a mark, and the next start asks the
+/// projector once and finds nothing owed.
+pub(crate) struct OwnPositions<S> {
+    kept: KeptPositions,
+    store: Arc<S>,
+}
+
+impl<S: Store> OwnPositions<S> {
+    pub(crate) fn new(kept: KeptPositions, store: Arc<S>) -> OwnPositions<S> {
+        OwnPositions { kept, store }
+    }
+
+    /// The projector's positions, asked under the store's identity as it is
+    /// now.
+    async fn asked(&self) -> Result<KeptPositions, StoreError> {
+        let kept = KeptPositions {
+            projector: self.kept.projector.clone(),
+            store: self.store.identity().await?,
+        };
+        Ok(kept)
+    }
+
+    async fn row(&self, stream: StreamRef<'_>) -> Result<Position, StoreError> {
+        let handler = self.kept.projector.name();
+        self.store.position(PositionKey { handler, stream }).await
+    }
+
+    /// The projector moved to `mark`'s next, if that is past what it
+    /// expects, and its row made to say what `mark` says.
+    async fn saved(&self, mark: &Mark<'_>) -> Result<(), StoreError> {
+        if mark.next > mark.expected {
+            let moved = (mark.expected, mark.next);
+            let kept = self.asked().await?;
+            kept.advanced(&mark.stream.to_cover(), moved).await?;
+        }
+        let row = self.row(mark.stream).await?;
+        if row.waiting == mark.waiting {
+            return Ok(());
+        }
+        let marks = [Mark {
+            stream: mark.stream,
+            expected: row.next,
+            next: 0,
+            waiting: mark.waiting.clone(),
+        }];
+        let write = Write::marks(self.kept.projector.name(), &marks);
+        self.store.write(write).await.map(drop)
+    }
+}
+
+impl<S: Store + 'static> event_hub::Positions for OwnPositions<S> {
+    fn position<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Position, StoreError>> {
+        Box::pin(async move {
+            Ok(Position {
+                next: self.asked().await?.one(stream.cover()).await?,
+                waiting: self.row(stream.at()).await?.waiting,
+            })
+        })
+    }
+
+    fn waiting(&self) -> BoxFuture<'_, Result<Vec<WaitingStream>, StoreError>> {
+        Box::pin(async move {
+            let rows = self.store.waiting(self.kept.projector.name()).await?;
+            let kept = self.asked().await?;
+            let mut waiting = Vec::with_capacity(rows.len());
+            for (stream, row, letters) in rows {
+                waiting.push(WaitingStream {
+                    position: Position {
+                        next: kept.one(&stream).await?,
+                        ..row
+                    },
+                    stream: StreamKey::try_from(&stream)?,
+                    parked: !letters.is_empty(),
+                });
+            }
+            Ok(waiting)
+        })
+    }
+
+    fn save<'a>(&'a self, marks: &'a [Mark<'a>]) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            for mark in marks {
+                self.saved(mark).await?;
+            }
+            Ok(())
+        })
     }
 }
 

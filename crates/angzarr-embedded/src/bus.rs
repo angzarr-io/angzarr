@@ -689,6 +689,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 stream: item.stream,
                 held: item.recorded,
                 next: item.sequence + 1,
+                unfinished: false,
             };
             // Landed or covered, the item is handled.
             return match step_mark(self.store, &position).await {
@@ -758,13 +759,13 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
 
 /// `page`'s event, if it is in memory: none where it is carried as its
 /// bytes, which its handler decodes.
-fn typed(page: &Page) -> Option<&Message> {
+pub(crate) fn typed(page: &Page) -> Option<&Message> {
     page.event().filter(|event| event.as_opaque().is_none())
 }
 
 /// What of `book` (`page`, upcast) a projector is handed in memory: each
 /// part of the page whose payload is still the type it was carried as.
-fn handed(book: &EventBook, page: &Page) -> Handed {
+pub(crate) fn handed(book: &EventBook, page: &Page) -> Handed {
     let mut handed = Handed::default();
     let Some(event) = typed(page) else {
         return handed;

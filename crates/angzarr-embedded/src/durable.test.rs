@@ -179,8 +179,8 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     assert_eq!(moved, 1, "the outbox write moved it, once");
 }
 
-/// Under [`OnHandlerFailure::Park`], the position stays, so the letter is kept
-/// in a write of its own, and the letter parks the stream (decision
+/// Under [`OnHandlerFailure::Park`], the position stays, so the letter's write
+/// moves nothing and says beside it that the handler waits, and the letter parks the stream (decision
 /// 14.163): a resume hands the parked trigger nothing again, so the
 /// letter stays the one kept and is not raised again.
 #[test]
@@ -199,6 +199,7 @@ fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
     crate::toys::caught_up(store.inner(), &registry, &account);
+    let trigger = position(store.inner(), "unlucky", &account);
 
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
@@ -211,7 +212,11 @@ fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
         .filter(|w| !w.letters.is_empty())
         .collect();
     assert_eq!(carrying.len(), 1, "{carrying:?}");
-    assert!(carrying[0].positions.is_empty(), "no position moves");
+    assert_eq!(
+        carrying[0].positions,
+        [("unlucky".to_string(), account.clone(), trigger)],
+        "it stays at the trigger, and the same write says it waits there"
+    );
     assert!(carrying[0].wrote.is_none(), "no events");
 
     let resumed = kernel.resume(&store, &at(31)).ready();

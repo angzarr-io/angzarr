@@ -205,7 +205,7 @@ impl World {
     }
 
     /// `name` started on its hub.
-    fn hub(&self, name: &str) -> Hub<EventHandler> {
+    fn hub(&self, name: &str) -> Hub<EventHandler<MemoryStore>> {
         let handlers = EventHandler::all(&self.kernel, &self.store);
         let mut handlers = handlers.into_iter();
         let handler = handlers.find(|one| one.name() == name).expect("registered");

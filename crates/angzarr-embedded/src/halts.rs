@@ -89,6 +89,7 @@ impl Kernel {
         let park = Parking {
             handler: name,
             stream,
+            at: None,
         };
         port.park_letters(None, Some(park)).await?;
         self.alert_halted(port, name).await;
