@@ -129,15 +129,17 @@ pub struct ReplayRecord {
     pub held_by: Option<Count>,
 }
 
-/// A suspension: its aggregate, its root (a `UUID` in proto3 JSON) unless
-/// it holds every stream of the aggregate, and its component unless it
-/// holds every event handler.
+/// A suspension: its aggregate, its stream's root (a `UUID` in proto3 JSON)
+/// and edition (absent for main) unless it holds every stream of the
+/// aggregate, and its component unless it holds every event handler.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SuspensionRecord {
     pub aggregate: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
 }

@@ -294,7 +294,7 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
-/// An operator's suspension of a handler at one root or a whole aggregate
+/// An operator's suspension of a handler at one stream or a whole aggregate
 /// (decision 14.163), and SUSPENDED: built in its own unit of work.
 const UNBOUND_SUSPENSION: Tag = Tag {
     name: "unbound_suspension",
@@ -480,14 +480,6 @@ const PENDING_PURGE: Tag = Tag {
     why: "piece C4 (purge, ending a stream, GetPurgeReach): a purge still leaves its tombstone at the head of a stream that may be written again, and no operation ends one stream",
 };
 
-/// An operator's suspension of a stream in one edition. The stored
-/// suspension names an aggregate and a root and no edition, so it needs a
-/// migration and a transfer generation, which follow piece A6's.
-const PENDING_SUSPENDED_EDITION: Tag = Tag {
-    name: "pending_suspended_edition",
-    why: "the stored suspension names no edition: its migration follows piece A6's, and piece K5 reads it",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -644,7 +636,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1183#2", UNBOUND_SUSPENSION),
     ("C-1209", UNBOUND_SUSPENSION),
     ("C-1210", UNBOUND_SUSPENSION),
-    ("C-1446", PENDING_SUSPENDED_EDITION),
+    ("C-1446", UNBOUND_SUSPENSION),
     // per_call_delivery.feature
     ("C-1303", PENDING_BOOKS),
     ("C-1304", PENDING_BOOKS),

@@ -91,8 +91,14 @@
 //! **Components on tasks.** [`component`] runs one component on tasks of its
 //! own, on the host's [`Spawn`](angzarr_ports::Spawn), reached by the streams
 //! written and by calls through a [`LocalClient`](component::LocalClient).
-//! [`Hub`] and [`Bus`] do not run on it; it is there for the hub whose
-//! handlers have tasks of their own, and for the aggregates.
+//! [`Hub`] and [`Bus`] do not run on it; [`event_hub`] does, and it is there
+//! for the aggregates.
+//!
+//! **The hub of handlers on tasks.** [`event_hub`] decides what one event
+//! handler gets, in what order, and what waits: told by the store's commits
+//! and by any [`Feed`](event_hub::Feed), it reads each stream from the
+//! handler's position, holds and marks one that fails, and answers a feed's
+//! message once nothing of it can be lost.
 //!
 //! The handler types are the implementation's ([`Bus::Projector`],
 //! [`Bus::Policy`]): the generated `ProjectorService` and
@@ -109,6 +115,7 @@
 //!   prost-types and tokio's timer).
 
 pub mod component;
+pub mod event_hub;
 
 mod credit;
 mod decode;

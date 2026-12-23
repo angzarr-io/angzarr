@@ -1,0 +1,210 @@
+//! [`Feed`]: what brings a hub events from outside its process.
+
+use std::convert::Infallible;
+use std::future::{poll_fn, Future};
+use std::pin::{pin, Pin};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use angzarr_ports::{MaybeSend, MaybeSync, Touched};
+use angzarr_proto::v1::EventPage;
+use coded_diagnostic::Diagnostic;
+use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+
+use super::reader::{locked, Mail, Reply};
+use super::{Handler, StreamKey};
+use crate::component::Notices;
+use crate::{Fired, Stop};
+
+/// One message a feed brings: a stream has events up to `head`.
+#[derive(Debug)]
+pub struct Notice<T> {
+    /// The stream.
+    pub stream: StreamKey,
+    /// The stream's head as the message says it: one past its event.
+    pub head: u64,
+    /// The event the message carried, at `head - 1`. Where it is the next one
+    /// and nothing else is owed it is handed as it is, with no look at the
+    /// store; so it is the event the store has, not a guess at it. None where
+    /// it carried none, or one that does not decode. With `purge` the store is
+    /// always read.
+    pub page: Option<EventPage>,
+    /// What the message is answered by; none where the feed expects no
+    /// answer. The hub keeps one for each event not yet answered: a message
+    /// brought again replaces the ticket of its earlier delivery, which is
+    /// dropped with no answer. So a feed that hands tickets out bounds how
+    /// many messages are unanswered at once, as a broker's window does.
+    pub ticket: Option<T>,
+}
+
+/// What a message is answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The hub is responsible for the event: the handler's position is past
+    /// it, or its stream's waiting mark is saved. Never sooner. Or the
+    /// handler does not read the stream.
+    Done,
+    /// The hub could take no responsibility for it, the handler's store not
+    /// taking the mark: bring it again after this long.
+    Again(Duration),
+}
+
+/// A connection that brings events: the driver of a broker, or of another
+/// process's event stream. It connects, reads and writes; who wants an event,
+/// its order, its repeats, its gaps and its retries are the hub's.
+///
+/// - **It is never slowed down.** The hub takes a message as soon as it
+///   comes, however busy the handler.
+/// - **It tells of what can be read.** Every event it tells of can already be
+///   read from the store the handler reads ([`Events`](super::Events)).
+/// - **An answer may be late, and may never come**: a message left unanswered
+///   when the connection ends is the feed's to bring again.
+/// - **A failure ends the attachment** ([`Hub::attach`](super::Hub::attach)),
+///   which answers it; the hub goes on with what it was told, and the host
+///   attaches a new connection when it will.
+pub trait Feed: MaybeSend + MaybeSync {
+    /// What one message is answered by.
+    type Ticket: MaybeSend;
+    /// Why the connection failed.
+    type Error: Diagnostic + MaybeSend;
+
+    /// The next message; it waits for one, and never says that there is none.
+    /// Its future may be dropped: a message it was about to give comes again.
+    fn next(&self) -> impl Future<Output = Result<Notice<Self::Ticket>, Self::Error>> + MaybeSend;
+
+    /// Answer the message `ticket` is of. No message is taken while it runs, so
+    /// it hands the answer over and does not wait for the other side.
+    fn answer(
+        &self,
+        ticket: Self::Ticket,
+        answer: Answer,
+    ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend;
+}
+
+/// What takes a feed's messages in.
+pub(super) struct Taker<H> {
+    pub(super) handler: Arc<H>,
+    pub(super) mail: Arc<Mail>,
+    pub(super) notices: Notices<Infallible, Infallible>,
+}
+
+/// A message's ticket, and its feed's own list of what to answer.
+struct Due<T> {
+    ticket: T,
+    answers: UnboundedSender<(T, Answer)>,
+}
+
+impl<T: MaybeSend> Reply for Due<T> {
+    fn give(self: Box<Self>, answer: Answer) {
+        // Refused once the attachment has ended: the feed brings it again.
+        let _ = self.answers.unbounded_send((self.ticket, answer));
+    }
+}
+
+impl<H: Handler> Taker<H> {
+    /// Take `notice` in, at once. Its ticket is kept before the stream is told
+    /// of, so that the turn which that brings finds it.
+    fn take<T: MaybeSend + 'static>(
+        &self,
+        notice: Notice<T>,
+        answers: &UnboundedSender<(T, Answer)>,
+    ) {
+        let Notice {
+            stream,
+            head,
+            page,
+            ticket,
+        } = notice;
+        let due = ticket.map(|ticket| -> Box<dyn Reply> {
+            let answers = answers.clone();
+            Box::new(Due { ticket, answers })
+        });
+        let answered = if self.handler.wants(stream.cover()) {
+            let answered = locked(&self.mail).came(&stream, head, page, due);
+            let stream = stream.cover().clone();
+            // Given back once the hub stops: the message is among those the
+            // stop marks.
+            let _ = self.notices.tell(Touched { stream, head });
+            answered
+        } else {
+            due
+        };
+        if let Some(due) = answered {
+            due.give(Answer::Done);
+        }
+    }
+}
+
+/// What an attachment heard next.
+enum Heard<N, T> {
+    /// The hub stops.
+    Stop,
+    /// This is to be answered.
+    Due(T, Answer),
+    Came(N),
+}
+
+/// `feed`'s messages given to `taker` until `stop`, and answered until none
+/// is left that may be.
+pub(super) async fn attached<F: Feed, H: Handler>(
+    feed: F,
+    taker: Taker<H>,
+    stop: Stop,
+) -> Result<(), F::Error>
+where
+    F::Ticket: 'static,
+{
+    let (answers, mut due) = mpsc::unbounded();
+    taking(&feed, taker, answers, &mut due, stop).await?;
+    // It ends once the hub keeps no message any more, answered or not.
+    while let Ok((ticket, answer)) = due.recv().await {
+        feed.answer(ticket, answer).await?;
+    }
+    Ok(())
+}
+
+/// Take what comes until `stop`, answering meanwhile. The taker goes with it:
+/// after a stop the messages are the hub's alone.
+async fn taking<F: Feed, H: Handler>(
+    feed: &F,
+    taker: Taker<H>,
+    answers: UnboundedSender<(F::Ticket, Answer)>,
+    due: &mut UnboundedReceiver<(F::Ticket, Answer)>,
+    stop: Stop,
+) -> Result<(), F::Error>
+where
+    F::Ticket: 'static,
+{
+    let mut fired = stop.fired();
+    loop {
+        let mut next = pin!(feed.next());
+        // One `next` for as long as it takes: an answer given meanwhile does
+        // not start it again.
+        let notice = loop {
+            let heard = poll_fn(|cx| heard(cx, &mut fired, due, next.as_mut()));
+            match heard.await {
+                Heard::Stop => return Ok(()),
+                Heard::Due(ticket, answer) => feed.answer(ticket, answer).await?,
+                Heard::Came(notice) => break notice?,
+            }
+        };
+        taker.take(notice, &answers);
+    }
+}
+
+fn heard<N: Future, T>(
+    cx: &mut Context<'_>,
+    fired: &mut Fired,
+    due: &mut UnboundedReceiver<(T, Answer)>,
+    next: Pin<&mut N>,
+) -> Poll<Heard<N::Output, T>> {
+    if pin!(fired).poll(cx).is_ready() {
+        return Poll::Ready(Heard::Stop);
+    }
+    // Never closed here: `taking` holds a sender.
+    if let Poll::Ready(Ok((ticket, answer))) = pin!(due.recv()).poll(cx) {
+        return Poll::Ready(Heard::Due(ticket, answer));
+    }
+    next.poll(cx).map(Heard::Came)
+}

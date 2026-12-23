@@ -372,7 +372,8 @@ fn a_snapshot_at_or_past_its_streams_head_is_refused() {
 /// no stream, so a file of suspensions alone lands no stream.
 #[test]
 fn suspensions_are_planned_in_their_order_and_counted_apart_from_streams() {
-    let named = Suspension::of_stream("tasks", uuid(2)).for_component("summary");
+    let named = Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(2)))
+        .for_component("summary");
     let every = Suspension::of_aggregate("tasks");
     let planned = plan(&[
         ImportRow::Suspension(named.clone()),
@@ -395,11 +396,12 @@ fn suspensions_are_planned_in_their_order_and_counted_apart_from_streams() {
 /// and its component.
 #[test]
 fn a_suspension_given_twice_is_a_duplicate_row() {
-    let named = Suspension::of_stream("tasks", uuid(2)).for_component("summary");
+    let named = Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(2)))
+        .for_component("summary");
     let scope = Cover {
         aggregate: "tasks".to_string(),
         root: Some(uuid(2).into()),
-        edition: None,
+        edition: Some("what-if".to_string()),
     };
     assert_eq!(
         plan(&[

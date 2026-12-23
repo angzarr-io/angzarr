@@ -23,37 +23,51 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
+use angzarr_proto::v1::Cover;
 
 use crate::error::StoreError;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::StreamRef;
 
-/// One suspension: the aggregate whose streams it holds, one root of it or
+/// One suspension: the aggregate whose streams it holds, one stream of it or
 /// all of them, for one event handler or for every handler reading the
-/// aggregate. `SuspendStream(component?, aggregate, root)` and
+/// aggregate. `SuspendStream(component?, stream)` and
 /// `SuspendAggregate(component?, aggregate)`, as a store keeps them.
 ///
-/// Ordered by aggregate, then the whole aggregate before each root (by its
-/// bytes), then every handler before each component by name: the order a
-/// store lists suspensions in.
+/// Ordered by aggregate, then the whole aggregate before each stream (main
+/// before each edition by name, then by root, as [`StreamRef`] orders them),
+/// then every handler before each component by name: the order a store lists
+/// suspensions in.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Suspension {
     /// The aggregate whose streams it holds.
     pub aggregate: String,
-    /// The one root whose stream it holds, in main and in every edition;
-    /// `None`, every stream of the aggregate.
-    pub root: Option<Uuid>,
+    /// The one stream it holds, in its edition alone (decision 14.180);
+    /// `None`, every stream of the aggregate, in main and in every edition.
+    pub stream: Option<SuspendedStream>,
     /// The one event handler it holds, by its component name (never
     /// empty); `None`, every event handler reading the aggregate.
     pub component: Option<String>,
 }
 
+/// The stream of its aggregate a [`Suspension`] holds.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SuspendedStream {
+    /// The edition the stream is in, never empty; `None`, main.
+    pub edition: Option<String>,
+    /// The stream's root.
+    pub root: Uuid,
+}
+
 impl Suspension {
-    /// One root's stream, in every edition, for every event handler.
-    pub fn of_stream(aggregate: &str, root: Uuid) -> Suspension {
+    /// `stream`, in its edition alone, for every event handler.
+    pub fn of_stream(stream: StreamRef<'_>) -> Suspension {
         Suspension {
-            aggregate: aggregate.to_string(),
-            root: Some(root),
+            aggregate: stream.aggregate.to_string(),
+            stream: Some(SuspendedStream {
+                edition: stream.edition.map(str::to_string),
+                root: stream.root,
+            }),
             component: None,
         }
     }
@@ -62,7 +76,7 @@ impl Suspension {
     pub fn of_aggregate(aggregate: &str) -> Suspension {
         Suspension {
             aggregate: aggregate.to_string(),
-            root: None,
+            stream: None,
             component: None,
         }
     }
@@ -75,13 +89,34 @@ impl Suspension {
         }
     }
 
+    /// The stream it holds; `None`, the whole aggregate.
+    pub fn stream(&self) -> Option<StreamRef<'_>> {
+        self.stream.as_ref().map(|held| StreamRef {
+            aggregate: &self.aggregate,
+            edition: held.edition.as_deref(),
+            root: held.root,
+        })
+    }
+
+    /// What it holds, as a `Cover`: its stream's, or the aggregate's name
+    /// alone for the whole aggregate.
+    pub fn scope(&self) -> Cover {
+        self.stream().map_or_else(
+            || Cover {
+                aggregate: self.aggregate.clone(),
+                ..Cover::default()
+            },
+            |stream| stream.to_cover(),
+        )
+    }
+
     /// Whether it holds `component` on `stream`: its component, or every
-    /// handler; its aggregate, and its root or the whole aggregate; in
-    /// whatever edition the stream is.
+    /// handler; its stream, in its edition, or any of the whole aggregate,
+    /// in whatever edition.
     pub fn covers(&self, component: &str, stream: StreamRef<'_>) -> bool {
         self.component.as_deref().is_none_or(|c| c == component)
             && self.aggregate == stream.aggregate
-            && self.root.is_none_or(|root| root == stream.root)
+            && self.stream().is_none_or(|held| held == stream)
     }
 
     /// The refusal of lifting it where it is not in place
@@ -98,7 +133,7 @@ impl Suspension {
 /// own; none is part of a handling step's [`Write`](crate::Write).
 pub trait RuntimeStore: MaybeSend + MaybeSync {
     /// Put `suspension` in place, durably. One already in place (the same
-    /// aggregate, root and component, or every handler) is no error, and
+    /// aggregate, stream and component, or every handler) is no error, and
     /// is left as it is.
     fn suspend(
         &self,

@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 
 use angzarr_ports::angzarr_proto::v1::{self, Cover};
-use angzarr_ports::{Arg, Cause, Recovery, StoreError, Suspension, Unavailability, Uuid};
+use angzarr_ports::{
+    Arg, Cause, Recovery, StoreError, StreamRef, Suspension, Unavailability, Uuid,
+};
 use coded_diagnostic::code;
 
 fn stream() -> Cover {
@@ -447,13 +449,14 @@ fn args_carry_the_data_by_name() {
 #[test]
 fn a_suspension_not_found_names_its_component_aggregate_and_stream() {
     let root = Uuid::from_bytes([7; 16]);
-    let named = Suspension::of_stream("order", root).for_component("summary");
+    let named = Suspension::of_stream(StreamRef::in_edition("order", "what-if", root))
+        .for_component("summary");
     assert_eq!(
         named.not_found().args(),
         vec![
             ("component", Arg::Str("summary".to_string())),
             ("aggregate", Arg::Str("order".to_string())),
-            ("stream", Arg::Str(format!("order/{root}"))),
+            ("stream", Arg::Str(format!("order/{root}@what-if"))),
         ]
     );
     assert_eq!(

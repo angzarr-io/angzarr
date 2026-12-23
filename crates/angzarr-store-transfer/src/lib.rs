@@ -23,7 +23,7 @@
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N", "waiting": "..."}}`, `waiting` absent while it waits on nothing | position above 0 or waiting |
 //! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
 //! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay], "parks": Cover}}`, `replays` absent with none, `parks` absent while it parks none | dead letter |
-//! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "component": "..."}}`, `root` absent for the whole aggregate, `component` for every event handler | suspension in place |
+//! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "..."}}`, `root` absent for the whole aggregate, `edition` for main, `component` for every event handler | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "reactorStates": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
 //! - **The rows are in the store's [`Export`](angzarr_ports::Export) order**: one stream at a
@@ -153,8 +153,8 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 /// version 3's records (the 2026-12-10 spec draft's messages, whose events
 /// are identified by a `Sequence` and whose streams name their aggregate,
 /// `Cover.aggregate`), the runtime's suspensions, each dead letter's id
-/// and replays, the park marks, each reactor's state, and what each
-/// handler waits on.
+/// and replays, the park marks, each reactor's state, what each
+/// handler waits on, and the edition of the stream a suspension holds.
 pub const SCHEMA_VERSION: tidemark::Version = 8;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the

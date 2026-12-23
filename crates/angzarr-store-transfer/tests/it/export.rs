@@ -181,7 +181,7 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
         SCHEMA_VERSION, 8,
-        "this build's protos (the draft whose covers name their aggregate), suspensions, dead letter ids, park marks and reactors' states"
+        "this build's protos (the draft whose covers name their aggregate), suspensions, dead letter ids, park marks, reactors' states, what handlers wait on and suspensions by edition"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(

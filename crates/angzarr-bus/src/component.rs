@@ -324,6 +324,13 @@ impl<Req, Resp> Drop for Running<Req, Resp> {
     }
 }
 
+/// What `step` comes to; none, it panicked. For a step that has something of
+/// its own to do about its business code's panic ([`start`] says what is done
+/// about one that has not).
+pub(crate) async fn unless_panicked<T>(step: BoxFuture<'_, T>) -> Option<T> {
+    instance::ran(step, |_| false).await.ok()
+}
+
 /// Tells one component of streams ([`Running::notices`]).
 pub struct Notices<Req, Resp> {
     reach: Arc<Reach<Req, Resp>>,
@@ -366,11 +373,11 @@ pub struct Stopped {
 
 #[cfg(test)]
 #[path = "local_pool.test.rs"]
-mod local_pool;
+pub(crate) mod local_pool;
 
 #[cfg(test)]
 #[path = "component_fixture.test.rs"]
-mod fixture;
+pub(crate) mod fixture;
 
 #[cfg(test)]
 #[path = "component.test.rs"]
@@ -378,7 +385,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "component_threads.test.rs"]
-mod threads;
+pub(crate) mod threads;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "component_wasm.test.rs"]

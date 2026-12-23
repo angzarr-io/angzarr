@@ -635,15 +635,17 @@ impl Migrations for Suspended {
     }
 }
 
-/// `source()`'s rows, and a suspension of one root for one handler and
-/// one of a whole aggregate for every handler.
+/// `source()`'s rows, and a suspension of one stream for one handler, one
+/// of its root in an edition, and one of a whole aggregate for every
+/// handler.
 async fn suspended_source() -> Suspended {
     let store = Suspended {
         inner: source().await,
         ..Suspended::default()
     };
     store.suspensions.lock().unwrap().extend([
-        Suspension::of_stream("tasks", uuid(1)).for_component("projector"),
+        Suspension::of_stream(StreamRef::main("tasks", uuid(1))).for_component("projector"),
+        Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(1))),
         Suspension::of_aggregate("payments"),
     ]);
     store
@@ -651,8 +653,9 @@ async fn suspended_source() -> Suspended {
 
 /// WHY: decision 14.165: an export carries the suspensions and an import
 /// restores them, so a store moved keeps what suspended its handlers; the
-/// file says each by its aggregate, its root (a UUID in proto3 JSON) and
-/// its component, either absent where the suspension names none, and the
+/// file says each by its aggregate, its stream's root (a UUID in proto3
+/// JSON) and edition, and its component, each absent where the suspension
+/// names none, and the
 /// store exports back to the same bytes.
 #[tokio::test]
 async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes() {
@@ -674,6 +677,7 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
             "deadLetter",
             "suspension",
             "suspension",
+            "suspension",
             "end"
         ],
         "after the streams, before the end"
@@ -687,23 +691,54 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
     assert_eq!(named["aggregate"], json!("tasks"));
     assert_eq!(named["component"], json!("projector"));
     assert_eq!(named["root"], records[1]["page"]["cover"]["root"]);
+    assert_eq!(named.get("edition"), None, "main is no edition");
     assert_eq!(
-        records[10]["end"]["records"],
-        json!("9"),
+        records[10],
+        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if"}})
+    );
+    assert_eq!(
+        records[11]["end"]["records"],
+        json!("10"),
         "counted as records"
     );
     let target = Suspended::default();
     let report = import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(report.imported.suspensions, 2);
+    assert_eq!(report.imported.suspensions, 3);
     assert_eq!(report.imported.streams, 1, "a suspension is no stream");
     assert_eq!(
         *target.suspensions.lock().unwrap(),
         [
             Suspension::of_aggregate("payments"),
-            Suspension::of_stream("tasks", uuid(1)).for_component("projector"),
+            Suspension::of_stream(StreamRef::main("tasks", uuid(1))).for_component("projector"),
+            Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(1))),
         ]
     );
     assert_eq!(exported(&target).await, original);
+}
+
+/// WHY: a suspension holds a whole aggregate, or one stream in its edition:
+/// an edition of no root, or an edition named by nothing, is neither, and
+/// taken for the nearest thing it would hold streams nobody named. It is
+/// refused as a malformed stream, and nothing of the file lands.
+#[tokio::test]
+async fn a_suspension_naming_an_edition_of_nothing_is_refused() {
+    let whole = lines(&exported(&suspended_source().await).await);
+    for (key, value) in [("root", None), ("edition", Some(json!("")))] {
+        let mut bad = whole.clone();
+        let named = bad[10]["suspension"].as_object_mut().unwrap();
+        named.remove(key);
+        named.extend(value.map(|value| (key.to_string(), value)));
+        let target = Suspended::default();
+        let refused = import(&target, &pool(), file(&bad).as_slice()).await;
+        assert!(
+            matches!(
+                refused,
+                Err(ImportError::Store(StoreError::MalformedStream { .. }))
+            ),
+            "{key}: {refused:?}"
+        );
+        assert!(target.suspensions.lock().unwrap().is_empty());
+    }
 }
 
 /// WHY: a store keeping no runtime state must not take a file holding a

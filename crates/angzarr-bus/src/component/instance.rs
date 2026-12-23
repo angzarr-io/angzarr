@@ -154,7 +154,7 @@ impl<S: Step> Instance<S> {
 }
 
 /// Why a step did not come to its end.
-enum Cut {
+pub(super) enum Cut {
     /// Its caller left.
     Left,
     /// It panicked. The message is the panic hook's, the host's.
@@ -168,7 +168,7 @@ enum Cut {
 ///
 /// A panicked step is not polled again, so nothing it left half-changed is
 /// seen by it; what a step shares with others is its own to keep whole.
-async fn ran<T>(
+pub(super) async fn ran<T>(
     mut step: BoxFuture<'_, T>,
     mut left: impl FnMut(&mut Context<'_>) -> bool,
 ) -> Result<T, Cut> {

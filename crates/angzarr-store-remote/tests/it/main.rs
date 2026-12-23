@@ -2,5 +2,7 @@
 //! per subject, and the helpers they share.
 
 mod contract;
+mod daemon;
+mod feed;
 #[path = "../../src/on_tokio.test.rs"]
 mod on_tokio;

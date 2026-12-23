@@ -24,7 +24,7 @@ const HEAD: u64 = 60;
 /// Longer than any step of the test: past it, somebody hangs.
 const HANGS: Duration = Duration::from_secs(60);
 
-struct Tokio;
+pub(crate) struct Tokio;
 
 impl Spawn for Tokio {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
