@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use angzarr_coordinator::{Exposure, Reach};
 use angzarr_ports::CommitSignal;
 use angzarr_proto::v1::{EventPage, Sequence, Uuid as WireUuid};
 use angzarr_proto_transport_distributed::v1::OneEdition;
@@ -693,6 +694,7 @@ fn too_slow_is_resource_exhausted_under_the_distributed_key() {
 /// it selects, at the stream's head, and counted.
 struct Paged {
     streams: Vec<(Cover, Vec<EventPage>)>,
+    exposure: Exposure,
     /// The books handed out holding a page.
     books: std::sync::atomic::AtomicUsize,
 }
@@ -711,6 +713,7 @@ impl Paged {
     fn with_pages(streams: Vec<(Cover, Vec<EventPage>)>) -> Paged {
         Paged {
             streams,
+            exposure: Exposure::new([("order", Reach::Ip)]),
             books: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -721,8 +724,8 @@ impl Paged {
 }
 
 impl angzarr_coordinator::Served for Paged {
-    fn reach(&self, _aggregate: &str) -> angzarr_coordinator::Reach {
-        angzarr_coordinator::Reach::Ip
+    fn exposure(&self) -> &Exposure {
+        &self.exposure
     }
 }
 

@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use angzarr_coordinator_base::Coded;
 use angzarr_proto::v1::Cover;
 
 use crate::{
@@ -137,6 +138,18 @@ impl<C, R, G: Gate> Session<'_, C, R, G> {
             .await
     }
 
+    /// The caller still good ([`still_valid`](Session::still_valid)), or its
+    /// refusal: UNAUTHENTICATED, shown, and told to the audit sink. Every
+    /// command and reading call asks it first; an edge that reads by
+    /// itself (a subscription) asks it before anything else.
+    pub async fn ensure_valid(&self) -> Result<(), Coded> {
+        if self.still_valid().await {
+            Ok(())
+        } else {
+            Err(self.revoked().coded())
+        }
+    }
+
     /// The real reason `denied` goes to the audit sink, and back, for the
     /// caller to be answered as [`Denied::answered`] says.
     pub(crate) fn refuse(&self, denied: Denied) -> Denied {
@@ -147,7 +160,7 @@ impl<C, R, G: Gate> Session<'_, C, R, G> {
     }
 
     /// A revoked identity: audited, and shown as it is.
-    pub(crate) fn revoked(&self) -> Unauthenticated {
+    fn revoked(&self) -> Unauthenticated {
         if let Some(sink) = &self.coordinator.audit {
             sink.unauthenticated(self.arrival);
         }
@@ -176,6 +189,20 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
             .map_err(|denied| self.refuse(denied))
     }
 
+    /// [`authorize_streams`](Session::authorize_streams) as its caller is
+    /// answered ([`Denied::answered`]): `true`, the read goes on; `false`,
+    /// a stream is beyond the arrival's reach, and is answered as an absent
+    /// one; a caller not allowed it is PERMISSION_DENIED naming `op`.
+    pub fn may_read(&self, op: ReadOp, covers: &[Cover]) -> Result<bool, Coded> {
+        match self.authorize_streams(op, covers) {
+            Ok(()) => Ok(true),
+            Err(denied) => match denied.answered(op.as_str()) {
+                Some(permission) => Err(permission.coded()),
+                None => Ok(false),
+            },
+        }
+    }
+
     /// Whether `cover`'s stream stays in a listing for `op` (ListStreams,
     /// the streams an aggregate subscription finds, the streams a root-less
     /// read by correlation finds): what
@@ -194,7 +221,8 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
         for cover in covers {
             self.coordinator
                 .reads
-                .route(&cover.aggregate, self.arrival)
+                .exposure()
+                .admits(&cover.aggregate, self.arrival)
                 .map_err(Denied::NotExposed)?;
         }
         match covers.iter().find(|cover| !self.owns(cover)) {
@@ -202,6 +230,74 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
                 aggregate: cover.aggregate.clone(),
             }),
             None => Ok(()),
+        }
+    }
+}
+
+#[cfg(feature = "reads")]
+mod reads {
+    use std::slice::from_ref;
+
+    use angzarr_coordinator_base::{Coded, Refusal};
+    use angzarr_proto::v1::{Cover, EventBook, Sequence};
+    use angzarr_reads::Query;
+
+    use super::Session;
+    use crate::{Gate, Queries, ReadOp};
+
+    impl<C, R: Queries, G: Gate> Session<'_, C, R, G> {
+        /// The books of `query`, through the gate. A query naming a stream
+        /// (a root) is asked of the gate as a whole: a stream the caller
+        /// may not read is PERMISSION_DENIED, one beyond the arrival's
+        /// reach is answered as one with no events, empty at 0. A query
+        /// naming none (a read by correlation) names no stream, so the
+        /// operation alone is asked, and only the books of the streams the
+        /// caller may see ([`Session::may_see`]) are answered.
+        pub async fn events(&self, query: &Query) -> Result<Vec<EventBook>, Coded> {
+            self.ensure_valid().await?;
+            if query.cover.root.is_none() {
+                return self.events_of_no_stream(query).await;
+            }
+            if self.may_read(ReadOp::Events, from_ref(&query.cover))? {
+                return self.books(query).await;
+            }
+            Ok(vec![EventBook {
+                cover: Some(query.cover.clone()),
+                next_sequence: Some(Sequence::at(0)),
+                ..EventBook::default()
+            }])
+        }
+
+        /// Every stream of `aggregate` (of every aggregate when `None`) the
+        /// caller may list, each with its head. A stream is a filter, so a
+        /// caller that owns none is answered no stream; one that may not
+        /// list at all is PERMISSION_DENIED.
+        pub async fn streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, Coded> {
+            self.ensure_valid().await?;
+            if !self.may_read(ReadOp::ListStreams, &[])? {
+                return Ok(Vec::new());
+            }
+            let streams = self.coordinator.reads.streams(aggregate).await;
+            let mut streams = streams.map_err(|failure| failure.coded())?;
+            streams.retain(|(cover, _)| self.may_see(ReadOp::ListStreams, cover));
+            Ok(streams)
+        }
+
+        async fn events_of_no_stream(&self, query: &Query) -> Result<Vec<EventBook>, Coded> {
+            if !self.may_read(ReadOp::Events, &[])? {
+                return Ok(Vec::new());
+            }
+            let mut books = self.books(query).await?;
+            books.retain(|book| {
+                let cover = book.cover.as_ref();
+                cover.is_some_and(|cover| self.may_see(ReadOp::Events, cover))
+            });
+            Ok(books)
+        }
+
+        async fn books(&self, query: &Query) -> Result<Vec<EventBook>, Coded> {
+            let books = self.coordinator.reads.events(query).await;
+            books.map_err(|failure| failure.coded())
         }
     }
 }
@@ -276,16 +372,6 @@ mod commands {
             self.coordinator.commands.end_edition(name).await
         }
 
-        /// The request's own failure as the caller is answered: a revoked
-        /// identity is UNAUTHENTICATED, shown.
-        async fn ensure_valid(&self) -> Result<(), C::Failure> {
-            if self.still_valid().await {
-                Ok(())
-            } else {
-                Err(self.revoked().coded().into())
-            }
-        }
-
         /// The gate's order for a command sent by `operation`: still
         /// valid; the body allowed; reach; ownership; stamp; the stamped
         /// book checked again; then its provenance (malformed, shown: the
@@ -340,7 +426,8 @@ mod commands {
             let cover = cover.cloned().unwrap_or_default();
             self.coordinator
                 .commands
-                .route(&cover.aggregate, self.arrival)
+                .exposure()
+                .admits(&cover.aggregate, self.arrival)
                 .map_err(Denied::NotExposed)?;
             if self.owns(&cover) {
                 Ok(())

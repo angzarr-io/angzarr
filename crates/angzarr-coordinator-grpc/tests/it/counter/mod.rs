@@ -4,13 +4,13 @@
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::{
     AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied,
-    Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
+    Exposure, Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
 };
 use angzarr_coordinator_base::{Answer, Answered, Code, Coded};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, ServedReads, Server};
@@ -67,12 +67,12 @@ pub const ADMIN: &str = "admin-secret";
 /// all-or-retry driver over the store.
 pub struct Counter {
     store: Arc<MemoryStore>,
-    served: BTreeMap<String, Reach>,
+    served: Exposure,
 }
 
 impl Counter {
     /// The counter on `store`, serving `served`.
-    pub fn new(store: Arc<MemoryStore>, served: BTreeMap<String, Reach>) -> Counter {
+    pub fn new(store: Arc<MemoryStore>, served: Exposure) -> Counter {
         Counter { store, served }
     }
 
@@ -133,8 +133,8 @@ impl Counter {
 }
 
 impl Served for Counter {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.served.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.served
     }
 }
 
@@ -414,7 +414,7 @@ pub async fn serve(path: PathBuf) -> Harness {
 /// declares `arrival` (the socket's own default, loopback, when `None`).
 pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival>) -> Harness {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), reach)].into();
+    let served = Exposure::new([(AGGREGATE, reach)]);
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),
@@ -449,7 +449,7 @@ pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival
 /// is asked for).
 pub async fn serve_trusted(path: PathBuf) -> Running {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
+    let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),

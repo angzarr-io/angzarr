@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, HashMap};
-
 use super::*;
 
 const REACHES: [Reach; 3] = [Reach::None, Reach::Loopback, Reach::Ip];
@@ -23,16 +21,6 @@ fn a_loopback_arrival_is_admitted_by_loopback_and_ip_reach_and_not_by_none() {
 #[test]
 fn an_ip_arrival_is_admitted_by_ip_reach_alone() {
     assert_eq!(admitting(Arrival::Ip), [Reach::Ip]);
-}
-
-/// `Reach::admits` is the same rule read from the other side.
-#[test]
-fn a_reach_admits_the_arrivals_at_or_inside_it() {
-    for arrival in [Arrival::Loopback, Arrival::Ip] {
-        for reach in REACHES {
-            assert_eq!(reach.admits(arrival), arrival.admitted_by(reach));
-        }
-    }
 }
 
 /// Reach is ordered by how far it goes, and an aggregate nothing names is not
@@ -70,45 +58,49 @@ fn hidden_carries_aggregate_arrival_and_reach_for_the_log() {
     assert_eq!(args, ["aggregate", "arrival", "reach"]);
 }
 
-/// A map serves the aggregates it names to the reach it gives, and every
-/// other aggregate to none.
+/// Why: an application's exposure is compared and listed: an aggregate
+/// served to nobody is one never named, however it was written.
 #[test]
-fn a_map_serves_the_aggregates_it_names_and_no_other() {
-    let btree: BTreeMap<String, Reach> = [
-        ("player".to_string(), Reach::Ip),
-        ("table".to_string(), Reach::Loopback),
-    ]
-    .into();
-    let hash: HashMap<String, Reach> = btree.clone().into_iter().collect();
-    assert_eq!(btree.reach("player"), Reach::Ip);
-    assert_eq!(btree.reach("table"), Reach::Loopback);
-    assert_eq!(btree.reach("hand"), Reach::None);
-    assert_eq!(hash.reach("player"), Reach::Ip);
-    assert_eq!(hash.reach("table"), Reach::Loopback);
-    assert_eq!(hash.reach("hand"), Reach::None);
+fn an_aggregate_given_no_reach_is_one_never_named() {
+    assert_eq!(
+        Exposure::new([("hidden", Reach::None)]),
+        Exposure::default()
+    );
+    assert_ne!(Exposure::new([("public", Reach::Ip)]), Exposure::default());
 }
 
-/// A route is served when the reach admits the arrival, and is the
-/// `Hidden` with the real reason when it does not (an aggregate nothing names
-/// is hidden at reach none).
+/// Why: this is the one decision of who may reach an aggregate, so it is
+/// tested whole: every reach against every arrival, an aggregate given no
+/// reach and one never named alike. A refusal says why, for the log: how
+/// far the aggregate is served and where the call arrived.
 #[test]
-fn a_route_is_served_or_the_hidden_reason() {
-    let map: BTreeMap<String, Reach> = [("table".to_string(), Reach::Loopback)].into();
-    assert_eq!(map.route("table", Arrival::Loopback), Ok(()));
-    assert_eq!(
-        map.route("table", Arrival::Ip),
-        Err(Hidden {
-            aggregate: "table".to_string(),
-            arrival: Arrival::Ip,
-            reach: Reach::Loopback,
-        })
-    );
-    assert_eq!(
-        map.route("hand", Arrival::Loopback),
-        Err(Hidden {
-            aggregate: "hand".to_string(),
-            arrival: Arrival::Loopback,
-            reach: Reach::None,
-        })
-    );
+fn an_exposure_admits_an_arrival_as_far_as_the_aggregate_is_served() {
+    let exposure = Exposure::new([
+        ("public", Reach::Ip),
+        ("inside", Reach::Loopback),
+        ("hidden", Reach::None),
+    ]);
+    let table = [
+        ("public", Arrival::Loopback, None),
+        ("public", Arrival::Ip, None),
+        ("inside", Arrival::Loopback, None),
+        ("inside", Arrival::Ip, Some(Reach::Loopback)),
+        ("hidden", Arrival::Loopback, Some(Reach::None)),
+        ("hidden", Arrival::Ip, Some(Reach::None)),
+        ("nobody", Arrival::Loopback, Some(Reach::None)),
+        ("nobody", Arrival::Ip, Some(Reach::None)),
+        ("", Arrival::Loopback, Some(Reach::None)),
+    ];
+    for (aggregate, arrival, refused_at) in table {
+        let refused = refused_at.map(|reach| Hidden {
+            aggregate: aggregate.to_string(),
+            arrival,
+            reach,
+        });
+        assert_eq!(
+            exposure.admits(aggregate, arrival).err(),
+            refused,
+            "{aggregate} from {arrival:?}"
+        );
+    }
 }

@@ -33,8 +33,8 @@ use tonic::{Request, Response, Status};
 use angzarr_coordinator_base::{Coded, Refusal};
 
 use crate::cursor::BadCursor;
-use crate::edge::{read_denied, unimplemented, Presented};
-use crate::{status_of, Edge, Queries, ServedReads};
+use crate::edge::{unimplemented, Presented};
+use crate::{status, status_of, Edge, Queries, ServedReads};
 
 /// A read half that can be followed: the reads, the store's commit push
 /// (when it has one) and its change token.
@@ -54,11 +54,11 @@ where
     S: ReadPorts + Watch + CommitNotify + MaybeSend + MaybeSync,
 {
     fn next_commit(&self) -> Option<CommitWait> {
-        Some(self.reads.store().next_commit())
+        Some(self.reads().store().next_commit())
     }
 
     fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        Box::pin(async move { Ok(Watch::change_token(self.reads.store()).await?) })
+        Box::pin(async move { Ok(Watch::change_token(self.reads().store()).await?) })
     }
 }
 
@@ -671,9 +671,9 @@ fn admit_named<C, R: angzarr_coordinator::Served, G: Gate>(
 ) -> Result<(), Status> {
     let mut kept = Vec::with_capacity(watched.positions.len());
     for position in std::mem::take(&mut watched.positions) {
-        match session.authorize_streams(ReadOp::Subscribe, from_ref(&position.cover)) {
-            Ok(()) => kept.push(position),
-            Err(denied) => read_denied(&denied, ReadOp::Subscribe)?,
+        let may = session.may_read(ReadOp::Subscribe, from_ref(&position.cover));
+        if may.map_err(|refused| status(&refused))? {
+            kept.push(position);
         }
     }
     watched.positions = kept;
@@ -760,9 +760,8 @@ where
     ) -> Result<Response<Books>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
-        if !session.still_valid().await {
-            return Err(status_of(&Unauthenticated.coded()));
-        }
+        let valid = session.ensure_valid().await;
+        valid.map_err(|refused| status(&refused))?;
         let watched = match request.into_inner().target {
             Some(subscribe_request::Target::Stream(from)) => Watched::stream(from),
             Some(subscribe_request::Target::Aggregate(from)) => Watched::aggregate(from),
@@ -788,10 +787,9 @@ where
         // fails) is the call's status; its catch-up is read on the served
         // half, after the response's headers, a window at a time into the
         // subscriber's buffer.
-        let followed = match session.authorize_streams(ReadOp::Subscribe, &[]) {
-            Ok(()) => Some(watched),
-            Err(denied) => read_denied(&denied, ReadOp::Subscribe).map(|()| None)?,
-        };
+        let may = session.may_read(ReadOp::Subscribe, &[]);
+        let may = may.map_err(|refused| status(&refused))?;
+        let followed = may.then_some(watched);
         let followed = match followed {
             Some(mut watched) => {
                 admit_named(&session, &mut watched)?;

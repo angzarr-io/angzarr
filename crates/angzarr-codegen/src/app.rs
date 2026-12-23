@@ -35,7 +35,8 @@ use std::fmt;
 
 use angzarr_embedded_host_config::angzarr_yaml::{self, Value};
 use angzarr_embedded_host_config::{
-    ComponentConfig, ComponentKindConfig as Kind, Expose, FILE_NAME, HostConfig, KEY,
+    ComponentConfig, ComponentKindConfig as Kind, Expose, FILE_NAME, HostConfig, KEY, Language,
+    Languages, Placement, Unplaced,
 };
 use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
@@ -491,14 +492,20 @@ pub(crate) fn read(text: &str) -> Result<HostConfig, AppError> {
     })
 }
 
-/// In the application's process: in Rust, with no `launch`.
-fn in_process(component: &ComponentConfig) -> bool {
-    component.launch.is_none() && component.language == "rust"
+/// Where `component` runs, by the host's own table of built-in languages.
+/// One the table lacks is the application's to load, when it starts: to
+/// the generator, a child with no default launch.
+fn placement(component: &ComponentConfig) -> Result<Placement, Unplaced> {
+    let name = &component.language;
+    match Languages::builtin().get(name) {
+        Some(language) => language.placement(component),
+        None => Language::child(name).placement(component),
+    }
 }
 
-/// A language the host launches with no `launch` given.
-fn has_default_launch(language: &str) -> bool {
-    language == "python"
+/// In the application's process.
+fn in_process(component: &ComponentConfig) -> bool {
+    placement(component) == Ok(Placement::InProcess)
 }
 
 /// `kind`'s `ComponentKind` name, a `component_kind` arg's value: a
@@ -598,16 +605,15 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                 kind: kind_name(listed.kind).to_string(),
             });
         }
-        match &listed.launch {
-            Some(launch) if launch.is_empty() => lints.push(AppLint::EmptyLaunch {
+        match placement(listed) {
+            Ok(_) => {}
+            Err(Unplaced::EmptyLaunch) => lints.push(AppLint::EmptyLaunch {
                 name: listed.name.clone(),
             }),
-            None if listed.language != "rust" && !has_default_launch(&listed.language) => lints
-                .push(AppLint::UnknownLanguage {
-                    name: listed.name.clone(),
-                    language: listed.language.clone(),
-                }),
-            _ => {}
+            Err(Unplaced::NoLaunch) => lints.push(AppLint::UnknownLanguage {
+                name: listed.name.clone(),
+                language: listed.language.clone(),
+            }),
         }
     }
     for component in components.iter().filter(|c| c.kind.is_stateful()) {

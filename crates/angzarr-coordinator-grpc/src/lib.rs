@@ -165,12 +165,13 @@ mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
 
+/// The read half [`Edge`] serves the query service over.
+#[cfg(feature = "reads")]
+pub use angzarr_coordinator::{Queries, ServedReads};
 pub use arrival::{arrival_for_bind, arrival_of, Arrival, DeclareArrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;
-#[cfg(feature = "reads")]
-pub use query::{Queries, ServedReads};
 pub use runtime::RuntimeReadiness;
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
 pub use status::{
