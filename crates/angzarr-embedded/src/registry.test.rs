@@ -809,3 +809,57 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
         "remote"
     );
 }
+
+/// Why (decision 14.89): a policy of a service that implements React alone
+/// has no refusal callback, which is a bug under the spec's key, never an
+/// outage: UNIMPLEMENTED would be retried until the cap. A failure of its
+/// own passes as it is.
+#[test]
+fn a_policy_service_without_a_refusal_callback_is_answered_for() {
+    use crate::angzarr_router::cpb;
+    use crate::angzarr_router::error::{Code, CodedError};
+    use crate::toys::ready;
+
+    struct ReactsAlone;
+    impl cpb::PolicyService for ReactsAlone {}
+    struct Fails;
+    impl cpb::PolicyService for Fails {
+        fn handle_refusal<'a>(
+            &'a self,
+            _: &'a crate::v1::RefusedCommand,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+            let failed = CodedError::new(Code::Internal, "toy-refusal-broke", []);
+            Box::pin(std::future::ready(Err(failed)))
+        }
+    }
+
+    let descriptor = |name: &str| crate::v1::ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(crate::v1::component_descriptor::Kind::Policy(
+            crate::v1::PolicyDescriptor {
+                input_aggregates: vec!["account".to_string()],
+                ..Default::default()
+            },
+        )),
+    };
+    let mut registry = registry();
+    (registry.described_policy(descriptor("reacts-alone"), ReactsAlone)).unwrap();
+    (registry.described_policy(descriptor("fails"), Fails)).unwrap();
+    let refused = crate::v1::RefusedCommand::default();
+    let keys: Vec<(Code, String)> = (registry.all_policies())
+        .map(|policy| ready(policy.handle_refusal(&refused)).expect_err("refused"))
+        .map(|error| (error.code, error.key))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (
+                Code::Internal,
+                "ANGZARR_REASON_NO_REFUSAL_HANDLER".to_string()
+            ),
+            (Code::Internal, "toy-refusal-broke".to_string()),
+        ]
+    );
+}

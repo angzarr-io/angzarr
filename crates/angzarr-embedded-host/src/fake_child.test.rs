@@ -1118,34 +1118,47 @@ impl ProjectorService for Fake {
         }))
     }
 
-    // The fake's projector keeps no position of its own (decision
-    // 14.172): the runtime keeps it, and never asks.
+    // Each position call is logged under its name and answered (decision
+    // 14.172): the streams asked, each at 7.
     async fn positions(
         &self,
-        _: Request<cpb::PositionsRequest>,
+        request: Request<cpb::PositionsRequest>,
     ) -> Result<Response<cpb::PositionsResponse>, Status> {
-        Err(Status::unimplemented("keeps no position of its own"))
+        let at = |stream| cpb::StreamPosition {
+            stream: Some(stream),
+            sequence: Some(pb::Sequence::at(7)),
+        };
+        let streams = request.into_inner().streams;
+        log("positions");
+        let positions = streams.into_iter().map(at).collect();
+        Ok(Response::new(cpb::PositionsResponse { positions }))
     }
 
     async fn list_positions(
         &self,
-        _: Request<cpb::ListPositionsRequest>,
+        request: Request<cpb::ListPositionsRequest>,
     ) -> Result<Response<cpb::ListPositionsResponse>, Status> {
-        Err(Status::unimplemented("keeps no position of its own"))
+        log("list_positions");
+        Ok(Response::new(cpb::ListPositionsResponse {
+            next_page_token: request.into_inner().page_token,
+            ..Default::default()
+        }))
     }
 
     async fn clear(
         &self,
         _: Request<cpb::ClearRequest>,
     ) -> Result<Response<cpb::ClearResponse>, Status> {
-        Err(Status::unimplemented("keeps no position of its own"))
+        log("clear");
+        Ok(Response::new(cpb::ClearResponse {}))
     }
 
     async fn advance(
         &self,
         _: Request<cpb::AdvanceRequest>,
     ) -> Result<Response<cpb::AdvanceResponse>, Status> {
-        Err(Status::unimplemented("keeps no position of its own"))
+        log("advance");
+        Ok(Response::new(cpb::AdvanceResponse {}))
     }
 }
 

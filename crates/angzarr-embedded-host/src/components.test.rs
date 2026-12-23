@@ -541,6 +541,42 @@ fn projected(log_path: &Path) -> (Host, Registry) {
     (host, registry)
 }
 
+/// Why (decision 14.172): a projector that keeps its own position is asked
+/// where it is over the same service: a remote one that left a call out
+/// would answer UNIMPLEMENTED and be held, its child never asked.
+#[test]
+fn a_remote_projector_answers_every_call_about_its_position() {
+    use angzarr_embedded::angzarr_router::cpb::ProjectorService as _;
+    let log = log_file("positions");
+    let (host, _registry) = projected(&log);
+    let projector = host.projector("table-view").expect("the child");
+    let stream = cover("table");
+    let (none, asked) = (Deadline::NONE, vec![stream.clone()]);
+    let request = cpb::PositionsRequest {
+        streams: asked,
+        store: None,
+    };
+    let positions = block_on(projector.positions(&request, none)).expect("answered");
+    let at = cpb::StreamPosition {
+        stream: Some(stream),
+        sequence: Some(angzarr_embedded::v1::Sequence::at(7)),
+    };
+    assert_eq!(positions.positions, [at]);
+    let request = cpb::ListPositionsRequest {
+        page_token: "next".to_string(),
+        ..Default::default()
+    };
+    let listed = block_on(projector.list_positions(&request, none)).expect("answered");
+    assert_eq!(listed.next_page_token, "next");
+    block_on(projector.clear(&Default::default(), none)).expect("answered");
+    block_on(projector.advance(&Default::default(), none)).expect("answered");
+    assert_eq!(
+        log_lines(&log),
+        ["positions", "list_positions", "clear", "advance"]
+    );
+    host.shutdown_blocking();
+}
+
 /// Retrying quickly, so the tests are.
 fn quick() -> OnRetryable {
     OnRetryable {
