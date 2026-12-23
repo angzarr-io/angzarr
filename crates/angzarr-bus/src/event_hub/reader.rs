@@ -316,6 +316,26 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         };
         (page, turn)
     }
+
+    /// Turns of `stream` until the events below `head` are handled, or one
+    /// ends otherwise.
+    async fn through(
+        &self,
+        stream: &StreamKey,
+        head: u64,
+        task: Task,
+        mut page: Option<EventPage>,
+    ) -> Stepped<H::Answer> {
+        let mut answered = None;
+        loop {
+            let (ended, answer) = self.turn(stream, &task, page.take()).await;
+            answered = answer.or(answered);
+            match ended.1 {
+                Outcome::At { next, more: true } if next < head => {}
+                _ => return (ended, answered),
+            }
+        }
+    }
 }
 
 /// Another copy of the handler moved it from `position`: read again, at once.
@@ -375,10 +395,36 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
     }
 
     fn call(&self, asked: Asked<Through>) -> BoxFuture<'_, Answered<Called<H::Answer>>> {
-        let Through(_head) = asked.request;
-        Box::pin(std::future::ready(Answered {
-            answer: Err(CodedError::unhandled()),
-            outcome: None,
-        }))
+        Box::pin(async move {
+            let Asked {
+                stream,
+                request: Through(head),
+                hold,
+                cancellation,
+                ..
+            } = asked;
+            let stream = match StreamKey::try_from(&stream) {
+                Ok(stream) => stream,
+                Err(malformed) => {
+                    return Answered {
+                        answer: Err(self.handler.coded(&malformed)),
+                        outcome: None,
+                    }
+                }
+            };
+            let (page, mut turn) = self.begin(&stream, &cancellation);
+            let task = Task {
+                head,
+                hold,
+                cancellation,
+            };
+            let (ended, answer) = self.through(&stream, head, task, page).await;
+            let outcome = turn.ended.insert(ended).1.clone();
+            let turned = turned(&outcome);
+            Answered {
+                answer: Ok(Called { turned, answer }),
+                outcome: Some(outcome),
+            }
+        })
     }
 }
