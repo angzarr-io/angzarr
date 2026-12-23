@@ -165,8 +165,11 @@ No component decides from a read model something that would be wrong if the mode
 ### One bus, with transports beneath it
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
+### Failures are transients or bugs
+A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person to fix, replay or delete. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender.
+
 ### A stuck stream waits, and says so
-When a handler cannot handle an event, that stream alone waits for that handler. It is saved with its cause and target, retried without limit unless the host sets one, and shown in readiness. Skipping is not offered, because later events would then be handled out of order.
+While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message, however long it is stuck, until a person deletes it. No failure stops a whole handler; only a person may suspend one.
 
 ### Components communicate by passing messages
 Commands, facts and events, carried by the bus, are the way components communicate. Two things are direct gRPC calls to the coordinator instead, because someone is waiting for the answer: a synchronous call, and an exception callback, such as the one that tells a sender its command was refused. Components never call each other. Using calls throughout was the alternative; it ties a component to others being up at the same moment.
