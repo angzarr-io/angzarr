@@ -982,12 +982,17 @@ fn book(sequences: std::ops::Range<u64>) -> cpb::ReactRequest {
     }
 }
 
-/// `booker` as a policy's step calls it.
+/// `booker`, declaring a kept state, as a policy's step calls it.
 fn reacting(booker: &Booker) -> crate::reactor::Reacting {
     let effects = Arc::new(booker.clone());
     let verdict = Some(effects.clone() as Arc<_>);
-    let (reacting, _) =
-        crate::reactor::Reacting::new(descriptor(BOOKER, false), effects, verdict).unwrap();
+    let mut declared = descriptor(BOOKER, false);
+    if let Some(crate::v1::component_descriptor::Kind::Reactor(reactor)) = &mut declared.kind {
+        reactor.state = Some(crate::v1::StateDescriptor {
+            type_name: "toy.ledger.v1.Recorded".to_string(),
+        });
+    }
+    let (reacting, _) = crate::reactor::Reacting::new(declared, effects, verdict).unwrap();
     reacting
 }
 

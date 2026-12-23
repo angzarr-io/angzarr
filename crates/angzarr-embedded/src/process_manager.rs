@@ -396,13 +396,8 @@ impl Run<'_> {
         for (page, outputs) in
             by_cause(&manager.name, book, accepted.outputs).map_err(KernelError::Router)?
         {
-            let addressed = addressed(
-                manager.declared(refused.is_some()),
-                catalog,
-                &source,
-                outputs,
-            )
-            .map_err(KernelError::Router)?;
+            let addressed = addressed(manager.declared(), catalog, &source, outputs)
+                .map_err(KernelError::Router)?;
             let trigger = EventRef {
                 stream: Some(source.clone()),
                 sequence: page.sequence,

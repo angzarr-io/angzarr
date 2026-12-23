@@ -113,7 +113,30 @@ impl coded_diagnostic::Diagnostic for FactExpectsSequence {
 pub(crate) struct Declared<'a> {
     pub(crate) name: &'a str,
     pub(crate) sends: &'a [String],
-    pub(crate) own_stream: bool,
+    pub(crate) own_stream: OwnStream,
+}
+
+/// What an event handler's answer may send its trigger's own stream.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OwnStream {
+    /// Nothing: a policy's React (decision 14.71).
+    Nothing,
+    /// A fact, never a command: a policy's refusal callback, whose
+    /// compensation goes there.
+    Facts,
+    /// Either: a reactor's and a process manager's (decision 14.184).
+    Anything,
+}
+
+impl OwnStream {
+    /// Whether `body` may go there.
+    fn takes(self, body: &OutputBody) -> bool {
+        match self {
+            OwnStream::Nothing => false,
+            OwnStream::Facts => matches!(body, OutputBody::Fact(_)),
+            OwnStream::Anything => true,
+        }
+    }
 }
 
 /// An event handler's `outputs`, a policy's, a reactor's or a process
@@ -182,7 +205,7 @@ fn address(
     }
     let cover = cover_in(&aggregate, trigger, &root);
     let own = cover.aggregate == trigger.aggregate && cover.root == trigger.root;
-    if own && !declared.own_stream {
+    if own && !declared.own_stream.takes(&body) {
         let stream = (args::STREAM, super::error::cover_text(&cover));
         return Err(refused(AngzarrReason::PolicyTargetsItsTrigger, stream));
     }

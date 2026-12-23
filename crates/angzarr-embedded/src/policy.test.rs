@@ -1,6 +1,7 @@
 //! The kernel's checks of a policy's answer (decision 14.42): each output
-//! addressed to the target aggregate in the trigger's edition, rooted, never
-//! the trigger's own stream; and each stamped with produced provenance
+//! addressed to the target aggregate in the trigger's edition, rooted, to
+//! its trigger's own stream only as its declaration says; and each stamped
+//! with produced provenance
 //! (decision 14.119).
 
 use crate::toys::Declares as _;
@@ -13,7 +14,7 @@ use crate::v1::{
     EventMeta, EventRef, Produced, Sequence,
 };
 
-use super::{addressed, answered, Declared, OutputBody, Refused};
+use super::{addressed, answered, Declared, OutputBody, OwnStream, Refused};
 
 fn record() -> crate::Any {
     crate::pack(&ledger::Record {
@@ -39,7 +40,7 @@ fn to_ledger_declared() -> Declared<'static> {
     Declared {
         name: "account-ledger",
         sends: crate::toys::sends!(ledger::Record),
-        own_stream: false,
+        own_stream: OwnStream::Nothing,
     }
 }
 
@@ -182,6 +183,47 @@ fn an_output_never_addresses_its_triggers_own_stream() {
         }],
     );
     assert!(elsewhere.is_ok(), "{elsewhere:?}");
+}
+
+/// What an answer may send its trigger's own stream is its declaration's
+/// (decisions 14.71 and 14.184): nothing, a fact alone, or anything.
+/// Guards the three kept apart by one bit, so that a policy's refusal
+/// callback could command its trigger, or a reactor not answer it.
+#[test]
+fn an_output_goes_to_its_triggers_own_stream_as_its_declaration_says() {
+    let trigger = Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    };
+    let taken = |own_stream, body| {
+        let declared = Declared {
+            own_stream,
+            ..to_ledger_declared()
+        };
+        let registry = crate::toys::registry();
+        addressed(
+            declared,
+            registry.catalog(),
+            &trigger,
+            vec![to_ledger(body)],
+        )
+        .is_ok()
+    };
+    for (own_stream, fact, command) in [
+        (OwnStream::Nothing, false, false),
+        (OwnStream::Facts, true, false),
+        (OwnStream::Anything, true, true),
+    ] {
+        let body = cpb::output::Body::Fact(record());
+        assert_eq!(taken(own_stream, body), fact, "{own_stream:?}: a fact");
+        let body = cpb::output::Body::Command(record());
+        assert_eq!(
+            taken(own_stream, body),
+            command,
+            "{own_stream:?}: a command"
+        );
+    }
 }
 
 /// A policy lists what it sends (decision 14.126), and the kernel holds

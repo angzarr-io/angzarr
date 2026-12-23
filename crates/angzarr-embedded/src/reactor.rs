@@ -11,25 +11,27 @@
 //! with the position past the trigger in one write. Nothing is written
 //! before the effect. The step is handed one stored event at a time (every
 //! part of a split one), so a verdict and an effect are each one
-//! trigger's. What differs is [`Reacting`], what the step calls in place of
+//! trigger's; what is below holds for a book of several. What differs is [`Reacting`], what the step calls in place of
 //! a policy's React and HandleRefusal:
 //!
 //! - **The verdict step.** Before every effect, the trigger's or the
 //!   refusal's, ONE step takes a verdict, handed the trigger or the
-//!   refusal and its key exactly as the effect would be. DELIVER runs the effect; SKIP runs
-//!   none, and the outputs the verdict carries are the step's answer, sent
-//!   under their usual reaction ids. A verdict that fails is the step's
-//!   failure, retried and then handled under the failure setting, as an
-//!   effect's is; an unset one, or a DELIVER carrying outputs, is the
-//!   reactor's bug, INTERNAL `ANGZARR_REASON_REACTOR_VERDICT_INVALID`, the
-//!   effect not run.
+//!   refusal and its keys exactly as the effect would be: one value per
+//!   event, any SKIPs before any DELIVERs. The effect is run on the events
+//!   it DELIVERs; the outputs the verdict carries for those it SKIPs are
+//!   sent beside the effect's, under their usual reaction ids. A verdict
+//!   that fails is the step's failure, retried and then handled under the
+//!   failure setting, as an effect's is; one a book may not have
+//!   ([`Reacting::judged`]) is the reactor's bug, INTERNAL
+//!   `ANGZARR_REASON_REACTOR_VERDICT_INVALID`, the effect not run.
 //! - **Who answers it** is configuration, chosen once at registration: the
 //!   reactor's own [`ReactorVerdict`], or, for a reactor declared
 //!   idempotent (`ReactorDescriptor.idempotent`), [`Delivers`], the local
-//!   stub answering DELIVER with no call. The delivery path does not ask
+//!   stub answering DELIVER for every event, with no call. The delivery path does not ask
 //!   which.
 //! - **Its outputs go to any aggregate**: each to the aggregate whose
-//!   declaration takes its type, as every event handler's do.
+//!   declaration takes its type, as every event handler's do, its
+//!   trigger's own stream among them (decision 14.184).
 //!
 //! A reactor's private state is its own: the runtime hands it none and
 //! writes none, though the store has a place for one, apart from every
@@ -43,15 +45,18 @@ use std::sync::Arc;
 use angzarr_ports::MaybeSend;
 use angzarr_proto::ids;
 use angzarr_proto::v1::{
-    component_descriptor, ComponentDescriptor, ComponentKind, EventRef, ReactorDescriptor,
+    component_descriptor, ComponentDescriptor, ComponentKind, EventBook, EventPage, EventRef,
+    ReactorDescriptor,
 };
 use angzarr_router::cpb;
+use angzarr_router::cpb::verdict_request::Cause;
 use angzarr_router::error::CodedError;
 use angzarr_router::reactor::{DynReactorComponent, DynReactorVerdict, ReactorVerdict};
 use angzarr_router::router::PolicyComponent;
 
 use super::hatch::of_kind;
 use super::misconfigured::Misconfigured;
+use super::policy::{cause_not_in_book, page_of};
 
 /// A registered reactor, as a policy's step calls it: its name, sources
 /// and `sends` its descriptor's, its effects its own, and the verdict its
@@ -60,33 +65,57 @@ pub(crate) struct Reacting {
     name: String,
     input_aggregates: Vec<String>,
     sends: Vec<String>,
+    /// Whether it declares a kept state (reactors.md §6).
+    keeps_state: bool,
     effects: Arc<dyn DynReactorComponent>,
     verdict: Arc<dyn DynReactorVerdict>,
 }
 
-/// The verdict of a reactor declared idempotent: DELIVER, answered at
-/// once, in place of `ReactorService.Verdict`. Every effect of such a
-/// reactor tolerates running again, so every delivery runs it.
+/// The verdict of a reactor declared idempotent: DELIVER for every event,
+/// answered at once, in place of `ReactorService.Verdict`. Every effect of
+/// such a reactor tolerates running again, so every delivery runs it.
 pub(crate) struct Delivers;
 
 impl ReactorVerdict for Delivers {
     fn verdict(
         &self,
-        _: &cpb::VerdictRequest,
+        req: &cpb::VerdictRequest,
     ) -> impl Future<Output = Result<cpb::VerdictResponse, CodedError>> + MaybeSend {
+        let events = match &req.cause {
+            Some(Cause::Trigger(trigger)) => trigger.trigger.as_ref().map_or(0, count),
+            Some(Cause::Refusal(_)) | None => 1,
+        };
         std::future::ready(Ok(cpb::VerdictResponse {
-            verdicts: vec![cpb::ReactorVerdict::Deliver.into()],
+            verdicts: vec![cpb::ReactorVerdict::Deliver.into(); events],
             outputs: Vec::new(),
             state: None,
         }))
     }
 }
 
-/// What a verdict decided: run the effect, or answer the applied
-/// effect's outputs.
-enum Judged {
-    Deliver,
-    Skip(Vec<cpb::Output>),
+/// The stored events `book` holds, in its order, each whole: its one page,
+/// or every part of it when an upcast split it.
+fn stored_events(book: &EventBook) -> impl Iterator<Item = &[EventPage]> {
+    (book.pages).chunk_by(|a, b| a.plain_sequence() == b.plain_sequence())
+}
+
+/// How many pages the first `events` stored events of `book` are.
+fn pages_in(book: &EventBook, events: usize) -> usize {
+    let whole = stored_events(book).take(events);
+    whole.map(<[EventPage]>::len).sum()
+}
+
+/// How many stored events `book` holds.
+fn count(book: &EventBook) -> usize {
+    stored_events(book).count()
+}
+
+/// What a verdict decided on a book, or on a refusal as a book of one: how
+/// many of its events it SKIPs, a leading run, their effect applied already
+/// and the rest's to run; and the outputs of those it SKIPs.
+struct Judged {
+    skipped: usize,
+    outputs: Vec<cpb::Output>,
 }
 
 impl Reacting {
@@ -123,24 +152,56 @@ impl Reacting {
             name: descriptor.name,
             input_aggregates: declared.input_aggregates.clone(),
             sends: declared.sends.clone(),
+            keeps_state: declared.state.is_some(),
             effects,
             verdict,
         };
         Ok((reacting, declared))
     }
 
-    /// The verdict on `cause`, judged: a failure is the verdict's own, its
-    /// class kept; an answer neither DELIVER nor SKIP, or a DELIVER carrying
-    /// outputs, is the reactor's bug ([`verdict_invalid`]).
-    async fn judged(&self, cause: cpb::verdict_request::Cause) -> Result<Judged, CodedError> {
+    /// The verdict on `cause`, `book` the trigger's book it is about and
+    /// `events` how many verdicts it calls for, judged (reactors.md §3): a
+    /// failure is the verdict's own, its class kept. Any SKIPs, then any
+    /// DELIVERs, one per event; outputs only for what it SKIPs; and, from a
+    /// reactor that declares one, a state only with a SKIP. Any other answer
+    /// is the reactor's bug ([`verdict_invalid`]), and so is an output
+    /// caused by no event of the book ([`cause_not_in_book`]), found here so
+    /// that no effect is run before an answer refused whole.
+    async fn judged(
+        &self,
+        cause: Cause,
+        (book, events): (&EventBook, usize),
+    ) -> Result<Judged, CodedError> {
+        use cpb::ReactorVerdict::{Deliver, Skip};
         let request = cpb::VerdictRequest { cause: Some(cause) };
         let answer = self.verdict.verdict(&request).await?;
-        let verdict = answer.verdicts().next().unwrap_or_default();
-        match (verdict, answer.outputs.is_empty()) {
-            (cpb::ReactorVerdict::Deliver, true) => Ok(Judged::Deliver),
-            (cpb::ReactorVerdict::Skip, _) => Ok(Judged::Skip(answer.outputs)),
-            (verdict, _) => Err(verdict_invalid(&self.name, verdict)),
+        let verdicts: Vec<cpb::ReactorVerdict> = (answer.verdicts.iter())
+            .map(|value| cpb::ReactorVerdict::try_from(*value).unwrap_or_default())
+            .collect();
+        let skipped = verdicts.iter().take_while(|v| **v == Skip).count();
+        let run = &verdicts[skipped..];
+        let stated = self.keeps_state && answer.state.is_some();
+        let carries = stated || !answer.outputs.is_empty();
+        let invalid = verdicts.len() != events
+            || run.iter().any(|verdict| *verdict != Deliver)
+            || (skipped == 0 && carries);
+        if invalid {
+            return Err(verdict_invalid(&self.name, &verdicts));
         }
+        if !run.is_empty() {
+            for output in &answer.outputs {
+                let cause = output.cause.as_ref();
+                let caused = page_of(book, cause)
+                    .ok_or_else(|| cause_not_in_book(&self.name, book, cause))?;
+                if caused >= pages_in(book, skipped) {
+                    return Err(verdict_invalid(&self.name, &verdicts));
+                }
+            }
+        }
+        Ok(Judged {
+            skipped,
+            outputs: answer.outputs,
+        })
     }
 }
 
@@ -157,23 +218,32 @@ impl PolicyComponent for Reacting {
         &self.sends
     }
 
-    /// The verdict on the one stored event `req` hands, then its effect
-    /// (`ReactorService.React`) on DELIVER, or the verdict's outputs on
-    /// SKIP.
+    /// The verdict on the book `req` hands, then its effect
+    /// (`ReactorService.React`) on the events it DELIVERs, handed as its
+    /// book, each with its key; what the verdict carries for those it SKIPs
+    /// and what the effect answers, together.
     async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let book = req.events.clone().unwrap_or_default();
-        let trigger = cpb::ReactorTrigger {
-            keys: trigger_key(&book, &self.name).into_iter().collect(),
-            trigger: Some(book),
+        let mut book = req.events.clone().unwrap_or_default();
+        let mut keys = trigger_keys(&book, &self.name);
+        let events = keys.len();
+        let cause = Cause::Trigger(cpb::ReactorTrigger {
+            keys: keys.clone(),
+            trigger: Some(book.clone()),
             state: None,
-        };
-        let cause = cpb::verdict_request::Cause::Trigger(trigger.clone());
-        match self.judged(cause).await? {
-            Judged::Deliver => Ok(cpb::ReactResponse {
-                outputs: self.effects.react(&trigger).await?.outputs,
-            }),
-            Judged::Skip(outputs) => Ok(cpb::ReactResponse { outputs }),
+        });
+        let judged = self.judged(cause, (&book, events)).await?;
+        let mut outputs = judged.outputs;
+        if judged.skipped < events {
+            book.pages.drain(..pages_in(&book, judged.skipped));
+            keys.drain(..judged.skipped);
+            let trigger = cpb::ReactorTrigger {
+                keys,
+                trigger: Some(book),
+                state: None,
+            };
+            outputs.extend(self.effects.react(&trigger).await?.outputs);
         }
+        Ok(cpb::ReactResponse { outputs })
     }
 
     /// The verdict on the refusal `req`, then its effect
@@ -188,29 +258,35 @@ impl PolicyComponent for Reacting {
             refusal: Some(req.clone()),
             state: None,
         };
-        let cause = cpb::verdict_request::Cause::Refusal(refusal.clone());
-        match self.judged(cause).await? {
-            Judged::Deliver => self.effects.handle_refusal(&refusal).await,
-            Judged::Skip(outputs) => Ok(cpb::HandleRefusalResponse {
-                outputs,
+        let book = req.trigger.clone().unwrap_or_default();
+        let cause = Cause::Refusal(refusal.clone());
+        let judged = self.judged(cause, (&book, 1)).await?;
+        match judged.skipped {
+            0 => self.effects.handle_refusal(&refusal).await,
+            _ => Ok(cpb::HandleRefusalResponse {
+                outputs: judged.outputs,
                 state: None,
             }),
         }
     }
 }
 
-/// The trigger's stable key for reactor `name` (reactors.md §2): the
-/// reaction-id name of the stored event `book` holds, its first part's
-/// stream and sequence, with no index netstring
-/// ([`ids::trigger_fact_id`]): the same for every delivery of it, and
-/// never an output's id.
-fn trigger_key(book: &angzarr_proto::v1::EventBook, name: &str) -> Option<angzarr_proto::v1::Uuid> {
-    let first = book.pages.first().and_then(|page| page.sequence);
-    let trigger = EventRef {
-        stream: book.cover.clone(),
-        sequence: first.map(|at| angzarr_proto::v1::Sequence::at(at.sequence)),
+/// The stable key of each stored event of `book` for reactor `name`, in
+/// its order (reactors.md §2): the reaction-id name of the event, its
+/// first part's stream and sequence, with no index netstring
+/// ([`ids::trigger_fact_id`]): the same for every delivery of it, however
+/// it is grouped, and never an output's id. An event no id can be derived
+/// of has the empty key.
+fn trigger_keys(book: &EventBook, name: &str) -> Vec<angzarr_proto::v1::Uuid> {
+    let key = |event: &[EventPage]| {
+        let first = event.first().and_then(|page| page.sequence);
+        let event = EventRef {
+            stream: book.cover.clone(),
+            sequence: first.map(|at| angzarr_proto::v1::Sequence::at(at.sequence)),
+        };
+        ids::trigger_fact_id(&event, name).unwrap_or_default()
     };
-    ids::trigger_fact_id(&trigger, name).ok()
+    stored_events(book).map(key).collect()
 }
 
 /// The refusal's stable key for reactor `name` (reactors.md §5): the
@@ -225,17 +301,18 @@ fn refusal_key(
     ids::refusal_fact_id(command_id, name).ok()
 }
 
-/// Reactor `component`'s verdict `verdict`, neither DELIVER nor SKIP, or a
-/// DELIVER carrying outputs: its bug, INTERNAL
-/// `ANGZARR_REASON_REACTOR_VERDICT_INVALID` naming it and the value it
-/// answered (reason-keys.md §10.77).
-fn verdict_invalid(component: &str, verdict: cpb::ReactorVerdict) -> CodedError {
+/// Reactor `component`'s answer of `verdicts`, one a book may not have
+/// ([`Reacting::judged`]): its bug, INTERNAL
+/// `ANGZARR_REASON_REACTOR_VERDICT_INVALID` naming it and the values it
+/// answered, in order (reason-keys.md §10.77).
+fn verdict_invalid(component: &str, verdicts: &[cpb::ReactorVerdict]) -> CodedError {
     use angzarr_proto::v1::reason_args as args;
+    let values: Vec<&str> = verdicts.iter().map(|v| v.as_str_name()).collect();
     super::route::spec_coded(
         angzarr_proto::v1::AngzarrReason::ReactorVerdictInvalid,
         [
             (args::COMPONENT.to_string(), component.to_string()),
-            (args::VERDICT.to_string(), verdict.as_str_name().to_string()),
+            (args::VERDICT.to_string(), values.join(", ")),
         ],
     )
 }

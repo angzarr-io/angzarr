@@ -114,14 +114,19 @@ impl PolicyEntry {
         self.dispatch.input_aggregates()
     }
 
-    /// What its outputs are held to: its name, its `sends`, and whether
-    /// this answer may go to its trigger's own stream: a refusal
-    /// callback's (`refusal`) may.
+    /// What its outputs are held to: its name, its `sends`, and what this
+    /// answer may send its trigger's own stream: anything, a reactor's;
+    /// a fact, a policy's refusal callback's (`refusal`); nothing, a
+    /// policy's React (decisions 14.71 and 14.184).
     pub(crate) fn declared(&self, refusal: bool) -> super::policy::Declared<'_> {
         super::policy::Declared {
             name: self.dispatch.name(),
             sends: self.dispatch.sends(),
-            own_stream: refusal,
+            own_stream: match (self.kind, refusal) {
+                (ComponentKind::Reactor, _) => super::policy::OwnStream::Anything,
+                (_, true) => super::policy::OwnStream::Facts,
+                (_, false) => super::policy::OwnStream::Nothing,
+            },
         }
     }
 
@@ -162,12 +167,13 @@ pub struct ProcessManagerEntry {
 }
 
 impl ProcessManagerEntry {
-    /// What its outputs are held to, as [`PolicyEntry::declared`].
-    pub(crate) fn declared(&self, refusal: bool) -> crate::policy::Declared<'_> {
+    /// What its outputs are held to, as [`PolicyEntry::declared`]: it may
+    /// send its trigger's own stream anything (decision 14.184).
+    pub(crate) fn declared(&self) -> crate::policy::Declared<'_> {
         crate::policy::Declared {
             name: &self.name,
             sends: &self.sends,
-            own_stream: refusal,
+            own_stream: crate::policy::OwnStream::Anything,
         }
     }
 
