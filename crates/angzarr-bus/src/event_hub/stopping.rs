@@ -13,6 +13,9 @@ use super::reader::{locked, Mail, Reply};
 use super::{Answer, Handler, Positions, StreamKey};
 use crate::component::Stopped;
 
+/// How many marks one write of a stop holds.
+pub(super) const PIECE: usize = 256;
+
 /// A handler that has stopped, and has yet to save what it owes.
 pub struct Stopping<H> {
     pub(super) handler: Arc<H>,
@@ -80,7 +83,7 @@ impl<H: Handler> Stopping<H> {
             let tickets = tickets.remove(stream).unwrap_or_default();
             (tickets.into_iter()).for_each(|ticket| ticket.give(Answer::Done));
         };
-        let mut left = Vec::new();
+        let mut left = Vec::with_capacity(told.len().min(PIECE));
         for (stream, (head, held)) in told {
             match self.owed(stream.clone(), head, held).await {
                 Some(owed) => left.push(owed),

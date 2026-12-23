@@ -32,6 +32,8 @@ pub(super) enum Left {
     Unsaved(Duration),
     /// Another copy of the handler moved the position: the next step says.
     Moved,
+    /// Nothing there was touched.
+    AsItWas,
 }
 
 /// One stream.
@@ -105,7 +107,7 @@ impl<T> Roots<T> {
         let (answered, waiting) = tickets.into_iter().partition(|(head, _)| match left {
             Left::At(next) => *head <= next,
             Left::Marked { .. } | Left::Unsaved(_) => true,
-            Left::Moved => false,
+            Left::Moved | Left::AsItWas => false,
         });
         root.tickets = waiting;
         if root.tickets.is_empty() && root.page.is_none() && !root.marked {
@@ -142,7 +144,7 @@ impl Left {
     pub(super) fn answer(self) -> Answer {
         match self {
             Left::Unsaved(after) => Answer::Again(after),
-            Left::At(_) | Left::Marked { .. } | Left::Moved => Answer::Done,
+            Left::At(_) | Left::Marked { .. } | Left::Moved | Left::AsItWas => Answer::Done,
         }
     }
 }

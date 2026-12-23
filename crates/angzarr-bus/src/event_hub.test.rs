@@ -13,9 +13,10 @@ use angzarr_proto::v1::{
 };
 
 use super::fixture::{
-    append_to, event, failure, key, ledger, now, position_in, Does, World, UNREAD,
+    append_to, event, failure, key, ledger, now, position_in, put_in, Does, World, UNREAD,
 };
-use super::{Saved, StreamKey, Unhandled};
+use super::stopping::PIECE;
+use super::{Saved, StreamKey, Turned, Unhandled};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -141,6 +142,21 @@ fn a_step_that_handles_nothing_and_says_it_did_is_held() {
     assert!(world.disk.position(1).waiting.is_some());
 }
 
+/// Why: the other end of the same bug. A position past the book's events would
+/// be believed, and events nobody was handed counted as handled.
+#[test]
+fn a_step_that_says_it_handled_more_than_its_book_is_held() {
+    let mut world = World::new();
+    world.ledger.next_on(1, Does::Claims(9));
+    let _hub = world.start(1);
+    world.disk.commit(1, 5);
+    world.run();
+    assert!(world.disk.position(1).waiting.is_some());
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books_of(1), [events(0, 5), events(0, 5)]);
+    assert_eq!(world.disk.position(1), at(5));
+}
+
 /// Why: a commit names every stream of the store. One the handler does not
 /// read costs it nothing.
 #[test]
@@ -179,16 +195,29 @@ fn a_stream_has_one_key_and_a_malformed_one_has_none() {
     }
 }
 
-/// An edition's fork of the ledger of `root` at `sequence`.
-fn forked(store: &MemoryStore, root: u8, sequence: u64) -> Cover {
+/// The ledger of `root` forked at `sequence`, from main into "trial".
+pub(super) fn forked(store: &MemoryStore, root: u8, sequence: u64) -> Cover {
+    forked_from(store, root, None, "trial", sequence)
+}
+
+/// The ledger of `root` in the edition `parent` forked at `sequence` into
+/// `edition`.
+fn forked_from(
+    store: &MemoryStore,
+    root: u8,
+    parent: Option<&str>,
+    edition: &str,
+    sequence: u64,
+) -> Cover {
     let stream = Cover {
-        edition: Some("trial".to_string()),
+        edition: Some(edition.to_string()),
         ..ledger(root)
     };
+    let parent = parent.map(str::to_string);
     let fork = EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
+            kind: Some(meta_event::Kind::Created(EditionCreated { parent })),
         })),
         meta: None,
     };
@@ -239,6 +268,140 @@ fn a_missing_event_holds_its_stream_and_is_never_skipped() {
     world.pass(SECOND);
     assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
     assert_eq!(world.disk.position(1), at(2));
+}
+
+/// Why: the same edition with more behind it than one read brings, on either
+/// side of its fork. Looked for in the first events alone, the fork is not
+/// found, or is forgotten by the next read, and the edition's events are
+/// handed to nobody.
+#[test]
+fn an_editions_fork_is_found_however_far_it_is() {
+    for (fork, own) in [(100, 2), (3, 150)] {
+        let mut world = World::new();
+        world.disk.commit(1, 100);
+        let stream = forked(world.disk.plain(), 1, fork);
+        let hub = world.start(1);
+        world.disk.commit_to(&stream, own);
+        world.run();
+        let books = world.ledger.books().into_iter();
+        let handed: Vec<u64> = books.flat_map(|(_, book)| book).collect();
+        assert_eq!(handed, events(fork + 1, fork + 1 + own));
+        drop(hub);
+    }
+}
+
+/// Why: an edition forked from an edition reads that one's fork and events as
+/// well. Its own begin at the last fork; from the first, its parent's would
+/// be handed twice.
+#[test]
+fn an_edition_of_an_edition_is_handed_its_own_events_alone() {
+    let mut world = World::new();
+    world.disk.commit(1, 5);
+    let parent = forked(world.disk.plain(), 1, 3);
+    world.disk.commit_to(&parent, 2);
+    let stream = forked_from(world.disk.plain(), 1, Some("trial"), "retrial", 5);
+    let _hub = world.start(1);
+    world.disk.commit_to(&stream, 1);
+    world.run();
+    assert_eq!(world.ledger.books(), [(stream, vec![6])]);
+}
+
+/// Why: a fork is handed to nobody, and the hub itself moves the position past
+/// it. That write is like a step's: short of the end of a marked stream it
+/// keeps the mark, or a crash there leaves nothing that says the rest is owed.
+#[test]
+fn a_mark_outlives_a_book_that_was_only_a_fork() {
+    let mut world = World::one_a_call();
+    world.disk.commit(1, 5);
+    let stream = forked(world.disk.plain(), 1, 3);
+    world.disk.commit_to(&stream, 1);
+    let owed = Some(Waiting::Unfinished);
+    put_in(world.disk.plain(), &stream, 0, owed);
+    let hub = world.start(1);
+    now(hub.take_up()).expect("read");
+    world.fuse.cut(1);
+    world.run();
+    assert_eq!(position_in(world.disk.plain(), &stream), unfinished(4));
+}
+
+/// Why: an event lost from the middle of a stream, with later ones there. It
+/// is what the gap a purge leaves looks like, and is none: what is before it
+/// is handed, nothing after it, and the mark says which it is.
+#[test]
+fn an_event_missing_in_the_middle_is_never_skipped() {
+    let mut world = World::new();
+    let _hub = world.start(1);
+    world.disk.lose(&ledger(1), 2);
+    world.disk.commit(1, 5);
+    world.run();
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
+    assert_eq!(world.disk.position(1), failed(2, crate::MISSING));
+}
+
+/// Why: a purge keeps an ended edition's `EditionEnded`, so that one may
+/// follow a gap; but only with a tombstone after it. With none, the event
+/// before the end is lost, not purged.
+#[test]
+fn an_editions_end_after_a_lost_event_is_no_purge() {
+    let mut world = World::new();
+    world.disk.commit(1, 5);
+    let stream = forked(world.disk.plain(), 1, 3);
+    world.disk.commit_to(&stream, 2);
+    let _hub = world.start(1);
+    world.disk.lose(&stream, 5);
+    ended(world.disk.plain());
+    world.run();
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books(), [(stream.clone(), vec![4])]);
+    let position = position_in(world.disk.plain(), &stream);
+    assert_eq!(position, failed(5, crate::MISSING));
+}
+
+/// The edition "trial" ended.
+fn ended(store: &MemoryStore) {
+    let meta = angzarr_proto::v1::EventMeta::default();
+    now(angzarr_ports::Editions::end_edition(store, "trial", &meta)).expect("ended");
+}
+
+/// Why: the edition's end that does follow a purge's gap. Taken for a lost
+/// event, the handler would never be handed the purge, and its stream would be
+/// held for ever.
+#[cfg(feature = "purge")]
+#[test]
+fn a_purged_ended_edition_goes_on_from_its_end() {
+    use angzarr_ports::Purge as _;
+    let mut world = World::new();
+    world.disk.commit(1, 5);
+    let stream = forked(world.disk.plain(), 1, 3);
+    world.disk.commit_to(&stream, 2);
+    let _hub = world.start(1);
+    ended(world.disk.plain());
+    let at = StreamRef::try_from(&stream).expect("a stream");
+    now(world.disk.plain().purge(at, 7)).expect("purged");
+    world.run();
+    assert_eq!(world.ledger.books(), [(stream.clone(), events(6, 8))]);
+    assert_eq!(position_in(world.disk.plain(), &stream).next, 8);
+}
+
+/// Why: the mark itself says that an event is missing; then a restart, which
+/// knows no head but the position. "Nothing here" is what the mark says, not
+/// the end of the stream: taken for the end, the known loss would leave
+/// readiness, and nobody would hear of it again. A store restored from an
+/// older backup does this.
+#[test]
+fn a_start_does_not_take_a_missing_event_for_the_end() {
+    let mut world = World::new();
+    world
+        .disk
+        .put(1, 0, Some(Waiting::Failed(crate::MISSING.into())));
+    let hub = world.start(1);
+    now(hub.take_up()).expect("read");
+    world.run();
+    assert_eq!(world.disk.position(1), failed(0, crate::MISSING));
+    world.disk.commit(1, 1);
+    world.pass(SECOND);
+    assert_eq!(world.disk.position(1), at(1));
 }
 
 /// Why: a purge deletes a stream's events and leaves its tombstone at the
@@ -639,6 +802,24 @@ fn a_halted_stream_whose_mark_is_not_saved_is_kept() {
     assert_eq!(world.disk.position(1), at(1));
 }
 
+/// Why: whether a stream is parked, halted or suspended is read from a store,
+/// which can fail. Not knowing is not "no": a stream a person stopped would be
+/// handed on.
+#[test]
+fn a_stream_whose_pause_cannot_be_read_is_not_handed() {
+    use std::sync::atomic::Ordering;
+    let mut world = World::new();
+    let _hub = world.start(1);
+    (world.ledger.pauses_hidden).store(true, Ordering::Relaxed);
+    world.disk.commit(1, 1);
+    world.run();
+    assert!(world.ledger.books().is_empty());
+    assert!(world.disk.position(1).waiting.is_some());
+    (world.ledger.pauses_hidden).store(false, Ordering::Relaxed);
+    world.pass(SECOND);
+    assert_eq!(world.disk.position(1), at(1));
+}
+
 /// Why: a parked stream waits for a person. Its later events are dropped, the
 /// store having them, and neither time nor a start tries it. When its letter
 /// is deleted the store itself says the stream is unfinished and tells of it,
@@ -754,6 +935,101 @@ fn a_reset_under_a_running_step_is_not_undone_by_it() {
     assert_eq!(world.disk.position(1), at(4));
 }
 
+// ------------------------------------------------------ told of by the host
+
+/// Why: a person asks for one stream to be caught up, or a host for a read
+/// model to be, and has to hear when it is: when every event below the head
+/// it named is handled, however many turns that takes.
+#[test]
+fn a_stream_told_of_by_the_host_answers_once_it_is_handled() {
+    let mut world = World::new();
+    world.disk.commit(1, 200);
+    let hub = world.start(1);
+    let gate = world.ledger.waits_on(1);
+    let told = world.pool.spawn_watched(hub.tell(&key(1), 200));
+    world.run();
+    assert_eq!(told.take(), None);
+    drop(gate);
+    world.run();
+    assert_eq!(told.take(), Some(Turned::To { next: 200 }));
+    assert_eq!(world.ledger.books_of(1).concat(), events(0, 200));
+
+    let again = hub.tell(&key(1), 200);
+    assert_eq!(world.finish(again), Turned::To { next: 200 });
+    assert_eq!(world.ledger.books_of(1).concat().len(), 200);
+}
+
+/// Why: a turn that began before the event was there says nothing of it. The
+/// answer is the next one's.
+#[test]
+fn a_running_step_does_not_answer_for_a_later_event() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    let first = world.ledger.waits_on(1);
+    let second = world.ledger.waits_on(1);
+    world.disk.commit(1, 1);
+    world.run();
+    world.disk.commit(1, 1);
+    let told = world.pool.spawn_watched(hub.tell(&key(1), 2));
+    drop(first);
+    world.run();
+    assert_eq!(world.disk.position(1), at(1));
+    assert_eq!(told.take(), None);
+    drop(second);
+    world.run();
+    assert_eq!(told.take(), Some(Turned::To { next: 2 }));
+}
+
+/// Why: a caller that waits for a stream that fails would wait for as long as
+/// the target is away. It is told why, whole: the mark has the code alone.
+/// The stream's own retries go on.
+#[test]
+fn a_stream_that_fails_tells_whoever_told_of_it() {
+    let mut world = World::new();
+    world.disk.commit(1, 1);
+    let hub = world.start(1);
+    for _ in 0..2 {
+        world.ledger.next_on(1, Does::Fails("target-away"));
+        let told = world.pool.spawn_watched(hub.tell(&key(1), 1));
+        world.run();
+        world.pass(SECOND);
+        assert_eq!(told.take(), Some(Turned::Held(failure("target-away"))));
+    }
+    world.pass(4 * SECOND);
+    assert_eq!(world.disk.position(1), at(1));
+}
+
+/// Why: three streams nothing will be handled on: one a person stopped, one
+/// the handler does not read, one the stop came before. Each caller hears it,
+/// and none waits for ever.
+#[test]
+fn a_stream_that_gets_no_turn_tells_whoever_told_of_it() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.ledger.pause(1, true);
+    let paused = hub.tell(&key(1), 1);
+    assert_eq!(world.finish(paused), Turned::Paused);
+
+    let unread = Cover {
+        aggregate: UNREAD.to_string(),
+        ..ledger(1)
+    };
+    let unread = StreamKey::try_from(&unread).expect("a stream");
+    let unread = hub.tell(&unread, 1);
+    assert_eq!(world.finish(unread), Turned::Unread);
+
+    let gate = world.ledger.waits_on(2);
+    world.disk.commit(2, 1);
+    world.run();
+    let late = world.pool.spawn_watched(hub.tell(&key(3), 1));
+    let stopping = world.pool.spawn_watched(hub.stop());
+    drop(gate);
+    world.run();
+    world.finish(stopping.take().expect("stopped").mark());
+    assert_eq!(late.take(), Some(Turned::Stopped));
+}
+
 // -------------------------------------------------------------- the stop
 
 /// Why: ruling 75. A normal stop keeps what only waited its turn: marked, and
@@ -820,7 +1096,7 @@ fn a_stream_another_process_moved_does_not_lose_the_others_marks() {
         world.disk.commit(root, 1);
     }
     world.disk.faulty.before(At::Write, |store| {
-        super::fixture::put_in(store, 2, 1, None);
+        put_in(store, &ledger(2), 1, None);
     });
     let left = world.finish(stopping.mark());
 
@@ -830,6 +1106,91 @@ fn a_stream_another_process_moved_does_not_lose_the_others_marks() {
     assert_eq!(world.disk.position(1), unfinished(0));
     assert_eq!(world.disk.position(2), at(1));
     assert_eq!(world.disk.position(3), unfinished(0));
+}
+
+/// Why: the same, but the other process moved it only part of the way. It was
+/// told nothing of the events committed here, so nobody would handle the rest:
+/// the stream is still owed, from where it stands now.
+#[test]
+fn a_stream_another_process_moved_part_of_the_way_is_still_marked() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    world.run();
+    let stopping = world.finish(hub.stop());
+    world.disk.commit(1, 5);
+    world.disk.faulty.before(At::Write, |store| {
+        put_in(store, &ledger(1), 2, None);
+    });
+    let left = world.finish(stopping.mark());
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].from, left[0].saved), (Some(2), Saved::Now));
+    assert_eq!(world.disk.position(1), unfinished(2));
+}
+
+/// `count` streams, each with an event nobody has handled.
+fn crowd(world: &World, count: usize) {
+    for number in 0..count as u64 {
+        let mut stream = ledger(1);
+        let root = stream.root.as_mut().expect("a root");
+        let mut bytes = root.value.to_vec();
+        bytes[..8].copy_from_slice(&number.to_be_bytes());
+        root.value = bytes.into();
+        world.disk.commit_to(&stream, 1);
+    }
+}
+
+/// Why: a disk that is nearly full refuses a large write where a small one
+/// lands, and a store can be busy for a moment. Neither may cost every stream
+/// its mark: they are written in pieces, a refused piece is tried once more,
+/// and only its own streams are left without.
+#[test]
+fn a_refused_write_at_the_stop_costs_only_its_own_streams() {
+    for (refusals, unsaved) in [(1, 0), (2, PIECE)] {
+        let mut world = World::new();
+        let hub = world.start(1);
+        world.run();
+        let stopping = world.finish(hub.stop());
+        crowd(&world, PIECE + 50);
+        let faults = (0..refusals).map(|_| Fault::Unavailable);
+        world.disk.faulty.fail(faults.collect::<Vec<_>>());
+        let left = world.finish(stopping.mark());
+        assert_eq!(left.len(), PIECE + 50);
+        let not = left.iter().filter(|one| one.saved == Saved::Not);
+        assert_eq!(not.count(), unsaved);
+    }
+}
+
+/// Why: a position that cannot be read is not "nothing is owed": the host has
+/// to be told of the stream, and that it is not saved.
+#[test]
+fn a_stop_that_cannot_read_a_position_says_so() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    world.run();
+    let stopping = world.finish(hub.stop());
+    world.disk.commit(1, 1);
+    world.disk.hide_positions(1);
+    let left = world.finish(stopping.mark());
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].from, left[0].saved), (None, Saved::Not));
+}
+
+/// Why: the commits since the stop name every stream of the store. A mark on
+/// one the handler does not read would be named by readiness for ever: no step
+/// will clear it.
+#[test]
+fn a_stop_marks_no_stream_the_handler_does_not_read() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    world.run();
+    let stopping = world.finish(hub.stop());
+    let unread = Cover {
+        aggregate: UNREAD.to_string(),
+        ..ledger(1)
+    };
+    world.disk.commit_to(&unread, 1);
+    assert_eq!(world.finish(stopping.mark()), []);
+    assert_eq!(position_in(world.disk.plain(), &unread), at(0));
 }
 
 /// Why: a stop writes nothing for a stream that is already marked (it was not
@@ -879,7 +1240,8 @@ fn a_stop_that_cannot_save_says_so() {
     world.run();
     let stopping = world.finish(hub.stop());
     world.disk.commit(1, 1);
-    world.disk.faulty.fail([Fault::Unavailable]);
+    let twice = [Fault::Unavailable, Fault::Unavailable];
+    world.disk.faulty.fail(twice);
     let left = world.finish(stopping.mark());
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].saved, Saved::Not);

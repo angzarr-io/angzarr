@@ -384,7 +384,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "component_threads.test.rs"]
-mod threads;
+pub(crate) mod threads;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "component_wasm.test.rs"]

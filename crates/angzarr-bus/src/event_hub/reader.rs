@@ -76,7 +76,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     async fn turn(&self, stream: &StreamKey, behind: &Behind, page: Option<EventPage>) -> Ended {
         let position = match self.positions.position(stream).await {
             Ok(position) => position,
-            Err(error) => return self.held(behind, self.handler.coded(&error), false),
+            Err(error) => {
+                let (_, held) = self.held(behind, self.handler.coded(&error), false);
+                return (Left::AsItWas, held);
+            }
         };
         let step = Box::pin(self.step(stream, &position, behind.clone(), page));
         let ended = unless_panicked(step).await;

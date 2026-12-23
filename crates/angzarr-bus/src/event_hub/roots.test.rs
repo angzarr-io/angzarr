@@ -69,6 +69,25 @@ fn a_step_that_saved_nothing_answers_nothing_done() {
     assert_eq!(unsaved.answer(), Answer::Again(after));
 }
 
+/// Why: a turn that touched nothing: a position that cannot be read, or a sync
+/// call that is cancelled before its write. If the mark stood it stands, and
+/// answers what came meanwhile and what comes next. If none did, the messages
+/// wait for a turn that says.
+#[test]
+fn a_turn_that_touched_nothing_puts_the_mark_back() {
+    let mut roots = Roots::new();
+    came(&mut roots, 1, 'a');
+    roots.begin(&key(1));
+    assert_eq!(roots.end(&key(1), Left::AsItWas), Vec::<char>::new());
+    roots.begin(&key(1));
+    assert_eq!(roots.end(&key(1), Left::Marked { more: true }), ['a']);
+
+    roots.begin(&key(1));
+    assert_eq!(came(&mut roots, 2, 'b'), None, "a step runs");
+    assert_eq!(roots.end(&key(1), Left::AsItWas), ['b']);
+    assert_eq!(came(&mut roots, 3, 'c'), Some('c'));
+}
+
 /// Why: memory follows the streams, not the events (8a.2). A feed that wants
 /// no answer can bring a million events of one stream to a handler that is
 /// slow: one entry, and one event. One that carries nothing leaves none.

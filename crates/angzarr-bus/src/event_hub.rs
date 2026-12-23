@@ -139,6 +139,24 @@ pub enum Handled {
     Parked,
 }
 
+/// How the turns ended of a stream the host told of ([`Hub::tell`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Turned {
+    /// The events below the head it was told of are handled: the handler's
+    /// position is `next`.
+    To { next: u64 },
+    /// An attempt failed for this. The stream is held, and tried again
+    /// whoever asks.
+    Held(CodedError),
+    /// A letter, a halt or a suspension keeps the handler from the stream
+    /// until its release.
+    Paused,
+    /// The handler does not read the stream.
+    Unread,
+    /// The hub stopped first.
+    Stopped,
+}
+
 /// What a handler is handed: consecutive events of one stream.
 #[derive(Clone, Debug)]
 pub struct Book {
@@ -298,6 +316,17 @@ impl<H: Handler> Hub<H> {
         Ok(())
     }
 
+    /// Tell the handler of `stream`, whose head is `head`, and answer how its
+    /// turns ended.
+    pub fn tell(
+        &self,
+        stream: &StreamKey,
+        head: u64,
+    ) -> impl Future<Output = Turned> + MaybeSend + 'static {
+        let _ = (stream, head);
+        std::future::ready(Turned::Stopped)
+    }
+
     /// How many of the handler's tasks the host's executor has dropped before
     /// their end.
     pub fn lost(&self) -> usize {
@@ -360,6 +389,10 @@ mod tests;
 #[cfg(test)]
 #[path = "event_hub_feed.test.rs"]
 mod feed_tests;
+
+#[cfg(test)]
+#[path = "event_hub_threads.test.rs"]
+mod threads;
 
 #[cfg(test)]
 #[path = "event_hub_crash.test.rs"]

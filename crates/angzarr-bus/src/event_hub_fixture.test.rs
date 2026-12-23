@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -117,12 +118,24 @@ pub(crate) struct Disk {
     pub(crate) faulty: FaultyStore<MemoryStore>,
     fuse: Arc<Fuse>,
     reads: Mutex<Vec<(Cover, u64)>>,
+    lost: Mutex<Option<(Cover, u64)>>,
+    blind: AtomicU32,
 }
 
 impl Disk {
     /// Each read of a stream made so far: which, and from where.
     pub(crate) fn reads(&self) -> Vec<(Cover, u64)> {
         locked(&self.reads).clone()
+    }
+
+    /// The event at `sequence` of `stream` is gone, and no purge took it.
+    pub(crate) fn lose(&self, stream: &Cover, sequence: u64) {
+        *locked(&self.lost) = Some((stream.clone(), sequence));
+    }
+
+    /// The hub's next `times` reads of a position fail.
+    pub(crate) fn hide_positions(&self, times: u32) {
+        self.blind.store(times, Ordering::Relaxed);
     }
 
     /// The store itself, as another process has it.
@@ -153,7 +166,7 @@ impl Disk {
 
     /// Another copy of the handler, or a person, puts the handler there.
     pub(crate) fn put(&self, root: u8, next: u64, waiting: Option<Waiting>) {
-        put_in(self.plain(), root, next, waiting);
+        put_in(self.plain(), &ledger(root), next, waiting);
     }
 
     /// Every letter about the ledger of `root` deleted.
@@ -181,12 +194,11 @@ pub(crate) fn position_in(store: &MemoryStore, stream: &Cover) -> Position {
     now(store.position(PositionKey { handler, stream })).expect("read")
 }
 
-/// The handler put at `next` on the ledger of `root`, saying `waiting`.
-pub(crate) fn put_in(store: &MemoryStore, root: u8, next: u64, waiting: Option<Waiting>) {
-    let stream = ledger(root);
+/// The handler put at `next` on `stream`, saying `waiting`.
+pub(crate) fn put_in(store: &MemoryStore, stream: &Cover, next: u64, waiting: Option<Waiting>) {
     let marks = [Mark {
-        stream: StreamRef::try_from(&stream).expect("a stream"),
-        expected: position_in(store, &stream).next,
+        stream: StreamRef::try_from(stream).expect("a stream"),
+        expected: position_in(store, stream).next,
         next,
         waiting,
     }];
@@ -206,7 +218,13 @@ impl EventStore for Disk {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         locked(&self.reads).push((stream.to_cover(), from));
-        EventStore::read(&self.faulty, stream, from, to).await
+        let mut read = EventStore::read(&self.faulty, stream, from, to).await?;
+        if let Some((of, sequence)) = &*locked(&self.lost) {
+            if *of == stream.to_cover() {
+                (read.pages).retain(|page| page.plain_sequence() != *sequence);
+            }
+        }
+        Ok(read)
     }
 
     async fn find_command(
@@ -228,6 +246,11 @@ impl EventStore for Disk {
 
 impl PositionStore for Disk {
     async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+        let hidden = |times: u32| times.checked_sub(1);
+        let order = Ordering::Relaxed;
+        if self.blind.fetch_update(order, order, hidden).is_ok() {
+            return Err(unreadable());
+        }
         self.faulty.position(key).await
     }
 
@@ -237,6 +260,11 @@ impl PositionStore for Disk {
     ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
         self.faulty.waiting(handler).await
     }
+}
+
+/// A store that cannot be read for a moment.
+pub(crate) fn unreadable() -> StoreError {
+    StoreError::transient(angzarr_ports::Cause::new("busy", []))
 }
 
 /// What the handler does with its next book of a stream, in place of
@@ -249,6 +277,8 @@ pub(crate) enum Does {
     Panics,
     /// It handles the events below this one.
     StopsAt(u64),
+    /// It says it handled the events below this one, and wrote nothing.
+    Claims(u64),
     /// It waits for the test, then handles the book whole.
     Waits(oneshot::Receiver<()>),
     /// It waits for the test, then fails under this code.
@@ -262,6 +292,8 @@ pub(crate) struct Ledger {
     attempts: Mutex<Vec<u32>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
     paused: Mutex<BTreeSet<Vec<u8>>>,
+    /// Whether it is paused cannot be read.
+    pub(crate) pauses_hidden: AtomicBool,
     /// One event a call.
     pub(crate) one_a_call: bool,
 }
@@ -285,6 +317,7 @@ impl Ledger {
             attempts: Mutex::default(),
             script: Mutex::default(),
             paused: Mutex::default(),
+            pauses_hidden: AtomicBool::new(false),
             one_a_call: false,
         }
     }
@@ -390,6 +423,9 @@ impl Handler for Ledger {
 
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
         Box::pin(async move {
+            if self.pauses_hidden.load(Ordering::Relaxed) {
+                return Err(unreadable());
+            }
             let halted = locked(&self.paused).contains(&root_of(stream.cover()));
             let letters = self.disk.plain().park_mark(COMPONENT, stream.at()).await?;
             Ok(halted || !letters.is_empty())
@@ -410,6 +446,7 @@ impl Handler for Ledger {
             match does {
                 None => self.handled(&book, book.next()).await,
                 Some(Does::StopsAt(next)) => self.handled(&book, next).await,
+                Some(Does::Claims(next)) => Handled::To { next },
                 Some(Does::Fails(code)) => Handled::Failed(failure(code)),
                 Some(Does::Parks(code)) => self.parked(&book, code).await,
                 Some(Does::Panics) => panic!("the test's own: business code that panics"),
