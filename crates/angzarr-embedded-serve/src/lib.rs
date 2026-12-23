@@ -107,6 +107,11 @@ mod exposure;
 #[path = "dual_client.test.rs"]
 mod dual_client;
 
+// An error too large for a gRPC status, over a connection.
+#[cfg(test)]
+#[path = "large_errors.test.rs"]
+mod large_errors;
+
 // A stored older shape, read over gRPC.
 #[cfg(test)]
 #[path = "upcast_reads.test.rs"]

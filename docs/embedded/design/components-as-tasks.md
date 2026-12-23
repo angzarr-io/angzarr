@@ -272,7 +272,8 @@ remove.
     neither may link tonic (R10, `just router-no-grpc`).
   - The S3 suite compares what the two clients answer: the message, or the
     code, key and args. They differ only where gRPC has a limit of its own,
-    on an error's size and a message's (angzarr-proto-status's docs).
+    on an error's size, whose longest args are cut to fit, and a message's
+    (angzarr-proto-status's docs).
 - **D4. Describe.** Each task answers `ComponentService.Describe` from its
   descriptor; registration builds the task from a `ComponentDescriptor`.
 - **D5. Handle answers its own stream only.** Handle answers once its own

@@ -16,14 +16,15 @@
 //!
 //! Two sizes bound what crosses, and neither bounds a call in this process:
 //!
-//! - **an error** travels in the response's headers, its args twice (in the
-//!   `ErrorInfo` and in the `DiagnosticList`), and an HTTP/2 client takes
-//!   headers up to a limit of its own, 16 KiB by hyper's default. One whose
-//!   args are past about 8 KiB in all, a long third party's `ext_err_txt`
-//!   say, does not arrive: its caller has the transport's failure instead,
-//!   with no key, and under a status whose class may be another (a fatal bug
-//!   read as one to retry). A host that expects such errors raises the limit
-//!   on the channel it makes (`Endpoint::http2_max_header_list_size`);
+//! - **an error** travels in the response's headers, whose size every client
+//!   bounds and refuses the whole response past: its caller would have the
+//!   transport's failure in its place, with no key and under another class.
+//!   So [`to_status`] makes it fit the least any client takes by default
+//!   (8 KiB): its longest args, and the listed errors', are cut at a
+//!   character, each marked `[...]` where it ends, until it does. The code,
+//!   the key and every other arg arrive as they are. This is the outermost
+//!   layer: a third party's text (`ext_err_txt`) is verbatim everywhere
+//!   inside, and adapted here to what carries it;
 //! - **a request or an answer** past 4 MiB, tonic's default, is refused
 //!   OUT_OF_RANGE. A host raises it on the tonic client it hands the
 //!   generated client (`max_decoding_message_size`), and on the server.
@@ -32,6 +33,7 @@
 //! trait (angzarr-proto's `build_services.rs`) do around that conversion.
 
 pub mod call;
+mod fit;
 
 use std::collections::BTreeMap;
 
@@ -78,8 +80,18 @@ struct RpcStatus {
 const ERROR_DOMAIN: &str = "angzarr.io";
 
 /// `error` as the gRPC status it travels as (the module's docs). A status is
-/// never OK: an error under `Ok` is the bug of whoever made it, INTERNAL.
+/// never OK: an error under `Ok` is the bug of whoever made it, INTERNAL. One
+/// too large for its caller to be sure to receive has its longest args cut.
 pub fn to_status(error: &CodedError) -> Status {
+    let whole = whole_status(error);
+    match fit::fits(&whole) {
+        true => whole,
+        false => fit::cut_to_fit(error),
+    }
+}
+
+/// `error` as its status, whatever its size.
+fn whole_status(error: &CodedError) -> Status {
     let code = match error.code {
         Code::Ok => Code::Internal,
         code => code,
