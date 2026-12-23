@@ -234,19 +234,11 @@ pin this repository by full commit hash).
 ## Linked-Intent Development (MANDATORY)
 
 **Consult the `linked-intent-dev` skill for ALL code changes**, bug fixes included. Intent flows one way:
-high-level design, part designs, scenarios, failing tests, code. Each phase is approved by the owner, or an
-inspector they name, before the next; anything that reads two ways goes back to the owner.
+high-level design, part designs, rules, scenarios and failing tests, code. The owner approves at each stop; anything
+that reads two ways goes back to the owner.
 
-- **Requirements are Gherkin rules, not EARS.** One `Rule:` in a feature file is one requirement. Where the skill
-  says EARS spec, spec line or `{node}-specs.md`, read `Rule:`; no specs file is written.
-- The rule's title is the requirement: one behaviour, one sentence, in the owner's words, clear when found alone
-  ("When ..., ..."). The text beneath says why and what it does not cover, and adds no requirement.
-- Its ID is a tag on the rule, `@<AREA>-<NNN>`, never renumbered or reused. `C-NNNN` tags stay on scenarios.
-- Each rule has at least one scenario, and one for each way it could be misread.
-- Search for a rule that covers or contradicts the behaviour before writing one. Changing what a rule says is the
-  owner's decision: quote it and ask.
-- Code and tests cite the rule where the behaviour starts: `// @spec BUS-ORDER-001`.
-- First stop: the design, the rules and one line for each scenario. Second stop: the full scenarios and failing tests.
+- **Requirements are Gherkin rules, not EARS**: one `Rule:` with an ID is one requirement, and code cites it with
+  `// @spec BUS-ORDER-001`. `docs/gherkin-rules.md` says how, and which three stops apply. Read it before the skill.
 - Project intent goes into these documents, never only into an agent's memory.
 
 | What you need | Where to look |

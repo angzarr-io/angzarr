@@ -8,7 +8,10 @@ An application that records what happened, rather than only its latest state, ge
 
 ## Approach
 
-angzarr is that plumbing as a library. The application writes small pieces of business code; angzarr stores their events, routes messages between them, and delivers each root's events in order.
+angzarr is a CQRS and event-sourcing framework, supplied as a library. The application writes small pieces of business code; angzarr stores their events, routes messages between them, and delivers each root's events in order.
+
+- **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
+- **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader touches the write side, and no command writes a read model.
 
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
 - **Events drive everything else.** Handlers are told of events and react.
@@ -48,13 +51,21 @@ angzarr is that plumbing as a library. The application writes small pieces of bu
 
 ```mermaid
 flowchart LR
-  caller[Caller] -->|command| agg[Aggregates]
-  agg -->|events| store[(Store)]
+  subgraph write[Write side]
+    agg[Aggregates]
+    store[(Event store)]
+  end
+  subgraph read[Read side]
+    proj[Projectors]
+    model[(Read models)]
+  end
+  caller[Caller] -->|command| agg
+  agg -->|events| store
   store -->|what was committed| bus[Bus]
-  bus --> proj[Projectors]
+  bus --> proj
   bus --> react[Policies, reactors, process managers]
   react -->|commands, facts| agg
-  proj --> model[(Read models)]
+  proj --> model
   reader[Reader] --> model
   person[Operator] --> manage[Management]
   manage --> store
@@ -78,7 +89,7 @@ flowchart LR
 No start, connection or read lists or replays the store. The alternative, comparing every root at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet root waits for its next event or for a person.
 
 ### A reader reads what is there
-A reader never asks for a read model to be brought up to date. A read model kept in memory is a cache: when an event arrives, that root alone catches up. A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
+A reader never asks for a read model to be brought up to date. A read model that lists many roots is kept in files or a database, so it is whole after a restart. One used to look up a single root may be a bounded cache in memory: when an event arrives, that root alone catches up. A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
