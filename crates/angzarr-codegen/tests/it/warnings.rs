@@ -110,7 +110,7 @@ fn a_policy_missing_any_source_of_its_generation_is_skipped_and_not_registered()
 /// them is told of each source it lacks, the second as the first.
 #[test]
 fn an_application_lacking_any_source_of_a_policy_it_lists_is_told() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: order\
                   \n    kind: aggregate\

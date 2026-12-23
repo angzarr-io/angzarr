@@ -1,6 +1,6 @@
 //! The host's config: its schema, `angzarr.yaml`, is
 //! angzarr-embedded-host-config's, re-exported here ([`HostConfig`] and its
-//! children, the versioned [`loader`] and its [`FIXTURES`]), and read
+//! children, its [`loader`]), and read
 //! strictly ([`parse`]): a config that does not load is refused as
 //! [`HostError::ConfigInvalid`], its cause the reader's error naming the
 //! key path where it goes wrong. What the schema cannot know is here: the
@@ -37,7 +37,7 @@ use angzarr_embedded::{
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
     HandlersConfig, HostConfig, Language, Languages, Launch, Multiplier, OnFailure, Placement,
-    RetryConfig, SnapshotsConfig, StoreConfig, Supervision, Unplaced, CURRENT, FILE_NAME, FIXTURES,
+    RetryConfig, SnapshotsConfig, StoreConfig, Supervision, Unplaced, CURRENT, FILE_NAME,
     IN_PROCESS_LANGUAGE, KEY, KIND,
 };
 use coded_diagnostic::Report;

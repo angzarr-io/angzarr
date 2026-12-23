@@ -94,13 +94,11 @@
 //! ```
 //!
 //! - **Versioned.** The file is stamped `schema_version` ([`KEY`]), an
-//!   unsigned integer that only increases; this build reads version
-//!   [`CURRENT`]. A newer file is refused (`angzarr-yaml-too-new`), never
-//!   half-read. A file with no stamp (an empty or comment-only file
-//!   among them) is the oldest generation, version 0, which has version
-//!   1's shape, and loads through every step. A later version adds a step
-//!   from the one before it to [`loader`], and a fixture of the old version
-//!   to [`FIXTURES`].
+//!   unsigned integer that only increases, and this build reads version
+//!   [`CURRENT`] alone. A newer file is refused (`angzarr-yaml-too-new`) and
+//!   so is an older one (`angzarr-yaml-too-old`), each naming the version it
+//!   has, never half-read. A file with no stamp (an empty or comment-only
+//!   file among them) is read as the current version.
 //! - **Strict.** Every mapping refuses a key it does not know, a missing
 //!   required key (a component's `name`, `language` or `kind`) is refused,
 //!   and so is a value outside a closed set (`kind`, `expose`,
@@ -124,7 +122,7 @@ use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 
-use angzarr_yaml::versioned::{Fixture, LoadError, Loader, Migrations};
+use angzarr_yaml::versioned::{LoadError, Loader, Migrations};
 use serde::Deserialize;
 
 pub use angzarr_yaml;
@@ -144,198 +142,14 @@ pub const KEY: &str = angzarr_yaml::versioned::DEFAULT_KEY;
 /// The version this build reads and writes.
 pub const CURRENT: u32 = 7;
 
-/// The config's loader: kind [`KIND`], stamped under [`KEY`], at version
-/// [`CURRENT`], with a step from every older version it still reads:
-///
-/// - **0 to 1**: a file with no stamp, written before the stamp, which
-///   already had version 1's shape: nothing but the stamp, which the loader
-///   writes.
-/// - **1 to 2**: `supervision` gains its health keys
-///   (`health_check_interval_ms`, `health_check_deadline_ms`,
-///   `unhealthy_grace_ms`, `unhealthy_restart_limit`; decision 14.63).
-///   A key left out is its default, so the step writes none: a version-1
-///   file is a version-2 file left at its defaults, and the stamp is what
-///   tells a version-1 reader to refuse a file that may give them (as too
-///   new, never as an unknown key).
-/// - **2 to 3**: `supervision` gains `unhealthy_reset_ms`, the healthy
-///   window after which a component's restart count clears (decision
-///   14.67), its default left in place as version 2's health keys were.
-/// - **3 to 4**: `store` gains `snapshots` (how often an aggregate's
-///   snapshots are stored), left at its default. Whether a component is
-///   snapshotted is no key here: its proto's declared state says
-///   (decision 14.170).
-/// - **4 to 5**: a `component` entry gains `inherit_env` (whether its child
-///   inherits the host's environment; true, as a version-4 file's children
-///   did), and `supervision` gains
-///   `start_poll_ms` and `restart_backoff_multiplier`, each left at its
-///   default. A file still naming an aggregate `domain` (a component's
-///   `kind: domain`, or `store.snapshots.domain`) is refused, never
-///   translated ([`no_domain`]).
-/// - **5 to 6**: the `policy` mapping's `on_bug` becomes the `handlers`
-///   mapping's `on_handler_failure`, every event handler's failure
-///   setting (decision 14.163): `move_past` is `skip`, `stay` is `park`;
-///   `handlers` gains `park_bound`, left at its default ([`handlers`]).
-/// - **6 to 7**: a `component` entry gains `on_handler_failure` and
-///   `park_bound`, an event handler's own failure setting (decision
-///   14.163: every event handler has its own), each left unset, so the
-///   handler follows the `handlers` mapping as a version-6 file's did;
-///   `store` gains `wedged_write_factor` (decision 14.164), left at its
-///   default; `supervision` gains `restart_backoff_jitter` and
-///   `liveness_failure_threshold` (decision 14.164), each left at its
-///   default, and its `restart_backoff_multiplier` is a decimal, a
-///   version-6 file's integer read as one.
+/// The config's loader: kind [`KIND`], stamped under [`KEY`], reading
+/// version [`CURRENT`] alone. It has no step from an older one: the file is
+/// edited to the current keys, so no old key is read under a new meaning.
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
-        .step(0, same_shape)
-        .step(1, same_shape)
-        .step(2, same_shape)
-        .step(3, same_shape)
-        .step(4, no_domain)
-        .step(5, handlers)
-        .step(6, same_shape)
         .build()
-        .expect("the host config's migration chain is whole")
+        .expect("a loader with no steps is whole")
 }
-
-/// A step that edits nothing: the next version reads the file as it is,
-/// a key it adds left at its default.
-fn same_shape(_: &mut angzarr_yaml::Value) -> Result<(), angzarr_yaml::versioned::MigrationError> {
-    Ok(())
-}
-
-/// The 4-to-5 step: edits nothing, and refuses a file that names an
-/// aggregate by the word older versions used, `domain`, as a component's
-/// `kind` or as `store.snapshots`' key
-/// ([`MigrationError::Retired`](angzarr_yaml::versioned::MigrationError::Retired),
-/// naming where, and `aggregate` to write instead). There is no
-/// translation: angzarr is pre-release, and its config keeps no older shape.
-fn no_domain(doc: &mut angzarr_yaml::Value) -> Result<(), angzarr_yaml::versioned::MigrationError> {
-    let retired = |at: String| angzarr_yaml::versioned::MigrationError::Retired {
-        at,
-        was: "domain".to_string(),
-        now: "aggregate".to_string(),
-    };
-    let components = doc.get("component").and_then(|c| c.as_seq()).unwrap_or(&[]);
-    if let Some(index) = components
-        .iter()
-        .position(|c| c.get("kind").and_then(|k| k.as_str()) == Some("domain"))
-    {
-        return Err(retired(format!("component[{index}].kind")));
-    }
-    let snapshots = doc.get("store").and_then(|s| s.get("snapshots"));
-    if snapshots.and_then(|s| s.get("domain")).is_some() {
-        return Err(retired("store.snapshots.domain".to_string()));
-    }
-    Ok(())
-}
-
-/// The 5-to-6 step: `policy.on_bug` as `handlers.on_handler_failure`,
-/// `move_past` as `skip` and `stay` as `park` (decision 14.163: the
-/// policy's bug setting is every event handler's failure setting). A file
-/// with no `policy` mapping is left as it is.
-fn handlers(doc: &mut angzarr_yaml::Value) -> Result<(), angzarr_yaml::versioned::MigrationError> {
-    use angzarr_yaml::versioned::rename_key;
-    if doc.get("policy").is_none() {
-        return Ok(());
-    }
-    rename_key(doc, "policy", "handlers")?;
-    let Some(handlers) = doc.get_mut("handlers") else {
-        return Ok(());
-    };
-    rename_key(handlers, "on_bug", "on_handler_failure")?;
-    if let Some(angzarr_yaml::Value::Scalar(mode)) = handlers.get_mut("on_handler_failure") {
-        let renamed = match mode.as_str() {
-            "move_past" => Some("skip"),
-            "stay" => Some("park"),
-            _ => None,
-        };
-        if let Some(renamed) = renamed {
-            *mode = renamed.to_string();
-        }
-    }
-    Ok(())
-}
-
-/// A config at every version the [`loader`] reads, and what each must
-/// load to: `Loader::assert_fixtures` holds old files to the current
-/// schema.
-pub const FIXTURES: &[Fixture<'static>] = &[
-    Fixture {
-        name: "fixtures/v0-unstamped.yaml",
-        input: include_str!("../fixtures/v0-unstamped.yaml"),
-        expected: Some(include_str!("../fixtures/v0-unstamped.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v1-documented.yaml",
-        input: include_str!("../fixtures/v1-documented.yaml"),
-        expected: Some(include_str!("../fixtures/v1-documented.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v1-minimal.yaml",
-        input: include_str!("../fixtures/v1-minimal.yaml"),
-        expected: Some(include_str!("../fixtures/v1-minimal.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v2-documented.yaml",
-        input: include_str!("../fixtures/v2-documented.yaml"),
-        expected: Some(include_str!("../fixtures/v2-documented.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v2-minimal.yaml",
-        input: include_str!("../fixtures/v2-minimal.yaml"),
-        expected: Some(include_str!("../fixtures/v2-minimal.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v3-documented.yaml",
-        input: include_str!("../fixtures/v3-documented.yaml"),
-        expected: Some(include_str!("../fixtures/v3-documented.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v3-minimal.yaml",
-        input: include_str!("../fixtures/v3-minimal.yaml"),
-        expected: Some(include_str!("../fixtures/v3-minimal.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v4-documented.yaml",
-        input: include_str!("../fixtures/v4-documented.yaml"),
-        expected: Some(include_str!("../fixtures/v4-documented.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v4-minimal.yaml",
-        input: include_str!("../fixtures/v4-minimal.yaml"),
-        expected: Some(include_str!("../fixtures/v4-minimal.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v5-documented.yaml",
-        input: include_str!("../fixtures/v5-documented.yaml"),
-        expected: Some(include_str!("../fixtures/v5-documented.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v5-minimal.yaml",
-        input: include_str!("../fixtures/v5-minimal.yaml"),
-        expected: Some(include_str!("../fixtures/v5-minimal.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v6-documented.yaml",
-        input: include_str!("../fixtures/v6-documented.yaml"),
-        expected: Some(include_str!("../fixtures/v6-documented.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v6-minimal.yaml",
-        input: include_str!("../fixtures/v6-minimal.yaml"),
-        expected: Some(include_str!("../fixtures/v6-minimal.expected.yaml")),
-    },
-    Fixture {
-        name: "fixtures/v7-documented.yaml",
-        input: include_str!("../fixtures/v7-documented.yaml"),
-        expected: None,
-    },
-    Fixture {
-        name: "fixtures/v7-minimal.yaml",
-        input: include_str!("../fixtures/v7-minimal.yaml"),
-        expected: None,
-    },
-];
 
 /// The host's whole config. Every mapping refuses a key it does not know.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

@@ -21,7 +21,7 @@ fn test_app_reads_the_crates_config_and_writes_into_out_dir() {
             crate::disk::create_dir_all(&out).unwrap();
             crate::disk::write(
                 root.join("angzarr.yaml"),
-                "schema_version: 1\
+                "schema_version: 7\
              \ncomponent:\
              \n  - name: carts\
              \n    kind: aggregate\

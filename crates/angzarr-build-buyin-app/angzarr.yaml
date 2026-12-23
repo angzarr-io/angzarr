@@ -2,7 +2,7 @@
 # component in process (the generated register()), each listed, and the
 # store in memory, so a run leaves nothing behind. The process manager is
 # listed by its component name (decision 14.50: pmg- and its aggregate).
-schema_version: 1
+schema_version: 7
 component:
   - name: wallet
     language: rust

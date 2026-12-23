@@ -65,7 +65,7 @@ fn generate() {
     let config = app.join("angzarr.yaml");
     crate::disk::write(
         &config,
-        "schema_version: 1\
+        "schema_version: 7\
          \ncomponent:\
          \n  - name: wallet\
          \n    kind: aggregate\

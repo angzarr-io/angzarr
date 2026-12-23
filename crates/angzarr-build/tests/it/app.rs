@@ -299,7 +299,7 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
     let config = out.join("angzarr.yaml");
     crate::disk::write(
         &config,
-        "schema_version: 1\
+        "schema_version: 7\
          \ncomponent:\
          \n  - name: wallet\
          \n    kind: aggregate\
@@ -358,7 +358,7 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
     let config = out.join("angzarr.yaml");
     crate::disk::write(
         &config,
-        "schema_version: 1\
+        "schema_version: 7\
          \ncomponent:\
          \n  - name: wallet\
          \n    kind: aggregate\
@@ -467,7 +467,7 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
     let config = root.join("angzarr.yaml");
     crate::disk::write(
         &config,
-        "schema_version: 1\ncomponent:\n  - name: ghost\n    kind: aggregate\n    language: rust\n",
+        "schema_version: 7\ncomponent:\n  - name: ghost\n    kind: aggregate\n    language: rust\n",
     )
     .unwrap();
     let linted = lint_app(

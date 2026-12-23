@@ -524,7 +524,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
 fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     // The user moved the table to a Go child of their own and kept the
     // player in Rust; the seed still says the player is Python.
-    let mine = "schema_version: 1\
+    let mine = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
                 \n    kind: aggregate\
@@ -599,7 +599,7 @@ fn a_seed_exposing_a_process_manager_is_refused() {
 
 #[test]
 fn an_existing_config_with_lints_is_refused() {
-    let mine = "schema_version: 1\
+    let mine = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: dealer\
                 \n    kind: aggregate\
@@ -637,7 +637,7 @@ fn the_generated_configs_have_no_lints() {
 
 #[test]
 fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -669,7 +669,7 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
 
 #[test]
 fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -695,7 +695,7 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
     // The table alone, and the player-to-table policy listed: it reads the
     // player, which nothing of the application owns. A policy of the
     // protos the config does not list is not registered, and no lint.
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -712,7 +712,7 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
             aggregate: "player".to_string(),
         }]
     );
-    let table = "schema_version: 1\
+    let table = "schema_version: 7\
                  \ncomponent:\
                  \n  - name: table\
                  \n    kind: aggregate\
@@ -725,7 +725,7 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
 fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
     // A Python child serving the player-to-table policy, by its name from
     // the protos, beside the table alone.
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -750,7 +750,7 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
     const WALLET: &str = "io/angzarr/examples/v1/wallet.proto";
     let files = [BLACKJACK[0], BLACKJACK[1], BLACKJACK[2], WALLET];
     let set = descriptors(&files);
-    let base = "schema_version: 1\
+    let base = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
                 \n    kind: aggregate\
@@ -778,7 +778,7 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
 
 #[test]
 fn lint_app_flags_exposing_anything_but_an_aggregate() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -810,7 +810,7 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
         ],
         "an exposed aggregate is fine; a projector is not checked against the protos"
     );
-    let buyin = "schema_version: 1\
+    let buyin = "schema_version: 7\
                  \ncomponent:\
                  \n  - name: wallet\
                  \n    kind: aggregate\
@@ -834,7 +834,7 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
 
 #[test]
 fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -850,7 +850,7 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
             language: "cobol".to_string(),
         }]
     );
-    let empty = "schema_version: 1\
+    let empty = "schema_version: 7\
                  \ncomponent:\
                  \n  - name: table\
                  \n    kind: aggregate\
@@ -875,7 +875,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     for (config, key_path) in [
         // An unknown key, of a component and of a table.
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: player\
              \n    kind: aggregate\
@@ -885,7 +885,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "component[0].lanuch",
         ),
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \nretry:\
              \n  max_race_runz: 0\
              \n",
@@ -893,7 +893,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         ),
         // A value outside a closed set.
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: table\
              \n    kind: saga\
@@ -902,7 +902,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "component[0].kind",
         ),
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: table\
              \n    kind: aggregate\
@@ -920,7 +920,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         ),
         // A component with no kind (the owner's ruling: kind is required).
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: table\
              \n    language: rust\
@@ -929,14 +929,14 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         ),
         // A key of the wrong type.
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \nstore:\
              \n  in_memory: yes\
              \n",
             "store.in_memory",
         ),
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \nsupervision:\
              \n  call_timeout_ms: -1\
              \n",
@@ -966,27 +966,25 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     }
 }
 
-/// A config with no stamp is the oldest generation, version 0, which has
-/// version 1's shape: it reads through every step, and lints as the
-/// stamped one does; so does the same file stamped any older version.
+/// A config with no stamp is read as the current version, so it lints as the
+/// stamped one does; one of an older version does not load, so the lint
+/// refuses it as `angzarr run` would.
 #[test]
-fn an_unstamped_or_older_config_lints_as_the_current_one() {
+fn an_unstamped_config_lints_as_the_current_one_and_an_older_is_refused() {
     let stamped = golden("blackjack", "angzarr.yaml");
     assert!(stamped.contains("\nschema_version: 7\n"), "{stamped}");
-    for older in ["1", "2", "3", "4", "5", "6"] {
-        let config = stamped.replace(
-            "\nschema_version: 7\n",
-            &format!("\nschema_version: {older}\n"),
-        );
-        assert_eq!(lints(&config, BLACKJACK), [], "version {older}");
-    }
     let unstamped = stamped.replace("\nschema_version: 7\n", "\n");
     assert_eq!(lints(&unstamped, BLACKJACK), []);
+    let older = stamped.replace("\nschema_version: 7\n", "\nschema_version: 6\n");
+    assert!(matches!(
+        lint_app(&older, &descriptors(BLACKJACK), BLACKJACK),
+        Err(CodegenError::App(AppError::Config { .. }))
+    ));
 }
 
 #[test]
 fn remote_aggregates_are_the_aggregates_not_in_rust_or_given_a_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -1012,7 +1010,7 @@ fn remote_aggregates_are_the_aggregates_not_in_rust_or_given_a_launch() {
 /// or upcaster not in Rust, or given a `launch`, by name.
 #[test]
 fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: player\
                   \n    kind: aggregate\
@@ -1038,7 +1036,7 @@ fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
 /// `launch`, an aggregate included, by name and in the config's order.
 #[test]
 fn in_process_components_are_those_in_rust_with_no_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -1295,7 +1293,7 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
 /// nothing starts it.
 #[test]
 fn a_process_manager_with_a_starting_input_is_not_warned_of() {
-    let buyin = "schema_version: 1\ncomponent:\n  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n";
+    let buyin = "schema_version: 7\ncomponent:\n  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n";
     let linted = lint_app(buyin, &descriptors(BUYIN), BUYIN).unwrap();
     assert!(
         linted
