@@ -65,6 +65,32 @@ impl Reach {
     }
 }
 
+/// Who may reach which aggregate: how far each is served. One value the
+/// host builds from its configuration, which every edge asks before a call
+/// goes further. An aggregate it does not name is served to nobody.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exposure(BTreeMap<String, Reach>);
+
+impl Exposure {
+    /// Each of `served` as far as its reach; every other aggregate, and
+    /// one given [`Reach::None`], to nobody.
+    pub fn new<A: Into<String>>(served: impl IntoIterator<Item = (A, Reach)>) -> Exposure {
+        let served = served.into_iter();
+        Exposure(served.map(|(name, reach)| (name.into(), reach)).collect())
+    }
+
+    /// Whether a call to `aggregate` that arrived from `arrival` may go
+    /// further, or why not: the [`Hidden`] an edge logs, answering its
+    /// caller as it answers for an aggregate that is not there.
+    pub fn admits(&self, aggregate: &str, arrival: Arrival) -> Result<(), Hidden> {
+        Err(Hidden {
+            aggregate: aggregate.to_string(),
+            arrival,
+            reach: Reach::None,
+        })
+    }
+}
+
 /// What says, per aggregate, how far it is served: the embedded host's expose
 /// map, a distributed coordinator's single aggregate, a read container's
 /// configured table. An aggregate it does not name is not served.

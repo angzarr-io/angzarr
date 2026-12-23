@@ -100,3 +100,7 @@ where
 #[cfg(test)]
 #[path = "lib.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exposure.test.rs"]
+mod exposure;

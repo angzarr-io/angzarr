@@ -32,7 +32,7 @@ const TABLE_FULL: &str = "test.table.v1.TableFull";
 const ARRIVE: &str = "test.table.v1.Arrive";
 const ARRIVED: &str = "test.table.v1.Arrived";
 /// The table's one projector.
-const SUMMARY: &str = "table-summary";
+pub(crate) const SUMMARY: &str = "table-summary";
 
 fn any(type_name: &str) -> Any {
     Any {
@@ -98,12 +98,13 @@ impl ProjectorHandler for Summary {
     }
 }
 
-fn descriptor() -> ComponentDescriptor {
+/// The table's descriptor, as an aggregate named `aggregate`.
+fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Table".to_string(),
         rules_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            aggregate: AGGREGATE.to_string(),
+            aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
@@ -139,13 +140,13 @@ fn descriptor() -> ComponentDescriptor {
 }
 
 /// The summary projector's descriptor, as its proto would generate it:
-/// its name its own, of the table.
-fn summary_descriptor() -> ComponentDescriptor {
+/// its name its own, of `aggregates`.
+fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: Summary.name().to_string(),
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-            input_aggregates: vec![AGGREGATE.to_string()],
+            input_aggregates: aggregates.iter().map(|a| a.to_string()).collect(),
             accepts_resequenced: false,
             keeps_position: false,
         })),
@@ -156,10 +157,20 @@ pub(crate) type TableApp = App<Arc<MemoryStore>>;
 
 /// The table and its projector, registered.
 pub(crate) fn table_registry() -> Registry {
+    tables(&[AGGREGATE])
+}
+
+/// The table under each of `aggregates`' names, and its projector of them
+/// all, registered.
+pub(crate) fn tables(aggregates: &[&str]) -> Registry {
     let mut registry = Registry::new();
+    for aggregate in aggregates {
+        registry
+            .command_handler(aggregate, Table, descriptor_of(aggregate))
+            .expect("registers");
+    }
     registry
-        .command_handler(AGGREGATE, Table, descriptor())
-        .and_then(|registry| registry.described_projector(summary_descriptor(), Summary))
+        .described_projector(summary_descriptor(aggregates), Summary)
         .expect("registers");
     registry
 }
@@ -211,7 +222,7 @@ pub(crate) fn command(n: u8, type_name: &str) -> CommandBook {
     }
 }
 
-fn fact(n: u8) -> ReferenceBook {
+pub(crate) fn fact(n: u8) -> ReferenceBook {
     ReferenceBook {
         cover: Some(cover(n)),
         page: Some(FactPage {

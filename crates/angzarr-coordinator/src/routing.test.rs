@@ -112,3 +112,39 @@ fn a_route_is_served_or_the_hidden_reason() {
         })
     );
 }
+
+/// Why: this is the one decision of who may reach an aggregate, so it is
+/// tested whole: every reach against every arrival, an aggregate given no
+/// reach and one never named alike. A refusal says why, for the log: how
+/// far the aggregate is served and where the call arrived.
+#[test]
+fn an_exposure_admits_an_arrival_as_far_as_the_aggregate_is_served() {
+    let exposure = Exposure::new([
+        ("public", Reach::Ip),
+        ("inside", Reach::Loopback),
+        ("hidden", Reach::None),
+    ]);
+    let table = [
+        ("public", Arrival::Loopback, None),
+        ("public", Arrival::Ip, None),
+        ("inside", Arrival::Loopback, None),
+        ("inside", Arrival::Ip, Some(Reach::Loopback)),
+        ("hidden", Arrival::Loopback, Some(Reach::None)),
+        ("hidden", Arrival::Ip, Some(Reach::None)),
+        ("nobody", Arrival::Loopback, Some(Reach::None)),
+        ("nobody", Arrival::Ip, Some(Reach::None)),
+        ("", Arrival::Loopback, Some(Reach::None)),
+    ];
+    for (aggregate, arrival, refused_at) in table {
+        let refused = refused_at.map(|reach| Hidden {
+            aggregate: aggregate.to_string(),
+            arrival,
+            reach,
+        });
+        assert_eq!(
+            exposure.admits(aggregate, arrival).err(),
+            refused,
+            "{aggregate} from {arrival:?}"
+        );
+    }
+}

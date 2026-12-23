@@ -50,7 +50,7 @@ pub use credential::{constant_time_eq, Credential, Scheme};
 pub use denied::Denied;
 pub use gate::{AuditSink, Gate, Principal, Trusted};
 pub use refusal::{NoProvenance, PermissionDenied, Unauthenticated, Unimplemented};
-pub use routing::{Arrival, Hidden, Reach, Served};
+pub use routing::{Arrival, Exposure, Hidden, Reach, Served};
 
 #[cfg(feature = "commands")]
 pub use commands::{Commands, NoCommands, Synced, COMMANDS_NOT_SERVED};
