@@ -6,7 +6,7 @@ use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
     DeadLetter, DeadLetterAt, LetterId, Replay, ReplayOutcome, ReplayWarning, StoreError,
-    Suspension,
+    SuspendedStream, Suspension,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -230,20 +230,26 @@ pub(crate) fn replay(
     })
 }
 
-/// A suspension's stored row: its aggregate, its root's bytes (none for
-/// every root, else sixteen) and its component (`''` for every handler).
-/// A root of another length is [`bad_root`].
+/// A suspension's stored row: its aggregate, its stream's edition (`''` for
+/// main) and root (sixteen bytes), or neither for the whole aggregate, and
+/// its component (`''` for every handler). A root of another length, or
+/// none in an edition, is [`bad_root`].
 pub(crate) fn suspension(
     aggregate: String,
+    edition: String,
     root: &[u8],
     component: String,
 ) -> Result<Suspension, StoreError> {
+    let stream = match (edition.as_str(), root) {
+        ("", []) => None,
+        _ => Some(SuspendedStream {
+            root: stream_root(root)?,
+            edition: Some(edition).filter(|e| !e.is_empty()),
+        }),
+    };
     Ok(Suspension {
         aggregate,
-        root: match root {
-            [] => None,
-            root => Some(stream_root(root)?),
-        },
+        stream,
         component: Some(component).filter(|c| !c.is_empty()),
     })
 }

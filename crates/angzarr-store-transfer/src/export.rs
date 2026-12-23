@@ -184,13 +184,7 @@ fn row_at(row: &ExportRow) -> RowAt {
         ExportRow::Suspension(suspension) => {
             return RowAt {
                 kind: "suspension",
-                stream: format!(
-                    "{}:{}",
-                    suspension.aggregate,
-                    (suspension.root.as_ref())
-                        .map(ToString::to_string)
-                        .unwrap_or_default()
-                ),
+                stream: stream_text(&suspension.scope()),
                 place: suspension.component.clone().unwrap_or_default(),
             }
         }
@@ -307,13 +301,14 @@ impl<'p> Writer<'p> {
             }),
             ExportRow::Suspension(suspension) => Record::Suspension(SuspensionRecord {
                 aggregate: suspension.aggregate.clone(),
-                root: match suspension.root {
-                    Some(root) => {
-                        let root: Uuid = root.into();
+                root: match suspension.stream() {
+                    Some(stream) => {
+                        let root: Uuid = stream.root.into();
                         Some(self.json(&self.uuid, &root.encode_to_vec(), &at)?)
                     }
                     None => None,
                 },
+                edition: suspension.scope().edition,
                 component: suspension.component.clone(),
             }),
             ExportRow::Outbox(_) => {

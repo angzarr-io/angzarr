@@ -23,7 +23,7 @@
 //! | 5 | `"schema_version": 5` | angzarr with dead letter ids (spec `398c4d1`): a dead letter's id and replays |
 //! | 6 | `"schema_version": 6` | angzarr with park marks (spec `8789d49`): the stream a letter parks, a replay's warnings, preview and hold |
 //! | 7 | `"schema_version": 7` | angzarr with reactors' states (spec `5b0d35d`): a `reactorState` record, counted by the end |
-//! | 8 | `"schema_version": 8` | angzarr with what a handler waits on (spec `5b0d35d`): a position's `waiting` |
+//! | 8 | `"schema_version": 8` | angzarr with what a handler waits on (spec `5b0d35d`): a position's `waiting`, a suspension's `edition` |
 //!
 //! A version 3 file written before the spec held the tombstone (angzarr
 //! `39fea79` to `d6b1439`) names angzarr-ports' `StreamClosed`; it is read

@@ -1126,13 +1126,19 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn released(&mut self, held: SelectStatement) -> Result<(), StoreError> {
         for row in self.rows(held).await? {
             let (_, cover) = stored_stream(&row)?;
-            let head = self.head(StreamRef::try_from(&cover)?).await?;
-            if head.next_sequence > 0 {
-                self.touched.push(Touched {
-                    stream: cover,
-                    head: head.next_sequence,
-                });
-            }
+            self.released_stream(StreamRef::try_from(&cover)?).await?;
+        }
+        Ok(())
+    }
+
+    /// [`released`](Self::released) for `stream` alone.
+    async fn released_stream(&mut self, stream: StreamRef<'_>) -> Result<(), StoreError> {
+        let head = self.head(stream).await?;
+        if head.next_sequence > 0 {
+            self.touched.push(Touched {
+                stream: stream.to_cover(),
+                head: head.next_sequence,
+            });
         }
         Ok(())
     }
@@ -1923,24 +1929,25 @@ impl DeadLetterStore for SqliteStore {
     }
 }
 
-/// `rows` of `runtime_state`, `(domain, root, component)` each, as
+/// `rows` of `runtime_state`, `(domain, edition, root, component)` each, as
 /// suspensions.
 fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspension>, StoreError> {
     (rows.into_iter())
         .map(|row| {
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
+            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
             rows::suspension(
                 row.try_get(0).map_err(unavailable)?,
+                row.try_get(1).map_err(unavailable)?,
                 &root,
-                row.try_get(2).map_err(unavailable)?,
+                row.try_get(3).map_err(unavailable)?,
             )
         })
         .collect()
 }
 
-/// The runtime's operational state in table `runtime_state` (migration
-/// 0013): a suspension put or lifted is a write as any other, and one of a
-/// root lifted hands that root's streams to the store's followers.
+/// The runtime's operational state in table `runtime_state` (migrations 0013
+/// and 0020): a suspension put or lifted is a write as any other, and one of
+/// a stream lifted hands that stream to the store's followers.
 impl RuntimeStore for SqliteStore {
     async fn suspend(&self, suspension: &Suspension) -> Result<(), StoreError> {
         let put = statements::put_suspension(suspension)?;
@@ -1957,11 +1964,8 @@ impl RuntimeStore for SqliteStore {
                 if ex.execute(statements::lift_suspension(suspension)).await? == 0 {
                     return Err(suspension.not_found());
                 }
-                match suspension.root {
-                    Some(root) => {
-                        let streams = statements::streams_of(&suspension.aggregate, root);
-                        ex.released(streams).await
-                    }
+                match suspension.stream() {
+                    Some(stream) => ex.released_stream(stream).await,
                     None => Ok(()),
                 }
             })

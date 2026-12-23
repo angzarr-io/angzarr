@@ -155,7 +155,7 @@ pub use readiness::{
     held_at_failure, held_by_marks, parked, Against, CountsAgainst, HeldCovers, Holds, LetterCount,
     LetterCounts,
 };
-pub use runtime_store::{RuntimeStore, Suspension};
+pub use runtime_store::{RuntimeStore, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{

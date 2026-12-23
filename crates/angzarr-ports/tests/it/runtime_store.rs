@@ -38,8 +38,8 @@ enum Bug {
     SuspendAgainRefused,
     /// A suspension put again is kept twice, so one resume leaves one.
     KeptTwice,
-    /// A stream's suspension holds main's stream alone.
-    EditionKeyed,
+    /// A stream's suspension holds its root in every edition.
+    EditionIgnored,
     /// A stream's suspension holds every root of its aggregate.
     RootIgnored,
     /// A suspension holds the same root of every aggregate.
@@ -50,8 +50,8 @@ enum Bug {
     AggregateHoldsNothing,
     /// A suspension for every handler holds no handler.
     EveryHoldsNone,
-    /// A resume lifts every suspension of its aggregate and root,
-    /// whichever handler it names.
+    /// A resume lifts every suspension of its stream, whichever handler
+    /// it names.
     ResumeLiftsTheScope,
     /// A resume of a suspension not in place answers success.
     ResumeOfNoneAnswers,
@@ -77,6 +77,8 @@ enum Bug {
     ResumeHandsOverNothing,
     /// A suspension lifted hands over main's stream alone.
     ResumeHandsOverMainAlone,
+    /// A suspension lifted hands over its root in every edition.
+    ResumeHandsOverEveryEdition,
 }
 
 /// `MemoryStore`'s rows and a set of suspensions beside them: clones
@@ -126,11 +128,11 @@ impl Kept {
             Some(c) => c == component || self.is(Bug::ComponentIgnored),
         };
         let aggregate = suspension.aggregate == stream.aggregate || self.is(Bug::AggregateIgnored);
-        let root = match suspension.root {
+        let root = match suspension.stream() {
             None => !self.is(Bug::AggregateHoldsNothing),
-            Some(root) => {
-                (root == stream.root || self.is(Bug::RootIgnored))
-                    && (stream.edition.is_none() || !self.is(Bug::EditionKeyed))
+            Some(held) => {
+                (held.root == stream.root || self.is(Bug::RootIgnored))
+                    && (held.edition == stream.edition || self.is(Bug::EditionIgnored))
             }
         };
         handler && aggregate && root
@@ -140,7 +142,7 @@ impl Kept {
         let mut held = self.suspensions.lock().unwrap();
         let at = held.iter().position(|s| s == suspension);
         if self.is(Bug::ResumeLiftsTheScope) {
-            held.retain(|s| s.aggregate != suspension.aggregate || s.root != suspension.root);
+            held.retain(|s| s.scope() != suspension.scope());
             return Ok(());
         }
         match at {
@@ -156,14 +158,21 @@ impl Kept {
         }
     }
 
-    /// The streams `suspension`, lifted, held, at their heads.
+    /// The streams this store (bug and all) hands over as `suspension` is
+    /// lifted, at their heads.
     async fn released(&self, suspension: &Suspension) -> Result<Vec<Touched>, StoreError> {
         let mut streams = Vec::new();
+        let Some(held) = suspension.stream() else {
+            return Ok(streams);
+        };
         for cover in self.events.covers(&suspension.aggregate).await? {
             let stream = StreamRef::try_from(&cover)?;
-            if Some(stream.root) != suspension.root
-                || (stream.edition.is_some() && self.is(Bug::ResumeHandsOverMainAlone))
-            {
+            let edition = if self.is(Bug::ResumeHandsOverMainAlone) {
+                stream.edition.is_none()
+            } else {
+                stream.edition == held.edition || self.is(Bug::ResumeHandsOverEveryEdition)
+            };
+            if stream.root != held.root || !edition {
                 continue;
             }
             let head = self.events.head(stream).await?.next_sequence;
@@ -423,15 +432,14 @@ fn the_put_twice_check_catches_a_refusal_or_a_second_row() {
     );
 }
 
-/// Why: a stream's suspension that misses an edition, or spills onto
-/// another root, aggregate or handler, hands a suspended handler its
+/// Why: a stream's suspension that spills onto another edition, root, aggregate or handler, hands a suspended handler its
 /// events or holds one the operator never named.
 #[test]
 fn the_stream_scope_check_catches_a_scope_too_narrow_or_too_wide() {
     catches_runtime!(
-        a_stream_suspension_holds_its_root_in_every_edition_and_nothing_else,
+        a_stream_suspension_holds_its_stream_in_its_edition_alone,
         kept,
-        EditionKeyed,
+        EditionIgnored,
         RootIgnored,
         AggregateIgnored,
         ComponentIgnored,
@@ -538,12 +546,13 @@ fn the_import_checks_catch_suspensions_dropped_or_unfenced() {
 }
 
 #[test]
-fn the_follow_check_catches_a_resume_handed_to_nobody_or_naming_main_alone() {
+fn the_follow_check_catches_a_resume_handing_over_another_stream_or_none() {
     catches_runtime!(
-        a_lifted_suspension_hands_over_its_streams,
+        a_lifted_suspension_hands_over_its_stream_alone,
         kept,
         ResumeHandsOverNothing,
         ResumeHandsOverMainAlone,
+        ResumeHandsOverEveryEdition,
     );
 }
 

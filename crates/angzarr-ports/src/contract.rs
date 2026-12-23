@@ -7390,7 +7390,7 @@ where
     let s = main_stream("order", 1);
     let mut rows = page_rows(s, &[page(0, 1)]);
     rows.push(ImportRow::Suspension(
-        Suspension::of_stream("order", s.root).for_component("summary"),
+        Suspension::of_stream(s).for_component("summary"),
     ));
     assert_eq!(
         store.import(&rows).await,

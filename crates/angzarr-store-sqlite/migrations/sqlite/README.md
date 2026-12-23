@@ -53,7 +53,7 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0017 | The store's identity (`store_identity`), made again by an import. |
 | 0018 | The feed park marks (`feed_park_marks`): the letters that park an ingester's feed, with where it holds the feed and the position past the failing record. |
 | 0019 | Each reactor's state on each stream it reacts to (`reactor_states`), with the version its next write expects, stamped with its wire version as `snapshots` rows are. |
-| 0020 | What a handler waits on beside its position (`positions.waiting`), each parked stream marked, and the trigger that leaves a stream unfinished when its last parking letter goes. |
+| 0020 | What a handler waits on beside its position (`positions.waiting`), each parked stream marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in
@@ -113,7 +113,8 @@ state (decisions 14.163 and 14.165; angzarr-ports' `RuntimeStore`), kept
 beside the positions and the dead letters and never as events. A row is
 one record of the kind its `kind` names; the one kind is a suspension
 (`'suspension'`): its aggregate (`domain`), its root (sixteen bytes, or
-`x''` for every root) and its component (`''` for every event handler).
+`x''` for the whole aggregate), its component (`''` for every event
+handler) and, from 0020, its root's `edition`.
 An export carries its rows after the streams' and an import restores
 them; an import refuses a store holding any.
 
@@ -125,6 +126,12 @@ of `park_marks` park (`'dead-lettered'`, at 0 where the handler has no
 position). Its trigger leaves a stream unfinished in the transaction that
 deletes the last letter parking it, so no way a letter leaves, today's or a
 later one, can lose the stream.
+
+It also makes `runtime_state` again with an `edition`, which a suspension of
+one stream names (`''` for main; decision 14.180), a whole aggregate's being
+`''` and `x''`. A row of 0013 held its root in main and in every edition, so
+it becomes one row for main and one for each edition the store knows the root
+in, by its events or a position: an upgrade hands nothing suspended on.
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
 purges left it, which 0010's trigger refuses: one starting at its tombstone,

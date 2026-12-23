@@ -1256,39 +1256,30 @@ pub(crate) fn parked_by(letters: Condition) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root)`: main's stream of `aggregate`'s `root` and
-/// each edition's, of those holding an event.
-pub(crate) fn streams_of(aggregate: &str, root: Uuid) -> SelectStatement {
-    Query::select()
-        .distinct()
-        .columns([Events::Domain, Events::Edition, Events::Root])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::Domain).eq(aggregate))
-        .cond_where(Expr::col(Events::Root).eq(root.as_bytes().to_vec()))
-        .to_owned()
-}
-
 /// A suspension's kind, as `runtime_state` keeps it.
 const SUSPENSION: &str = "suspension";
 
 /// The columns of a `runtime_state` row, its key whole.
-const RUNTIME_STATE: [RuntimeState; 4] = [
+const RUNTIME_STATE: [RuntimeState; 5] = [
     RuntimeState::Kind,
     RuntimeState::Domain,
+    RuntimeState::Edition,
     RuntimeState::Root,
     RuntimeState::Component,
 ];
 
-/// `suspension`'s row: its aggregate, its root's bytes (`x''` for every
-/// root), its component (`''` for every handler).
-fn suspension_row(suspension: &Suspension) -> (String, Vec<u8>, String) {
-    (
-        suspension.aggregate.clone(),
-        (suspension.root.as_ref())
-            .map(|root| root.as_bytes().to_vec())
-            .unwrap_or_default(),
-        suspension.component.clone().unwrap_or_default(),
-    )
+/// `suspension`'s row: its aggregate, its stream's edition (`''` for main)
+/// and root (its bytes), `''` and `x''` for the whole aggregate, and its
+/// component (`''` for every handler).
+fn suspension_row(suspension: &Suspension) -> (String, String, Vec<u8>, String) {
+    let (edition, root) = (suspension.stream())
+        .map(|stream| {
+            let edition = stream.edition.unwrap_or_default().to_string();
+            (edition, stream.root.as_bytes().to_vec())
+        })
+        .unwrap_or_default();
+    let component = suspension.component.clone().unwrap_or_default();
+    (suspension.aggregate.clone(), edition, root, component)
 }
 
 /// Whether a `runtime_state` row is a suspension.
@@ -1298,22 +1289,24 @@ fn suspensions() -> Condition {
 
 /// Whether a `runtime_state` row is `suspension`'s.
 fn suspension_of(suspension: &Suspension) -> Condition {
-    let (aggregate, root, component) = suspension_row(suspension);
+    let (aggregate, edition, root, component) = suspension_row(suspension);
     suspensions()
         .add(Expr::col(RuntimeState::Domain).eq(aggregate))
+        .add(Expr::col(RuntimeState::Edition).eq(edition))
         .add(Expr::col(RuntimeState::Root).eq(root))
         .add(Expr::col(RuntimeState::Component).eq(component))
 }
 
 /// Keep `suspension`, unless it is kept already: the row kept unchanged.
 pub(crate) fn put_suspension(suspension: &Suspension) -> Result<InsertStatement, StoreError> {
-    let (aggregate, root, component) = suspension_row(suspension);
+    let (aggregate, edition, root, component) = suspension_row(suspension);
     Ok(Query::insert()
         .into_table(RuntimeState::Table)
         .columns(RUNTIME_STATE)
         .values([
             SUSPENSION.into(),
             aggregate.into(),
+            edition.into(),
             root.into(),
             component.into(),
         ])
@@ -1331,11 +1324,12 @@ pub(crate) fn lift_suspension(suspension: &Suspension) -> DeleteStatement {
         .to_owned()
 }
 
-/// Rows `(domain, root, component)` of the suspensions under `condition`,
+/// Rows `(domain, edition, root, component)` of the suspensions under `condition`,
 /// in their order.
 fn suspension_rows(condition: Condition) -> SelectStatement {
     let columns = [
         RuntimeState::Domain,
+        RuntimeState::Edition,
         RuntimeState::Root,
         RuntimeState::Component,
     ];
@@ -1347,23 +1341,25 @@ fn suspension_rows(condition: Condition) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, root, component)`: `component`'s suspensions and every
+/// Rows `(domain, edition, root, component)`: `component`'s suspensions and every
 /// handler's, in their order.
 pub(crate) fn suspensions_of(component: &str) -> SelectStatement {
     suspension_rows(suspensions().add(Expr::col(RuntimeState::Component).is_in([component, ""])))
 }
 
-/// Rows `(domain, root, component)`: every suspension, in their order. An
+/// Rows `(domain, edition, root, component)`: every suspension, in their order. An
 /// export's.
 pub(crate) fn export_suspensions() -> SelectStatement {
     suspension_rows(suspensions())
 }
 
 /// One row if a suspension holds `component` on `stream`: its component's
-/// or every handler's, of its aggregate, at its root or every root, in
-/// whatever edition the stream is.
+/// or every handler's, of the stream itself or of its whole aggregate.
 pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStatement {
-    let root = stream.root.as_bytes().to_vec();
+    let itself = Cond::all()
+        .add(Expr::col(RuntimeState::Edition).eq(stream.edition.unwrap_or_default()))
+        .add(Expr::col(RuntimeState::Root).eq(stream.root.as_bytes().to_vec()));
+    let aggregate = Expr::col(RuntimeState::Root).eq(Vec::<u8>::new());
     Query::select()
         .expr(literal(1))
         .from(RuntimeState::Table)
@@ -1371,7 +1367,7 @@ pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStateme
             suspensions()
                 .add(Expr::col(RuntimeState::Component).is_in([component, ""]))
                 .add(Expr::col(RuntimeState::Domain).eq(stream.aggregate))
-                .add(Expr::col(RuntimeState::Root).is_in([root, Vec::new()])),
+                .add(Cond::any().add(itself).add(aggregate)),
         )
         .limit(1)
         .to_owned()

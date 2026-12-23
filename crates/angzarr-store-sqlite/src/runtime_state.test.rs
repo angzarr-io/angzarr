@@ -1,13 +1,14 @@
-//! The SQLite store's runtime state (migration 0013, table
+//! The SQLite store's runtime state (migrations 0013 and 0020, table
 //! `runtime_state`) held to angzarr-ports' runtime store suite, in memory
 //! and on a file, two handles on one file included; then what is
 //! particular to a store on a file: a suspension kept across a reopen, the
-//! rows as stored, and a stored root of the wrong length refused.
+//! rows as stored, and a stored root of the wrong length, or an edition of
+//! no root, refused.
 
 use std::path::Path;
 
 use angzarr_ports::contract::main_stream;
-use angzarr_ports::{EventStore, RuntimeStore, StoreError, Suspension, Uuid};
+use angzarr_ports::{EventStore, RuntimeStore, StoreError, StreamRef, Suspension, Uuid};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
 
@@ -74,7 +75,7 @@ async fn raw(path: &Path) -> SqliteConnection {
 async fn a_suspension_is_kept_across_a_reopen() {
     let path = database();
     let s = main_stream("order", 1);
-    let suspension = Suspension::of_stream("order", s.root).for_component("summary");
+    let suspension = Suspension::of_stream(s).for_component("summary");
     let store = open(&path).await.unwrap();
     store.suspend(&suspension).await.unwrap();
     drop(store);
@@ -90,44 +91,45 @@ async fn a_suspension_is_kept_across_a_reopen() {
     assert_eq!(again.is_suspended("summary", s).await, Ok(false));
 }
 
-/// Why: migration 0013's comment is what an operator reading the file
-/// goes by: a suspension's row is its kind, aggregate, root (x'' for every
-/// root) and component ('' for every handler), and nothing of it is
+/// Why: migration 0020's comment is what an operator reading the file
+/// goes by: a suspension's row is its kind, aggregate, edition ('' for
+/// main), root (x'' for the whole aggregate) and component ('' for every handler), and nothing of it is
 /// written to the events.
 #[tokio::test]
 async fn a_suspension_is_a_runtime_state_row_and_no_event() {
     let path = database();
     let root = Uuid::from_bytes([1; 16]);
     let store = open(&path).await.unwrap();
-    store
-        .suspend(&Suspension::of_stream("order", root).for_component("summary"))
-        .await
-        .unwrap();
+    for stream in [
+        StreamRef::main("order", root),
+        StreamRef::in_edition("order", "what-if", root),
+    ] {
+        store
+            .suspend(&Suspension::of_stream(stream).for_component("summary"))
+            .await
+            .unwrap();
+    }
     store
         .suspend(&Suspension::of_aggregate("payment"))
         .await
         .unwrap();
     let mut conn = raw(&path).await;
-    let rows: Vec<(String, String, Vec<u8>, String)> =
-        sqlx::query_as("SELECT kind, domain, root, component FROM runtime_state")
+    let rows: Vec<(String, String, String, Vec<u8>, String)> =
+        sqlx::query_as("SELECT kind, domain, edition, root, component FROM runtime_state")
             .fetch_all(&mut conn)
             .await
             .unwrap();
+    let row = |domain: &str, edition: &str, root: &[u8], component: &str| {
+        let [kind, domain, edition, component] =
+            ["suspension", domain, edition, component].map(str::to_string);
+        (kind, domain, edition, root.to_vec(), component)
+    };
     assert_eq!(
         rows,
         [
-            (
-                "suspension".to_string(),
-                "order".to_string(),
-                root.as_bytes().to_vec(),
-                "summary".to_string()
-            ),
-            (
-                "suspension".to_string(),
-                "payment".to_string(),
-                Vec::new(),
-                String::new()
-            ),
+            row("order", "", root.as_bytes(), "summary"),
+            row("order", "what-if", root.as_bytes(), "summary"),
+            row("payment", "", &[], ""),
         ]
     );
     let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
@@ -139,28 +141,33 @@ async fn a_suspension_is_a_runtime_state_row_and_no_event() {
     assert!(store.covers("order").await.unwrap().is_empty());
 }
 
-/// Why: a root that is neither none nor sixteen bytes is damage, not a
-/// suspension of some other scope: it is refused as the store's other
-/// stored roots are, never read as the whole aggregate.
+/// Why: a root that is neither none nor sixteen bytes is damage, and so is
+/// an edition of the whole aggregate, which no suspension holds: neither is
+/// a suspension of some other scope, so each is refused as the store's
+/// other stored roots are, never read as the whole aggregate.
 #[tokio::test]
-async fn a_stored_root_of_the_wrong_length_is_refused() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    let mut conn = raw(&path).await;
-    sqlx::query(
-        "INSERT INTO runtime_state (kind, domain, root, component) \
-         VALUES ('suspension', 'order', x'0102', 'summary')",
-    )
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
-    assert!(
-        matches!(
-            store.suspensions("summary").await,
-            Err(StoreError::Damaged { ref cause }) if cause.code.ends_with("bad-root")
-        ),
-        "{:?}",
-        store.suspensions("summary").await
-    );
+async fn a_stored_scope_that_is_no_suspensions_is_refused() {
+    for (edition, root) in [("", vec![1, 2]), ("what-if", Vec::new())] {
+        let path = database();
+        let store = open(&path).await.unwrap();
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO runtime_state (kind, domain, edition, root, component) \
+             VALUES ('suspension', 'order', ?, ?, 'summary')",
+        )
+        .bind(edition)
+        .bind(root)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+        let read = store.suspensions("summary").await;
+        assert!(
+            matches!(
+                read,
+                Err(StoreError::Damaged { ref cause }) if cause.code.ends_with("bad-root")
+            ),
+            "{read:?}"
+        );
+    }
 }
