@@ -19,9 +19,9 @@
 //! (`Registry::command_handler`), needs none either: its events set the
 //! policy off as a typed aggregate's do.
 //!
-//! Its kernel is driven as an App with no bus drives it, through the
-//! public sync inline drive, `::angzarr_embedded::Driven`: every reaction has run when a call returns, and what a
-//! reaction committed is read from the store.
+//! Its event handlers run beside each call
+//! (`::angzarr_embedded::testing::Attended`): every reaction has run when a
+//! call returns, and what a reaction committed is read from the store.
 
 use ::angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
@@ -44,11 +44,11 @@ use ::angzarr_embedded::markup::{
     self, Bug, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed,
     Ingests, IntoBug as _, Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
+use ::angzarr_embedded::testing::Attended;
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
     EventPage, StateDescriptor, Uuid,
 };
-use ::angzarr_embedded::Driven;
 use ::angzarr_embedded::{
     type_name, Aggregate, Answer, Any, Handled, Kernel, MemoryDeadLetters, OnRetryable, Payload,
     PayloadError, Registry, Sampled, State, Timestamp, WireError,
@@ -701,7 +701,7 @@ fn counter(root: Uuid) -> Cover {
     }
 }
 
-/// `book` through the kernel, driven, and a fresh store, every policy step
+/// `book` through the kernel and a fresh store, every policy step
 /// it sets off included: the root and event types of each counter stream
 /// (the command's, then the notes') holding events.
 fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
@@ -714,7 +714,7 @@ fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<
         },
         command_id: Uuid::from_bytes([0x71; 16]),
     };
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(OnRetryable {
@@ -1045,7 +1045,7 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
         },
         command_id: Uuid::from_bytes([0x72; 16]),
     };
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1104,7 +1104,7 @@ fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let kernel = Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     runtime
         .block_on(kernel.handle::<Counter, _>(&store, bump(2), &sampled))
         .unwrap_or_else(|failure| panic!("{failure:?}"));

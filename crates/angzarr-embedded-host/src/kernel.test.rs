@@ -229,7 +229,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = angzarr_embedded::Driven::new(Kernel::new(
+    let kernel = angzarr_embedded::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
 

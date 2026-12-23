@@ -204,7 +204,7 @@ fn run(
     let page = book.page.as_mut().unwrap();
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(n));
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries()),
@@ -373,12 +373,11 @@ fn garbled(store: &MemoryStore, instance: &Cover) {
 
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
 /// dead-lettered. A process manager whose instance's history does not
-/// decode cannot rebuild its state on any run: under
-/// [`crate::OnHandlerFailure::Park`] too the trigger it was handed is
-/// dead-lettered once and its position moves past it, so a resume finds
-/// nothing owed.
+/// decode cannot rebuild its state on any run: the trigger it was handed is
+/// dead-lettered once, and parks its stream, as its every other failure does
+/// (ruling 44).
 #[test]
-fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
+fn a_history_that_does_not_decode_parks_the_process_managers_stream() {
     let registry = Arc::new(registered(Tracking::default));
     let (store, log) = (MemoryStore::new(), Arc::new(MemoryDeadLetters::new()));
     run(&store, &registry, &log, AccountCmd::Open, 1);
@@ -389,7 +388,7 @@ fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(2));
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries())
@@ -401,8 +400,8 @@ fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
     let failed = crate::toys::one_failure(&reports, NAME);
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::Passed,
-        "moved past: {failed:?}"
+        angzarr_bus::Outcome::DeadLettered,
+        "{failed:?}"
     );
     let letters = log.letters();
     assert_eq!(letters.len(), 1, "{letters:?}");
@@ -414,11 +413,11 @@ fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
     );
     assert_eq!(
         position(&store, NAME, &cover("account", 1)),
-        2,
-        "moved past"
+        1,
+        "at the trigger"
     );
     let resumed = kernel.resume(&store, &at(3)).ready();
-    assert!(resumed.is_ok(), "nothing owed: {:?}", resumed.err());
+    assert!(resumed.is_ok(), "parked, not run: {:?}", resumed.err());
     assert_eq!(log.letters().len(), 1, "never dead-lettered again");
 }
 

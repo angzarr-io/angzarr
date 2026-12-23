@@ -370,7 +370,7 @@ fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
 
 /// `book` handled by `registry`'s kernel over `store`, accepted.
 fn handle(registry: &Arc<Registry>, store: &MemoryStore, (book, sampled): (CommandBook, Sampled)) {
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -574,8 +574,8 @@ fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
 }
 
 /// A SIMPLE call's resend is a DUPLICATE whose named projector, still
-/// behind the command's events (the first call was not SIMPLE, and no bus
-/// was driven), is handed them read back from the store: decoded once
+/// behind the command's events (the first call was not SIMPLE, and no
+/// handler ran), is handed them read back from the store: decoded once
 /// through the codec and handed typed, as any event read back is, never
 /// left to the projector to decode.
 #[test]
@@ -593,6 +593,7 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
     registry.codec(codec.clone());
     let registry = Arc::new(registry);
     let kernel = Kernel::new(Settings::new(registry.clone()));
+    let attended = crate::testing::Attended::new(kernel.clone());
     let names = ["tally-view".to_string()];
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -614,7 +615,7 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
         "no projector run by the call"
     );
     let (book, sampled) = sampled_at(2);
-    let handled = runtime.block_on(kernel.handle_sync(&store, book, &names, &sampled));
+    let handled = runtime.block_on(attended.handle_sync(&store, book, &names, &sampled));
     assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
     assert_eq!(
         *seen.lock().unwrap(),

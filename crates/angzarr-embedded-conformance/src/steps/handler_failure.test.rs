@@ -1,7 +1,7 @@
 //! handler_failure.feature (decision 14.163): an event handler's own
 //! failure under its own setting, PARK or HALT, each handler's in
 //! `Coordinator::failures` (`Settings::handler_failures`). The policies and
-//! projectors here run inline, in their trigger's chain, so an event a
+//! projectors here run beside their trigger's command, so an event a
 //! Given records is handed to them as it is recorded; a When that hands
 //! them the events of a stream is a resume, which hands them what is owed.
 //! A halt is read as a host reads it: the streams its park marks hold,
@@ -49,7 +49,7 @@ pub(crate) fn own(w: &mut Coordinator, name: &str, mode: OnHandlerFailure, bound
     w.failures = std::mem::take(&mut w.failures).component(name, setting);
 }
 
-/// The aggregates `name`, a policy or an inline projector, is handed the
+/// The aggregates `name`, a policy or a registered projector, is handed the
 /// events of.
 fn sources(w: &Coordinator, name: &str) -> Vec<String> {
     if let Some(projector) = inline_named(w, name) {
@@ -89,7 +89,7 @@ fn handed_to_policy(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
 }
 
 /// The events, by stream and bare type name, `name` was handed: a
-/// policy's every trigger, an inline projector's every projection.
+/// policy's every trigger, a registered projector's every projection.
 fn handed(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
     match inline_named(w, name) {
         Some(projector) => projector.projected.lock().unwrap().clone(),
@@ -510,7 +510,7 @@ fn bounded_policy(w: &mut Coordinator, name: String, said: String, bound: u32) {
     own(w, &name, mode(&said), Some(bound));
 }
 
-/// Run inline; the default (PARK, a hundred streams) unless a setting is
+/// Registered; the default (PARK, a hundred streams) unless a setting is
 /// said.
 fn projector_with_setting(
     w: &mut Coordinator,
@@ -643,7 +643,7 @@ fn handler_answers_status(
     });
 }
 
-/// Run inline under the default setting (PARK), failing on `event` of
+/// Registered under the default setting (PARK), failing on `event` of
 /// `order`, which it was handed: its stream parked there by one letter,
 /// none of its replays recorded.
 async fn projector_parked(
@@ -940,7 +940,7 @@ fn cause_args(w: &mut Coordinator, cause: String, arg: String, value: String, st
 
 // ------------------------------------------- a trigger that does not decode
 
-/// The scenario's one handler: its inline projector, or else its policy.
+/// The scenario's one handler: its registered projector, or else its policy.
 pub(crate) fn the_handler(w: &Coordinator) -> String {
     match w.readied.inline.first() {
         Some(projector) => projector.name.clone(),
@@ -948,7 +948,7 @@ pub(crate) fn the_handler(w: &Coordinator) -> String {
     }
 }
 
-/// A policy, or a projector run inline, of `source`: its own failure
+/// A policy, or a projector registered, of `source`: its own failure
 /// setting, or its retry policy (a cap of `n` attempts is `n - 1`
 /// retries; no cap, none: the kernel retries at most its cap).
 fn subscribed_with(

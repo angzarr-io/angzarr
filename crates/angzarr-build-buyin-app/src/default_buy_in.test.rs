@@ -1,6 +1,6 @@
 //! The buy-in, a generated process manager, on the kernel: its handler's
-//! `Bug`, marked retryable, reacted to again to the kernel's cap, driven
-//! with a served bus's semantics and served; a plain one dead-lettered at
+//! `Bug`, marked retryable, reacted to again to the kernel's cap, on the
+//! running handlers and served; a plain one dead-lettered at
 //! once, as its bug setting says.
 
 use angzarr_embedded::Settings;
@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::Driven;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::{
@@ -191,7 +191,7 @@ struct Joined {
 
 /// The wallet funded, then a seat asked at the table through a kernel
 /// retrying as [`two_retries`], the buy-in on `switch` registered, its bus
-/// driven with a served bus's semantics.
+/// its handlers running.
 fn joined_retrying(switch: &Switch) -> Joined {
     let registry = Arc::new(registry(Some(switch)));
     let store = Mem::new();
@@ -201,7 +201,7 @@ fn joined_retrying(switch: &Switch) -> Joined {
         Arc::new(Waits::default()),
         Reports::new(),
     );
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(two_retries())
@@ -244,8 +244,8 @@ fn a_retryable_bug_is_retried_until_the_process_manager_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// step fails, reported by the bus (never the caller's, decision 14.171),
-/// its trigger dead-lettered with the retries it had, and nothing is sent.
+/// step fails, reported to the host (never the caller's, decision 14.171),
+/// its stream held with no letter, and nothing is sent.
 #[test]
 fn a_retryable_bug_fails_the_step_at_the_cap() {
     let switch = Switch::down_for(u32::MAX);
@@ -263,8 +263,7 @@ fn a_retryable_bug_fails_the_step_at_the_cap() {
         waited.starts_with(&[10, 20].map(Duration::from_millis)),
         "{waited:?}"
     );
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].retry_count, 2);
+    assert!(letters.is_empty(), "{letters:?}");
     assert!(!held(&store), "nothing sent");
 }
 
@@ -364,12 +363,12 @@ fn a_retryable_bug_is_held_on_the_bus_until_the_process_manager_recovers() {
     assert!(kept_letters(&store).is_empty());
 }
 
-/// The failures each drive of a [`Driven`] reported, kept in the order
+/// The failures the handlers of an [`Attended`] reported, kept in the order
 /// reported ([`Reports::told`] is its observer): a reaction's failure is
 /// read here, never in a call's answer.
 pub(crate) struct Reports {
     kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
-    told: Box<angzarr_embedded::Told>,
+    told: angzarr_embedded::Telling,
 }
 
 impl Reports {
@@ -384,13 +383,13 @@ impl Reports {
         };
         Reports {
             kept,
-            told: Box::new(told),
+            told: Arc::new(told),
         }
     }
 
-    /// The observer a [`Driven`] is told its reports by.
-    pub(crate) fn told(&self) -> &angzarr_embedded::Told {
-        &*self.told
+    /// The observer an [`Attended`] is told its reports by.
+    pub(crate) fn told(&self) -> angzarr_embedded::Telling {
+        Arc::clone(&self.told)
     }
 
     /// Every failure reported, in order.

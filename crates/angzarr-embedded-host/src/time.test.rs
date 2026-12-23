@@ -261,8 +261,7 @@ impl crate::described::Named for Silent {
 /// Why: the App is the host's convenience layer, and its default timer must
 /// be the host's runtime's (finding F9): a HandleSync whose projector has not
 /// answered is failed once the SIMPLE deadline (30 s) has passed on the
-/// host's clock, started no thread, and is never held past it: its drive
-/// hands the named projector nothing again (decision 14.171). The host's
+/// host's clock, started no thread, and is never held past it. The host's
 /// clock here is paused, so only a wait on its timer can see 30 s pass; one
 /// on a thread of its own is still sleeping when the host's clock reaches a
 /// minute.

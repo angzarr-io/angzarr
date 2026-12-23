@@ -12,7 +12,7 @@ use super::failures::{FailureSetting, RuntimeMemory};
 use super::handle::Kernel;
 use super::log;
 use super::registry::Registry;
-use super::store::{Parking, Store, StoreError, StorePort};
+use super::store::{Store, StoreError, StorePort};
 
 impl Kernel {
     /// Whether event handler `handler`, its position at `position` on
@@ -73,27 +73,6 @@ impl Kernel {
         let sources = halt_sources(self.registry(), &self.memory, handler);
         let setting = self.failure_setting(handler);
         alert_if_halted(port, handler, (setting, &sources), self.measured_by()).await;
-    }
-
-    /// Projector `name`'s stream `stream` held at its letter (decisions
-    /// 14.163 and 14.168): the letter kept, where its run starts, parking
-    /// the stream in the same write, then the halt alerted when the letter
-    /// halts it; the position is not moved. A letter not kept leaves the
-    /// run owed, handed again, and halts nothing.
-    pub(crate) async fn held_at_letter<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        name: &str,
-        stream: &Cover,
-    ) -> Result<(), StoreError> {
-        let park = Parking {
-            handler: name,
-            stream,
-            at: None,
-        };
-        port.park_letters(None, Some(park)).await?;
-        self.alert_halted(port, name).await;
-        Ok(())
     }
 
     /// Whether event handler `component`, `held` of its streams parked (its

@@ -132,7 +132,7 @@ fn a_line_shows_each_arm_of_its_why() {
 fn a_panicking_ingest_is_answered_to_its_sender_and_never_dead_lettered() {
     let registry = Arc::new(registry());
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();

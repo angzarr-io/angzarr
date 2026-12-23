@@ -375,7 +375,7 @@ mod tx {
         let registry = Arc::new(registry);
         let log = Arc::new(MemoryDeadLetters::new());
         let clock = Arc::new(crate::toys::Clock::at(50));
-        let kernel = crate::Driven::new(Kernel::new(
+        let kernel = crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
                 .time_with(clock.clone()),
@@ -557,7 +557,7 @@ mod tx {
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
 
-        let kernel = crate::Driven::new(Kernel::new(
+        let kernel = crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone()).log_with(log.clone()),
         ));
         kernel
@@ -592,7 +592,7 @@ mod tx {
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let reports = crate::toys::Reports::new();
-        let refusing = crate::Driven::new(Kernel::new(
+        let refusing = crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone()).log_with(log.clone()),
         ))
         .told(reports.told());
@@ -607,11 +607,8 @@ mod tx {
         let probe = probe_cover();
         assert_eq!(
             at,
-            [
-                ("probe-to-ledger", probe.clone(), Some(0)),
-                ("probe-to-ledger", probe, Some(1)),
-            ],
-            "two deep: at each probe event"
+            [("probe-to-ledger", probe, Some(0))],
+            "two deep: at the probe's first event, which parks its stream"
         );
         assert!(
             (failed.iter()).all(|f| coded_diagnostic::Diagnostic::code(&f.cause)

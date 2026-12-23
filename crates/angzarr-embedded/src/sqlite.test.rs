@@ -271,22 +271,22 @@ fn sampled(seconds: i64) -> Sampled {
 /// registry's policies: what an accepted command came to. No command
 /// these tests send is refused, so a refusal panics.
 async fn handle<D: Aggregate>(
-    store: &SqliteStore,
+    store: &Arc<SqliteStore>,
     registry: &Arc<Registry>,
     book: CommandBook,
 ) -> Result<Handled, Failure<std::convert::Infallible>> {
     reported::<D>(store, registry, book, &crate::toys::Reports::new()).await
 }
 
-/// [`handle`], on a driven bus reporting its failures to `reports`.
+/// [`handle`], its handlers' failures told to `reports`.
 async fn reported<D: Aggregate>(
-    store: &SqliteStore,
+    store: &Arc<SqliteStore>,
     registry: &Arc<Registry>,
     book: CommandBook,
     reports: &crate::toys::Reports,
 ) -> Result<Handled, Failure<std::convert::Infallible>> {
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -523,7 +523,7 @@ async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
         }
     }
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = open(&path).await.unwrap();
@@ -735,7 +735,7 @@ async fn a_starts_round_trips_do_not_grow_with_the_store() {
     let registry = Arc::new(registry);
     let store = open_in_memory().await.unwrap();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let mut spent = Vec::new();
@@ -775,7 +775,7 @@ async fn the_behind_diagnostics_round_trips_grow_with_its_streams_not_their_even
     let plain = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let behind = async |store: &SqliteStore| {
@@ -814,7 +814,7 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
     let registry = Arc::new(registry);
     let store = open_in_memory().await.unwrap();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let [kept, purged] = [cover("account", 1), cover("account", 2)];
@@ -877,7 +877,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
     use angzarr_bus::Bus as _;
     let registry = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let purged = cover("account", 1);
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
         let book = toys::command(purged.clone(), cmd.to_any()).id(id);
@@ -927,15 +927,15 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
 
 /// A store over connections the store crate's `connect` made to the file
 /// at `path`, as a host opens one to write.
-async fn open(path: &Path) -> Result<SqliteStore, StoreError> {
-    Ok(SqliteStore::over(
+async fn open(path: &Path) -> Result<Arc<SqliteStore>, StoreError> {
+    Ok(Arc::new(SqliteStore::over(
         angzarr_store_sqlite::connect::to_write(path, &Default::default()).await?,
-    ))
+    )))
 }
 
 /// A store over a database in memory's one connection.
-async fn open_in_memory() -> Result<SqliteStore, StoreError> {
-    Ok(SqliteStore::over(
+async fn open_in_memory() -> Result<Arc<SqliteStore>, StoreError> {
+    Ok(Arc::new(SqliteStore::over(
         angzarr_store_sqlite::connect::in_memory(&Default::default()).await?,
-    ))
+    )))
 }

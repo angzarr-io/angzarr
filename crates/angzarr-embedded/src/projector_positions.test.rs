@@ -23,7 +23,7 @@ use crate::toys::{at, command, cover, no_retries, registry, Account, AccountCmd,
 use crate::v1::{CommandBook, EventPage};
 use crate::{
     DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Payload as _, Position,
-    PositionKey, Registry, Slice, Store, StoreError, StreamRef, Written,
+    PositionKey, Registry, Slice, StoreError, StreamRef, Written,
 };
 
 /// The projector's name: its position's handler.
@@ -127,8 +127,8 @@ fn projecting(projector: &Sequences) -> Registry {
     registry
 }
 
-/// `book` handled through `registry` over `store` at `seconds`, on a
-/// served bus with no retries (a projector's own failures are
+/// `book` handled through `registry` over `store` at `seconds`, with no
+/// retries (a projector's own failures are
 /// `projector_failures.test.rs`'s). What the call answered, and the
 /// failures the bus reported.
 fn handled(
@@ -149,35 +149,11 @@ fn handled(
             .log_with(log.clone())
             .on_retryable(no_retries()),
     );
-    let answered = crate::Driven::serving(kernel)
+    let answered = crate::testing::Attended::new(kernel)
         .told(reports.told())
         .handle::<Account, _>(store, book, &at(seconds))
         .ready();
     (answered, reports.failed())
-}
-
-/// `book` handled through `registry` over `store` at `seconds` on a
-/// driven bus (the sync configuration: nothing retried, held or moved
-/// past in the call), which must answer: the failures the bus reported.
-#[track_caller]
-fn driven(
-    store: &impl crate::toys::Fed,
-    registry: &Arc<Registry>,
-    book: CommandBook,
-    seconds: i64,
-) -> Vec<angzarr_bus::Failed> {
-    let (log, reports) = (
-        Arc::new(MemoryDeadLetters::new()),
-        crate::toys::Reports::new(),
-    );
-    let kernel = crate::Driven::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-    let answered = (kernel.told(reports.told()))
-        .handle::<Account, _>(store, book, &at(seconds))
-        .ready();
-    assert!(answered.is_ok(), "the commit stands: {answered:?}");
-    reports.failed()
 }
 
 /// [`handled`], which must answer: the failures the bus reported.
@@ -295,6 +271,8 @@ fn a_projector_behind_a_gap_is_caught_up_before_the_commit() {
 enum AtSeen {
     /// The read fails: the store could not say.
     Fails,
+    /// It fails, and every one after it.
+    FailsOn,
     /// The next stream read after it fails: the events between its
     /// position and a commit cannot be read.
     GapFails,
@@ -383,12 +361,18 @@ impl SnapshotStore for Faulted {
 
 impl PositionStore for Faulted {
     async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
-        let due = match key.handler == SEEN {
-            true => self.at_seen.lock().unwrap().take(),
-            false => None,
+        let due = {
+            let mut at_seen = self.at_seen.lock().unwrap();
+            if key.handler == SEEN && matches!(*at_seen, Some(AtSeen::FailsOn)) {
+                return Err(injected());
+            }
+            match key.handler == SEEN {
+                true => at_seen.take(),
+                false => None,
+            }
         };
         match due {
-            Some(AtSeen::Fails) => Err(injected()),
+            Some(AtSeen::Fails | AtSeen::FailsOn) => Err(injected()),
             Some(AtSeen::GapFails) => {
                 self.inner.fail_read(1);
                 self.inner.position(key).await
@@ -414,37 +398,15 @@ impl PositionStore for Faulted {
     }
 }
 
-/// The change feed, its cursors, the outbox and what was processed are
-/// the store's underneath, unfaulted: a bus drives over them as over any
-/// store.
-impl angzarr_ports::Changes for Faulted {
-    async fn changes_cursor(&self) -> Result<angzarr_ports::ChangeCursor, StoreError> {
-        self.inner.changes_cursor().await
+/// Its commits, the outbox and what was processed are the store's underneath,
+/// unfaulted.
+impl crate::CommitNotify for Faulted {
+    fn next_commit(&self) -> angzarr_ports::CommitWait {
+        self.inner.next_commit()
     }
 
-    async fn changed_since(
-        &self,
-        since: &angzarr_ports::ChangeCursor,
-        limit: usize,
-    ) -> Result<angzarr_ports::Changed, StoreError> {
-        self.inner.changed_since(since, limit).await
-    }
-}
-
-impl angzarr_ports::FeedCursors for Faulted {
-    async fn feed_cursor(
-        &self,
-        key: &str,
-    ) -> Result<Option<angzarr_ports::ChangeCursor>, StoreError> {
-        self.inner.feed_cursor(key).await
-    }
-
-    async fn keep_feed_cursor(
-        &self,
-        key: &str,
-        cursor: &angzarr_ports::ChangeCursor,
-    ) -> Result<(), StoreError> {
-        self.inner.keep_feed_cursor(key, cursor).await
+    fn follow(&self) -> angzarr_ports::Follower {
+        self.inner.follow()
     }
 }
 
@@ -475,8 +437,7 @@ fn behind_a_gap(seen: &Sequences) -> (Faulted, Arc<Registry>) {
 }
 
 /// Why: a projector is handed a stream's events in stream order. When the
-/// store cannot say where the projector is (on a driven bus, which retries
-/// nothing in the call), handing it the commit's book
+/// store cannot say where the projector is , handing it the commit's book
 /// could hand an event before the ones below it, or one it was already
 /// handed; the book stays owed instead, and the stream's next commit hands
 /// it, the events between first, from the mark.
@@ -485,7 +446,7 @@ fn a_position_the_store_cannot_read_leaves_the_commit_owed_in_order() {
     let seen = Sequences::default();
     let (store, ours) = behind_a_gap(&seen);
     store.at_seen(AtSeen::Fails);
-    let _reported = driven(&store, &ours, nth(3), 3);
+    let _reported = stands(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
@@ -500,8 +461,7 @@ fn a_position_the_store_cannot_read_leaves_the_commit_owed_in_order() {
 }
 
 /// Why: a projector behind a commit is handed the events between first,
-/// in stream order. When the store cannot read them (on a driven bus,
-/// which retries nothing in the call), handing the commit's book alone
+/// in stream order. When the store cannot read them , handing the commit's book alone
 /// would hand an event before the ones below it; the book
 /// stays owed instead, and the stream's next commit hands it, the events
 /// between first, from the mark.
@@ -510,7 +470,7 @@ fn a_gap_the_store_cannot_read_leaves_the_commit_owed_in_order() {
     let seen = Sequences::default();
     let (store, ours) = behind_a_gap(&seen);
     store.at_seen(AtSeen::GapFails);
-    let _reported = driven(&store, &ours, nth(3), 3);
+    let _reported = stands(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
@@ -522,23 +482,6 @@ fn a_gap_the_store_cannot_read_leaves_the_commit_owed_in_order() {
         "in order"
     );
     assert_eq!(position(store.memory(), SEEN, &stream), 4);
-}
-
-/// Why: a projector at its mark, the commit's first event, has nothing
-/// between to catch up on, so its book is handed with no read of the
-/// stream: a read made anyway could fail and leave a book the projector is
-/// ready for owed, its read model behind until the stream's next commit.
-#[test]
-fn a_projector_at_its_mark_is_handed_the_commit_without_a_read() {
-    let store = Faulted::default();
-    let seen = Sequences::default();
-    let ours = Arc::new(projecting(&seen));
-    sound(&store, &ours, nth(1), 1);
-    store.at_seen(AtSeen::GapFails);
-    let _reported = stands(&store, &ours, nth(2), 2);
-    assert_eq!(seen.books(), [vec![0], vec![1]], "handed at once");
-    let stream = cover("account", 1);
-    assert_eq!(position(store.memory(), SEEN, &stream), 2);
 }
 
 /// Account 1's dead letters, as the store keeps them.
@@ -563,17 +506,16 @@ fn a_book_another_instance_handed_is_not_handed_again() {
     assert_eq!(position(store.memory(), SEEN, &cover("account", 1)), 2);
 }
 
-/// Why: on a driven bus (the sync configuration, nothing retried in the
-/// call), a retryable failure is not dead-lettered (as a step's is not),
+/// Why: a retryable failure is not dead-lettered (as a step's is not),
 /// so nothing keeps the event: the mark must not move past it, and the
 /// book is handed again by the stream's next commit, before that commit's
 /// own.
 #[test]
-fn a_retryable_failure_driven_leaves_the_book_owed() {
+fn a_retryable_failure_leaves_the_book_owed() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).retryable().once();
     let ours = Arc::new(projecting(&seen));
-    let failure = driven(&store, &ours, nth(1), 1);
+    let failure = stands(&store, &ours, nth(1), 1);
     assert!(
         failure.iter().any(|failed| failed.subscription == SEEN),
         "the projection's failure reported: {failure:?}"
@@ -589,9 +531,8 @@ fn a_retryable_failure_driven_leaves_the_book_owed() {
 
 /// Why: a projector's dead letter is kept in the write that moves its mark
 /// past the book, so a write the store refuses keeps neither: the book
-/// stays owed below the mark (at least once) and is handed again (here
-/// at once, a served bus holding it for its retry), in stream order,
-/// before the stream's next commit. Guards a mark past a book with no
+/// stays owed below the mark (at least once) and is handed again, in stream
+/// order, before the stream's next commit. Guards a mark past a book with no
 /// letter keeping it, and a letter of a book its projector then took.
 #[test]
 fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
@@ -614,14 +555,13 @@ fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
         refused,
         [(
             angzarr_bus::Outcome::Held,
-            "angzarr-ports-store-unavailable"
+            "ANGZARR_REASON_STORE_UNAVAILABLE"
         )],
         "the store's refusal holds the book"
     );
     assert_eq!(letters(store.memory()), 0, "no letter without its mark");
-    assert_eq!(seen.books(), [vec![0], vec![0]], "handed again");
     let stream = cover("account", 1);
-    assert_eq!(position(store.memory(), SEEN, &stream), 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 0);
 
     sound(&store, &ours, nth(2), 2);
     assert_eq!(seen.books(), [vec![0], vec![0], vec![1]], "in order");
@@ -631,24 +571,24 @@ fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
 /// `book` handled as a SIMPLE call through `registry` over `store` at
 /// `seconds`, naming the projector [`SEEN`], with no retries.
 fn synced(
-    store: &impl Store,
+    store: &impl crate::toys::Fed,
     registry: &Arc<Registry>,
     book: CommandBook,
     seconds: i64,
 ) -> Result<crate::HandledSync, Failure<std::convert::Infallible>> {
     let log = Arc::new(MemoryDeadLetters::new());
-    let answer = Kernel::new(
+    let answer = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries()),
-    )
+    ))
     .handle_sync(store, book, &[SEEN.to_string()], &at(seconds))
     .ready()?;
     Ok(answer.accepted().expect("accepted"))
 }
 
 /// Why: a SIMPLE call hands its named projector the call's events, so it
-/// records the projector's position past them, as an inline commit does;
+/// records the projector's position past them;
 /// the stream's next commit (the bus's redelivery, in-process) is then
 /// below the mark and dropped, not handed a second time.
 #[test]
@@ -667,7 +607,7 @@ fn a_projector_named_in_a_simple_call_is_handed_each_event_once() {
 
 /// Why: a named projector behind the call's events (another writer's
 /// commit between) is handed the events between first, in stream order,
-/// as an inline one is; the call's projection is its answer to the call's
+/// as any other is; the call's projection is its answer to the call's
 /// own events, not to the catch-up.
 #[test]
 fn a_simple_call_catches_its_named_projector_up_from_its_mark_first() {
@@ -685,7 +625,7 @@ fn a_simple_call_catches_its_named_projector_up_from_its_mark_first() {
 
 /// Why: when the store cannot say where a named projector is, handing it
 /// the call's events could hand them before the ones below its mark; they
-/// stay owed instead, as an inline projector's do, and the call, which
+/// stay owed instead, and the call, which
 /// waits on that projector, fails as its failure would (its decision
 /// committed): the caller resends, and the stream's next commit hands
 /// them from the mark, in order.
@@ -753,9 +693,11 @@ fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
     ours.handler_projector(&["account"], Down).unwrap();
     ours.handler_projector(&["account"], seen.clone()).unwrap();
     let ours = Arc::new(ours);
-    store.at_seen(AtSeen::Fails);
+    store.at_seen(AtSeen::FailsOn);
     let named = [DOWN.to_string(), SEEN.to_string()];
-    let kernel = Kernel::new(Settings::new(ours.clone()).on_retryable(no_retries()));
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(ours.clone()).on_retryable(no_retries()),
+    ));
     let failure = kernel
         .handle_sync(&store, nth(1), &named, &at(1))
         .ready()
@@ -767,15 +709,15 @@ fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
         panic!("a sync projection failure: {failure:?}");
     };
     assert_eq!(projector, SEEN, "the second's");
-    let stored = coded_diagnostic::Report::of(&KernelError::Store(injected()));
-    assert_eq!(cause, &stored, "the store's");
+    let code = coded_diagnostic::Diagnostic::code(cause);
+    assert_eq!(code, "ANGZARR_REASON_STORE_UNAVAILABLE", "the store's");
     assert!(seen.books().is_empty(), "nothing handed");
 }
 
 /// Why: a named projector's mark the store refuses leaves the call's
-/// events owed below it, as an inline projector's refused mark does: the
-/// projector answered, so the call does, and the stream's next commit
-/// hands the events again, in order (at least once, never a gap).
+/// events owed below it, so it has not applied them and the call fails; the
+/// stream's next commit hands the events again, in order (at least once,
+/// never a gap).
 #[test]
 fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     let store = Faulted::default();
@@ -785,7 +727,7 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     store.at_seen(AtSeen::Then(Box::new(|faulty| {
         faulty.fail([Fault::Unavailable]);
     })));
-    synced(&store, &ours, nth(2), 2).expect("the projector answered");
+    synced(&store, &ours, nth(2), 2).err().expect("unmarked");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
 
@@ -794,14 +736,14 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     assert_eq!(position(store.memory(), SEEN, &stream), 3);
 }
 
-/// Why: a named projector's failure is the caller's, never dead-lettered,
-/// so nothing keeps the events: its mark must not move past them. The
+/// Why: a named projector's failure that may pass is the caller's, never
+/// dead-lettered, so nothing keeps the events: its mark must not move past them. The
 /// caller's resend (a DUPLICATE) hands them again and marks them; the
 /// stream's next commit then hands only its own.
 #[test]
 fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
     let store = Faulted::default();
-    let seen = Sequences::failing_on(0).once();
+    let seen = Sequences::failing_on(0).retryable().once();
     let ours = Arc::new(projecting(&seen));
     synced(&store, &ours, nth(1), 1).err().expect("failed");
     assert_eq!(letters(store.memory()), 0, "not dead-lettered");

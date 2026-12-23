@@ -39,12 +39,6 @@
 //! - **A store lost for good** ends the drive with its error, as it ends a
 //!   serve.
 //!
-//! [`Hub::drive_served`] is the same drive with a served driver's
-//! semantics: items handed unmarked, so a failure follows the retry policy
-//! (each retry waited out on the hub's timer in the drive) and the
-//! handler's failure setting. It is a serve made deterministic, for a
-//! host's tests of its async configuration.
-//!
 //! There is no driven hub over a broker: a drive reads the store's change
 //! feed, never a transport, whose deliveries no call can wait out.
 
@@ -62,8 +56,7 @@ use angzarr_proto::v1::Cover;
 use coded_diagnostic::Report as Cause;
 
 use super::{
-    key, Anomalous, Dispatch, Hub, Lane, Outcome, Recover, Report, Resolve, Restart, Serve, Settle,
-    Shared,
+    key, Anomalous, Dispatch, Hub, Lane, Outcome, Recover, Report, Resolve, Restart, Serve, Shared,
 };
 use crate::positions::DurablePositions;
 use crate::turns::Turn;
@@ -98,32 +91,6 @@ where
         since: Since<'d>,
         report: impl FnMut(&Report<'_>) + MaybeSend + 'd,
     ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend + 'd {
-        self.driving(since, report, true)
-    }
-
-    /// [`Hub::drive`] with a served driver's semantics: each item handed
-    /// as a serve hands it ([`Item::driven`](crate::Item::driven) unset),
-    /// so a failure follows the retry policy and the handler's failure
-    /// setting, and a held stream is handed again once its retry delay
-    /// has passed on the hub's timer, in the drive, until it settles. A
-    /// serve made deterministic: what a served in-process bus does, run
-    /// to quiet by the caller, for a host's tests of its async
-    /// configuration (the conformance world's).
-    pub fn drive_served<'d>(
-        &'d self,
-        since: Since<'d>,
-        report: impl FnMut(&Report<'_>) + MaybeSend + 'd,
-    ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend + 'd {
-        self.driving(since, report, false)
-    }
-
-    /// A drive, `driven` as [`Item::driven`](crate::Item::driven) says.
-    fn driving<'d>(
-        &'d self,
-        since: Since<'d>,
-        report: impl FnMut(&Report<'_>) + MaybeSend + 'd,
-        driven: bool,
-    ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend + 'd {
         async move {
             let Some(restart) = self.restart else {
                 return Ok(());
@@ -136,11 +103,11 @@ where
                 retry: self.retry,
                 timer: &*self.timer,
                 patience: self.patience,
-                budget: driven.then_some(Duration::ZERO),
+                budget: Some(Duration::ZERO),
                 stop,
                 standing: &self.standing,
                 restart: self.restart,
-                driven,
+                driven: true,
                 turns: self.turns,
             };
             let serve = Serve::new(shared, &self.pools, report);
@@ -273,7 +240,7 @@ where
                 };
                 if mark < change.head {
                     handed = true;
-                    self.settled(at, &change.stream, change.head).await;
+                    self.filled(at, &change.stream, change.head).await;
                 }
             }
         }
@@ -292,26 +259,10 @@ where
             };
             let stream = asked.stream.clone();
             let (_turn, _marked) = self.turned(store, at, (&stream, asked.head)).await;
-            let filled = self.settled(at, &stream, asked.head).await;
+            let filled = self.filled(at, &stream, asked.head).await;
             standing.answer(asked, filled);
         }
         any
-    }
-
-    /// `stream` filled through subscription `at`'s lane up to `head`
-    /// ([`Serve::filled`]); in a drive with a served driver's semantics
-    /// ([`Hub::drive_served`]), filled again each time it is held: the
-    /// lane waits the hold's delay out on the hub's timer before it hands
-    /// it again, until it settles.
-    async fn settled(&self, at: usize, stream: &Cover, head: u64) -> super::Filled {
-        let mut filled = self.filled(at, stream, head).await;
-        while let (false, Settle::Held { after: Some(_) }) = (self.shared.driven, filled.settle) {
-            if self.shared.stop.is_fired() {
-                break;
-            }
-            filled = self.filled(at, stream, head).await;
-        }
-        filled
     }
 
     /// Subscription `at`'s turn on `stream`, if its drive takes turns

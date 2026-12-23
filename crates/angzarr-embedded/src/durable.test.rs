@@ -66,7 +66,7 @@ fn a_policys_bug_is_kept_in_the_write_that_holds_its_position_at_it() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -132,7 +132,7 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
@@ -185,7 +185,7 @@ fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park),
@@ -231,7 +231,7 @@ fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
 fn a_fact_whose_handler_fails_is_answered_and_never_dead_lettered() {
     let registry = Arc::new(registry());
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
@@ -261,7 +261,7 @@ fn a_fact_whose_handler_fails_is_answered_and_never_dead_lettered() {
 #[test]
 fn a_fact_not_recorded_is_logged_with_its_stream_type_and_id() {
     let registry = Arc::new(registry());
-    let kernel = crate::Driven::serving(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     let bad = fact(
         cover("account", 1),
@@ -311,7 +311,7 @@ fn a_policys_refused_command_is_never_logged_as_a_fact_not_recorded() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
@@ -364,7 +364,7 @@ fn a_projectors_bug_is_kept_and_answered() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -402,7 +402,7 @@ fn a_fact_given_up_at_the_race_cap_is_answered_and_never_kept() {
         max_race_runs: std::num::NonZeroU32::MIN,
         ..crate::OnRetryable::default()
     };
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(retry),
@@ -483,7 +483,7 @@ fn a_dead_letter_occurs_at_its_steps_sampled_instant() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let clock = Arc::new(crate::toys::Clock::at(1_700_000_123));
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .time_with(clock.clone()),

@@ -85,9 +85,8 @@
 //!
 //! Each step is ONE atomic write to the store (no unit of work): one
 //! stream's events at the length it was loaded at, with the step's
-//! positions. Every receiver of what it wrote is fed by the bus ([`Bus`],
-//! angzarr core's bus interface; decision 14.171), driven after the call
-//! when the host serves none, or served: every [`Policy`] for the source's
+//! positions. Every receiver of what it wrote runs apart from the call
+//! ([`EventHandlers`]): every [`Policy`] for the source's
 //! aggregate, through its `PolicyService` (a
 //! `PolicyDispatch`, or a policy in another process), once per written
 //! event, each of its commands and facts a step of its own in its target,
@@ -116,7 +115,6 @@ mod compensation;
 mod coordinator;
 mod dead_letter;
 mod digest;
-mod driven_kernel;
 mod driver;
 mod error;
 mod event_handler;
@@ -274,7 +272,6 @@ pub use codec::MessageCodec;
 pub use coded_diagnostic;
 pub use dead_letter::{dead_letter_line, DeadLetterLog, MemoryDeadLetters, DEAD_LETTER_PREFIX};
 pub use digest::Folded;
-pub use driven_kernel::{Driven, Told, Undriven};
 pub use error::{
     class, Class, Downstream, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
     StepError, UpcastError, UpcasterUndescribed,

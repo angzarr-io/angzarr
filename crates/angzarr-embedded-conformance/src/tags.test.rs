@@ -398,11 +398,11 @@ const UNBOUND_SNAPSHOT_UPCAST: Tag = Tag {
 /// at an event that does not decode; what it waited on is marked in its
 /// position and gone on with at a start; its start time; HandleSync through
 /// the same entry; a stop that says what was left; and a held stream's
-/// reason in its readiness. An App runs them so; this runner still
-/// drives them itself, over a kernel with no App.
-const PENDING_HANDLERS_ON_TASKS: Tag = Tag {
-    name: "pending_handlers_on_tasks",
-    why: "piece K5 (event handlers on their own tasks): this runner still drives the handlers itself, retrying within a cap and passing an event that does not decode; an App's run on tasks, tested in angzarr-embedded and angzarr-embedded-host",
+/// reason in its readiness. An App runs them so; this runner starts them
+/// beside one call and stops them after it.
+const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
+    name: "unbound_handlers_on_tasks",
+    why: "this runner starts the event handlers beside one call and stops them after it, so no step keeps one running across a wait, a restart or a stop; tested in angzarr-embedded and angzarr-embedded-host",
 };
 
 /// Fair reading in books: a handler declaring CALL_SHAPE_BOOK handed several
@@ -450,11 +450,11 @@ const PENDING_REACTOR_STATE: Tag = Tag {
     why: "piece K10 (reactor state): the kernel hands a reactor no state and stores none",
 };
 
-/// A projection held in memory, built from the beginning when its host asks
-/// for it.
-const PENDING_READ_MODEL: Tag = Tag {
-    name: "pending_read_model",
-    why: "piece K11 (read models in memory): no projector is registered as kept in memory",
+/// No projector is registered as kept in memory, and no host asks one to
+/// catch up before it is read (C-1482).
+const NO_READ_MODEL: Tag = Tag {
+    name: "unsupported_read_model",
+    why: "no projector is registered as kept in memory and none catches up when its host asks to read it: the scenario goes with the spec's next pass",
 };
 
 /// The message outbox a host may give a handler: its answer saved with its
@@ -526,18 +526,18 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
-    ("C-1449", PENDING_HANDLERS_ON_TASKS),
-    ("C-1450", PENDING_HANDLERS_ON_TASKS),
+    ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1451", PENDING_REMOTE_FEED),
-    ("C-1477", PENDING_HANDLERS_ON_TASKS),
-    ("C-1478", PENDING_HANDLERS_ON_TASKS),
-    ("C-1479", PENDING_HANDLERS_ON_TASKS),
-    ("C-1480", PENDING_HANDLERS_ON_TASKS),
-    ("C-1481", PENDING_HANDLERS_ON_TASKS),
+    ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1478", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1479", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1480", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1481", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
     ("C-1512", PENDING_BROKER_FEED),
-    ("C-1482", PENDING_READ_MODEL),
+    ("C-1482", NO_READ_MODEL),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
     ("C-0460", UNBOUND),
@@ -551,10 +551,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0733", IN_PROCESS_CHAIN),
     ("C-0444", PENDING_ONE_STEP),
     ("C-0445", PENDING_ONE_STEP),
-    ("C-1141#1", PENDING_HANDLERS_ON_TASKS),
-    ("C-1141#2", PENDING_HANDLERS_ON_TASKS),
-    ("C-1141#3", PENDING_HANDLERS_ON_TASKS),
-    ("C-1141#4", PENDING_HANDLERS_ON_TASKS),
+    ("C-1141#1", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1141#2", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1141#3", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1141#4", UNBOUND_HANDLERS_ON_TASKS),
     // dlq_admin.feature
     ("C-0802", DLQ_ADMIN_IN_PROCESS),
     ("C-1029", UNBOUND_DLQ_ADMIN),
@@ -609,13 +609,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
     ("C-1166#4", SPACED_PLACEHOLDER),
-    ("C-1508#1", PENDING_HANDLERS_ON_TASKS),
-    ("C-1508#2", PENDING_HANDLERS_ON_TASKS),
-    ("C-1165#1", PENDING_HANDLERS_ON_TASKS),
-    ("C-1165#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1508#1", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1508#2", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1165#1", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1165#2", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1483", PENDING_BROKER_FEED),
     ("C-1484", PENDING_ONE_STEP),
-    ("C-1485", PENDING_HANDLERS_ON_TASKS),
+    ("C-1485", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1486#1", PENDING_ONE_STEP),
     ("C-1486#2", PENDING_ONE_STEP),
     ("C-1486#3", PENDING_ONE_STEP),
@@ -755,8 +755,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1281#2", PENDING_OWN_POSITION),
     ("C-1281#3", PENDING_OWN_POSITION),
     ("C-1281#4", PENDING_OWN_POSITION),
-    ("C-1430#1", PENDING_HANDLERS_ON_TASKS),
-    ("C-1430#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1430#1", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1430#2", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1431", PENDING_OWN_POSITION),
     ("C-1432", PENDING_OWN_POSITION),
     // projector_delivery.feature
@@ -767,14 +767,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1265#2", PENDING_BROKER_FEED),
     ("C-1266#1", PENDING_BROKER_FEED),
     ("C-1266#2", PENDING_BROKER_FEED),
-    ("C-1474#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1474#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1474#2", PENDING_BROKER_FEED),
-    ("C-1475#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1475#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1475#2", PENDING_REMOTE_FEED),
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1476", PENDING_BROKER_FEED),
     // reactor_delivery.feature
-    ("C-1507", PENDING_HANDLERS_ON_TASKS),
+    ("C-1507", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1410", PENDING_REACTOR_STATE),
     ("C-1411", PENDING_REACTOR_STATE),
     ("C-1412", PENDING_REACTOR_STATE),
@@ -801,10 +801,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1132", NO_BUS_REPLAY),
     ("C-1184", UNBOUND_SUSPENSION),
     ("C-1135", PENDING_ONE_STEP),
-    ("C-1138#1", PENDING_HANDLERS_ON_TASKS),
-    ("C-1138#2", PENDING_HANDLERS_ON_TASKS),
-    ("C-1138#3", PENDING_HANDLERS_ON_TASKS),
-    ("C-1500", PENDING_HANDLERS_ON_TASKS),
+    ("C-1138#1", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1138#2", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1138#3", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1500", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1501", PENDING_OWN_POSITION),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
@@ -840,8 +840,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1502#2", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1502#3", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1503", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1504", PENDING_HANDLERS_ON_TASKS),
-    ("C-1505", PENDING_HANDLERS_ON_TASKS),
+    ("C-1504", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1505", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
@@ -892,11 +892,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0425", IN_PROCESS_CHAIN),
     ("C-0427", IN_PROCESS_CHAIN),
     ("C-0429", IN_PROCESS_CHAIN),
-    ("C-1457", PENDING_HANDLERS_ON_TASKS),
-    ("C-1458#1", PENDING_HANDLERS_ON_TASKS),
-    ("C-1458#2", PENDING_HANDLERS_ON_TASKS),
-    ("C-1458#3", PENDING_HANDLERS_ON_TASKS),
-    ("C-1459", PENDING_HANDLERS_ON_TASKS),
+    ("C-1457", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1458#1", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1458#2", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1458#3", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1459", UNBOUND_HANDLERS_ON_TASKS),
     // temporal_query.feature
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),

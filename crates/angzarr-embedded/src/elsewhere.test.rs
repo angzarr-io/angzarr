@@ -484,7 +484,7 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
-    let handled = crate::Driven::new(Kernel::new(
+    let handled = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .handle_any(&store, ring, &at(1))
@@ -665,7 +665,7 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring")).correlated(6);
-    crate::Driven::new(Kernel::new(
+    crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .handle_any(&MemoryStore::new(), ring, &at(1))

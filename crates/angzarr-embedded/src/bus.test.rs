@@ -2087,7 +2087,6 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         store: &store,
         kernel: &kernel,
         time: &Never,
-        excused: Default::default(),
         paused: None,
         codec: &angzarr_ports::Opaque,
     };
@@ -5047,7 +5046,6 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         store: &store,
         kernel: &kernel,
         time: &Never,
-        excused: Default::default(),
         paused: None,
         codec: &angzarr_ports::Opaque,
     };
@@ -5102,7 +5100,6 @@ async fn an_unwritable_runtime_hands_nothing_by_any_path_until_it_clears() {
         store: &store,
         kernel: &kernel,
         time: &Never,
-        excused: Default::default(),
         paused: host.paused.clone(),
         codec: &angzarr_ports::Opaque,
     };

@@ -105,15 +105,12 @@ pub(crate) struct Coordinator {
     inputs: u32,
     /// The scenario's outline row, its values by their header.
     pub(crate) row: BTreeMap<String, String>,
-    /// Whether the scenario's feature is of the async configuration's
-    /// failure handling, run on a served bus ([`crate::served`]).
-    pub(crate) served: bool,
     /// Each failure the bus reported, in order: a reaction's failure is
     /// no caller's answer (decision 14.171), so a step reads it here, as
     /// a host's observer sees it.
     failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
     /// The observer telling [`Coordinator::failed`].
-    told: Box<angzarr_embedded::Told>,
+    told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,
     /// The process managers, handed events only (decision 14.136).
     pub(crate) managers: Vec<crate::tests::manager::ManagerDef>,
@@ -226,8 +223,6 @@ pub(crate) struct Coordinator {
     )>,
     /// Whether the store fails the write of the next snapshot (C-1435).
     pub(crate) snapshot_fails: bool,
-    /// expecting.test.rs's change-feed cursor, taken before its deposit.
-    pub(crate) deposited: Option<angzarr_embedded::angzarr_ports::ChangeCursor>,
     /// expecting.test.rs's reactor.
     pub(crate) desk: Option<crate::tests::expecting::Desk>,
     /// per_call.test.rs's handler.
@@ -418,9 +413,8 @@ impl Coordinator {
             samples: Samples::starting_at(1_700_000_000),
             inputs: 0,
             row: BTreeMap::new(),
-            served: false,
             failed: failed.clone(),
-            told: Box::new(move |report| {
+            told: Arc::new(move |report| {
                 if let angzarr_embedded::angzarr_bus::Report::Failed(one) = report {
                     let one = angzarr_embedded::angzarr_bus::Failed::clone(one);
                     told.lock()
@@ -468,7 +462,6 @@ impl Coordinator {
             kept: Default::default(),
             registration: None,
             snapshot_fails: false,
-            deposited: None,
             desk: None,
             watching: Default::default(),
         }
@@ -996,9 +989,9 @@ impl Coordinator {
     where
         S: angzarr_embedded::Store
             + angzarr_embedded::Outbox
-            + angzarr_embedded::angzarr_ports::Processed
-            + angzarr_embedded::angzarr_ports::Changes
-            + angzarr_embedded::angzarr_ports::FeedCursors,
+            + angzarr_embedded::CommitNotify
+            + Clone
+            + 'static,
     {
         let input = input.into();
         let registry = Arc::new(self.registry());
@@ -1020,7 +1013,7 @@ impl Coordinator {
     }
 
     /// `input` sent through HandleSync or RecordSync naming `projectors`,
-    /// the scenario's projectors registered to run inline for the call,
+    /// the scenario's projectors registered for the call,
     /// kept with its answer as Handle's and Record's are, its projections
     /// apart.
     pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
@@ -1077,29 +1070,36 @@ impl Coordinator {
         }
     }
 
-    /// The kernel over `registry`, as the scenario configures it.
-    pub(crate) fn kernel(&self, registry: &Arc<Registry>) -> angzarr_embedded::Driven<'_> {
+    /// The kernel over `registry`, as the scenario configures it, its event
+    /// handlers running beside each call.
+    pub(crate) fn kernel(&self, registry: &Arc<Registry>) -> angzarr_embedded::testing::Attended {
         let settings = Settings::new(registry.clone())
             .metrics(self.metrics.clone())
             .log_with(self.log.clone())
             .on_retryable(self.retry)
             .on_handler_failure(self.failure_setting)
             .handler_failures(self.failures.clone())
-            .time_with(self.waits.clone());
+            .time_with(self.waits.clone())
+            // Every wait is over at once here, and no scenario's call
+            // outlasts its deadline.
+            .sync_within(None);
         let settings = match self.window_cap {
             Some(cap) => settings.window_cap(cap),
             None => settings,
         };
         let kernel = Kernel::new(settings).remember_in(Arc::clone(&self.memory));
-        // Its receivers run sync inline, as an App given no bus runs them
-        // (decision 14.171), or, for a feature of the async
-        // configuration's failure handling, as a served in-process bus
-        // runs them, made deterministic.
-        let driven = match self.served {
-            true => angzarr_embedded::Driven::serving(kernel),
-            false => angzarr_embedded::Driven::new(kernel),
-        };
-        driven.told(&*self.told)
+        angzarr_embedded::testing::Attended::new(kernel).told(Arc::clone(&self.told))
+    }
+
+    /// The event handlers told of `streams`, as their commits tell a running
+    /// one: how a scenario hands an event it wrote before its handlers were
+    /// declared.
+    pub(crate) async fn hears_of(&mut self, streams: &[Cover]) {
+        let registry = Arc::new(self.registry());
+        let store = self.store.clone();
+        let kernel = self.kernel(&registry);
+        let told = self.logged.during(kernel.told_of(&store, streams)).await;
+        told.expect("the streams' heads are read");
     }
 
     /// The last failure the bus reported: a reaction's, as its step
@@ -1164,7 +1164,8 @@ impl Coordinator {
 
     /// The start: the outbox entries a crash left unsent, sent
     /// ([`Kernel::resume`]); then each handler its letters hold within its
-    /// park bound caught up ([`Kernel::lift_at_restart`]), and no other.
+    /// park bound caught up ([`Kernel::lift_at_restart`]), and no other; then
+    /// every handler goes on with the streams marked as waiting.
     /// What the two read is counted for the start.
     pub(crate) async fn resume(&mut self) -> Result<Recorded, Failure<Infallible>> {
         let registry = Arc::new(self.registry());
@@ -1174,9 +1175,8 @@ impl Coordinator {
         let resumed = self.logged.during(kernel.resume(&store, &sampled)).await;
         let lifted = kernel.lift_at_restart(&store, &sampled);
         let _lifted = self.logged.during(lifted).await;
-        if self.caught.restarting {
-            crate::tests::catch_up::restart_read(self, &store).await;
-        }
+        let taken_up = self.logged.during(kernel.take_up(&store)).await;
+        taken_up.expect("the start goes on with the streams that wait");
         self.caught.start = Some(store.counts());
         self.caught.start_streams = store.read_streams();
         resumed

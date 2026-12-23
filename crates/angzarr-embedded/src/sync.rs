@@ -4,57 +4,36 @@
 //! ([`Kernel::handle_sync`]; angzarr's `HandleSync`,
 //! docs/design/command-handling.md §10).
 //!
-//! The kernel runs every registered projector inline: after a commit, each
-//! is handed the committed books of its sources and awaited before the
-//! call returns ([`Registry::described_projector`]). So the wait is the
-//! projector's own future, awaited in the call, and nothing is polled. A
-//! named projector is handed the call's books as any inline projector is,
-//! from its position on the book's stream: one behind is handed the events
-//! between first, and its position is moved past what it was handed, so
-//! the stream's next commit does not hand those events again. It differs
-//! from the others in five ways:
+//! The call commits, then asks each named projector, which runs on tasks of
+//! its own ([`EventHandlers`](super::EventHandlers)), to have handled the
+//! command's events, and waits: one behind is handed the events between
+//! first, in the stream's one turn.
 //!
-//! - what it answers is kept, as a [`Projection`] the kernel builds
-//!   (decision 14.97: the coordinator builds it, once the projector has
-//!   answered), one per named projector, for the command's own stream;
-//! - its failure is the CALLER's, answered at once and never retried or
-//!   dead-lettered: [`KernelError::SyncProjectionFailed`], UNAVAILABLE, the
-//!   decision committed (decision 14.105), and its position not moved. A
-//!   store that cannot read its position, or the events between, fails the
-//!   call the same way, the events left owed rather than handed out of
-//!   order. Of the named projectors' failures, a store failure is the
-//!   call's answer whatever failed before it, else the first (owner's
-//!   ruling "store wins everywhere", 2026-12-12). A named projector's
-//!   failure is answered over any failure the chain met, a store failure
-//!   included: the spec's exception to that ruling (sync_modes.feature,
-//!   C-0677: a named projector that fails after the decision commits fails
-//!   the whole call `ANGZARR_REASON_SYNC_PROJECTION_FAILED`; no mode waits
-//!   for reactions, policies and process managers always running
-//!   asynchronously). The caller resends with
-//!   the same command id; the resend is a DUPLICATE, and the named
-//!   projectors are handed the command's events from their positions,
-//!   unmoved by the failure, and waited for again;
-//! - it is never handed an event its position is past (the Captain's
-//!   ruling): another caller's drive may hand it the call's events first,
-//!   or a resend repeat a call it answered. It is handed nothing, and its
-//!   projection covers the events by its position alone, holding no
-//!   answer ([`Waited::covered`]): the position proves its read model
-//!   current, and its answer to them is not kept anywhere;
-//! - a SIMPLE call never answers around a stopped projector: a named
-//!   projector whose stream is parked for it, or which is halted, is
-//!   handed nothing, and the call answers UNAVAILABLE
-//!   `ANGZARR_REASON_SYNC_PROJECTION_FAILED`, its cause the projector
-//!   stopped ([`Waited::stopped`]; `angzarr-embedded-handler-stopped`), the
-//!   decision committed (decision 14.163). That is how sync works (owner's ruling,
-//!   2026-12-15): the caller learns at once that its read model is held,
-//!   and the answer clears when the letters parking the projector are
-//!   replayed or deleted;
-//! - its run is bounded by the kernel's deadline
-//!   ([`Settings::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named
-//!   projector still running when it passes fails the call as a failure of
-//!   its own would, its cause [`DeadlinePassed`].
+//! - What it answers is kept, as a [`Projection`] the kernel builds
+//!   (decision 14.97), one per named projector, for the command's own
+//!   stream. One whose position is past the events already, handed them by
+//!   their commit's own notice or by another caller's, covers them by its
+//!   position and holds no answer ([`Waited::covered`]): the position proves
+//!   its read model current, and its answer is not kept anywhere.
+//! - Its failure is the call's: [`KernelError::SyncProjectionFailed`],
+//!   UNAVAILABLE, the decision committed (decision 14.105). The projector's
+//!   own retries and failure setting are as for any event. Of the named
+//!   projectors' failures, a store failure is the call's answer whatever
+//!   failed before it, else the first (owner's ruling "store wins
+//!   everywhere", 2026-12-12). The caller resends with the same command id;
+//!   the resend is a DUPLICATE, and waits for the named projectors again.
+//! - A call never answers around a stopped projector: one whose stream is
+//!   parked, that is halted, or that is not running fails the call the same
+//!   way, its cause the projector stopped ([`Waited::stopped`];
+//!   `angzarr-embedded-handler-stopped`; decision 14.163). The caller learns
+//!   at once that its read model is held, until the letters parking it are
+//!   replayed or deleted.
+//! - The wait is bounded by the kernel's deadline
+//!   ([`Settings::sync_within`]), timed on the kernel's
+//!   [`Time`](angzarr_ports::Time): a named projector still at work when it
+//!   passes fails the call, its cause [`DeadlinePassed`], and works on.
 //!
-//! The projectors not named run as [`Kernel::handle_any`] runs them.
+//! The projectors not named run as after [`Kernel::handle_any`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -298,73 +277,16 @@ impl<'w> Waited<'w> {
         self.names.iter().any(|name| name == projector)
     }
 
-    /// Hand `book` to the named projector `name`, `handler`, and wait for
-    /// its answer, within the deadline: whether it answered, its failure
-    /// otherwise. Its first answer to a book the call committed (`kept`;
-    /// not to a catch-up's) is kept as its projection; its failure, or the
-    /// deadline passing, is the call's, and once the call has failed no
-    /// named projector runs again: each is answered the call's failure.
-    pub(crate) async fn project(
-        &mut self,
-        name: &str,
-        handler: &dyn ProjectorService,
-        (book, handed): (&EventBook, Handed),
-        kept: bool,
-    ) -> Result<(), Report> {
-        if let Some(failed) = &self.failed {
-            return Err(Report::of(&failed.error));
-        }
-        let request = angzarr_router::cpb::ProjectRequest {
-            events: Some(book.clone()),
-            resequenced: false,
-        };
-        let cause = match self
-            .within(Box::pin(guarded_dispatch(
-                name,
-                handler,
-                &request,
-                (handed, Deadline::NONE),
-            )))
-            .await
-        {
-            Some(Ok(response)) if kept => {
-                let next_sequence = Some(angzarr_proto::v1::Sequence::at(
-                    book.pages
-                        .last()
-                        .map_or(0, |page| page.plain_sequence() + 1),
-                ));
-                self.answered
-                    .entry(name.to_string())
-                    .or_insert_with(|| Projection {
-                        cover: book.cover.clone(),
-                        projector: name.to_string(),
-                        next_sequence,
-                        projection: response.projection,
-                    });
-                return Ok(());
-            }
-            Some(Ok(_caught_up)) => return Ok(()),
-            Some(Err(error)) => Report::of(&KernelError::Router(error)),
-            None => {
-                let deadline = self.deadline.unwrap_or_default();
-                Report::of(&DeadlinePassed { deadline })
-            }
-        };
-        Err(Report::of(self.keep(failed_at(name, book, cause), false)))
-    }
-
     /// The named projector `name`, which runs on tasks of its own as `runs`,
     /// asked to have applied `book`, and waited for, within the deadline: it
     /// is handed the events between first, in the stream's one turn. What it
-    /// answered the last event of `book` is its projection. A named projector
-    /// is asked nothing once the call has failed.
+    /// answered the last event of `book` is its projection. It is asked
+    /// whatever failed before it: a store failure is the call's answer
+    /// ([`Self::keep`]).
     pub(crate) async fn asked(&mut self, name: &str, runs: &dyn Runs, book: &EventBook) {
         let (Some(cover), Some(last)) = (&book.cover, book.pages.last()) else {
             return;
         };
-        if self.failed.is_some() {
-            return;
-        }
         let stream = match StreamKey::try_from(cover) {
             Ok(stream) => stream,
             Err(error) => {
@@ -465,19 +387,6 @@ impl<'w> Waited<'w> {
         Report::of(self.keep(failed_at(name, book, cause), true))
     }
 
-    /// The call failed at the named projector `name` over `book`'s stream:
-    /// it keeps its own position and did not say where it is (decision
-    /// 14.172, `error`), so `book` stays owed. The call's failure, kept as
-    /// any named projector's is ([`Self::keep`]).
-    pub(crate) fn unanswered(
-        &mut self,
-        name: &str,
-        book: &EventBook,
-        error: &KernelError,
-    ) -> Report {
-        Report::of(self.keep(failed_at(name, book, Report::of(error)), false))
-    }
-
     /// The call failed at the named projector `name`, handed nothing of
     /// `book`'s stream: the stream parked for it, or it halted, by its
     /// failure setting (decision 14.163). Its cause names the projector and
@@ -501,8 +410,8 @@ impl<'w> Waited<'w> {
     }
 
     /// `work`'s output, or `None` when the deadline passes first. The
-    /// timer is started the first time `work` does not answer at once, and
-    /// is never polled again once it has fired (the call has failed).
+    /// timer is started the first time `work` does not answer at once. Once it
+    /// has fired, work that does not answer at once is not waited for.
     async fn within<T>(&mut self, work: BoxFuture<'_, T>) -> Option<T> {
         let mut work = work;
         let deadline = self.deadline;
@@ -516,7 +425,11 @@ impl<'w> Waited<'w> {
                 return Poll::Pending;
             };
             let timer = timer.get_or_insert_with(|| wait.sleep(deadline));
-            timer.as_mut().poll(cx).map(|()| None)
+            let fired = timer.as_mut().poll(cx);
+            if fired.is_ready() {
+                *timer = Box::pin(std::future::ready(()));
+            }
+            fired.map(|()| None)
         })
         .await
     }

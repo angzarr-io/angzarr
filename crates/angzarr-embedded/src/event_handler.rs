@@ -361,12 +361,12 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             parks: &parks,
             ..Write::by(name)
         };
-        self.failed(
-            (&book.stream, Some(first)),
-            fault_of_kernel(&error),
-            Outcome::DeadLettered,
-        );
         let mut wrote = self.store.write(write).await.map(drop);
+        if wrote.is_ok() {
+            let why = fault_of_kernel(&error);
+            let at = (&book.stream, Some(first));
+            self.failed(at, why, Outcome::DeadLettered);
+        }
         if keeps && wrote.is_ok() {
             wrote = self.positions.save(&own).await;
         }

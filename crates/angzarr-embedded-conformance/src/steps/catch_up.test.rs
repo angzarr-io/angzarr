@@ -3,45 +3,28 @@
 //! halves: it reads its sources from the store past its positions, and is
 //! stepped again for what commits after (`CatchUp::follow` steps it on each
 //! commit), so the events it is handed live are read as its catch-up's
-//! are, from its positions, marked only after it answers. A live event a
-//! broker delivers again is the bus's: a projector served on the kernel's
-//! bus (`angzarr_embedded::Bus`) over a transport that redelivers it.
+//! are, from its positions, marked only after it answers. A live event
+//! delivered again is a running handler told of its stream again.
 //!
-//! An event that arrives (decision 14.166) is one the kernel commits, with
-//! the scenario's projector registered to run inline: the chain reads the
-//! written stream from the projector's position before it hands the new
-//! event. A start is the kernel's ([`Coordinator::resume`]), over a store
-//! that counts what it is asked ([`Counted`]); once the scenario's
-//! receivers were served on the bus before a crash, the start also reads
-//! the change feed from each one's restart cursor ([`restart_read`]: the
-//! receivers fed by the bus and driven until quiet, decision 14.171), as a
-//! sync runtime's start does. The operator's diagnostic
-//! and catch-up are the kernel's in-process calls
-//! (`Kernel::behind_streams`, `Kernel::catch_up`), as a host makes them.
+//! An event that arrives (decision 14.166) is one the kernel commits, the
+//! scenario's handlers running: each reads the stream from its position on.
+//! A start is [`Coordinator::resume`], over a store that counts what it is
+//! asked ([`Counted`]). The operator's diagnostic and catch-up are the
+//! kernel's in-process calls (`Kernel::behind_streams`, `Kernel::catch_up`),
+//! as a host makes them.
 
-use std::future::{poll_fn, Future as _};
-use std::num::NonZeroUsize;
-use std::pin::pin;
-use std::sync::{Arc, Mutex};
-use std::task::Poll;
-use std::time::Duration;
-
-use angzarr_embedded::angzarr_bus::{
-    Body, Bus, Credit, Delivery, Feed, Following, Opening, OrderingKey, PullTransport, Pumped,
-    Report, Scope, Settle, Subscription,
-};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::{
-    ChangeCursor, ChangeToken, Changed, Changes, DynLetterReads, DynOutbox, DynRuntimeStore,
-    EventStore, FeedCursors, Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey,
-    PositionStore, Processed, ReactorState, ReadStore, ReadUnit, Slice, SnapshotStore, Uuid, Watch,
-    Write, WriteLockHook, Written,
+    CommitNotify, CommitWait, DynLetterReads, DynOutbox, DynRuntimeStore, EventStore, Follower,
+    Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
+    ReactorState, ReadStore, ReadUnit, Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Snapshot};
-use angzarr_embedded::{CatchUpError, Host, StoreError, StreamRef};
+use angzarr_embedded::{CatchUpError, StoreError, StreamRef};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope as CatchUp;
 use angzarr_proto_transport_distributed::v1::{
     BehindStream, CatchUpBehind, CatchUpOutcome, StreamCatchUp,
@@ -348,112 +331,12 @@ fn same_shape(w: &mut Coordinator, name: String) {
     }
 }
 
-/// A broker redelivering one event of a stream, by reference, once: what
-/// a live delivery the handler's position already passed looks like at the
-/// handover. Every settlement it is given is kept; then it waits for
-/// nothing more, as a broker with nothing to deliver does. Its clones
-/// share it.
-#[derive(Clone, Default)]
-pub(crate) struct Again(Arc<Redelivery>);
-
-#[derive(Default)]
-pub(crate) struct Redelivery {
-    delivery: Mutex<Option<Delivery>>,
-    settled: Mutex<Vec<Settle>>,
-}
-
-impl Again {
-    pub(crate) fn of(delivery: Delivery) -> Again {
-        let again = Again::default();
-        *again.0.delivery.lock().unwrap() = Some(delivery);
-        again
-    }
-
-    pub(crate) fn settled(&self) -> Vec<Settle> {
-        self.0.settled.lock().unwrap().clone()
-    }
-}
-
-/// [`Again`]'s one feed.
-pub(crate) struct AgainFeed<'t>(&'t Again);
-
-impl PullTransport for Again {
-    type Token = ();
-    type Error = StoreError;
-    type Feed<'t> = AgainFeed<'t>;
-
-    async fn open<'t>(&'t self, _: Opening<'_>) -> Result<AgainFeed<'t>, StoreError> {
-        Ok(AgainFeed(self))
-    }
-}
-
-impl Feed for AgainFeed<'_> {
-    type Token = ();
-    type Error = StoreError;
-
-    async fn next(&self) -> Result<((), Box<Delivery>), StoreError> {
-        let taken = self.0 .0.delivery.lock().unwrap().take();
-        match taken {
-            Some(delivery) => Ok(((), Box::new(delivery))),
-            None => std::future::pending().await,
-        }
-    }
-
-    async fn settle(&self, _: (), settle: Settle) -> Result<(), StoreError> {
-        self.0 .0.settled.lock().unwrap().push(settle);
-        Ok(())
-    }
-
-    async fn close(self) -> Result<(), StoreError> {
-        Ok(())
-    }
-}
-
-/// How often the bus polls: never, here, since its transport is [`Again`].
-pub(crate) const EVERY: Duration = Duration::from_millis(1);
-
-/// `bus` served until `again` has settled its delivery, then stopped.
-pub(crate) async fn served_until_settled<B: Bus>(bus: &mut B, again: &Again) {
-    let (handle, stop) = angzarr_embedded::angzarr_bus::stop();
-    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
-    let mut fired = false;
-    let served = poll_fn(|cx| {
-        if let Poll::Ready(served) = serving.as_mut().poll(cx) {
-            return Poll::Ready(served);
-        }
-        if !fired && !again.settled().is_empty() {
-            fired = true;
-            handle.fire();
-            cx.waker().wake_by_ref();
-        }
-        Poll::Pending
-    })
-    .await;
-    assert!(served.is_ok(), "the bus served");
-}
-
 async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
+    w.caught.inline = true;
     w.begin();
     let stream = w.cover("order", &order);
-    let again = Again::of(Delivery {
-        key: OrderingKey::of(&stream),
-        stream,
-        sequence,
-        attempt: None,
-        body: Body::Reference,
-    });
-    let (name, projected) = w.projectors.iter().next().expect("a projector");
-    let projector = angzarr_embedded::Projector::new(name, projected.recording());
-    let registry = Arc::new(w.registry());
-    let kernel = w.kernel(&registry);
-    let host = Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);
-    let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
-    let credit = Credit::new(NonZeroUsize::MIN);
-    let subscription = Subscription::projector(Scope::aggregate("order"), credit, projector);
-    bus.subscribe(subscription)
-        .expect("the projector subscribes");
-    served_until_settled(&mut bus, &again).await;
-    assert_eq!(again.settled().len(), 1, "the bus settled the delivery");
+    assert!(sequence < w.pages(&stream).len() as u64, "an event of it");
+    w.hears_of(&[stream]).await;
 }
 
 fn not_handed_it(w: &mut Coordinator, name: String) {
@@ -482,7 +365,7 @@ pub(crate) fn forget_handed(w: &Coordinator, name: &str) {
 /// What catch_up.feature's arrivals, start and operator calls came to.
 #[derive(Default)]
 pub(crate) struct Caught {
-    /// Whether the scenario's recording projectors run inline, in the
+    /// Whether the scenario's recording projectors are registered, in the
     /// registry: set once an event arrives or the operator calls.
     pub(crate) inline: bool,
     /// What the last start asked of the store.
@@ -491,13 +374,6 @@ pub(crate) struct Caught {
     behind: Option<(Result<Vec<BehindStream>, CatchUpError>, Counts)>,
     /// The last catch-up's answer.
     caught: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
-    /// Whether the scenario's receivers were served on the bus before the
-    /// coordinator crashed, so a start reads the change feed from each
-    /// one's restart cursor ([`restart_read`]).
-    pub(crate) restarting: bool,
-    /// The subscriptions whose restart cursor the last start's read
-    /// found older than the feed keeps.
-    overflowed: Vec<String>,
     /// The streams the last start read events of, once per read.
     pub(crate) start_streams: Vec<Cover>,
 }
@@ -516,12 +392,13 @@ pub(crate) struct Counts {
 /// start's cost must not grow with the store). Yielding, each call first
 /// yields once to the runtime, so calls made at once interleave at every
 /// store call, as they do over a store that waits on its disk.
+#[derive(Clone)]
 pub(crate) struct Counted {
     store: MemoryStore,
-    listed: AtomicU64,
-    read: AtomicU64,
+    listed: Arc<AtomicU64>,
+    read: Arc<AtomicU64>,
     /// The stream of each event read, in order.
-    streams: Mutex<Vec<Cover>>,
+    streams: Arc<Mutex<Vec<Cover>>>,
     yielding: bool,
 }
 
@@ -529,9 +406,9 @@ impl Counted {
     pub(crate) fn over(store: MemoryStore) -> Counted {
         Counted {
             store,
-            listed: AtomicU64::new(0),
-            read: AtomicU64::new(0),
-            streams: Mutex::default(),
+            listed: Arc::default(),
+            read: Arc::default(),
+            streams: Arc::default(),
             yielding: false,
         }
     }
@@ -692,33 +569,13 @@ impl Outbox for Counted {
     }
 }
 
-impl Watch for Counted {
-    async fn change_token(&self) -> Result<ChangeToken, StoreError> {
-        self.store.change_token().await
-    }
-}
-
-impl Changes for Counted {
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        self.store.changes_cursor().await
+impl CommitNotify for Counted {
+    fn next_commit(&self) -> CommitWait {
+        self.store.next_commit()
     }
 
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        self.store.changed_since(since, limit).await
-    }
-}
-
-impl FeedCursors for Counted {
-    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
-        self.store.feed_cursor(key).await
-    }
-
-    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
-        self.store.keep_feed_cursor(key, cursor).await
+    fn follow(&self) -> Follower {
+        self.store.follow()
     }
 }
 
@@ -773,34 +630,6 @@ impl ReadUnit for CountedReads<'_> {
     }
 }
 
-/// A start's restart read (decision 14.166 as amended, 14.171): the
-/// scenario's receivers fed by the bus over `store`, driven from each
-/// one's restart cursor until quiet; each subscription whose cursor the
-/// feed no longer keeps kept in `w`'s [`Caught`]. A first read keeps the
-/// feed's position and reads nothing.
-pub(crate) async fn restart_read(w: &mut Coordinator, store: &Counted) {
-    w.caught.inline = true;
-    let registry = Arc::new(w.registry());
-    let kernel = w.kernel(&registry);
-    let following = Following::Changes(store);
-    let host = Host::new(store, &kernel, &w.waits, Duration::MAX, following);
-    let mut bus = angzarr_embedded::Bus::new(host.restarting(store, store));
-    bus.registered().expect("the receivers subscribe");
-    let mut overflowed = Vec::new();
-    let driven = bus.drive(angzarr_embedded::angzarr_bus::Since::Restart, |report| {
-        if let Report::Unstarted(angzarr_embedded::angzarr_bus::Unstarted::CursorOverflowed {
-            subscription,
-        }) = report
-        {
-            overflowed.push(subscription.to_string());
-        }
-    });
-    let driven = w.logged.during(driven).await;
-    driven.expect("the restart read");
-    drop(bus);
-    w.caught.overflowed = overflowed;
-}
-
 /// `w`'s cover of `aggregate` `root`.
 fn stream(w: &Coordinator, aggregate: &str, root: &str) -> Cover {
     w.cover(aggregate, root)
@@ -814,7 +643,7 @@ fn sequences(w: &Coordinator, name: &str, cover: &Cover) -> Vec<u64> {
 }
 
 /// The event at `sequence` of `aggregate` `root` committed through the
-/// kernel, the scenario's projectors run inline: it arrives for every
+/// kernel, the scenario's projectors registered with it: it arrives for every
 /// handler of the aggregate.
 async fn arrives(w: &mut Coordinator, sequence: u64, aggregate: String, root: String) {
     w.caught.inline = true;
@@ -826,7 +655,7 @@ async fn arrives(w: &mut Coordinator, sequence: u64, aggregate: String, root: St
     assert!(answer.is_ok(), "the event is recorded: {answer:?}");
 }
 
-/// The event arrives for `name`: inline, in the chain of the command that
+/// The event arrives for `name`: in the chain of the command that
 /// records it; for a projector a readiness scenario serves on the App's
 /// bus, delivered to it there.
 async fn arrives_for(
@@ -891,7 +720,7 @@ fn fails_at(w: &mut Coordinator, name: String, sequence: u64, order: String) {
 }
 
 /// The stream's events are in the store and the handler has been handed
-/// none of them: the runner's handlers are inline, so none was ever served
+/// none of them: the runner's handlers are registered, so none was ever served
 /// on a bus, and no restart cursor covers the stream.
 fn committed_before_served(w: &mut Coordinator, order: String, name: String) {
     let cover = stream(w, "order", &order);
@@ -950,7 +779,8 @@ async fn asks_short_root(w: &mut Coordinator, name: String) {
 
 /// The catch-up of `order` and, at once, the events at `first` and
 /// `second` of it committed one after the other, over a store that
-/// yields at each call so the two interleave at every store call.
+/// yields at each call so the two interleave at every store call, the one
+/// running handler beside both.
 async fn asks_while_arriving(
     w: &mut Coordinator,
     name: String,
@@ -974,12 +804,13 @@ async fn asks_while_arriving(
     let arriving = async {
         let mut answers = Vec::new();
         for (book, sampled) in books.into_iter().zip(&samples[1..]) {
-            answers.push(kernel.handle_any(&store, book, sampled).await);
+            answers.push(kernel.kernel().handle_any(&store, book, sampled).await);
         }
         answers
     };
-    let (caught, arrived) =
-        tokio::join!(kernel.catch_up(&store, &name, scope, &samples[0]), arriving);
+    let catching = kernel.kernel().catch_up(&store, &name, scope, &samples[0]);
+    let both = async { tokio::join!(catching, arriving) };
+    let (caught, arrived) = kernel.during(&store, both).await;
     assert!(arrived.iter().all(Result::is_ok), "{arrived:?}");
     w.caught.caught = Some(caught);
 }

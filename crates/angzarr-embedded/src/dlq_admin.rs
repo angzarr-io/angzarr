@@ -192,13 +192,7 @@ impl Kernel {
     /// answer is DeleteDeadLetterResponse: `removed`, or, idempotent,
     /// `no_entry` for an id with no letter, never a failure.
     pub async fn delete_dead_letter<
-        S: Store
-            + Outbox
-            + DeadLetterStore
-            + ListStreams
-            + Processed
-            + angzarr_ports::Changes
-            + angzarr_ports::FeedCursors,
+        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
     >(
         &self,
         store: &S,
@@ -285,13 +279,7 @@ impl Kernel {
     /// (`Kernel::released`). Its answer is ReplayDeadLetterResponse: the
     /// letter's original correlation id and the replay as recorded.
     pub async fn replay_dead_letter<
-        S: Store
-            + Outbox
-            + DeadLetterStore
-            + ListStreams
-            + Processed
-            + angzarr_ports::Changes
-            + angzarr_ports::FeedCursors,
+        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
     >(
         &self,
         store: &S,
@@ -734,8 +722,8 @@ impl Kernel {
     }
 
     /// Projector `handler`'s owed work on `stream`: the stream handed
-    /// from its position, as the bus's fill hands it. Its failure, as a
-    /// report.
+    /// from its position, which moves past it once it is applied. Its
+    /// failure, as a report, its letter in `letters` alone.
     async fn replay_projected<S: Store>(
         &self,
         store: &S,
@@ -751,9 +739,30 @@ impl Kernel {
         let held = self.position_in(store, handler, stream).await;
         let held = held.map_err(|e| Report::of(&e))?;
         let pages = (port.read_from(stream, held).await).map_err(|e| Report::of(&e))?;
-        let mut via = Via::Inline;
-        let caught = self.caught_up(port, entry, (stream, held), pages.pages, letters, &mut via);
-        caught.await.map(drop)
+        let Some(next) = pages.pages.last().map(|page| page.plain_sequence() + 1) else {
+            return Ok(());
+        };
+        let catalog = self.registry().catalog();
+        let request = crate::projector::project_request(catalog, stream, pages.pages, next);
+        let book = (request.await.map_err(|e| Report::of(&e))?.events).unwrap_or_default();
+        if !book.pages.is_empty() {
+            let typed = port.handed(stream, &book.pages);
+            let handed = (&book, &typed, false);
+            let service = entry.handler.service();
+            (self.project_book(handler, service, handed, letters)).await?;
+        }
+        if entry.handler.keeper().is_some() {
+            return Ok(());
+        }
+        let advance = Advance {
+            handler,
+            stream,
+            held,
+            next,
+            unfinished: false,
+        };
+        let marked = port.write_mark(&advance).await;
+        marked.map_err(|e| Report::of(&e))
     }
 
     /// `handler`'s owed work on `stream`, a policy or process manager the
@@ -824,13 +833,7 @@ impl Kernel {
     /// call's answer.
     async fn released<S>(&self, store: &S, handler: &str, stream: &Cover, sampled: &Sampled)
     where
-        S: Store
-            + Outbox
-            + DeadLetterStore
-            + ListStreams
-            + Processed
-            + angzarr_ports::Changes
-            + angzarr_ports::FeedCursors,
+        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
     {
         let letters = CallLetters::new(self.settings.dead_letters(), None);
         let mut port = self.port(store, &letters);

@@ -35,6 +35,10 @@ pub use angzarr_bus::contract::{drain_to_heads, Tally};
 mod logged;
 pub use logged::{Logged, LoggedEvent};
 
+#[path = "attended.rs"]
+mod attended;
+pub use attended::{Attended, Managed};
+
 use std::convert::Infallible;
 
 use crate::v1::event_meta::Causation;
@@ -43,8 +47,8 @@ use crate::v1::{
     Sequence, Uuid,
 };
 use crate::{
-    Aggregate, Answer, CommandBookExt, Driven, EventStore, Failure, Handled, Kernel, OnRetryable,
-    Payload, Registry, Rejected, Sampled, Settings, Stream, StreamRef, Timestamp, Write,
+    Aggregate, Answer, CommandBookExt, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
+    Registry, Rejected, Sampled, Settings, Stream, StreamRef, Timestamp, Write,
 };
 
 /// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
@@ -143,9 +147,9 @@ pub struct Harness<D: Aggregate> {
 impl<D: Aggregate> Harness<D> {
     /// The empty stream `cover`, its aggregate registered in `registry`,
     /// sampled from second 1 ([`Samples::starting_at`]`(0)`); retrying is
-    /// off, so a retryable failure comes back at once, and its bus is
-    /// driven ([`Driven::new`]), so every reaction runs before a call
-    /// returns.
+    /// off, so a retryable failure comes back at once, and the registry's
+    /// event handlers run beside each call ([`Attended`]), so every reaction
+    /// has run when it returns.
     pub fn new(registry: Registry, cover: Cover) -> Harness<D> {
         Harness {
             registry: Arc::new(registry),
@@ -210,7 +214,7 @@ impl<D: Aggregate> Harness<D> {
     /// **When**: `book` handled as sent, at the next sample.
     pub fn when_book(&mut self, book: CommandBook) -> Then<D> {
         let sampled = self.samples.next_sample();
-        let kernel = Driven::new(Kernel::new(
+        let kernel = Attended::new(Kernel::new(
             Settings::new(Arc::clone(&self.registry)).on_retryable(OnRetryable {
                 max_retries: 0,
                 ..OnRetryable::default()

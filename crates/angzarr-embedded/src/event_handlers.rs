@@ -170,7 +170,7 @@ pub struct OnTasks<'a> {
 /// Dropped, they stop, and nothing they owe is marked
 /// ([`EventHandlers::shutdown`]).
 pub struct EventHandlers {
-    running: Vec<(String, Arc<dyn Runs>)>,
+    pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
     time: Arc<dyn Time>,
     kernel: Kernel,
 }
@@ -301,11 +301,24 @@ impl EventHandlers {
     where
         S: Store + Outbox + CommitNotify + 'static,
     {
+        let time = Arc::clone(kernel.settings().time());
+        EventHandlers::timed(kernel, store, (on, time))
+    }
+
+    /// [`EventHandlers::start`], a held stream's delays waited out on `time`
+    /// in place of the kernel's.
+    pub(crate) fn timed<S>(
+        kernel: &Kernel,
+        store: &Arc<S>,
+        (on, time): (&OnTasks<'_>, Arc<dyn Time>),
+    ) -> EventHandlers
+    where
+        S: Store + Outbox + CommitNotify + 'static,
+    {
         let handlers = EventHandler::all(kernel, store);
         let codec = kernel.registry().shared_decoder();
         let codec = codec.unwrap_or_else(|| Arc::new(Opaque));
         let events = Arc::new(Events::new(Arc::clone(store), codec));
-        let time = Arc::clone(kernel.settings().time());
         let mut running = Vec::with_capacity(handlers.len());
         for handler in handlers {
             let name = handler.name().to_string();

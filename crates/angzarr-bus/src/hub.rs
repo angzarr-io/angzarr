@@ -442,7 +442,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
         self
     }
 
-    /// Each drive ([`Hub::drive`], [`Hub::drive_served`]) hands a
+    /// Each drive ([`Hub::drive`]) hands a
     /// subscription a stream in its turn in `turns`, the store's, shared
     /// by every hub driven over it ([`Turns`]): the turn taken before the
     /// subscription's mark on the stream is read, the mark read afresh in

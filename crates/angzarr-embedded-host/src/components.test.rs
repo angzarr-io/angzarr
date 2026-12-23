@@ -11,11 +11,9 @@
 //!   events, its failures following the four classes (decision 14.37). A
 //!   child that describes itself as another kind is refused at start.
 //!
-//! Each reader is fed by the bus (decision 14.171), as an App feeds it:
-//! the kernel is driven through `angzarr_embedded::Driven`, with
-//! a served bus's semantics where a test is of retries, and a reader's
-//! failure, never the call's, is read from the bus's reports and the
-//! dead letters.
+//! Each reader runs beside the call, as an App runs it
+//! (`angzarr_embedded::testing::Attended`), and its failure, never the
+//! call's, is read from what the host is told and from the dead letters.
 
 use angzarr_embedded::Settings;
 use std::path::Path;
@@ -29,12 +27,12 @@ use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
     Uuid,
 };
-use angzarr_embedded::Driven;
 use angzarr_embedded::{
     Any, EventStore, Failure, Kernel, MemoryDeadLetters, OnRetryable, Registry, Sampled, StreamRef,
     Timestamp, UpcasterReadiness,
@@ -346,7 +344,7 @@ fn a_remote_process_manager_is_handed_its_sources_events() {
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
 
@@ -445,7 +443,7 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
 
@@ -487,7 +485,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
 
@@ -635,7 +633,7 @@ fn a_remote_projector_receives_its_sources_committed_events() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
 
@@ -660,7 +658,7 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = Reports::new();
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(quick()),
@@ -712,7 +710,7 @@ fn a_remote_projectors_business_status_is_its_bug() {
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = Reports::new();
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(quick()),
@@ -749,16 +747,16 @@ fn a_remote_projectors_business_status_is_its_bug() {
     host.shutdown_blocking();
 }
 
-/// A retryable failure that keeps failing is retried up to the cap, then
-/// dead-lettered with its retry count.
+/// A retryable failure that keeps failing is retried up to the cap, then its
+/// stream is held with no letter.
 #[test]
-fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
+fn a_remote_projectors_retryable_failure_is_held_at_the_cap() {
     let log_path = log_file("projector-cap");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = Reports::new();
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(quick()),
@@ -781,12 +779,11 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
         "the call's own answer: {:?}",
         handled.err()
     );
-    assert_eq!(reports.failed().len(), 4, "each try reported");
+    let failures = reports.failed();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].outcome, Outcome::Held);
     let lines = log.lines();
-    assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
-    assert!(lines[0].contains("VIEW_DB_DOWN"), "{}", lines[0]);
-    assert!(lines[0].contains("retry_count=3"), "{}", lines[0]);
-    processing_failed(&log, "VIEW_DB_DOWN", 3);
+    assert!(lines.is_empty(), "{lines:?}");
     host.shutdown_blocking();
 }
 
@@ -812,42 +809,6 @@ fn processing_failed(log: &MemoryDeadLetters, key: &str, retry_count: u32) {
         matches!(letter.payload, Some(Payload::RejectedEvents(_))),
         "{letter:?}"
     );
-}
-
-/// Driven (the sync configuration, decision 14.171), nothing is retried:
-/// a retryable failure is reported at once and not dead-lettered, its
-/// work owed.
-#[test]
-fn a_remote_projectors_retryable_failure_driven_is_reported_and_owed() {
-    let log_path = log_file("projector-off");
-    let (host, registry) = projected(&log_path);
-    let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let reports = Reports::new();
-    let kernel = Driven::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(quick()),
-    ))
-    .told(reports.told());
-
-    let handled = block_on(kernel.handle_any(
-        &store,
-        send("table", 1, any("/test.table.v1.SeatFlaky")),
-        &sampled(1),
-    ));
-
-    assert_eq!(log_lines(&log_path).len(), 1, "called once");
-    assert!(
-        handled.is_ok(),
-        "the call's own answer: {:?}",
-        handled.err()
-    );
-    let failures = reports.failed();
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert_eq!(failures[0].outcome, Outcome::Held, "owed");
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown_blocking();
 }
 
 // ---------------------------------------------------------------------
@@ -916,7 +877,7 @@ fn a_remote_projectors_retryable_status_is_retried() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(quick()),
@@ -945,7 +906,7 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = Reports::new();
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(quick()),
@@ -1051,7 +1012,7 @@ fn a_remote_upcaster_upcasts_its_aggregates_inputs_before_dispatch() {
     let (_host, registry) = upcast();
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     block_on(kernel.handle_any(
@@ -1376,12 +1337,12 @@ fn a_sidecar_serving_no_health_is_refused_at_start() {
     );
 }
 
-/// The failures each drive of a [`Driven`] reported, kept in the order
+/// The failures the handlers of an [`Attended`] reported, kept in the order
 /// reported ([`Reports::told`] is its observer): a reaction's failure is
 /// read here, never in a call's answer.
 pub(crate) struct Reports {
     kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
-    told: Box<angzarr_embedded::Told>,
+    told: angzarr_embedded::Telling,
 }
 
 impl Reports {
@@ -1396,13 +1357,13 @@ impl Reports {
         };
         Reports {
             kept,
-            told: Box::new(told),
+            told: Arc::new(told),
         }
     }
 
-    /// The observer a [`Driven`] is told its reports by.
-    pub(crate) fn told(&self) -> &angzarr_embedded::Told {
-        &*self.told
+    /// The observer an [`Attended`] is told its reports by.
+    pub(crate) fn told(&self) -> angzarr_embedded::Telling {
+        Arc::clone(&self.told)
     }
 
     /// Every failure reported, in order.

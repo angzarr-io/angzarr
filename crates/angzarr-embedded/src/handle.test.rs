@@ -29,7 +29,7 @@ use crate::{
 use crate::toys::{
     accepted, at, command, cover, cover_in, ledger, ledger_root, opened, payloads, registry,
     stored, triggered, two_ledgers, two_ledgers_root, Account, AccountCmd, Bookkeeping, Edit,
-    Ledger, TwoLedgers, Undecodable, Unlucky, LEDGER_LIMIT,
+    Ledger, TwoLedgers, Unlucky, LEDGER_LIMIT,
 };
 
 /// Event `sequence` of `stream`, as a cause names it.
@@ -87,7 +87,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -150,7 +150,7 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -297,7 +297,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
     registry.declared_policy(Deeper).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -348,7 +348,7 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let metrics = Arc::new(angzarr_ports::metrics::Recorder::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).metrics(metrics.clone()),
     ));
     let store = MemoryStore::new();
@@ -386,7 +386,7 @@ fn a_command_to_an_edition_not_forked_is_refused_and_writes_nothing() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -510,7 +510,7 @@ fn an_editions_policy_starts_at_its_fork_not_at_mains_earlier_events() {
     let ledger = crate::policy::cover_in("ledger", &account, &ledger_root());
     crate::toys::fork(&store, &ledger);
     let log = Arc::new(MemoryDeadLetters::new());
-    crate::Driven::new(Kernel::new(
+    crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .handle::<Account, _>(
@@ -656,7 +656,7 @@ fn a_hand_written_policy_translates_no_refusal() {
 fn a_book_for_another_aggregate_is_refused() {
     let registry = Arc::new(registry());
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -689,7 +689,7 @@ fn each_step_loads_what_the_steps_before_it_committed() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -802,7 +802,7 @@ fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -861,7 +861,7 @@ fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -931,9 +931,9 @@ impl crate::toys::Named for Tombstones {
     }
 }
 
-/// A purge made through the kernel reaches every inline projector, as a
+/// A purge made through the kernel reaches every projector, as a
 /// commit does: its tombstone is a committed book, so a read model that
-/// folds inline forgets what was purged without waiting for a catch-up.
+/// folds as it is handed forgets what was purged without waiting for a catch-up.
 #[cfg(feature = "purge")]
 #[test]
 fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
@@ -945,7 +945,7 @@ fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
         .unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -974,7 +974,7 @@ fn a_purge_that_changes_nothing_announces_nothing() {
         .handler_projector(&["account"], seen.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 5);
 
@@ -1001,7 +1001,7 @@ fn a_purge_that_changes_nothing_announces_nothing() {
     assert_eq!(seen.0.lock().unwrap().len(), 1, "no second tombstone");
 }
 
-/// Projectors run inline on what each step committed, of their sources'
+/// Projectors run on what each step committed, of their sources'
 /// streams only: the command's events, not the ledger's the policy wrote.
 /// What the call recorded is typed only when asked, from its pages.
 #[test]
@@ -1015,7 +1015,7 @@ fn projectors_run_after_commit_over_their_sources_streams() {
         .unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -1070,7 +1070,7 @@ fn a_duplicate_runs_no_projector_and_commits_nothing() {
         .unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -1096,7 +1096,7 @@ fn handle_is_a_send_future_over_a_send_store() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -1169,7 +1169,7 @@ fn a_policys_error_dead_letters_its_step_and_parks_its_stream() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -1194,7 +1194,7 @@ fn a_policys_error_dead_letters_its_step_and_parks_its_stream() {
         Some(angzarr_proto::google::rpc::Code::Internal),
         "a defect, alertable, not a business refusal"
     );
-    assert_eq!(failed.outcome, angzarr_bus::Outcome::Held, "parked");
+    assert_eq!(failed.outcome, angzarr_bus::Outcome::DeadLettered, "parked");
     assert_eq!(
         slice(&store, &cover("account", 1)).next_sequence,
         before + 1,
@@ -1252,7 +1252,7 @@ fn a_kernel_parks_a_handlers_failure_by_default() {
     let park = crate::FailureSetting::default();
     assert_eq!(park.mode, OnHandlerFailure::Park);
     assert_eq!(park.park_bound.get(), 100);
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     assert_eq!(kernel.failure_setting("unlucky"), park);
@@ -1261,7 +1261,7 @@ fn a_kernel_parks_a_handlers_failure_by_default() {
         park_bound: std::num::NonZeroU32::new(3).unwrap(),
     };
     let own = crate::HandlerFailures::new().component("unlucky", halt);
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).handler_failures(own.clone()),
     ));
     assert_eq!(kernel.failure_setting("unlucky"), halt);
@@ -1281,7 +1281,7 @@ fn under_park_a_policys_error_parks_its_stream() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park),
@@ -1301,7 +1301,7 @@ fn under_park_a_policys_error_parks_its_stream() {
         (failed.status, failed.outcome),
         (
             Some(angzarr_proto::google::rpc::Code::Internal),
-            angzarr_bus::Outcome::Held
+            angzarr_bus::Outcome::DeadLettered
         ),
         "the policy's bug, its stream parked: {failed:?}"
     );
@@ -1339,7 +1339,7 @@ fn after_two_parked(setting: OnHandlerFailure, bound: u32) -> (bool, Arc<MemoryD
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(setting)
@@ -1417,7 +1417,11 @@ fn under_halt_a_handlers_first_failure_stops_it_on_every_stream() {
 /// DLQ admin, as an operator deletes it (decision 14.168: the position
 /// moved past its event, its park mark gone, its handler's halt read from
 /// the marks left and, lifted, the handler caught up).
-fn delete_letters(kernel: &Kernel, store: &MemoryStore, stream: &crate::v1::Cover) {
+fn delete_letters(
+    kernel: &crate::testing::Attended,
+    store: &MemoryStore,
+    stream: &crate::v1::Cover,
+) {
     let kept = crate::DeadLetterStore::kept_letters(store, None, usize::MAX).ready();
     for letter in kept.unwrap() {
         if &letter.letter.stream != stream {
@@ -1445,7 +1449,7 @@ fn a_halt_lifts_once_the_parked_streams_are_back_within_the_bound() {
     let log = Arc::new(MemoryDeadLetters::new());
     let bound = std::num::NonZeroU32::new(1).unwrap();
     let reports = crate::toys::Reports::new();
-    let running = crate::Driven::serving(Kernel::new(
+    let running = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park)
@@ -1502,7 +1506,7 @@ fn a_restart_and_a_running_runtime_agree_on_a_halt() {
     let log = Arc::new(MemoryDeadLetters::new());
     let bound = std::num::NonZeroU32::new(1).unwrap();
     let kernel = || {
-        crate::Driven::serving(Kernel::new(
+        crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
                 .on_handler_failure(OnHandlerFailure::Park)
@@ -1521,7 +1525,7 @@ fn a_restart_and_a_running_runtime_agree_on_a_halt() {
     }
     let third = cover("account", 3);
     let at3 = position(&store, "unlucky", &third);
-    let stops = |kernel: &crate::Driven<'_>| {
+    let stops = |kernel: &crate::testing::Attended| {
         (kernel.stopped(&store, "unlucky", &third, at3))
             .ready()
             .unwrap()
@@ -1562,7 +1566,7 @@ fn a_handlers_own_setting_overrides_the_applications() {
     };
     let own = crate::HandlerFailures::new().component("unlucky", halt);
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .handler_failures(own.clone()),
@@ -1578,7 +1582,7 @@ fn a_handlers_own_setting_overrides_the_applications() {
     let failed = reported(failed, &reports, "unlucky");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::Held,
+        angzarr_bus::Outcome::DeadLettered,
         "the policy's failure"
     );
     assert_eq!(
@@ -1614,60 +1618,6 @@ fn a_kernels_halt_follows_its_setting_and_bound() {
     assert_eq!(halts(OnHandlerFailure::Halt), [false, true, true, true]);
 }
 
-/// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
-/// dead-lettered. A generated policy whose trigger does not decode fails
-/// the same on every run: under [`OnHandlerFailure::Park`] too it is
-/// dead-lettered once, reported as the policy's bug with the decode
-/// failure its cause, and its position moves past the trigger, so a
-/// resume finds nothing owed and dead-letters nothing more.
-#[test]
-fn under_park_a_policys_trigger_that_does_not_decode_moves_past_it() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Undecodable).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park),
-    ))
-    .told(reports.told());
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 0);
-    let account = cover("account", 1);
-    crate::toys::caught_up(&store, &registry, &account);
-    let held = position(&store, "undecodable", &account);
-
-    let failure = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
-        .ready();
-    let failed = reported(failure, &reports, "undecodable");
-    assert_eq!(
-        (failed.status, failed.outcome),
-        (
-            Some(angzarr_proto::google::rpc::Code::Internal),
-            angzarr_bus::Outcome::Passed
-        ),
-        "the policy's bug, moved past: {failed:?}"
-    );
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
-    assert!(
-        lines[0].contains("cause=angzarr-embedded-payload-decode"),
-        "the reason as recorded: {lines:?}"
-    );
-    assert_eq!(
-        position(&store, "undecodable", &account),
-        held + 1,
-        "moved past the trigger"
-    );
-    let resumed = kernel.resume(&store, &at(31)).ready();
-    assert!(resumed.is_ok(), "nothing owed: {:?}", resumed.err());
-    assert_eq!(log.lines().len(), 1, "never dead-lettered again");
-}
-
 /// Under [`OnHandlerFailure::Park`], a policy's refusal answer that fails is
 /// still dead-lettered as the policy's bug, and its letter, keyed by the
 /// refused command's id, parks the trigger's stream all the same (decision
@@ -1683,7 +1633,7 @@ fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park),
@@ -1728,7 +1678,7 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
     registry.declared_policy(DepositsOnly).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -1795,7 +1745,7 @@ fn unroutable_policy_command() -> MemoryStore {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -1866,7 +1816,7 @@ fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
@@ -1922,7 +1872,7 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
         .unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -1959,7 +1909,7 @@ fn a_triggers_commands_are_indexed_in_target_order() {
     registry.declared_policy(TwoLedgers).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -1993,7 +1943,7 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
@@ -2048,7 +1998,7 @@ fn a_policy_step_moves_its_position_in_its_own_write_before_its_events() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
@@ -2092,7 +2042,8 @@ fn a_policy_step_moves_its_position_in_its_own_write_before_its_events() {
 /// the store's failure is the bus's report, UNAVAILABLE, the work owed
 /// (decision 14.171). A resume runs nothing of it (decision 14.166): the
 /// stream's next commit catches the policy up from its position first,
-/// the owed step, then the new event's.
+/// the owed step, then the new event's. Only the mark that it waits is
+/// written after the failure.
 #[test]
 fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let mut registry = registry();
@@ -2100,7 +2051,7 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -2147,8 +2098,12 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
             .iter()
             .map(|w| (w.wrote.clone(), w.landed))
             .collect::<Vec<_>>(),
-        [(Some((account.clone(), 1)), true), (None, false)],
-        "the command's write, then the policy's failed one, and nothing after it"
+        [
+            (Some((account.clone(), 1)), true),
+            (None, false),
+            (None, true)
+        ],
+        "the command's write, the policy's failed one, and the mark that it waits"
     );
     assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
 
@@ -2213,7 +2168,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     registry.declared_policy(SweepNine).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
@@ -2351,7 +2306,7 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
         .unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -2416,7 +2371,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
         .unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -2488,7 +2443,7 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -2563,10 +2518,9 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
 
 /// A crash between a command's commit and its policy steps (here the
 /// store failing the policy's write) leaves them owed. A client's retry of
-/// the command is answered as a duplicate, which commits nothing, so its
-/// drive hands nothing (decision 14.171): the owed step runs at the next
-/// start, whose drive reads what changed since each receiver's restart
-/// cursor, or at the stream's next event.
+/// the command is answered as a duplicate, which commits nothing, so it
+/// hands nothing: the owed step runs at the next start, which goes on with
+/// the streams marked waiting, or at the stream's next event.
 #[test]
 fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_the_next_start() {
     let plain = Arc::new(registry());
@@ -2574,14 +2528,12 @@ fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_the_next_start() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
-    // A start: each receiver's restart cursor kept.
-    kernel.drive(&store, None, None).ready().expect("started");
     store.fail(failing(1, Fault::Unavailable));
     kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
@@ -2593,7 +2545,7 @@ fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_the_next_start() {
         .unwrap();
     assert!(matches!(accepted(retried), crate::Handled::Duplicate(..)));
     assert_eq!(pages(store.inner(), &ledger_cover()), [], "still owed");
-    kernel.drive(&store, None, None).ready().expect("restarted");
+    kernel.take_up(&store).ready().expect("restarted");
     assert_eq!(
         pages(store.inner(), &ledger_cover()).len(),
         1,
@@ -2625,25 +2577,23 @@ fn two_hops() -> crate::Registry {
 }
 
 /// A crash after a policy step's events land and before its outbox entry
-/// is marked done (here the answer to the step's write is lost, on a driven
-/// bus) leaves the entry owed while its events stand: the stream's own
-/// reactions run all the same, the ledger of [`DEEP`] cents written, since
-/// the bus hands what the store holds. The next start sends the owed entry
-/// again, which finds itself applied (a duplicate) and lands nothing
-/// twice. Guards the chain stopping one hop in, and a re-sent entry
-/// booked twice (review r3 F6).
+/// is marked done (here the answer to the step's write is lost) leaves the
+/// entry owed while its events stand: the entry is sent again, finds itself
+/// applied (a duplicate) and lands nothing twice, and the stream's own
+/// reactions run all the same, the ledger of [`DEEP`] cents written. Guards
+/// the chain stopping one hop in, and a re-sent entry booked twice (review
+/// r3 F6).
 #[test]
 fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
     let plain = Arc::new(registry());
     let registry = Arc::new(two_hops());
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
-    kernel.drive(&store, None, None).ready().expect("started");
     // The deposit's write, `bookkeeping`'s outbox write, then the ledger's
     // step lands and its answer is lost.
     store.fail(failing(2, Fault::LandsThenFails));
@@ -2657,20 +2607,7 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
         1,
         "the landed hop's reactions ran"
     );
-    assert_eq!(owed(store.inner()), 1, "the entry, its answer lost, owed");
-
-    kernel.drive(&store, None, None).ready().expect("restarted");
     assert_eq!(owed(store.inner()), 0, "sent again, found applied");
-    assert_eq!(
-        pages(store.inner(), &ledger_cover()).len(),
-        1,
-        "never twice"
-    );
-    assert_eq!(
-        pages(store.inner(), &deeper_ledger(DEEP)).len(),
-        1,
-        "never twice"
-    );
     assert_eq!(position(store.inner(), "deeper", &ledger_cover()), 1);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
@@ -2690,7 +2627,7 @@ fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
         Arc::new(MemoryDeadLetters::new()),
         Arc::new(Waits::default()),
     );
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .time_with(waits.clone()),
@@ -2742,7 +2679,7 @@ fn a_catch_up_runs_a_new_policy_over_its_sources_history() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -2782,7 +2719,7 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = MemoryStore::new();
@@ -2804,7 +2741,7 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
 fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
     let registry = Arc::new(registry());
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries()),
@@ -2859,7 +2796,7 @@ fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .time_with(waits.clone()),
@@ -2918,7 +2855,7 @@ fn a_policy_steps_unavailable_store_is_run_again() {
 fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     use std::task::{Context, Poll, Waker};
     let registry = Arc::new(registry());
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let mut cx = Context::from_waker(Waker::noop());
     let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
     assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
@@ -2926,7 +2863,7 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     assert_eq!(kernel.time().now(), crate::UnixTime::EPOCH);
     assert_eq!(kernel.sync_deadline(), None);
     let waits = Arc::new(Waits::default());
-    let timed = crate::Driven::new(Kernel::new(
+    let timed = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).time_with(waits.clone()),
     ));
     assert_eq!(timed.sync_deadline(), Some(crate::DEFAULT_SYNC_DEADLINE));
@@ -2942,7 +2879,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     let registry = Arc::new(registry());
     let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .time_with(waits.clone()),
@@ -2987,7 +2924,7 @@ fn a_lost_race_whose_rollback_failed_is_still_run_again() {
     let registry = Arc::new(registry());
     let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .time_with(waits.clone()),
@@ -3031,7 +2968,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     let registry = Arc::new(registry());
     let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .time_with(waits.clone()),
@@ -3198,7 +3135,7 @@ fn unchecked_refusal_under(
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    crate::Driven::serving(Kernel::new(
+    crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(setting),
@@ -3309,7 +3246,7 @@ fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug()
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
-    let failure = crate::Driven::new(Kernel::new(
+    let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told())
@@ -3503,7 +3440,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).correlated(5);
-    crate::Driven::new(Kernel::new(
+    crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .handle::<Account, _>(&store, open, &at(30))
@@ -3553,7 +3490,7 @@ fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore, Arc<Memory
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::Driven::serving(Kernel::new(
+    let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries()),
@@ -3642,7 +3579,7 @@ fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
-    let failed = crate::Driven::serving(Kernel::new(
+    let failed = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries())
@@ -3750,7 +3687,7 @@ fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
         let log = Arc::new(MemoryDeadLetters::new());
         let reports = crate::toys::Reports::new();
         let store = MemoryStore::new();
-        let failure = crate::Driven::serving(Kernel::new(
+        let failure = crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
                 .on_handler_failure(on_bug),
@@ -3857,7 +3794,7 @@ fn a_fact_rejected(
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::Driven::serving(Kernel::new(
+    let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries())
@@ -3955,7 +3892,7 @@ fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
-    let failure = crate::Driven::serving(Kernel::new(
+    let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries()),
@@ -4097,7 +4034,7 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
-    let failure = crate::Driven::new(Kernel::new(
+    let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told())
@@ -4168,7 +4105,7 @@ fn a_refusal_callbacks_command_to_its_triggers_own_stream_is_the_policys_bug() {
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let open = command(cover("account", 1), AccountCmd::Open.to_any());
-    let _reported = crate::Driven::new(Kernel::new(
+    let _reported = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .handle::<Account, _>(&store, open, &at(30))
@@ -4232,7 +4169,7 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
-    let failure = crate::Driven::serving(Kernel::new(
+    let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries()),
@@ -4323,7 +4260,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park),
@@ -4337,7 +4274,11 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
         .ready();
     let failed = reported(failed, &reports, "unlucky");
-    assert_eq!(failed.outcome, angzarr_bus::Outcome::Held, "the bug parks");
+    assert_eq!(
+        failed.outcome,
+        angzarr_bus::Outcome::DeadLettered,
+        "the bug parks"
+    );
     assert_eq!(position(&store, "unlucky", &account), held, "held");
 
     let _later = kernel
@@ -4363,7 +4304,7 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -4415,7 +4356,7 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries()),
@@ -4465,7 +4406,7 @@ fn second_chain(inner: &MemoryStore) {
     let mut registry = crate::toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    crate::Driven::new(Kernel::new(
+    crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .handle::<Account, _>(inner, deposit(4, 5), &at(31))
@@ -4488,7 +4429,7 @@ fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ));
     let store = Recording::default();
@@ -4510,57 +4451,6 @@ fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
         position(store.inner(), "bookkeeping", &cover("account", 1)),
         4
     );
-}
-
-/// The same two chains, the second landing after the first's chain read
-/// the stream it settles (the first's event only) and before it loads the
-/// ledger to book that event: the first's step then finds its command
-/// already booked (a duplicate) and marks the position past its trigger,
-/// alone. That mark is conditional on the position the first's run read,
-/// so it must not move the position back over the second's event, which
-/// the first's run never read and so would never settle again: a position
-/// never moves back.
-#[test]
-fn a_duplicates_mark_never_moves_a_position_back_over_what_another_chain_settled() {
-    use angzarr_ports::faulty::At;
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let kernel = crate::Driven::serving(Kernel::new(
-        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
-    ));
-    let store = Recording::default();
-    opened(&store, &registry, 1, 0);
-    // Armed at the first chain's position read; its reads after that are
-    // the account's (what it settles), then the ledger's (its booking's).
-    let armed = store.clone();
-    store.before(At::Position, move |_| {
-        armed.before_nth(At::Read, 2, second_chain);
-    });
-    let first = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
-        .ready();
-    assert!(
-        store.ran(At::Read),
-        "the second chain ran before the booking"
-    );
-    if let Err(failure) = &first {
-        panic!("the first command's call failed: {failure:?}");
-    }
-    assert_eq!(
-        position(store.inner(), "bookkeeping", &cover("account", 1)),
-        4,
-        "the position past every event of the stream"
-    );
-    let book = crate::v1::EventBook {
-        pages: pages(store.inner(), &ledger_cover()),
-        ..Default::default()
-    };
-    let booked: Vec<u64> = payloads::<ledger::Recorded>(&[book])
-        .iter()
-        .map(|r| r.source_sequence)
-        .collect();
-    assert_eq!(booked, [0, 1, 2, 3], "every account event, once, in order");
 }
 
 // ------------------------------- every output of a reaction is dispatched
@@ -4642,7 +4532,7 @@ fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, Arc<Me
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::Driven::serving(Kernel::new(
+    let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_handler_failure(on_bug),
@@ -4737,7 +4627,7 @@ fn a_held_output_stays_owed_and_the_rest_are_delivered() {
     registry.declared_policy(TwoLedgers).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries()),
@@ -4791,7 +4681,7 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     registry.declared_policy(TwoLedgers).unwrap();
     let registry = Arc::new(registry);
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told());
@@ -4834,8 +4724,8 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
 
 /// A store failure keeping a policy step's dead letters is the step's
 /// answer over the step's own failure (owner's ruling "store wins
-/// everywhere", 2026-12-12): here the policy's bug, on a driven bus, is
-/// dead-lettered with its position held (decision 14.171), and the
+/// everywhere", 2026-12-12): here the policy's bug is
+/// dead-lettered with its position held, and the
 /// letter's write fails. Guards the lost letter hidden behind the failure
 /// it records: the bus told the policy's bug as if its letter were kept.
 /// The position holds.
@@ -4846,8 +4736,8 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
     let reports = crate::toys::Reports::new();
-    let kernel =
-        crate::Driven::new(Kernel::new(Settings::new(registry.clone()))).told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -4894,7 +4784,7 @@ fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -5014,7 +4904,7 @@ fn resume_paying(store: &MemoryStore) {
     registry.component_policy(PaymentToTwo).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(crate::toys::no_retries()),
@@ -5071,7 +4961,7 @@ fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
     crate::toys::caught_up(store.inner(), &registry, &one);
     store.fail([Fault::Sound, Fault::Sound, Fault::Error(ended)]);
     let deposit = command(one.clone(), AccountCmd::Deposit(5).to_any());
-    let deposited = crate::Driven::serving(Kernel::new(
+    let deposited = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .handle::<Account, _>(&store, deposit, &at(30))

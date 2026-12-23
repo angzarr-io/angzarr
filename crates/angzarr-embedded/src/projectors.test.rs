@@ -79,8 +79,8 @@ impl crate::toys::Named for Books {
     }
 }
 
-/// `book` handled at `seconds` through the kernel and `store`, on a
-/// driven bus: what the call answered, and the failures the bus reported.
+/// `book` handled at `seconds` through the kernel and `store`, its
+/// handlers run beside it: what the call answered, and their failures.
 fn reported<D: Aggregate>(
     store: &MemoryStore,
     registry: &Arc<Registry>,
@@ -94,7 +94,7 @@ fn reported<D: Aggregate>(
         Arc::new(MemoryDeadLetters::new()),
         crate::toys::Reports::new(),
     );
-    let answered = crate::Driven::new(Kernel::new(
+    let answered = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told())

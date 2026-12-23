@@ -8,8 +8,8 @@
 //! the local fast path standing in for the RPC.
 //!
 //! Neither runs on its own. An event handler catches a stream up when an
-//! event of it arrives: the bus that feeds it (decision 14.171) reads the
-//! stream from the handler's position before it hands the new event. These two are for
+//! event of it arrives: the stream is read from the handler's position
+//! before the new event is handed. These two are for
 //! inspection, and for a stream no new event arrives on: work a crash left
 //! owed, a lost publish, a handler added over existing history.
 //!
@@ -20,10 +20,11 @@
 //!   the position. Its cost is per stream, never per event.
 //! - **The catch-up** ([`Kernel::catch_up`]) hands one named stream, or
 //!   every stream the diagnostic finds behind as it starts, from the
-//!   handler's position, through the bus, as an arriving event's
+//!   handler's position, through the running handler
+//!   ([`EventHandlers`](crate::EventHandlers)), as an arriving event's
 //!   catch-up hands it: the same steps, positions, dead letters, retries
-//!   and failure setting. A handler of the registry no served bus runs is
-//!   handed it by a bus driven for the call with a served bus's semantics. A stream
+//!   and failure setting. A handler that is not running is answered
+//!   [`CatchUpError::ComponentNotFound`]. A stream
 //!   ends [`CatchUpOutcome::CaughtUp`] at its head (or past it),
 //!   [`CatchUpOutcome::Level`] when nothing was owed,
 //!   [`CatchUpOutcome::Held`] at a failure that holds its position (the
@@ -50,10 +51,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::time::Duration;
 
 use angzarr_bus::event_hub::StreamKey;
-use angzarr_ports::{Changes, FeedCursors, ListStreams, Processed};
+use angzarr_ports::{ListStreams, Processed};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{
@@ -421,7 +421,7 @@ impl Kernel {
         sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError>
     where
-        S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors,
+        S: Store + crate::Outbox + ListStreams + Processed,
     {
         let handler = self.handler_named(component)?;
         let streams: Vec<Cover> = match scope {
@@ -473,7 +473,7 @@ impl Kernel {
         sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError>
     where
-        S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors,
+        S: Store + crate::Outbox + ListStreams + Processed,
     {
         let handler = self.handler_named(component)?;
         let Some(keeper) = handler.keeper() else {
@@ -578,7 +578,7 @@ impl Kernel {
         sampled: &Sampled,
     ) -> Result<StreamCatchUp, CatchUpError>
     where
-        S: Store + crate::Outbox + Processed + Changes + FeedCursors,
+        S: Store + crate::Outbox + Processed,
     {
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
@@ -591,9 +591,9 @@ impl Kernel {
         };
         let ran = match &handler {
             _ if self.memory().on_tasks(name).is_some() => self.told(name, &cover, ran).await,
-            Handler::Projector(_) | Handler::Stepped => {
-                self.driven_owed(store, name, &cover, ran).await
-            }
+            Handler::Projector(_) | Handler::Stepped => Err(CatchUpError::ComponentNotFound {
+                component: name.to_string(),
+            }),
             Handler::Served(standing) => served_owed(standing, name, &cover, ran).await,
         }?;
         let _unkept = port.write_letters(None).await;
@@ -650,81 +650,6 @@ impl Kernel {
             None => port.position(name, cover).await.map_err(unavailable),
         }
     }
-
-    /// `name`, a receiver of the registry no served bus runs, handed
-    /// `cover`'s stream from its position up to the head read, by a bus
-    /// driven for the call (decision 14.171) with a served bus's semantics
-    /// ([`angzarr_bus::Hub::drive_served`]): its standing asked the
-    /// catch-up, the drive runs it through the stream's lane as a serve's
-    /// fill does, the handler's retries and failure setting holding (a
-    /// parked stream is handed nothing, a halt halts it), and what the
-    /// steps wrote is driven in turn. A registry the bus refuses (an App
-    /// refuses it at its build) hands nothing, and the stream is held.
-    async fn driven_owed<S>(
-        &self,
-        store: &S,
-        name: &str,
-        cover: &Cover,
-        mut ran: Ran,
-    ) -> Result<Ran, CatchUpError>
-    where
-        S: Store + crate::Outbox + Processed + Changes + FeedCursors,
-    {
-        if ran.from >= ran.head {
-            return Ok(ran);
-        }
-        let since = store.changes_cursor().await.map_err(unavailable)?;
-        // A read that fails is the store's failure, as in `handler_at`:
-        // never a drive under no identity.
-        let identity = store.identity().await.map_err(unavailable)?;
-        let following = angzarr_bus::Following::FullScan;
-        let host = crate::Host::new(store, self, self.time(), Duration::MAX, following);
-        let mut bus = crate::Bus::driven(host.restarting(store, store).identified(identity));
-        if bus.registered().is_err() {
-            return Ok(ran);
-        }
-        let standing = bus.standing();
-        let asked = standing.catch_up(name, cover.clone(), ran.head);
-        let driving = bus.drive_served(angzarr_bus::Since::After(&since), |_| {});
-        // Boxed: a bus's drive is a large future, and a catch-up is
-        // awaited deep in a host's own (an App's start, a replay).
-        let (filled, drove) = Box::pin(both(asked, driving)).await;
-        if let Err(KernelError::Store(cause)) = drove {
-            return Err(unavailable(cause));
-        }
-        if let Some(Ok(filled)) = filled {
-            ran.lettered = filled.lettered;
-        }
-        Ok(ran)
-    }
-}
-
-/// `asked` and `driving` polled together, `asked` first (so a catch-up is
-/// asked before the drive's first round takes it) until the drive ends:
-/// the drive's answer, and the catch-up's if it was answered by then.
-async fn both<A: std::future::Future, D: std::future::Future>(
-    asked: A,
-    driving: D,
-) -> (Option<A::Output>, D::Output) {
-    let (mut asked, mut driving) = (std::pin::pin!(asked), std::pin::pin!(driving));
-    let mut answered = None;
-    std::future::poll_fn(|cx| {
-        if answered.is_none() {
-            if let std::task::Poll::Ready(answer) = asked.as_mut().poll(cx) {
-                answered = Some(answer);
-            }
-        }
-        let std::task::Poll::Ready(drove) = driving.as_mut().poll(cx) else {
-            return std::task::Poll::Pending;
-        };
-        if answered.is_none() {
-            if let std::task::Poll::Ready(answer) = asked.as_mut().poll(cx) {
-                answered = Some(answer);
-            }
-        }
-        std::task::Poll::Ready((answered.take(), drove))
-    })
-    .await
 }
 
 /// Subscription `name`'s bus asked to hand `cover`'s stream from its

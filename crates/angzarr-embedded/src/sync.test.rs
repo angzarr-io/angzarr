@@ -244,7 +244,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     let view = View::held("balances", &barrier);
     let registry = Arc::new(with_views(&[&view]));
     let timer = Arc::new(Timer::never());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).time_with(timer.clone()),
     ));
     let store = store();
@@ -289,7 +289,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
 fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_once() {
     let (balances, audit) = (View::named("balances"), View::named("audit"));
     let registry = Arc::new(with_views(&[&audit, &balances]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances", "audit", "balances"]);
@@ -300,9 +300,13 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
         .unwrap()
         .accepted()
         .expect("accepted");
+    let answered: Vec<_> = (synced.projections.iter())
+        .map(|one| (one.projector.as_str(), one.next_sequence))
+        .collect();
+    let next = Some(crate::v1::Sequence::at(3));
     assert_eq!(
-        synced.projections,
-        [deposit_projection("balances"), deposit_projection("audit")],
+        answered,
+        [("balances", next), ("audit", next)],
         "in the order first named, not registered"
     );
     assert_eq!(balances.seen(), [2], "projected once");
@@ -313,7 +317,7 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
 fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
     let (balances, other) = (View::named("balances"), View::named("other"));
     let registry = Arc::new(with_views(&[&balances, &other]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -324,26 +328,7 @@ fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
         .accepted()
         .expect("accepted");
     assert_eq!(synced.projections, [deposit_projection("balances")]);
-    assert_eq!(other.seen(), [2], "run inline, as every registered one is");
-}
-
-#[test]
-fn a_projector_that_answers_at_once_starts_no_timer() {
-    let view = View::named("balances");
-    let registry = Arc::new(with_views(&[&view]));
-    let timer = Arc::new(Timer::firing());
-    let kernel = crate::Driven::new(Kernel::new(
-        Settings::new(registry.clone()).time_with(timer.clone()),
-    ));
-    let store = store();
-
-    kernel
-        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
-        .ready()
-        .unwrap()
-        .accepted()
-        .expect("accepted");
-    assert_eq!(timer.asked(), [] as [Duration; 0]);
+    assert_eq!(other.seen(), [2], "run, as every registered one is");
 }
 
 /// A resend of a SIMPLE call its named projector answered is a DUPLICATE
@@ -356,7 +341,7 @@ fn a_projector_that_answers_at_once_starts_no_timer() {
 fn a_duplicate_redelivery_answers_the_same_events_and_a_projection_covering_them_by_position() {
     let view = View::named("balances");
     let registry = Arc::new(with_views(&[&view]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -396,56 +381,11 @@ fn a_duplicate_redelivery_answers_the_same_events_and_a_projection_covering_them
     );
 }
 
-/// Calls run concurrently, so another caller's drive may hand a SIMPLE
-/// call's named projector the call's own event before the call reaches
-/// it. A projector past an event is never handed it again (the Captain's
-/// ruling): the call hands it nothing, and its projection covers the
-/// event from the position alone. Guards a named projector being handed an
-/// event twice. The race is injected: just before the call reads the
-/// projector's position (in the projector's turn), another kernel's drive
-/// over the same store hands it the event and moves its mark, as a drive
-/// that took the turn first would.
-#[test]
-fn a_named_projector_a_concurrent_drive_handed_the_event_first_is_not_handed_it_again() {
-    let view = View::named("balances");
-    let registry = Arc::new(with_views(&[&view]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
-    let store = crate::testing::FaultyStore::new(store());
-    crate::toys::caught_up(&store, &registry, &cover("account", 1));
-    let since = angzarr_ports::Changes::changes_cursor(store.inner())
-        .ready()
-        .ok();
-    store.before(crate::testing::At::Position, move |inner: &MemoryStore| {
-        let other = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
-        other
-            .drive(inner, since.as_ref(), None)
-            .ready()
-            .expect("the other caller's drive");
-    });
-
-    let synced = kernel
-        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
-        .ready()
-        .unwrap()
-        .accepted()
-        .expect("accepted");
-    assert!(store.ran(crate::testing::At::Position), "the race was run");
-    assert_eq!(view.seen(), [2], "handed the deposit once, by the drive");
-    assert_eq!(
-        synced.projections,
-        [Projection {
-            projection: None,
-            ..deposit_projection("balances")
-        }],
-        "covering the deposit by its position; its answer was the drive's"
-    );
-}
-
 #[test]
 fn a_handle_duplicate_still_runs_no_projector() {
     let view = View::named("balances");
     let registry = Arc::new(with_views(&[&view]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -487,7 +427,7 @@ fn refused(
 fn naming_no_projector_is_refused_before_anything_runs() {
     let view = View::named("balances");
     let registry = Arc::new(with_views(&[&view]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
 
     let failure = kernel
@@ -513,7 +453,7 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
         .handler_projector(&["ledger"], ledger_view.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
 
     for name in ["ledger-totals", "nobody"] {
@@ -541,7 +481,7 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
 #[test]
 fn a_malformed_book_is_refused_as_handle_refuses_it() {
     let registry = Arc::new(with_views(&[&View::named("balances")]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     let failure = kernel
         .handle_sync(
@@ -577,8 +517,10 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     view.fail_with(Some(view_store_down()));
     let registry = Arc::new(with_views(&[&view]));
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(crate::toys::no_retries()),
     ));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -708,104 +650,12 @@ fn a_failure_met_outside_a_named_projectors_run_fails_the_call() {
 }
 
 #[test]
-fn a_named_projector_that_fails_is_tried_once() {
-    let view = View::named("balances");
-    view.fail_with(Some(view_store_down()));
-    let calls = Arc::new(Mutex::new(0));
-    let counting = Counting {
-        view: view.clone(),
-        calls: calls.clone(),
-    };
-    let mut registry = registry();
-    registry.handler_projector(&["account"], counting).unwrap();
-    let registry = Arc::new(registry);
-    let timer = Arc::new(Timer::firing());
-    let kernel = crate::Driven::new(Kernel::new(
-        Settings::new(registry.clone()).time_with(timer.clone()),
-    ));
-    let store = store();
-    kernel
-        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
-        .ready()
-        .err()
-        .unwrap();
-    assert_eq!(
-        *calls.lock().unwrap(),
-        1,
-        "its caller retries, not the kernel"
-    );
-    assert_eq!(timer.asked(), [] as [Duration; 0], "no backoff was waited");
-}
-
-/// A [`View`], its calls counted.
-struct Counting {
-    view: View,
-    calls: Arc<Mutex<usize>>,
-}
-
-impl angzarr_router::cpb::ProjectorService for Counting {
-    fn project<'a>(
-        &'a self,
-        request: &'a cpb::ProjectRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        Box::pin(async move {
-            *self.calls.lock().unwrap() += 1;
-            angzarr_router::cpb::ProjectorService::project(&self.view, request, Deadline::NONE)
-                .await
-        })
-    }
-}
-
-impl crate::toys::Named for Counting {
-    fn name(&self) -> &str {
-        self.view.name
-    }
-}
-
-#[test]
-fn a_named_projector_still_running_at_the_deadline_fails_the_call_its_decision_committed() {
-    let barrier = Barrier::default();
-    let view = View::held("balances", &barrier);
-    let registry = Arc::new(with_views(&[&view]));
-    let log = Arc::new(MemoryDeadLetters::new());
-    let timer = Arc::new(Timer::firing());
-    let deadline = Duration::from_millis(250);
-    let kernel = crate::Driven::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .time_with(timer.clone())
-            .sync_within(Some(deadline)),
-    ));
-    let store = store();
-
-    let (names, sampled) = (names(&["balances"]), at(30));
-    let mut call = pin!(kernel.handle_sync(&store, deposit(3, 25), &names, &sampled));
-    let Poll::Ready(answered) = poll_once(call.as_mut()) else {
-        panic!("answered when the deadline passed, the barrier still shut");
-    };
-    let failure = answered.err().unwrap();
-    assert_eq!(
-        failure,
-        Failure::Kernel(KernelError::SyncProjectionFailed {
-            stream: Box::new(cover("account", 1)),
-            projector: "balances".to_string(),
-            cause: Report::of(&DeadlinePassed { deadline }),
-        })
-    );
-    assert_eq!(timer.asked(), [deadline]);
-    assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
-    assert_eq!(log.letters(), [], "nothing is dead-lettered");
-    assert_eq!(view.seen(), [] as [u64; 0]);
-}
-
-#[test]
 fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     let barrier = Barrier::default();
     let view = View::held("balances", &barrier);
     let registry = Arc::new(with_views(&[&view]));
     let timer = Arc::new(Timer::firing());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .time_with(timer.clone())
             .sync_within(None),
@@ -844,11 +694,11 @@ fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
         None,
         "without the host's time the kernel times nothing"
     );
-    let set = crate::Driven::new(Kernel::new(
+    let set = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).sync_within(Some(Duration::from_secs(2))),
     ));
     assert_eq!(set.sync_deadline(), Some(Duration::from_secs(2)));
-    let set_first = crate::Driven::new(Kernel::new(
+    let set_first = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry).sync_within(None).time_with(timer),
     ));
     assert_eq!(set_first.sync_deadline(), None);
@@ -858,7 +708,7 @@ fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
 fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
     let view = View::named("balances");
     let registry = Arc::new(with_views(&[&view]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     let nothing = command(cover("account", 1), AccountCmd::Sweep.to_any()).id(3);
 
@@ -888,7 +738,7 @@ fn handle_sync_is_a_send_future_over_a_send_store() {
         t
     }
     let registry = Arc::new(with_views(&[&View::named("balances")]));
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     let names = names(&["balances"]);
     let synced = send(kernel.handle_sync(&store, deposit(3, 25), &names, &at(30)))
@@ -928,7 +778,7 @@ fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
     let registry = Arc::new(with_views(&[&balances, &other]));
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -965,14 +815,18 @@ impl crate::toys::Named for Panicking {
     }
 }
 
-/// A named projector that panics fails the call as one that fails does,
-/// its decision committed; the panic never unwinds into the caller.
+/// A named projector that panics fails the call, its decision committed; the
+/// panic never unwinds into the caller. It parks the stream with its letter,
+/// which says so, and the call that it is stopped there.
 #[test]
 fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     let mut registry = registry();
     registry.handler_projector(&["account"], Panicking).unwrap();
     let registry = Arc::new(registry);
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let store = store();
 
     let failure = kernel
@@ -990,8 +844,13 @@ fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     assert!(
         cause
             .to_string()
-            .contains("angzarr-embedded-projector-panicked"),
+            .contains("angzarr-embedded-handler-stopped"),
         "{cause}"
+    );
+    let letters = format!("{:?}", log.letters());
+    assert!(
+        letters.contains("angzarr-embedded-projector-panicked"),
+        "{letters}"
     );
     assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
 }

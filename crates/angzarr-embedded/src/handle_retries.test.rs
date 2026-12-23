@@ -1,11 +1,9 @@
-//! What a served bus runs again, and how often: a projector's or a
+//! What is run again within a step, and how often: a projector's or a
 //! policy's retryable failure is waited out under the backoff, run again
-//! up to `max_retries` times and then dead-lettered with its retries;
-//! with retrying off (a retry budget of zero), it is reported at once. A
-//! failure's class decides which are retryable. A reaction's failure is
-//! the bus's report, never the call's answer (decision 14.171); driven
-//! (sync inline), nothing is retried and a transient failure is owed,
-//! never lettered.
+//! up to `max_retries` times, and then holds its stream with no letter;
+//! with retrying off (a retry budget of zero), it does at once. A failure's
+//! class decides which are retryable. A reaction's failure is told to the
+//! host, never the call's answer (decision 14.171).
 
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
@@ -19,27 +17,27 @@ use angzarr_ports::memory::MemoryStore;
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{Code, CodedError, RetryableStatus};
+use crate::testing::Attended;
 use crate::toys::prelude::*;
 use crate::toys::Reports;
 use crate::toys::{at, command, cover, ledger_root, opened, registry, Account, AccountCmd, Edit};
-use crate::Driven;
 use crate::{Failure, Kernel, KernelError, MemoryDeadLetters, OnRetryable, Payload};
 
-/// `registry`'s kernel on a served bus, retrying as `retry` says, waiting
+/// `registry`'s kernel, its handlers run beside each call, retrying as `retry` says, waiting
 /// on `waits`, its letters in `log`, its failures told to `reports`.
 fn served<'k>(
     registry: &'k Arc<crate::Registry>,
     (log, waits): (&'k Arc<MemoryDeadLetters>, &'k Arc<Waits>),
     retry: OnRetryable,
     reports: &'k Reports,
-) -> Driven<'k> {
+) -> Attended {
     let kernel = Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(retry)
             .time_with(waits.clone()),
     );
-    Driven::serving(kernel).told(reports.told())
+    Attended::new(kernel).told(reports.told())
 }
 
 /// How many outputs the policies owe: written to the outbox with their
@@ -205,12 +203,11 @@ fn through_projector(
 }
 
 /// A projector that fails retryably and then recovers is run again after
-/// each backoff, each failed attempt reported held, nothing dead-lettered.
+/// each backoff, within its step: nothing is reported, nothing dead-lettered.
 #[test]
 fn a_projector_failing_retryably_is_run_again_until_it_recovers() {
     let (reported, calls, waited, letters) = through_projector(2, two_retries());
-    let outcomes: Vec<_> = reported.iter().map(|failed| failed.outcome).collect();
-    assert_eq!(outcomes, [angzarr_bus::Outcome::Held; 2], "{reported:?}");
+    assert!(reported.is_empty(), "{reported:?}");
     assert_eq!(calls, 3, "the first attempt and two retries");
     assert_eq!(
         waited,
@@ -219,13 +216,12 @@ fn a_projector_failing_retryably_is_run_again_until_it_recovers() {
     assert!(letters.is_empty(), "{letters:?}");
 }
 
-/// One that never recovers is run `max_retries` more times and then
-/// dead-lettered with the retries it had, its stream parked (the default
-/// setting).
+/// One that never recovers is run `max_retries` more times, and then its
+/// stream is held: a failure that may pass has no letter.
 #[test]
-fn a_projector_failing_retryably_to_its_cap_is_dead_lettered_with_its_retries() {
+fn a_projector_failing_retryably_to_its_cap_is_held_with_no_letter() {
     let (reported, calls, waited, letters) = through_projector(usize::MAX, two_retries());
-    assert_eq!(reported.len(), 3, "each attempt's failure: {reported:?}");
+    assert_eq!(reported.len(), 1, "the step's failure: {reported:?}");
     assert!(
         reported
             .iter()
@@ -236,28 +232,25 @@ fn a_projector_failing_retryably_to_its_cap_is_dead_lettered_with_its_retries() 
     );
     assert_eq!(calls, 3);
     assert_eq!(
-        waited[..2],
+        waited,
         [Duration::from_millis(10), Duration::from_millis(20)],
         "a backoff before each retry"
     );
-    let letter = crate::toys::one_letter(letters);
-    assert_eq!(letter.retry_count, 2);
+    assert!(letters.is_empty(), "{letters:?}");
 }
 
 /// Retrying off is a retry budget of zero (the owner's ruling,
-/// 2026-12-17): the first failure spends it, run once and dead-lettered
-/// at once with no retries, its stream then under its setting (parked,
-/// the default), never held for ever.
+/// 2026-12-17): the projector is run once, and its stream is held.
 #[test]
-fn a_projector_failing_retryably_with_retrying_off_is_dead_lettered_at_once() {
+fn a_projector_failing_retryably_with_retrying_off_is_run_once() {
     let (reported, calls, _, letters) = through_projector(usize::MAX, crate::toys::no_retries());
     let [failed] = reported.as_slice() else {
         panic!("the projector's failure reported once: {reported:?}");
     };
     assert_eq!(failed.subscription, "flaky-view");
-    assert_eq!(failed.outcome, angzarr_bus::Outcome::Held, "parked");
+    assert_eq!(failed.outcome, angzarr_bus::Outcome::Held);
     assert_eq!(calls, 1, "never run again");
-    assert_eq!(crate::toys::one_letter(letters).retry_count, 0);
+    assert!(letters.is_empty(), "{letters:?}");
 }
 
 /// A policy answering a deposit with a record for the ledger, after
@@ -1045,8 +1038,6 @@ fn first_page(request: &cpb::ReactRequest) -> crate::v1::Sequence {
 struct MidStep {
     /// The failures the bus reported.
     reported: Vec<angzarr_bus::Failed>,
-    /// How the drive after the call ended: a store lost for good ends it.
-    drove: Result<(), crate::Undriven>,
     /// The dead letters raised.
     letters: Vec<crate::v1::AngzarrDeadLetter>,
     /// The backoffs waited out.
@@ -1084,21 +1075,18 @@ async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
     let mut faults = vec![Fault::Sound, Fault::Sound];
     faults.extend(std::iter::repeat_n(Fault::Error(error), 16));
     store.fail(faults);
-    let since = angzarr_ports::Changes::changes_cursor(&store).await.ok();
-    let answered = (kernel.kernel())
+    let answered = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .await;
     assert!(
         answered.is_ok(),
         "the call answers its commit: {answered:?}"
     );
-    let drove = kernel.drive(&store, since.as_ref(), None).await;
     let ledger = (store.writes().iter())
         .filter(|write| (write.wrote.as_ref()).is_some_and(|(s, _)| s.aggregate == "ledger"))
         .count();
     MidStep {
         reported: reports.failed(),
-        drove,
         letters: log.letters(),
         waited: waits.waited(),
         ledger,
@@ -1131,16 +1119,6 @@ async fn a_store_lost_mid_step_is_neither_retried_in_place_nor_dead_lettered() {
         cause: angzarr_ports::Cause::new("toy-lost", []),
     };
     let step = against_a_store_failing(lost).await;
-    assert!(
-        matches!(
-            &step.drove,
-            Err(crate::Undriven::Failed(KernelError::Store(
-                crate::StoreError::Lost { .. }
-            )))
-        ),
-        "the serve ends on the lost store: {:?}",
-        step.drove
-    );
     held_without_a_letter(&step);
 }
 
@@ -1161,68 +1139,4 @@ async fn a_store_damaged_mid_step_is_neither_retried_nor_dead_lettered() {
         "its position past with its outbox write, the output owed"
     );
     held_without_a_letter(&step);
-}
-
-/// A policy whose business code is away: every event it is handed fails
-/// it retryably, each counted.
-#[derive(Default)]
-struct AwayPolicy {
-    handed: Arc<AtomicUsize>,
-}
-
-impl crate::Policy for AwayPolicy {
-    type Sources = Account;
-    fn on_event(
-        &self,
-        _: &crate::markup::Received<'_>,
-        _: &crate::markup::PolicyContext,
-    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
-        self.handed.fetch_add(1, SeqCst);
-        Err(crate::markup::Bug::retryable(
-            RetryableStatus::Unavailable,
-            "toy-away",
-            [],
-        ))
-    }
-}
-
-impl crate::toys::DeclaredPolicy for AwayPolicy {
-    const NAME: &'static str = "away";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
-}
-
-/// Why: run sync inline (driven), a reaction's transient failure is owed,
-/// never dead-lettered (decisions 14.165 and 14.171,
-/// delivery_configurations.feature C-1269): nothing in a call retries,
-/// and a letter for a failure a retry may mend would count against the
-/// policy as one to replay. Retrying on, the driven call hands the event
-/// once, writes no letter, keeps the position at the event and holds the
-/// stream in the runtime's memory.
-#[tokio::test]
-async fn a_driven_policys_transient_failure_is_owed_and_never_lettered() {
-    let store = MemoryStore::new();
-    let mut registry = registry();
-    let away = AwayPolicy::default();
-    let handed = Arc::clone(&away.handed);
-    registry.declared_policy(away).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let retry = OnRetryable {
-        max_retries: 3,
-        ..OnRetryable::default()
-    };
-    let driven = Driven::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(retry),
-    ));
-    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
-    let answered = driven.handle::<Account, _>(&store, book, &at(10)).await;
-    assert!(answered.is_ok(), "the call's own answer");
-    assert_eq!(handed.load(SeqCst), 1, "handed once, never retried");
-    assert_eq!(log.letters().len(), 0, "never lettered");
-    let account = cover("account", 1);
-    assert_eq!(crate::toys::position(&store, "away", &account), 0, "owed");
-    assert_eq!(driven.held_in_memory("away"), [account], "held");
 }

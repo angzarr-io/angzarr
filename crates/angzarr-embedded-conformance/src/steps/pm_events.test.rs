@@ -420,7 +420,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(r"^the bus delivers that (\w+) event again$", |w, c| {
-        Box::pin(async move { bus_delivers_again(w, c.arg(0)).await })
+        Box::pin(async move { told_again(w, c.arg(0)).await })
     }),
     then(r"^no output is sent again$", |w, _| {
         no_output_again(w);
@@ -1364,31 +1364,10 @@ fn sent_reserves(w: &mut Coordinator) -> usize {
         .count()
 }
 
-/// The last event recorded is delivered again by a bus serving the
-/// process manager (the owner's ruling: the bus serves process managers as
-/// it serves policies), the registry no longer holding it.
-async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
-    use crate::tests::catch_up::{served_until_settled, Again, EVERY};
-    use angzarr_embedded::angzarr_bus::{Body, Delivery, Following, OrderingKey, Pumped};
+/// The running process manager told of the last event recorded again.
+async fn told_again(w: &mut Coordinator, _event: String) {
     let stream = w.cover("order", "order-1");
-    let sequence = (w.pages(&stream).iter())
-        .map(|page| page.plain_sequence())
-        .max()
-        .expect("a recorded event");
-    let again = Again::of(Delivery {
-        key: OrderingKey::of(&stream),
-        stream,
-        sequence,
-        attempt: None,
-        body: Body::Reference,
-    });
-    let registry = Arc::new(w.registry());
-    let kernel = w.kernel(&registry);
-    let host = angzarr_embedded::Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);
-    let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
-    bus.registered().expect("the process manager subscribes");
-    served_until_settled(&mut bus, &again).await;
-    assert_eq!(again.settled().len(), 1, "the bus settled the delivery");
+    w.hears_of(&[stream]).await;
 }
 
 fn no_output_again(w: &mut Coordinator) {

@@ -1,8 +1,7 @@
 //! delivery_configurations.feature (decision 14.171), its Background's
 //! projectors and policy as sync_modes.feature's steps register them, here
-//! the registry's for every call: every event receiver fed by the
-//! in-process bus, served, made deterministic (`Driven::serving`). Over a
-//! broker is not bound here (the tags say why).
+//! the registry's for every call: every event handler running in process.
+//! Over a broker is not bound here (the tags say why).
 
 use angzarr_embedded::angzarr_ports::{held_at_failure, DeadLetterStore, Holds};
 use angzarr_embedded::v1::{ComponentReadiness, EventBook};
@@ -88,11 +87,9 @@ fn registered_once(w: &mut Coordinator) {
     }
 }
 
-/// The world's driver serves the in-process bus, the Background's
-/// projectors the registry's, every call's.
+/// The Background's projectors are the registry's, every call's.
 fn in_process(w: &mut Coordinator) {
     w.configured.registered = true;
-    w.served = true;
 }
 
 /// A CreateOrder command for order `order`, handled.

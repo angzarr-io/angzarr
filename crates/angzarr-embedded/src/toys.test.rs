@@ -1804,9 +1804,8 @@ pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
 
 // ---------------------------------------------------------------- running
 
-/// Handle `book` through the kernel over `store`, its reactions run on the
-/// bus sync inline as an App given no bus runs them
-/// ([`crate::Driven`]), logging dead letters to nowhere the test
+/// Handle `book` through the kernel over `store`, its reactions run
+/// beside it ([`crate::testing::Attended`]), logging dead letters to nowhere the test
 /// reads.
 pub fn handle<D: Aggregate>(
     store: &impl Fed,
@@ -1820,8 +1819,8 @@ pub fn handle<D: Aggregate>(
             .log_with(log.clone())
             .on_retryable(no_retries()),
     );
-    let driven = crate::Driven::new(kernel);
-    driven.handle::<D, _>(store, book, sampled).ready()
+    let kernel = crate::testing::Attended::new(kernel);
+    kernel.handle::<D, _>(store, book, sampled).ready()
 }
 
 /// Record `book` through the kernel over `store`, as [`handle`] handles a
@@ -1838,27 +1837,18 @@ pub fn record<D: Aggregate>(
             .log_with(log.clone())
             .on_retryable(no_retries()),
     );
-    let driven = crate::Driven::new(kernel);
-    driven.record::<D, _>(store, book, sampled).ready()
+    let kernel = crate::testing::Attended::new(kernel);
+    kernel.record::<D, _>(store, book, sampled).ready()
 }
 
-/// A store a bus is fed from: its outbox, its positions, its change feed
-/// and its restart cursors ([`crate::Driven`]).
+/// A store event handlers run over ([`crate::testing::Attended`]).
 pub trait Fed:
-    Store
-    + crate::Outbox
-    + angzarr_ports::Processed
-    + angzarr_ports::Changes
-    + angzarr_ports::FeedCursors
+    Store + crate::Outbox + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
 {
 }
 
 impl<S> Fed for S where
-    S: Store
-        + crate::Outbox
-        + angzarr_ports::Processed
-        + angzarr_ports::Changes
-        + angzarr_ports::FeedCursors
+    S: Store + crate::Outbox + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
 {
 }
 
@@ -2022,13 +2012,14 @@ pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u6
 /// `handler` caught up on every stream it is behind on, as an operator
 /// triggers it (decision 14.166): a start catches nothing up, and a test
 /// that wants a handler's owed work run asks for it. Each stream's answer.
-pub fn triggered<S: Fed + angzarr_ports::ListStreams>(
+pub fn triggered<S: crate::testing::Managed>(
     kernel: &crate::Kernel,
     store: &S,
     handler: &str,
     sampled: &Sampled,
 ) -> Vec<StreamCatchUp> {
     let scope = every_behind();
+    let kernel = crate::testing::Attended::new(kernel.clone());
     let caught = kernel.catch_up(store, handler, scope, sampled).ready();
     caught.expect("the catch-up is answered")
 }
@@ -2217,14 +2208,14 @@ impl crate::toys::DeclaredPolicy for Undecodable {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
-/// The failures each drive of a [`crate::Driven`] reported, kept in the
+/// The failures each drive of a [`crate::testing::Attended`] reported, kept in the
 /// order reported ([`Reports::told`] is its observer): where a test reads
 /// a reaction's failure, its cause and the status a caller of the step
 /// would have been answered, since a call's answer is its own decision
 /// alone.
 pub struct Reports {
     kept: Kept,
-    told: Box<crate::Told>,
+    told: crate::Telling,
 }
 
 type Kept = std::sync::Arc<std::sync::Mutex<Vec<angzarr_bus::Failed>>>;
@@ -2244,14 +2235,14 @@ impl Reports {
         };
         Reports {
             kept,
-            told: Box::new(told),
+            told: std::sync::Arc::new(told),
         }
     }
 
-    /// The observer a [`crate::Driven`] is told its reports by: each
+    /// The observer a [`crate::testing::Attended`] is told its reports by: each
     /// failure kept.
-    pub fn told(&self) -> &crate::Told {
-        &*self.told
+    pub fn told(&self) -> crate::Telling {
+        self.told.clone()
     }
 
     /// Every failure reported, in order.

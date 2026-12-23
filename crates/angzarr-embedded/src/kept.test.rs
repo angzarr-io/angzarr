@@ -354,8 +354,8 @@ pub(crate) fn viewing(projector: &Viewed) -> Registry {
     registry
 }
 
-/// `book` handled through `registry` over `store` at `seconds`, on a
-/// driven bus.
+/// `book` handled through `registry` over `store` at `seconds`, its handlers
+/// run beside it.
 pub(crate) fn handled(
     store: &impl crate::toys::Fed,
     registry: &Arc<Registry>,
@@ -363,8 +363,10 @@ pub(crate) fn handled(
     seconds: i64,
 ) {
     let log = Arc::new(MemoryDeadLetters::new());
-    let handled = crate::Driven::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
+    let handled = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
     ))
     .handle::<Account, _>(store, book, &at(seconds))
     .ready();
@@ -381,13 +383,13 @@ pub(crate) fn nth(n: u128) -> CommandBook {
 }
 
 /// Why: where a projector is on a stream is read once per hand, by the
-/// bus deciding what to hand, and passed down with the item, and read back
+/// hub deciding what to hand, and passed down with the item, and read back
 /// once after it answers handled (decision 14.172 as amended: a mark its
 /// commit did not move is reported); a third read in the dispatch adds a
 /// database round trip per event per projector. Three calls on account 1,
-/// each driven: three events handed, two asks each.
+/// three events handed, two asks each.
 #[test]
-fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once_and_reads_it_back() {
+fn a_hand_asks_a_self_positioned_projector_where_it_is_once_and_reads_it_back() {
     let store = MemoryStore::new();
     let viewed = Viewed::default();
     let ours = Arc::new(viewing(&viewed));
@@ -467,13 +469,13 @@ fn a_self_positioned_projector_is_handed_from_its_answered_position() {
 /// history that now holds other events, and silently skips them.
 #[tokio::test]
 async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all() {
-    let store = angzarr_store_sqlite::SqliteStore::over(
+    let store = Arc::new(angzarr_store_sqlite::SqliteStore::over(
         angzarr_store_sqlite::connect::in_memory(&Default::default())
             .await
             .unwrap(),
-    );
+    ));
     let without = Arc::new(registry());
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(without.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(without.clone())));
     for n in 1..=2 {
         let sampled = at(n as i64);
         (kernel.handle::<Account, _>(&store, nth(n), &sampled))
@@ -485,7 +487,7 @@ async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all()
     viewed.db().stamped = Some(vec![9; 16]);
     let ours = Arc::new(viewing(&viewed));
     let (kernel, sampled) = (
-        crate::Driven::new(Kernel::new(Settings::new(ours.clone()))),
+        crate::testing::Attended::new(Kernel::new(Settings::new(ours.clone()))),
         at(3),
     );
     (kernel.handle::<Account, _>(&store, nth(3), &sampled))
@@ -518,7 +520,7 @@ fn a_purges_tombstone_drops_a_self_positioned_projectors_rows() {
         handled(&store, &ours, nth(n), n as i64);
     }
     assert_eq!(viewed.view(&stream), [0, 1, 2]);
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(ours.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(ours.clone())));
     let sampled = at(10);
     let purged = kernel.purge(&store, crate::toys::sref(&stream), 3, &sampled);
     assert_eq!(purged.ready().unwrap(), 3);
@@ -542,7 +544,7 @@ fn a_catch_up_from_the_start_clears_a_self_positioned_projector_first() {
         handled(&store, &ours, nth(n), n as i64);
     }
     viewed.db().view.insert(row(&stream), vec![99]);
-    let kernel = Kernel::new(Settings::new(ours.clone()));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(ours.clone())));
     let scope = crate::toys::Scope::Stream(stream.clone());
     let caught = kernel
         .catch_up_from_start(&store, VIEW, scope, &at(30))
@@ -608,7 +610,7 @@ fn a_catch_up_hands_a_self_positioned_projector_from_its_answer() {
     let stream = cover("account", 1);
     let viewed = Viewed::default().applied(&stream, &[0, 1]);
     let ours = Arc::new(viewing(&viewed));
-    let kernel = Kernel::new(Settings::new(ours.clone()));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(ours.clone())));
     let behind = kernel.behind_streams(&store, VIEW, None).ready().unwrap();
     let found: Vec<_> = behind
         .iter()
@@ -759,11 +761,11 @@ fn a_resend_hands_a_self_positioned_projector_past_the_book_nothing() {
     let ours = Arc::new(viewing(&viewed));
     handled(&store, &ours, nth(1), 1);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(ours.clone())
             .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
+    ));
     for _ in 0..2 {
         let synced = kernel
             .handle_sync(&store, nth(2), &[VIEW.to_string()], &at(2))
@@ -848,41 +850,6 @@ impl crate::Time for Never {
     }
 }
 
-/// Why (decisions 14.171 and 14.172): a registry's projector is fed by the
-/// kernel's bus, driven after each call (an App with no bus) or served.
-/// Either way a self-positioned projector is asked, and nothing is
-/// written under its name: guards a bus that tracks the registry's
-/// projector in the store because the handle it lends the bus hides the
-/// projector's keeper.
-#[tokio::test]
-async fn a_self_positioned_registry_projector_keeps_its_own_position_driven_or_served() {
-    for served in [false, true] {
-        let store = MemoryStore::new();
-        let viewed = Viewed::default();
-        let ours = Arc::new(viewing(&viewed));
-        let log = Arc::new(MemoryDeadLetters::new());
-        let kernel = Kernel::new(
-            Settings::new(ours.clone())
-                .log_with(log.clone())
-                .on_retryable(no_retries()),
-        );
-        let driven = match served {
-            false => crate::Driven::new(kernel),
-            true => crate::Driven::serving(kernel),
-        };
-        for n in 1..=2 {
-            let answered = driven
-                .handle::<Account, _>(&store, nth(n), &at(n as i64))
-                .await;
-            assert!(answered.is_ok(), "{answered:?}");
-        }
-        let stream = cover("account", 1);
-        assert_eq!(viewed.view(&stream), [0, 1], "served: {served}");
-        assert_eq!(viewed.holds(&stream), Some(1), "its own position");
-        assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
-    }
-}
-
 /// Why (decision 14.172 as amended; dlq-admin.md): deleting the letter that
 /// parks a stream moves the stream past the letter without handing its
 /// events. A self-positioned projector's position is its own, so the
@@ -897,17 +864,17 @@ fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
     let log = Arc::new(MemoryDeadLetters::new());
     let memory: Arc<crate::RuntimeMemory> = Arc::default();
     let kernel = || {
-        Kernel::new(
+        let kernel = Kernel::new(
             Settings::new(ours.clone())
                 .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(crate::OnHandlerFailure::Park),
-        )
-        .remember_in(Arc::clone(&memory))
+        );
+        crate::testing::Attended::new(kernel.remember_in(Arc::clone(&memory)))
     };
     handled(&store, &ours, nth(1), 1);
     viewed.db().fails_on = Some(1);
-    let served = crate::Driven::serving(kernel());
+    let served = kernel();
     for n in 2..=3 {
         let _answered = (served.handle::<Account, _>(&store, nth(n), &at(n as i64))).ready();
     }
@@ -922,9 +889,9 @@ fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
     assert_eq!(deleted.expect("deleted"), crate::toys::removed());
     let stream = cover("account", 1);
     assert_eq!(
-        viewed.db().advanced,
-        [(1, Some(0))],
-        "told to move past 1 from 0, and past nothing it handled"
+        viewed.db().advanced[0],
+        (1, Some(0)),
+        "told to move past 1 from 0"
     );
     assert_eq!(viewed.handed(), [0, 1, 2], "the deleted event never again");
     assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");

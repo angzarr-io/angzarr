@@ -187,7 +187,7 @@ fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
         Some(GENERATED)
     );
     let store = MemoryStore::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     let Answer::Accepted(_) = kernel
@@ -213,7 +213,7 @@ fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
     let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries()),
@@ -238,7 +238,7 @@ fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
     let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries()),
@@ -336,7 +336,7 @@ fn a_hand_written_policy_runs_under_its_descriptors_name_sources_and_target() {
         ["bookkeeping"]
     );
     let store = MemoryStore::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     for (seconds, book) in [(1, open()), (2, deposit(7))] {
@@ -379,7 +379,7 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
     let store = MemoryStore::new();
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
@@ -461,7 +461,7 @@ fn a_hand_written_projector_is_named_and_sourced_by_its_descriptor() {
         ["balances"]
     );
     let store = MemoryStore::new();
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     kernel

@@ -4,7 +4,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ReactorService;
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -55,8 +54,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 #[derive(Default)]
 pub(crate) struct Watching {
     order: Option<Cover>,
-    /// The change-feed cursor taken before the order's named events.
-    since: Option<ChangeCursor>,
     kind: String,
     reactor: Option<Watcher>,
 }
@@ -105,7 +102,7 @@ impl ReactorService for Watcher {
 }
 
 /// `order` holds `first` at its sequence and `then` at each of the two
-/// after it, the feed's cursor taken before the first.
+/// after it.
 async fn recorded(
     w: &mut Coordinator,
     order: String,
@@ -116,7 +113,6 @@ async fn recorded(
     let cover = w.cover("order", &order);
     let before = usize::try_from(at).expect("a sequence");
     w.write(&cover, &vec!["OrderCreated"; before]);
-    w.watching.since = Some(w.store.changes_cursor().await.expect("the feed's cursor"));
     w.write(&cover, &[&first, &then, &then]);
     w.watching.order = Some(cover);
 }
@@ -150,18 +146,14 @@ fn declaring_nothing(w: &mut Coordinator, kind: String, name: String, source: St
 }
 
 /// `name`, past the order's events before `from`, handed those from it to
-/// `to` by the bus, driven from the cursor taken before them.
+/// `to`, the running handler told of them.
 async fn delivered(w: &mut Coordinator, from: u64, to: u64, name: String) {
     let cover = w.watching.order.clone().expect("the order");
     assert_eq!(w.pages(&cover).len() as u64, to + 1, "its last event");
     let marked = angzarr_embedded::testing::mark(&w.store, &name, sref(&cover), from);
     marked.await.expect("the position is written");
     w.begin();
-    let since = w.watching.since.clone();
-    let (registry, store) = (Arc::new(w.registry()), w.store.clone());
-    let kernel = w.kernel(&registry);
-    let drive = kernel.drive(&store, since.as_ref(), None);
-    w.logged.during(drive).await.expect("the drive ends");
+    w.hears_of(&[cover]).await;
 }
 
 /// The book of each call `name` was handed.

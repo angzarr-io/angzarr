@@ -1,7 +1,7 @@
 //! processed_state.feature: the record a projector's or a policy's driver
 //! keeps of what its handler processed (angzarr-ports' `Processed`, its
 //! positions), which a purge never touches (decision 14.68). A projector
-//! here is a recording one, caught up stored, or run inline when an event
+//! here is a recording one, caught up stored, or run when an event
 //! of its stream arrives; a policy is caught up by a catch-up the operator
 //! triggers (`Kernel::catch_up`), which passes a purged stream's tombstone.
 
@@ -31,6 +31,8 @@ pub(crate) struct Projected {
     pub(crate) books: Arc<Mutex<Vec<EventBook>>>,
     /// What it answers its next run with instead of a projection.
     pub(crate) fails: Arc<Mutex<Option<CodedError>>>,
+    /// What it answers every run with, for as long as it is set.
+    pub(crate) down: Arc<Mutex<Option<CodedError>>>,
     /// The event type every run holding one fails on, if any.
     pub(crate) fails_on: Option<String>,
     /// The sequence every run holding it fails on, if any.
@@ -45,6 +47,7 @@ impl Projected {
         Recording {
             books: Arc::clone(&self.books),
             fails: Arc::clone(&self.fails),
+            down: Arc::clone(&self.down),
             fails_on: self.fails_on.clone(),
             fails_at: self.fails_at,
         }
@@ -55,6 +58,7 @@ impl Projected {
 pub(crate) struct Recording {
     books: Arc<Mutex<Vec<EventBook>>>,
     fails: Arc<Mutex<Option<CodedError>>>,
+    down: Arc<Mutex<Option<CodedError>>>,
     fails_on: Option<String>,
     fails_at: Option<u64>,
 }
@@ -75,6 +79,9 @@ impl ProjectorService for Recording {
             let book = request.events.clone().unwrap_or_default();
             self.books.lock().unwrap().push(book.clone());
             if let Some(error) = self.fails.lock().unwrap().take() {
+                return Err(error);
+            }
+            if let Some(error) = self.down.lock().unwrap().clone() {
                 return Err(error);
             }
             let holds = |name: &String| {

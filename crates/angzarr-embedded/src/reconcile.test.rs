@@ -65,10 +65,10 @@ impl Crashed {
         crashed
     }
 
-    /// A kernel on a served bus, under PARK, as the application serving
+    /// A kernel under PARK, as the application serving
     /// the projector runs it.
-    fn kernel(&self) -> crate::Driven<'_> {
-        crate::Driven::serving(
+    fn kernel(&self) -> crate::testing::Attended {
+        crate::testing::Attended::new(
             Kernel::new(
                 Settings::new(self.registry.clone())
                     .log_with(self.log.clone())
@@ -169,7 +169,7 @@ fn a_replay_landing_while_a_readiness_read_settles_the_letter_lands_once() {
     faulty.before(At::ReplayRecord, move |store: &MemoryStore| {
         let registry = Arc::new(viewing(&viewed));
         let log = Arc::new(MemoryDeadLetters::new());
-        let kernel = crate::Driven::serving(Kernel::new(
+        let kernel = crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
                 .on_retryable(no_retries())
@@ -198,7 +198,7 @@ fn a_readiness_read_settling_the_letter_while_a_replay_is_asked_leaves_it_duplic
     faulty.before(At::ReplayRecord, move |store: &MemoryStore| {
         let registry = Arc::new(viewing(&viewed));
         let log = Arc::new(MemoryDeadLetters::new());
-        let kernel = crate::Driven::serving(Kernel::new(
+        let kernel = crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
                 .on_retryable(no_retries())
@@ -235,7 +235,7 @@ fn a_letter_that_parks_nothing_is_never_settled() {
     let registry = Arc::new(viewing(&viewed));
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = || {
-        crate::Driven::serving(Kernel::new(
+        crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
                 .on_retryable(no_retries()),

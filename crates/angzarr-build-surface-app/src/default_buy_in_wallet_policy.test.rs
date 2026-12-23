@@ -1,8 +1,8 @@
 //! The policy's one refusal callback on the generated surface: its
 //! interface method called on the implementation, and a refused hold
 //! flowing back to the buy-in through the generated registration; and its
-//! reaction's `Bug`, marked retryable, retried to the kernel's cap, driven
-//! with a served bus's semantics and served, a plain one dead-lettered at
+//! reaction's `Bug`, marked retryable, retried to the kernel's cap, on the
+//! running handlers and served, a plain one dead-lettered at
 //! once.
 
 use angzarr_embedded::Settings;
@@ -11,11 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use angzarr_embedded::Driven;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
 use angzarr_embedded::angzarr_router::cpb::Output;
 use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::{
@@ -404,8 +404,8 @@ struct Started {
 }
 
 /// A wallet opened with 10, then a buy-in of 8 started on it through a
-/// kernel retrying as [`two_retries`], `policy` registered, its bus driven
-/// with a served bus's semantics.
+/// kernel retrying as [`two_retries`], `policy` registered, its handlers
+/// running.
 fn started_retrying(policy: &Flaky) -> Started {
     let registry = Arc::new(wallet_and_buy_in(Some(policy.clone())));
     let store = Mem::new();
@@ -415,7 +415,7 @@ fn started_retrying(policy: &Flaky) -> Started {
         Arc::new(Waits::default()),
         Reports::new(),
     );
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(two_retries())

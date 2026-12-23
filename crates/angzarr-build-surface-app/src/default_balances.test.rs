@@ -12,11 +12,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use angzarr_embedded::Driven;
 use angzarr_embedded::Projector;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::Projected;
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::Uuid;
@@ -146,7 +146,7 @@ struct Opened {
 
 /// The wallet at [`root`] opened with a bonus of 5 through a kernel
 /// retrying as [`two_retries`], the balances projector on `port`
-/// registered, its bus driven with a served bus's semantics.
+/// registered, its handlers running.
 fn opened_retrying(port: &BalancePort) -> Opened {
     let projectors = Projectors {
         balances: DefaultBalances::writing_to(port),
@@ -159,7 +159,7 @@ fn opened_retrying(port: &BalancePort) -> Opened {
         Arc::new(Waits::default()),
     );
     let reports = Reports::new();
-    let kernel = Driven::serving(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(two_retries())
@@ -205,10 +205,10 @@ fn a_retryable_bug_is_retried_until_the_projector_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// event is dead-lettered with the retries it had, its cause the
-/// projector's own code, reported by the bus, never the caller's.
+/// stream is held with no letter, its cause the projector's own code,
+/// reported to the host, never the caller's.
 #[test]
-fn a_retryable_bug_is_dead_lettered_at_the_cap() {
+fn a_retryable_bug_is_held_at_the_cap() {
     let port = BalancePort::default();
     port.down.store(u32::MAX, Ordering::SeqCst);
     let Opened {
@@ -232,9 +232,7 @@ fn a_retryable_bug_is_dead_lettered_at_the_cap() {
         waited.starts_with(&[10, 20].map(Duration::from_millis)),
         "{waited:?}"
     );
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].retry_count, 2);
-    assert_eq!(letters[0].source_component, "projector-balances");
+    assert!(letters.is_empty(), "{letters:?}");
 }
 
 /// Why: a plain `Bug` keeps its meaning, a defect: with retrying on it

@@ -4,9 +4,7 @@
 //! scenario's aggregates and run on a policy's step. Its outside world is
 //! [`Outside`]: the carrier bookings and receipts its effects make, each
 //! under the trigger's key, and every verdict it was asked. A delivery is
-//! the bus driven from the change-feed cursor taken before the trigger was
-//! recorded, with a served bus's semantics (the feature is one of
-//! [`crate::SERVED`]): retries, then the failure setting.
+//! the running reactor told of the trigger's stream.
 //!
 //! The order's events before the trigger are not the scenario's: a reactor
 //! delivered the trigger is past them (its position at the trigger),
@@ -14,7 +12,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _, SnapshotStore as _};
+use angzarr_embedded::angzarr_ports::SnapshotStore as _;
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ReactorService;
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -299,8 +297,6 @@ pub(crate) struct Reactors {
     reactors: Vec<Def>,
     /// The trigger: its stream and sequence.
     trigger: Option<(Cover, u64)>,
-    /// The change-feed cursor taken before the trigger was recorded.
-    since: Option<ChangeCursor>,
 }
 
 impl Reactors {
@@ -746,15 +742,13 @@ fn not_idempotent(w: &mut Coordinator, name: String) {
 }
 
 /// The order's stream holds events to `event` at `at`: those before it
-/// written as another writer's, then the cursor taken, then the trigger.
+/// written as another writer's, then the trigger.
 async fn recorded_trigger(w: &mut Coordinator, order: String, event: String, at: u64) {
     let cover = w.cover("order", &order);
     w.speak_of(&order);
     let before = vec!["OrderCreated"; usize::try_from(at).expect("a sequence")];
     w.write(&cover, &before);
-    let cursor = w.store.changes_cursor().await.expect("the feed's cursor");
     w.write(&cover, &[event.as_str()]);
-    w.reactors.since = Some(cursor);
     w.reactors.trigger = Some((cover, at));
 }
 
@@ -870,27 +864,13 @@ async fn handled_to(w: &mut Coordinator, name: String, at: u64) {
 // ------------------------------------------------------------------- whens
 
 /// The trigger handed to `name`: its position moved to the trigger unless
-/// it holds one, then the bus driven from the cursor taken before the
-/// trigger was recorded.
+/// it holds one, then the running reactor told of it.
 async fn deliver(w: &mut Coordinator, name: &str) {
     let (cover, at) = trigger(w);
     if w.position(name, &cover) < at {
         marked_at(w, name, &cover, at).await;
     }
-    let since = w.reactors.since.clone();
-    drive(w, since).await;
-}
-
-/// The bus driven from `since` (the restart read, for `None`).
-async fn drive(w: &mut Coordinator, since: Option<ChangeCursor>) {
-    let registry = Arc::new(w.registry());
-    let store = w.store.clone();
-    let kernel = w.kernel(&registry);
-    let driven = w
-        .logged
-        .during(kernel.drive(&store, since.as_ref(), None))
-        .await;
-    driven.expect("the drive ends");
+    w.hears_of(&[cover]).await;
 }
 
 /// The scenario's when begins: what the givens did is behind it.
@@ -923,12 +903,11 @@ async fn reports_back(w: &mut Coordinator, name: String, how: String, output: St
 
 /// A restart: a new instance of `name`, its private state rebuilt afresh
 /// (it was handed nothing), then a start, which sends what a crash left
-/// unsent and reads the restart cursor.
+/// unsent and goes on with the streams that wait.
 async fn restarted(w: &mut Coordinator, name: String) {
     begin(w);
     the_reactor(w, &name).handed.push(Arc::default());
     w.resume().await.expect("the start resumes");
-    drive(w, None).await;
 }
 
 // ------------------------------------------------------------------- thens

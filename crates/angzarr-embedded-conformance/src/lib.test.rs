@@ -225,32 +225,6 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
     ])
 }
 
-/// The features of the async configuration's failure handling: retries
-/// under the retry policy, alerts, and each handler's failure setting
-/// (PARK, HALT), a reactor's among them (reactor_delivery.feature:
-/// its verdict's failure follows its failure setting). Decision 14.171
-/// runs none of these sync inline (a failure there is owed, its setting
-/// ignored), and embedded's served
-/// in-process bus runs all of them, so their scenarios run on a served
-/// bus, made deterministic (`Driven::serving`), not tagged: a divergence
-/// tag says embedded cannot, and here it can. Every other feature runs
-/// sync inline.
-const SERVED: &[&str] = &[
-    "handler_failure.feature",
-    "dead_letter_queue.feature",
-    "policy_facts.feature",
-    "policy_refusal.feature",
-    "process_manager_delivery.feature",
-    "policy_addressing.feature",
-    "reactor_delivery.feature",
-];
-
-/// Whether `feature` runs on a served bus ([`SERVED`]).
-pub(crate) fn served(feature: &cucumber::gherkin::Feature) -> bool {
-    let file = feature.path.as_ref().and_then(|path| path.file_name());
-    file.is_some_and(|name| SERVED.iter().any(|served| name == *served))
-}
-
 /// The tier, run: every untagged scenario passes, and no tagged one does.
 #[test]
 fn coordinator_contract() {
@@ -258,9 +232,8 @@ fn coordinator_contract() {
         cucumber::Cucumber::new()
             .steps(steps())
             .with_default_cli()
-            .before(|feature, _, scenario, world| {
+            .before(|_, _, scenario, world| {
                 world.row = tags::values(scenario);
-                world.served = served(feature);
                 Box::pin(std::future::ready(()))
             })
             .fail_on_skipped()
@@ -306,9 +279,8 @@ fn tagged_run() -> Vec<tags::Ended> {
             .steps(steps())
             .with_writer(quiet)
             .with_default_cli()
-            .before(|feature, _, scenario, world| {
+            .before(|_, _, scenario, world| {
                 world.row = tags::values(scenario);
-                world.served = served(feature);
                 Box::pin(std::future::ready(()))
             })
             .after(move |_, _, scenario, finished, _| {

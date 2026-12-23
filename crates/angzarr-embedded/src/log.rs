@@ -627,22 +627,3 @@ pub fn child_kill_failed(component: &str, ext_err_txt: &str) {
         "a child's kill failed: it may be left running",
     );
 }
-
-/// `letter`, a dead letter the store refused to keep with `refused`, at
-/// error under [`LETTER`]: no caller is left to answer the refusal.
-pub(crate) fn letter_not_kept(letter: &angzarr_ports::DeadLetter, refused: &StoreError) {
-    let (sequence, command_id) = match letter.at {
-        angzarr_ports::DeadLetterAt::Sequence(at) => (at.to_string(), String::new()),
-        angzarr_ports::DeadLetterAt::Command(id) => (String::new(), id.to_string()),
-    };
-    tracing::error!(
-        target: LETTER,
-        component = %letter.letter.source_component,
-        stream = %cover_text(&letter.stream),
-        sequence = %sequence,
-        command_id = %command_id,
-        reason = %refused.code(),
-        error = %refused,
-        "a dead letter the store refused to keep",
-    );
-}

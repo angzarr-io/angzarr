@@ -4,7 +4,7 @@
 //! registry. A projector runs on the App's tasks unless a Given runs it as
 //! this runner's kernel does; a policy and a process manager run as the
 //! kernel does, but for a policy a Given has the App run. A stream a handler holds at a
-//! failure, served or inline (PARK, `OnHandlerFailure::Park`), is
+//! failure, served or registered (PARK, `OnHandlerFailure::Park`), is
 //! degraded and named (decision 14.166). Every letter is counted from the
 //! store (`DeadLetterStore::letter_counts`).
 //!
@@ -83,7 +83,7 @@ impl Gate {
     }
 }
 
-/// A projector the App's bus serves, or the kernel runs inline: it fails
+/// A projector the App's bus serves, or the kernel runs: it fails
 /// each stream a Given made it fail on, and each book holding an event a
 /// Given made it fail on there, waits at its gate on each stream a Given
 /// kept from finishing, and handles the rest, keeping the events it
@@ -199,11 +199,11 @@ impl ProjectorService for Projecting {
 pub(crate) struct Readied {
     /// The projectors by the App.
     projectors: Vec<Projecting>,
-    /// The projectors the kernel runs inline, in the registry.
+    /// The projectors the kernel runs, in the registry.
     pub(crate) inline: Vec<Projecting>,
     /// The policies served by the App, not the registry.
     pub(crate) bus_policies: Vec<String>,
-    /// The policies run inline whose failed trigger stays owed: held in
+    /// The policies registered whose failed trigger stays owed: held in
     /// the memory of the runtime that ran it (decision 14.165).
     inline_owed: Vec<String>,
     /// Whether the kernel keeps a policy's position at a failed trigger.
@@ -222,7 +222,7 @@ pub(crate) struct Readied {
 }
 
 impl Readied {
-    /// Register the projectors run inline in `registry`, as the kernel
+    /// Register them in `registry`, as the kernel
     /// runs them: in their trigger's chain.
     pub(crate) fn register_inline(&self, registry: &mut angzarr_embedded::Registry) {
         for projector in &self.inline {
@@ -563,7 +563,7 @@ fn projector_with_setting(w: &mut Coordinator, name: String, source: String, sai
     w.failures = std::mem::take(&mut w.failures).component(&name, setting);
 }
 
-/// Served, it fails on the bus at its retry cap; inline, the command that
+/// Served, it fails on the bus at its retry cap; registered, the command that
 /// recorded the event ran it. Either way its letter halts it, the stream
 /// held at it.
 async fn failed_and_halted(w: &mut Coordinator, name: String, order: String) {
@@ -597,9 +597,9 @@ fn holds_parked(read: &ComponentReadiness, stream: &Cover) {
 
 // ------------------------------------------- an unlettered hold (decision 14.165)
 
-// ------------------------------------------- run inline (decision 14.161)
+// ------------------------------------------- registered (decision 14.161)
 
-/// The projector `name` of `source`, run inline: registered in the
+/// The projector `name` of `source`: registered in the
 /// kernel's registry.
 pub(crate) fn run_inline<'w>(w: &'w mut Coordinator, name: &str, source: &str) -> &'w Projecting {
     w.aggregate(source);
@@ -609,14 +609,14 @@ pub(crate) fn run_inline<'w>(w: &'w mut Coordinator, name: &str, source: &str) -
     inline_named(w, name).expect("just added")
 }
 
-/// The projector `name` run inline, if the scenario has one.
+/// The projector `name` registered, if the scenario has one.
 pub(crate) fn inline_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Projecting> {
     w.readied.inline.iter().find(|p| p.name == name)
 }
 
 // ------------------------------------------------- keep-first (decision 14.162)
 
-/// Run inline under PARK, `OnHandlerFailure::Park`: its position held at a dead-lettered trigger, which a resume
+/// Registered under PARK, `OnHandlerFailure::Park`: its position held at a dead-lettered trigger, which a resume
 /// hands it again.
 fn parking_policy(w: &mut Coordinator, name: String) {
     w.policy(&name, "order", "inventory");
@@ -853,11 +853,11 @@ fn asked(w: &mut Coordinator, name: String) {
 pub(crate) fn read(w: &mut Coordinator, name: &str) {
     let runtime = runtime();
     let builder = app_of(w, &runtime);
-    // A stream a driven receiver holds is in the memory of the runtime
+    // A stream a receiver holds is in the memory of the runtime
     // that ran it (decision 14.165), which a start does not rebuild: an
-    // inline projector's failing event, committed after the Givens'
+    // registered projector's failing event, committed after the Givens'
     // restart read, is handed again by the App's start drive, which holds
-    // it as the Givens' runtime did; an inline policy's failed trigger,
+    // it as the Givens' runtime did; a registered policy's failed trigger,
     // its letter written, is caught up by the App, as an operator
     // triggers it.
     let failing: Vec<String> = w.readied.inline_owed.clone();

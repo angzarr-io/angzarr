@@ -1,6 +1,6 @@
 //! A reactor (decision 14.173) as the kernel runs it, on a policy's step:
 //! registered by its descriptor, delivered one trigger at a time, served
-//! and driven alike, a verdict taken before every effect, its outputs
+//! and on tasks alike, a verdict taken before every effect, its outputs
 //! keyed by their reaction ids, and nothing it handled handed again.
 
 use crate::Settings;
@@ -474,12 +474,12 @@ fn a_reactor_is_registered_by_its_descriptor_and_refused_as_a_reader_is() {
 
 // ------------------------------------------------------------ delivery
 
-/// Driven by the call that commits its trigger (decision 14.171), a
+/// Run on its trigger's commit, a
 /// reactor's effect runs once per stored event, handed that one event and
 /// its key, and its outputs land at the aggregate their type's declaration
 /// names, each under its reaction id; its position moves past each.
 #[test]
-fn driven_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
+fn a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
     let store = MemoryStore::new();
     let booker = Booker::delivering();
     let registry = Arc::new(with(&booker));
@@ -492,8 +492,7 @@ fn driven_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
     assert_eq!(position(&store, BOOKER, &account()), 2);
 }
 
-/// Served on a bus, a reactor's effect runs once per stored event, as
-/// driven, and its outputs land under their reaction ids.
+/// Served on a bus, a reactor's effect runs once per stored event, and its outputs land under their reaction ids.
 #[tokio::test]
 async fn served_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
     let store = MemoryStore::new();

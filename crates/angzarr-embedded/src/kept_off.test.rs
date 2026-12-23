@@ -1,10 +1,7 @@
-//! A self-positioned projector's store positions are off on every path
-//! (decision 14.172): the runtime never reads, lists or writes a position
-//! under its name, whatever moves it. Each test runs one path over a
-//! [`FaultyStore`] that records every call on the projector's positions
-//! ([`FaultyStore::forbid_positions`]) and fails on any: a second copy of
-//! its position in the store is a second source of truth that disagrees
-//! with its own after any crash between the two commits.
+//! A projector that keeps its own position is run from its own answer on
+//! every path (decision 14.172), never from the store, which holds no position
+//! under its name: a store read for it would answer 0, and hand it its history
+//! again.
 
 use crate::Settings;
 use std::sync::Arc;
@@ -16,20 +13,14 @@ use super::*;
 use crate::toys::{every_behind, Scope};
 use crate::{OnHandlerFailure, RuntimeMemory};
 
-/// A store whose positions for [`VIEW`] are forbidden.
-fn guarded() -> FaultyStore<MemoryStore> {
-    let store = FaultyStore::new(MemoryStore::new());
-    store.forbid_positions(VIEW);
-    store
+fn faulty() -> FaultyStore<MemoryStore> {
+    FaultyStore::new(MemoryStore::new())
 }
 
-/// Fails the test, naming every call made on [`VIEW`]'s store positions.
+/// Fails the test where the store holds a position for [`VIEW`].
 fn untouched(store: &FaultyStore<MemoryStore>, path: &str) {
-    let touches: Vec<PositionTouch> = store.position_touches();
-    assert!(
-        touches.is_empty(),
-        "{path}: the store's position for a self-positioned projector was touched: {touches:#?}"
-    );
+    let held = position(store.inner(), VIEW, &cover("account", 1));
+    assert_eq!(held, 0, "{path}: the store holds a position for it");
 }
 
 /// Account 1's first `n` commands handled over `store` with no projector
@@ -47,73 +38,31 @@ fn written(store: &FaultyStore<MemoryStore>, n: u128) {
 /// history again.
 #[test]
 fn a_sync_calls_named_hand_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
     let viewed = Viewed::default();
     let ours = Arc::new(viewing(&viewed));
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(ours.clone())
             .log_with(log.clone())
             .on_retryable(no_retries()),
-    );
-    for n in 1..=2 {
+    ));
+    for n in 1..=3 {
         let synced = kernel
             .handle_sync(&store, nth(n), &[VIEW.to_string()], &at(n as i64))
             .ready();
         synced.expect("projected");
     }
-    let driven = crate::Driven::new(kernel);
-    let synced = driven
-        .handle_sync(&store, nth(3), &[VIEW.to_string()], &at(3))
-        .ready();
-    synced.expect("projected");
-    assert_eq!(viewed.view(&cover("account", 1)), [0, 1, 2]);
+    assert_eq!(viewed.handed(), [0, 1, 2]);
     untouched(&store, "sync");
-}
-
-/// Why: a bus driven after each call reads the projector's mark from its
-/// subscription's tracker; a tracker lost on the way reads the store.
-#[test]
-fn a_driven_bus_keeps_off_the_store_position() {
-    let store = guarded();
-    let viewed = Viewed::default();
-    let ours = Arc::new(viewing(&viewed));
-    for n in 1..=3 {
-        handled(&store, &ours, nth(n), n as i64);
-    }
-    assert_eq!(viewed.view(&cover("account", 1)), [0, 1, 2]);
-    untouched(&store, "driven");
-}
-
-/// Why: a drive with a served bus's semantics (retries, the failure
-/// setting) runs the same tracker through another lane.
-#[tokio::test]
-async fn a_drive_with_served_semantics_keeps_off_the_store_position() {
-    let store = guarded();
-    let viewed = Viewed::default();
-    let ours = Arc::new(viewing(&viewed));
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(
-        Settings::new(ours.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
-    );
-    let driven = crate::Driven::serving(kernel);
-    for n in 1..=3 {
-        let answered = driven
-            .handle::<Account, _>(&store, nth(n), &at(n as i64))
-            .await;
-        assert!(answered.is_ok(), "{answered:?}");
-    }
-    assert_eq!(viewed.view(&cover("account", 1)), [0, 1, 2]);
-    untouched(&store, "served drive");
 }
 
 /// Why: a served bus reads every mark of a subscription at its start and a
 /// stream's as it fills it; both must be the projector's own.
 #[tokio::test]
 async fn a_served_bus_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
+    store.forbid_positions(VIEW);
     written(&store, 3);
     let stream = cover("account", 1);
     let viewed = Viewed::default().applied(&stream, &[0]);
@@ -139,7 +88,8 @@ async fn a_served_bus_keeps_off_the_store_position() {
     let served = tokio::time::timeout(std::time::Duration::from_secs(60), served);
     served.await.expect("served in time").expect("served");
     assert_eq!(viewed.view(&stream), [0, 1, 2]);
-    untouched(&store, "served bus");
+    let touches: Vec<PositionTouch> = store.position_touches();
+    assert!(touches.is_empty(), "{touches:#?}");
 }
 
 /// Why: an operator's catch-up finds where the projector is behind, hands
@@ -147,12 +97,12 @@ async fn a_served_bus_keeps_off_the_store_position() {
 /// Each of those reads is its own ask.
 #[test]
 fn a_triggered_catch_up_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
     written(&store, 3);
     let stream = cover("account", 1);
     let viewed = Viewed::default().applied(&stream, &[0]);
     let ours = Arc::new(viewing(&viewed));
-    let kernel = Kernel::new(Settings::new(ours.clone()));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(ours.clone())));
     let behind = kernel.behind_streams(&store, VIEW, None).ready();
     assert_eq!(behind.unwrap().len(), 1, "behind on account 1");
     let scope = every_behind();
@@ -168,7 +118,7 @@ fn a_triggered_catch_up_keeps_off_the_store_position() {
 }
 
 /// The projector parked on account 1 under PARK (its business code
-/// broken, a served drive), then mended: what a restart's lift and the
+/// broken), then mended: what a restart's lift and the
 /// dead-letter admin find.
 struct ParkedView {
     viewed: Viewed,
@@ -188,27 +138,23 @@ impl ParkedView {
         };
         handled(store, &parked.registry, nth(1), 1);
         parked.viewed.db().broken = true;
-        let driven = parked.kernel();
+        let kernel = parked.kernel();
         for n in 2..=3 {
-            let _answered = (driven.handle::<Account, _>(store, nth(n), &at(n as i64))).ready();
+            let _answered = (kernel.handle::<Account, _>(store, nth(n), &at(n as i64))).ready();
         }
         parked.viewed.db().broken = false;
         parked
     }
 
     /// A kernel as the application serving the projector runs it.
-    fn kernel(&self) -> crate::Driven<'_> {
-        crate::Driven::serving(self.bare())
-    }
-
-    fn bare(&self) -> Kernel {
-        Kernel::new(
+    fn kernel(&self) -> crate::testing::Attended {
+        let kernel = Kernel::new(
             Settings::new(self.registry.clone())
                 .log_with(self.log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(OnHandlerFailure::Park),
-        )
-        .remember_in(Arc::clone(&self.memory))
+        );
+        crate::testing::Attended::new(kernel.remember_in(Arc::clone(&self.memory)))
     }
 
     /// The one letter the store keeps.
@@ -227,14 +173,14 @@ impl ParkedView {
 /// it is behind on; for this projector, behind by its own answer.
 #[test]
 fn a_restart_lift_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
     let parked = ParkedView::new(&store);
-    let fresh = Kernel::new(
+    let fresh = crate::testing::Attended::new(Kernel::new(
         Settings::new(parked.registry.clone())
             .log_with(parked.log.clone())
             .on_retryable(no_retries())
             .on_handler_failure(OnHandlerFailure::Park),
-    );
+    ));
     let _parked_by = parked.letter(&store);
     let lifted = fresh.lift_at_restart(&store, &at(40)).ready();
     untouched(&store, "restart lift");
@@ -250,10 +196,13 @@ fn a_restart_lift_keeps_off_the_store_position() {
 /// applied by where it then is: every one the projector's answer.
 #[test]
 fn a_dead_letter_replay_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
     let parked = ParkedView::new(&store);
     let letter = parked.letter(&store);
-    let replayed = (parked.bare().replay_dead_letter(&store, letter.id, &at(50))).ready();
+    let replayed = (parked
+        .kernel()
+        .replay_dead_letter(&store, letter.id, &at(50)))
+    .ready();
     untouched(&store, "dlq replay");
     let replayed = replayed.expect("replayed");
     let replay = replayed.replay.expect("the replay recorded");
@@ -269,10 +218,13 @@ fn a_dead_letter_replay_keeps_off_the_store_position() {
 /// move.
 #[test]
 fn a_dead_letter_delete_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
     let parked = ParkedView::new(&store);
     let letter = parked.letter(&store);
-    let deleted = (parked.bare().delete_dead_letter(&store, letter.id, &at(50))).ready();
+    let deleted = (parked
+        .kernel()
+        .delete_dead_letter(&store, letter.id, &at(50)))
+    .ready();
     untouched(&store, "dlq delete");
     assert_eq!(deleted.expect("deleted"), crate::toys::removed());
 }
@@ -282,14 +234,14 @@ fn a_dead_letter_delete_keeps_off_the_store_position() {
 #[cfg(feature = "purge")]
 #[test]
 fn a_purges_tombstone_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
     let viewed = Viewed::default();
     let ours = Arc::new(viewing(&viewed));
     for n in 1..=3 {
         handled(&store, &ours, nth(n), n as i64);
     }
     let stream = cover("account", 1);
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(ours.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(ours.clone())));
     let sampled = at(10);
     let purged = kernel.purge(&store, crate::toys::sref(&stream), 3, &sampled);
     assert_eq!(purged.ready().unwrap(), 3);
@@ -297,11 +249,11 @@ fn a_purges_tombstone_keeps_off_the_store_position() {
     untouched(&store, "purge");
 }
 
-/// Why: a start drives the restart read, every subscription's marks read
-/// to find what it owes; the projector's are its own.
+/// Why: a start reads only the streams marked as waiting, and hands this
+/// projector nothing for being behind.
 #[tokio::test]
 async fn a_start_keeps_off_the_store_position() {
-    let store = guarded();
+    let store = faulty();
     written(&store, 3);
     let stream = cover("account", 1);
     let viewed = Viewed::default().applied(&stream, &[0]);
@@ -312,8 +264,9 @@ async fn a_start_keeps_off_the_store_position() {
             .log_with(log.clone())
             .on_retryable(no_retries()),
     );
-    let driven = crate::Driven::new(kernel);
-    let started = driven.drive(&store, None, None).await;
+    let kernel = crate::testing::Attended::new(kernel);
+    let started = kernel.take_up(&store).await;
     assert!(started.is_ok(), "{started:?}");
+    assert!(viewed.handed().is_empty(), "{:?}", viewed.handed());
     untouched(&store, "start");
 }

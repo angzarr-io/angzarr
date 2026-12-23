@@ -1,7 +1,7 @@
 //! sync_modes.feature's Handle: a command is accepted or refused to its
 //! caller, who waits for the answer (angzarr-embedded's one mode); and
 //! HandleSync and RecordSync (`Kernel::handle_sync`, `Kernel::record_sync`),
-//! the scenario's projectors run inline for the call. The
+//! the scenario's projectors registered for the call. The
 //! background declares the components the other scenarios of the feature
 //! drive; a refusal is the business code's typed one. A synchronous call's
 //! refusals before anything runs (no projector named, one not subscribed),
@@ -504,12 +504,13 @@ fn fails_naming_projector(
     assert_eq!(answer.arg("projector"), Some(projector.as_str()));
 }
 
-/// `projector`'s next run fails `status` with `reason`, its cause `cause`.
+/// `projector`'s every run fails `status` with `reason`, its cause `cause`,
+/// until it is mended.
 fn projector_fails(w: &mut Coordinator, projector: &str, status: &str, reason: &str, cause: &str) {
     let mut error = crate::tests::policy::internal(reason);
     error.code = crate::tests::answer::status(status);
     error.args = [("cause".to_string(), cause.to_string())].into();
-    *w.projectors[projector].fails.lock().unwrap() = Some(error);
+    *w.projectors[projector].down.lock().unwrap() = Some(error);
 }
 
 fn projector_fails_with(
@@ -580,7 +581,7 @@ async fn sent_committed_and_failed(
 }
 
 fn now_projects(w: &mut Coordinator, projector: String) {
-    *w.projectors[&projector].fails.lock().unwrap() = None;
+    *w.projectors[&projector].down.lock().unwrap() = None;
 }
 
 async fn resends_through_handle_sync(w: &mut Coordinator, projector: String) {

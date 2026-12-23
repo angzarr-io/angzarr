@@ -7,7 +7,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ReactorService;
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -375,9 +374,7 @@ async fn answers_deposit(
     w.business("buy-in").declare_fact(MISSED);
     let cover = the_wallet(w);
     w.write(&cover, &["WalletOpened"; TRIGGER as usize]);
-    let since = w.store.changes_cursor().await.expect("the feed's cursor");
     w.write(&cover, &[DEPOSITED]);
-    w.deposited = Some(since);
     if kind == "reactor" {
         w.desk = Some(Desk {
             name,
@@ -457,18 +454,14 @@ async fn refused(w: &mut Coordinator, name: &str, expected: Option<u64>) {
 
 // -------------------------------------------------------------------- whens
 
-/// The deposit handed to `name`: its position moved to it, then the bus
-/// driven from the cursor taken before it was recorded.
+/// The deposit handed to `name`: its position moved to it, then the running
+/// handler told of it.
 async fn handed(w: &mut Coordinator, name: String) {
     w.begin();
     let cover = the_wallet(w);
     let marked = angzarr_embedded::testing::mark(&w.store, &name, sref(&cover), TRIGGER);
     marked.await.expect("the position is written");
-    let since: Option<ChangeCursor> = w.deposited.clone();
-    let (registry, store) = (Arc::new(w.registry()), w.store.clone());
-    let kernel = w.kernel(&registry);
-    let drive = kernel.drive(&store, since.as_ref(), None);
-    w.logged.during(drive).await.expect("the drive ends");
+    w.hears_of(&[cover]).await;
 }
 
 // -------------------------------------------------------------------- thens

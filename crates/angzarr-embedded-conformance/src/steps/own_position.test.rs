@@ -2,18 +2,15 @@
 //! keeps its own position, registered by its descriptor
 //! (`keeps_position`) beside the scenario's aggregates, its own database
 //! [`Db`]: its view and its position per stream, written in one commit,
-//! and every call it was asked. A delivery is the bus driven from the
-//! change-feed cursor taken when the projector was declared, before any
-//! event was written: each stream is handed from where the projector
-//! answers it is. A scenario of a failure setting (a letter parking the
-//! stream) runs on a served bus, made deterministic, as the async
-//! configuration's failure handling does ([`crate::SERVED`]).
+//! and every call it was asked. A delivery is the running
+//! projector told of the streams it reads: each is handed from where the
+//! projector answers it is.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_bus::Positions as _;
-use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _, Processed as _, StoreError};
+use angzarr_embedded::angzarr_ports::{EventStore as _, Processed as _, StoreError};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
@@ -238,7 +235,6 @@ pub(crate) const PURGE_STEPS: &[Binding<Coordinator>] = &[given(
 pub(crate) struct OwnPosition {
     projectors: Vec<Def>,
     /// The change-feed cursor taken before any event was written.
-    since: Option<ChangeCursor>,
     /// The stream the scenario speaks of.
     stream: Option<Cover>,
     /// What the operator's listing of streams behind answered.
@@ -574,27 +570,23 @@ fn begin(w: &mut Coordinator) {
     }
 }
 
-/// The bus driven from the cursor taken before any event was written.
-async fn drive(w: &mut Coordinator) {
-    let since = w.kept.since.clone();
-    let registry = Arc::new(w.registry());
-    let store = w.store.clone();
-    let kernel = w.kernel(&registry);
-    let driven = w
-        .logged
-        .during(kernel.drive(&store, since.as_ref(), None))
-        .await;
-    driven.expect("the drive ends");
+/// The running projectors told of every stream they read.
+async fn told(w: &mut Coordinator) {
+    let sources: std::collections::BTreeSet<String> = (w.kept.projectors.iter())
+        .map(|def| def.source.clone())
+        .collect();
+    let mut streams = Vec::new();
+    for source in &sources {
+        let covers = w.store.covers(source).await;
+        streams.extend(covers.expect("the store lists its streams"));
+    }
+    w.hears_of(&streams).await;
 }
 
 // ------------------------------------------------------------------ givens
 
 async fn declared(w: &mut Coordinator, name: String, source: String, keeps: bool) {
     w.aggregate(&source);
-    if w.kept.since.is_none() {
-        let cursor = w.store.changes_cursor().await.expect("the feed's cursor");
-        w.kept.since = Some(cursor);
-    }
     w.kept.projectors.push(Def {
         name,
         source,
@@ -608,11 +600,11 @@ fn holds(w: &mut Coordinator, name: String, order_name: String, at: u64) {
     def(w, &name).db().applied(&cover, 0..=at);
 }
 
-/// The run handed and failed before its commit: driven, its failure held,
+/// The run handed and failed before its commit: its failure held,
 /// the run owed.
 async fn failed_uncommitted(w: &mut Coordinator, name: String, first: u64, last: u64) {
     def(w, &name).db().crashing = true;
-    drive(w).await;
+    told(w).await;
     let mut db = def(w, &name).db();
     db.crashing = false;
     // The bus stops the stream at the run's first failure: what it was
@@ -661,13 +653,12 @@ fn found_fault(w: &mut Coordinator, name: String, reason: String, order_name: St
 }
 
 /// A letter parking the stream at `at`: the projector, holding the stream
-/// at the event before, fails on it for good under PARK on a served bus,
+/// at the event before, fails on it for good under PARK,
 /// then is mended.
 async fn parked_by_letter(w: &mut Coordinator, name: String, at: u64) {
-    w.served = true;
     own(w, &name, OnHandlerFailure::Park, None);
     def(w, &name).db().fails_on = Some(at);
-    drive(w).await;
+    told(w).await;
     def(w, &name).db().fails_on = None;
     let letters = w.log.letters();
     assert_eq!(letters.len(), 1, "one letter: {letters:?}");
@@ -746,12 +737,12 @@ pub(crate) fn declares(w: &Coordinator, name: &str) -> bool {
     w.kept.projectors.iter().any(|def| def.name == name)
 }
 
-/// The run delivered to `name`: the bus driven, the run handed.
+/// The run delivered to `name`: told of it, the run handed.
 pub(crate) async fn delivers(w: &mut Coordinator, first: u64, last: u64, name: String) {
     let cover = w.order();
     w.kept.stream.get_or_insert(cover);
     begin(w);
-    drive(w).await;
+    told(w).await;
     let handed = def(w, &name).db().handed_since();
     assert_eq!(handed, (first..=last).collect::<Vec<_>>(), "the run handed");
 }
@@ -791,7 +782,7 @@ async fn from_start(w: &mut Coordinator, said: String) {
 /// The coordinator's next ask of `name`'s position: its letters read for
 /// readiness, which settles a replay a crash left unrecorded from the
 /// position it answers (`Kernel::settle_replays`; decision 14.172), then
-/// the bus driven, which asks it where it is on each stream it hands.
+/// its streams told of, which asks it where it is on each.
 async fn asks_where(w: &mut Coordinator, name: String) {
     let _ = def(w, &name);
     begin(w);
@@ -803,7 +794,7 @@ async fn asks_where(w: &mut Coordinator, name: String) {
         .logged
         .during(kernel.settle_replays(&store, &name, &sampled));
     settled.await.expect("its letters are read");
-    drive(w).await;
+    told(w).await;
 }
 
 /// The coordinator's tracker of the projector's own positions (the one a

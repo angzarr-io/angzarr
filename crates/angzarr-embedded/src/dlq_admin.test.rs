@@ -1,5 +1,5 @@
 //! The dead-letter admin in process (dlq-admin.md): each call's answer,
-//! and what a delete or a replay releases. A projector a served bus hands
+//! and what a delete or a replay releases. A projector
 //! failing on account 1 under PARK (or HALT) is the letter that holds its
 //! handler.
 
@@ -179,10 +179,10 @@ impl Parked {
         parked
     }
 
-    /// A kernel on a served bus, as the application serving the
+    /// A kernel as the application serving the
     /// projector runs it: its retries, setting and halts followed.
-    fn kernel(&self) -> crate::Driven<'_> {
-        crate::Driven::serving(
+    fn kernel(&self) -> crate::testing::Attended {
+        crate::testing::Attended::new(
             Kernel::new(
                 Settings::new(self.registry.clone())
                     .log_with(self.log.clone())
@@ -483,7 +483,7 @@ fn clearing_the_last_holding_letter_lifts_the_halt() {
     let letter = parked.letter();
     parked.projector.mended();
     let recorder = Arc::new(angzarr_ports::metrics::Recorder::new());
-    let deleting = crate::Driven::serving(
+    let deleting = crate::testing::Attended::new(
         Kernel::new(
             Settings::new(parked.registry.clone())
                 .log_with(parked.log.clone())
@@ -568,7 +568,7 @@ fn a_letter_whose_component_is_not_running_is_replayed_failed_receiver_unknown()
     let parked = Parked::new(OnHandlerFailure::Park);
     let letter = parked.letter();
     let bare = Arc::new(registry());
-    let kernel = crate::Driven::new(Kernel::new(Settings::new(bare.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(bare.clone())));
     let replay = answered(
         kernel
             .replay_dead_letter(&parked.store, letter.id, &at(30))
@@ -1140,9 +1140,9 @@ impl Keeping {
         keeping
     }
 
-    /// A kernel on a served bus: its retries and setting followed.
-    fn kernel(&self) -> crate::Driven<'_> {
-        crate::Driven::serving(Kernel::new(
+    /// A kernel, its handlers run beside each call.
+    fn kernel(&self) -> crate::testing::Attended {
+        crate::testing::Attended::new(Kernel::new(
             Settings::new(self.registry.clone())
                 .log_with(self.log.clone())
                 .on_retryable(no_retries()),
@@ -1254,7 +1254,7 @@ fn a_failed_resequenced_reattempt_parks_nothing() {
 /// over `keeping`'s store, the keeper failing on it when `fails`.
 fn deposited(
     keeping: &Keeping,
-    kernel: &crate::Driven<'_>,
+    kernel: &crate::testing::Attended,
     (cents, id, t): (i64, u128, i64),
     fails: bool,
 ) {
@@ -1709,7 +1709,7 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
         .handler_projector(&["account"], projector.clone())
         .unwrap();
     let beside = Arc::new(beside);
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(beside.clone()).on_retryable(no_retries()),
     ));
     let account = cover("account", 1);

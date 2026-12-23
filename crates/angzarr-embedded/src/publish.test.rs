@@ -91,7 +91,7 @@ fn every_step_is_published_after_its_commit_in_commit_order() {
     opened(&store, &registry, 1, 0);
     let recorder = Arc::new(Recorder::new(&store, false));
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .publish_to(recorder.clone()),
@@ -155,7 +155,7 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
         },
         ..crate::OnRetryable::default()
     };
-    let kernel = crate::Driven::new(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .publish_to(recorder.clone())

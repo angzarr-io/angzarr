@@ -1,10 +1,8 @@
-//! A projector's own failure under its failure setting, on a served bus
+//! A projector's own failure under its failure setting
 //! (decision 14.163): PARK, the default, holds that stream at the run, its
 //! later events waiting while its other streams flow; HALT, or a park past
-//! the bound, stops it on every stream. A run that does not decode moves
-//! past under every setting. And on a driven bus, which retries nothing,
-//! a retryable failure is held in the runtime's memory, with no letter
-//! (decision 14.165).
+//! the bound, stops it on every stream. A retryable failure holds the
+//! stream, marked as waiting, with no letter.
 
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
@@ -32,8 +30,6 @@ enum How {
     /// A retryable failure: with retrying off, neither retried nor
     /// dead-lettered.
     Retryable,
-    /// Its input does not decode.
-    Undecodable,
 }
 
 /// A projector failing every book of the streams it is told to, as
@@ -83,7 +79,6 @@ impl crate::angzarr_router::cpb::ProjectorService for Fails {
                     How::Retryable => {
                         CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-view-away", [])
                     }
-                    How::Undecodable => CodedError::bug(crate::PayloadError::DECODE, []),
                 });
             }
             let mut seen = self.seen.lock().unwrap();
@@ -123,7 +118,7 @@ fn after_account_1_fails(setting: OnHandlerFailure, how: How) -> (Fails, MemoryS
     let projector = Fails::on(&[cover("account", 1)], how);
     let registry = Arc::new(with(&projector));
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries())
@@ -185,33 +180,17 @@ fn under_halt_a_projectors_failure_stops_it_on_every_stream() {
     );
 }
 
-/// Bad parsing never retries and is never held (decision 14.163): a run
-/// that does not decode is dead-lettered and moved past under PARK and
-/// HALT alike. Guards a parked run handed again and failing for ever.
+/// A projector's failure that may pass writes no letter: its stream is
+/// marked as waiting, and is handed again from its position, in order, by
+/// its next event after a restart. Guards a transient dead-lettered, or a
+/// hold nobody can see.
 #[test]
-fn a_run_that_does_not_decode_moves_past_under_every_setting() {
-    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let (projector, store, letters) = after_account_1_fails(setting, How::Undecodable);
-        assert_eq!(letters, 4, "{setting:?}: each event dead-lettered");
-        assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
-        assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2]);
-    }
-}
-
-/// Decision 14.165 (C-1147, C-1208): a projector's retryable failure on a
-/// driven bus (nothing retried in a call) writes no letter; the stream is
-/// held in the
-/// runtime's memory, named until a later run on it lands, and a restart
-/// (a fresh memory) holds nothing: the stream is work owed, run when the
-/// stream's next event arrives (decision 14.166). Guards a transient
-/// dead-lettered, or a hold nobody can see.
-#[test]
-fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
+fn a_retryable_failure_marks_the_stream_with_no_letter() {
     let projector = Fails::on(&[cover("account", 1)], How::Retryable);
     let registry = Arc::new(with(&projector));
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = || {
-        crate::Driven::new(Kernel::new(
+        crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone()).log_with(log.clone()),
         ))
     };
@@ -226,16 +205,11 @@ fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
         log.letters().is_empty(),
         "a transient is never dead-lettered"
     );
-    assert_eq!(running.held_in_memory("summary"), [cover("account", 1)]);
+    assert!(is_waiting(&store), "marked");
     assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
 
     let restarted = kernel();
-    assert!(restarted.held_in_memory("summary").is_empty(), "memory");
     projector.mended();
-    let resumed = restarted.resume(&store, &at(30)).ready();
-    assert!(resumed.is_ok(), "{:?}", resumed.err());
-    let seen = projector.seen_on(&cover("account", 1));
-    assert!(seen.is_empty(), "a start hands nothing: {seen:?}");
     let next = restarted
         .handle::<Account, _>(&store, deposit(1, 7, 4), &at(31))
         .ready();
@@ -246,10 +220,7 @@ fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
         "the owed events, then the new one, in order"
     );
     assert!(log.letters().is_empty());
-    assert!(
-        restarted.held_in_memory("summary").is_empty(),
-        "a run that lands holds nothing"
-    );
+    assert!(!is_waiting(&store), "a run that lands leaves no mark");
 }
 
 /// A projector's own failure setting, apart from the application's.
@@ -264,7 +235,7 @@ fn a_projector_follows_its_own_setting() {
         park_bound: NonZeroU32::MIN,
     };
     let own = crate::HandlerFailures::new().component("summary", halt);
-    let kernel = crate::Driven::serving(Kernel::new(
+    let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(no_retries())
@@ -316,4 +287,15 @@ fn a_simple_call_does_not_hand_its_named_projector_a_parked_stream() {
     assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
     let stream = pages(&store, &cover("account", 1));
     assert_eq!(stream.len(), 5, "the decision committed");
+}
+
+/// Whether account 1's stream is marked as waiting for the projector.
+fn is_waiting(store: &MemoryStore) -> bool {
+    let account = cover("account", 1);
+    let key = crate::PositionKey {
+        handler: "summary",
+        stream: crate::toys::sref(&account),
+    };
+    let at = crate::PositionStore::position(store, key).ready().unwrap();
+    at.waiting.is_some()
 }

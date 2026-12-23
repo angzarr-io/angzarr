@@ -527,8 +527,8 @@ impl<R: Stores> App<R> {
     }
 
     /// [`App::purge_in`] where purge is enabled: the kernel's purge in the
-    /// store of `key`, then, with no bus served, the call's drive, which
-    /// hands the tombstone to the stream's readers.
+    /// store of `key`, its tombstone handed to the stream's readers as any
+    /// event.
     #[cfg(feature = "purge")]
     async fn purge_in_as_built(
         &self,

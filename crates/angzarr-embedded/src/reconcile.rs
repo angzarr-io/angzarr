@@ -41,15 +41,7 @@ impl Kernel {
     /// moves in the write that records the replay). Its failure (the
     /// store's, or the projector's to answer where it is) is logged, the
     /// letters left as they are, and returned.
-    pub async fn settle_replays<
-        S: Store
-            + Outbox
-            + DeadLetterStore
-            + ListStreams
-            + Processed
-            + angzarr_ports::Changes
-            + angzarr_ports::FeedCursors,
-    >(
+    pub async fn settle_replays<S: Store + Outbox + DeadLetterStore + ListStreams + Processed>(
         &self,
         store: &S,
         handler: &str,
@@ -63,15 +55,7 @@ impl Kernel {
     }
 
     /// [`Kernel::settle_replays`], its failure unlogged.
-    async fn settling<
-        S: Store
-            + Outbox
-            + DeadLetterStore
-            + ListStreams
-            + Processed
-            + angzarr_ports::Changes
-            + angzarr_ports::FeedCursors,
-    >(
+    async fn settling<S: Store + Outbox + DeadLetterStore + ListStreams + Processed>(
         &self,
         store: &S,
         handler: &str,

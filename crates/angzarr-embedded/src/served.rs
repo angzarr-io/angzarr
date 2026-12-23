@@ -123,7 +123,7 @@ impl Kernel {
         let policy = OutboxOwner::Policy(policy);
         let relayed = run.relay_entries(port, policy, &book, orders, &entries, &[]);
         let relayed = relayed.await;
-        self.settled(run, port, relayed).await
+        relayed.map(|()| run.recorded).map_err(downstream)
     }
 
     /// Relay every entry `owner`, a policy or a process manager a bus
@@ -149,7 +149,7 @@ impl Kernel {
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, owner).await;
-        self.settled_on_open(run, (&mut port, owner.name()), relayed)
+        self.settled_on_open((&mut port, owner.name()), relayed)
             .await
     }
 
@@ -196,7 +196,7 @@ impl Kernel {
     }
 
     /// What opening a subscription answers of `relayed`, the owed work it
-    /// relayed in `run`, once settled ([`Self::settled`]): a store failure,
+    /// relayed, once settled: a store failure,
     /// a relayed step's or one keeping the dead letters the steps raised,
     /// whatever failed before it (owner's rulings, 2026-12-12, "store wins
     /// everywhere"); and an upcaster that could not be reached, UNAVAILABLE
@@ -206,15 +206,10 @@ impl Kernel {
     /// logged ([`crate::log::relay_failed`]), naming `owner`.
     async fn settled_on_open<S: Store>(
         &self,
-        run: Run<'_>,
         (port, owner): (&mut StorePort<'_, S>, &str),
         relayed: Result<(), Failed>,
     ) -> Result<(), KernelError> {
-        let failed = match self.settled(run, port, relayed).await {
-            Err(Failure::Downstream(downstream)) => Some(downstream.error),
-            _ => None,
-        };
-        let unreached = match failed {
+        let unreached = match relayed.err().map(|(_, error)| error) {
             Some(StepError::Kernel(error @ KernelError::Store(_))) => return Err(error),
             Some(StepError::Kernel(
                 error @ KernelError::Upcast {
@@ -253,26 +248,6 @@ impl Kernel {
                 stream: Box::new(source.clone()),
                 error,
             })
-    }
-
-    /// What `run`'s relayed steps recorded, or the relay's failure: what
-    /// they wrote reaches its readers by the bus.
-    async fn settled<S: Store>(
-        &self,
-        run: Run<'_>,
-        port: &mut StorePort<'_, S>,
-        relayed: Result<(), Failed>,
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = run.letters;
-        let recorded = run.recorded;
-        relayed.map_err(downstream)?;
-        match self
-            .finish(Handled::Applied(recorded), port, letters, None)
-            .await?
-        {
-            Handled::Applied(recorded) => Ok(recorded),
-            Handled::Duplicate(..) => unreachable!("a relay answers what it recorded"),
-        }
     }
 
     /// A projector a bus serves (`name`, `handler`) handed `book` once, its
@@ -435,7 +410,7 @@ impl Kernel {
             }
             Err(failed) => Err(failed),
         };
-        let settled = self.settled(run, &mut port, stepped).await;
+        let settled = stepped.map(|()| run.recorded).map_err(downstream);
         owed_first(&manager.name, earlier, settled)
     }
 

@@ -645,7 +645,7 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         ..OnRetryable::default()
     };
     let reports = crate::toys::Reports::new();
-    let handled = crate::Driven::serving(kernel(&registry, &log, &waits, retry))
+    let handled = crate::testing::Attended::new(kernel(&registry, &log, &waits, retry))
         .told(reports.told())
         .handle_any(
             &store,

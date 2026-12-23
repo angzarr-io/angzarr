@@ -858,14 +858,13 @@ impl Registry {
     /// generated descriptor (found by its proto component name), declares
     /// it: its name, its sources, at least one, and whether it keeps its
     /// own position (decision 14.172), in which case the runtime asks its
-    /// service for it and keeps none. The bus
-    /// feeds it (decision 14.171): each event of them committed, an event
-    /// at a time, driven after the call when the host serves none. A
-    /// failure does not stop the other projectors, and is reported, never
+    /// service for it and keeps none. It
+    /// is handed each event of them committed, an event at a time, apart
+    /// from the call that committed it. A failure does not stop the other projectors, and is reported, never
     /// the caller's (the events stay committed), each by its class
     /// (decision 14.37, 14.41): a retryable one is run again under the
-    /// kernel's [`OnRetryable`](super::OnRetryable) when served, then
-    /// dead-lettered, and any other (a bug, its own ABORTED among them) is
+    /// kernel's [`OnRetryable`](super::OnRetryable), then its stream is held,
+    /// and any other (a bug, its own ABORTED among them) is
     /// dead-lettered at once.
     /// To run one caught up from the store instead, see
     /// [`CatchUp`](super::CatchUp). Refused for a descriptor that is not a

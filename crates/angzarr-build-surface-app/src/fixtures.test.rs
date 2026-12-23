@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use angzarr_embedded::Driven;
 use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::markup::{self, DomainMessage};
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::{MemoryStore, block_on_ready};
 use angzarr_embedded::v1::{
     ClientProvenance, CommandBook, CommandPage, Cover, EventPage, Uuid, command_page,
@@ -181,8 +181,8 @@ pub fn sampled(n: u8) -> Sampled {
 }
 
 /// Handle `book` (sampled at `n` seconds) through the kernel and `store`,
-/// as an application with no bus does (driven: every reaction run before
-/// the call returns), retrying nothing; `log` gets the dead letters.
+/// its handlers running, every reaction run before this returns, retrying
+/// nothing; `log` gets the dead letters.
 pub fn handle<D: Aggregate>(
     store: &Mem,
     registry: &Arc<Registry>,
@@ -202,7 +202,7 @@ pub fn reported<D: Aggregate>(
     book: CommandBook,
     reports: &Reports,
 ) -> Result<Answer, Failure<Infallible>> {
-    let kernel = Driven::new(Kernel::new(
+    let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
             .on_retryable(angzarr_embedded::OnRetryable {
@@ -319,12 +319,12 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// The failures each drive of a [`Driven`] reported, kept in the order
+/// The failures the handlers of an [`Attended`] reported, kept in the order
 /// reported ([`Reports::told`] is its observer): a reaction's failure is
 /// read here, never in a call's answer.
 pub(crate) struct Reports {
     kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
-    told: Box<angzarr_embedded::Told>,
+    told: angzarr_embedded::Telling,
 }
 
 impl Reports {
@@ -339,13 +339,13 @@ impl Reports {
         };
         Reports {
             kept,
-            told: Box::new(told),
+            told: Arc::new(told),
         }
     }
 
-    /// The observer a [`Driven`] is told its reports by.
-    pub(crate) fn told(&self) -> &angzarr_embedded::Told {
-        &*self.told
+    /// The observer an [`Attended`] is told its reports by.
+    pub(crate) fn told(&self) -> angzarr_embedded::Telling {
+        Arc::clone(&self.told)
     }
 
     /// Every failure reported, in order.

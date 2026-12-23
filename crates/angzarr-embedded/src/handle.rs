@@ -6,11 +6,9 @@
 //! identify, load then deduplicate, check the expected sequence, decide or
 //! ingest) and writes its events: ONE atomic write to the store, at the
 //! head the step loaded, and answers it. It hands nothing to a receiver:
-//! every policy, process manager and projector of the registry is fed by
-//! the bus (decision 14.171), driven after the call when the host serves
-//! none (the sync configuration: every reaction has run before the call
-//! returns, a downstream failure never the caller's) or served. The bus
-//! hands each policy every event of its sources from its own position on,
+//! every policy, process manager and projector of the registry runs apart
+//! from the call ([`EventHandlers`](super::EventHandlers)), its failure
+//! never the caller's. Each policy is handed every event of its sources from its own position on,
 //! in stream order (angzarr-project's policies.md §1), so a position never
 //! moves past an event its policy has not settled. A policy parked on a
 //! stream, or halted, by its failure setting ([`OnHandlerFailure`]) is
@@ -389,7 +387,7 @@ impl Kernel {
     /// its position past the run (decision 14.163): only for a run that does
     /// not decode (bad parsing never retries). Otherwise the position stays
     /// at the run, and its letter there parks the stream
-    /// ([`Self::held_at_letter`]).
+    /// (`event-receivers.md` §4).
     fn projector_passes(failure: &Report) -> bool {
         super::route::is_unparseable_report(failure)
     }
@@ -840,14 +838,10 @@ impl Kernel {
         let origin = origin?;
         match origin {
             Origin::Duplicate(events) => {
-                // A SIMPLE call's named projectors are handed the
-                // command's own events from their positions, and waited
-                // for again; one past them is handed nothing.
-                let committed = Committed {
-                    steps: &run.recorded.steps,
-                    duplicate: Some(&events),
-                };
-                self.project_waited(committed, port, letters, waited).await;
+                // A SIMPLE call waits again for the projectors it names;
+                // one past the command's events is handed nothing.
+                let books = std::iter::once(&events).chain(&run.recorded.steps);
+                self.wait_for_projectors(books, waited).await;
                 Ok(Handled::Duplicate(events, Vec::new()))
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => {
@@ -855,13 +849,12 @@ impl Kernel {
             }
             Origin::Forwarded(Forwarded::Applied(events)) => {
                 run.answered(events);
-                self.finish(Handled::Applied(run.recorded), port, letters, waited)
-                    .await
+                (self.wait_for_projectors(run.recorded.steps.iter(), waited)).await;
+                Ok(Handled::Applied(run.recorded))
             }
             Origin::Wrote => {
-                let recorded = run.recorded;
-                self.finish(Handled::Applied(recorded), port, letters, waited)
-                    .await
+                (self.wait_for_projectors(run.recorded.steps.iter(), waited)).await;
+                Ok(Handled::Applied(run.recorded))
             }
         }
     }
@@ -906,10 +899,8 @@ impl Kernel {
     /// Purge `stream` of the events after its last tombstone, guarded by
     /// the head the caller read (`expected`, as [`Purge::purge`] takes it):
     /// how many events were removed. The tombstone the purge appended is
-    /// an event of the stream as any other: the bus hands it to the
-    /// stream's readers (decision 14.171), driven after the call or served
-    /// (`Driven::purge`; an App drives
-    /// it). A purge that removed none appended no tombstone; a
+    /// an event of the stream as any other, handed to the stream's
+    /// readers. A purge that removed none appended no tombstone; a
     /// refused one (a stale `expected`) changed nothing and is the call's
     /// [`Failure::Kernel`].
     ///
@@ -962,57 +953,16 @@ impl Kernel {
     ) -> Result<Recorded, Failure<Infallible>> {
         let mut run = Run::new(self, sampled, letters);
         run.relay_owed(port).await.map_err(downstream)?;
-        let recorded = run.recorded;
-        let projected = self.finish(Handled::Applied(recorded), port, letters, None);
-        match projected.await? {
-            Handled::Applied(recorded) => Ok(recorded),
-            Handled::Duplicate(..) => unreachable!("a resume answers what it recorded"),
-        }
+        Ok(run.recorded)
     }
 
-    /// Whether projector `entry`'s position on `cover`'s stream is at
-    /// `end` or past it: its failure there dead-lettered and passed. A
-    /// store that cannot say has it stop.
-    async fn projector_past<S: Store>(
+    /// The projectors `waited` names, if any, waited for on each of `books`,
+    /// what the call committed, a duplicate's own events first: their failure
+    /// is in `waited`, the call's own. One that is not running has not
+    /// projected them, and fails the call.
+    async fn wait_for_projectors<'b>(
         &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        (cover, end): (&Cover, u64),
-    ) -> bool {
-        let at = self.projector_at(port, entry, cover).await;
-        at.is_ok_and(|at| at >= end)
-    }
-
-    /// A SIMPLE call's named projectors handed what was written
-    /// ([`Self::project_waited`]); every other reader is the bus's.
-    async fn finish<R, S: Store>(
-        &self,
-        handled: Handled,
-        port: &mut StorePort<'_, S>,
-        letters: &CallLetters<'_>,
-        waited: Option<&mut Waited<'_>>,
-    ) -> Result<Handled, Failure<R>> {
-        let steps = match &handled {
-            Handled::Applied(recorded) => recorded.steps.clone(),
-            Handled::Duplicate(..) => return Ok(handled),
-        };
-        let committed = Committed {
-            steps: &steps,
-            duplicate: None,
-        };
-        self.project_waited(committed, port, letters, waited).await;
-        Ok(handled)
-    }
-
-    /// The projectors `waited` names, if any, handed what the call
-    /// `committed` ([`Self::project_named`]): their failure is in it, the
-    /// call's own. Every other projector is fed by the bus (decision
-    /// 14.171).
-    async fn project_waited<S: Store>(
-        &self,
-        committed: Committed<'_>,
-        port: &mut StorePort<'_, S>,
-        letters: &CallLetters<'_>,
+        books: impl Iterator<Item = &'b EventBook> + Clone,
         waited: Option<&mut Waited<'_>>,
     ) {
         let Some(waited) = waited else {
@@ -1023,305 +973,20 @@ impl Kernel {
                 continue;
             }
             let ours = |book: &&EventBook| {
+                let cover = book.cover.as_ref();
                 !book.pages.is_empty()
-                    && book
-                        .cover
-                        .as_ref()
-                        .is_some_and(|c| entry.sources.contains(&c.aggregate))
+                    && cover.is_some_and(|c| entry.sources.contains(&c.aggregate))
             };
-            let books = committed.duplicate.into_iter().chain(committed.steps);
-            let books: Vec<&EventBook> = books.filter(ours).collect();
-            if let Some(runs) = self.memory.on_tasks(&entry.name) {
-                for book in books {
-                    waited.asked(&entry.name, &*runs, book).await;
-                }
-                continue;
-            }
-            self.project_named(port, entry, &books, letters, waited)
-                .await;
-        }
-    }
-
-    /// `books`, what a SIMPLE call committed (a duplicate's own events
-    /// first), through the named projector `entry`, as an inline projector
-    /// is handed them ([`Self::project_committed`]) but through `waited`
-    /// ([`Via::Named`]): from its position, which moves past what it
-    /// answered. Its first failure is the call's, and stops it. Each book
-    /// is handed in the projector's turn on its stream, the store's turn
-    /// every drive over it takes ([`RuntimeMemory::turns`]), taken before
-    /// its position is read: no drive hands it the same events meanwhile.
-    async fn project_named<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        books: &[&EventBook],
-        letters: &CallLetters<'_>,
-        waited: &mut Waited<'_>,
-    ) {
-        for book in books {
-            let mut via = Via::Named {
-                waited: &mut *waited,
-                kept: true,
-            };
-            let stream = book.cover.clone().unwrap_or_default();
-            let _turn = self.memory.turns().turn(&entry.name, &stream).await;
-            let committed = self.project_committed(port, entry, book, letters, &mut via);
-            if let Err(error) = committed.await {
-                waited.fail(&entry.name, book, error);
-                return;
-            }
-        }
-    }
-
-    /// One committed `book` through `entry`, from its position on the
-    /// book's stream, as every reader of a stream is handed it (from 0
-    /// with no position, at least once):
-    /// a position at the book's end or past it has been handed the book
-    /// (another instance did it); one short of the book's first event is
-    /// first handed the events between, read from the store
-    /// ([`Self::caught_up`]); then the book, its position moved past it
-    /// ([`Self::hand`]). A store that cannot read the position or the
-    /// events between has the book left unhanded, so nothing is handed out
-    /// of stream order: it stays owed, handed from the mark by the stream's
-    /// next commit or a resume ([`Via::owed`]). A projector whose stream
-    /// is parked, or which is halted, is handed nothing
-    /// ([`Self::projector_stopped`]): the book stays owed, and a SIMPLE
-    /// call naming it fails ([`Via::stopped`]). No projector is handed a
-    /// book again: one at the book's end or past it, a SIMPLE call's named
-    /// projector among them (another caller's drive may have handed it
-    /// first), is handed nothing, and a named one's projection covers the
-    /// book by its position ([`Via::past`]).
-    async fn project_committed<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        book: &EventBook,
-        letters: &CallLetters<'_>,
-        via: &mut Via<'_, '_>,
-    ) -> Result<(), Report> {
-        let (Some(cover), Some(first), Some(last)) =
-            (book.cover.as_ref(), book.pages.first(), book.pages.last())
-        else {
-            return Ok(());
-        };
-        let (first, end) = (first.plain_sequence(), last.plain_sequence() + 1);
-        // A projector past the book has been handed it: nothing to stop,
-        // and nothing to hand.
-        let held = match self.projector_at(port, entry, cover).await {
-            Err(Unknown::Unanswered(error)) => return self.unanswered((entry, book), &error, via),
-            Err(Unknown::Store(owed)) => return via.owed((entry, book), owed),
-            Ok(held) if held >= end => return via.past(entry, book),
-            Ok(held) if self.projector_stopped(port, entry, (cover, held)).await => {
-                return via.stopped(entry, book);
-            }
-            Ok(held) if held < first => match port.read_from(cover, held).await {
-                Ok(slice) => {
-                    let missed = (slice.pages.into_iter())
-                        .filter(|page| page.plain_sequence() < first)
-                        .collect();
-                    let caught = self.caught_up(port, entry, (cover, held), missed, letters, via);
-                    match caught.await {
-                        Ok(next) => next,
-                        Err(failure) => {
-                            let failed = (book, failure);
-                            return self.past_catch_up(port, entry, failed, letters, via).await;
-                        }
+            let runs = self.memory.on_tasks(&entry.name);
+            for book in books.clone().filter(ours) {
+                match &runs {
+                    Some(runs) => waited.asked(&entry.name, &**runs, book).await,
+                    None => {
+                        waited.stopped(&entry.name, book);
                     }
                 }
-                Err(owed) => return via.owed((entry, book), owed),
-            },
-            Ok(held) => held,
-        };
-        self.hand(port, entry, (cover, held, end), book, letters, via)
-            .await
-    }
-
-    /// Where projector `entry` is on `cover`'s stream: its position in the
-    /// store, or, for one that keeps its own (decision 14.172), what it
-    /// answers when asked, the store holding none for it.
-    async fn projector_at<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        cover: &Cover,
-    ) -> Result<u64, Unknown> {
-        match entry.handler.keeper() {
-            Some(keeper) => {
-                let store = port.identity().await.map_err(Unknown::Store)?;
-                (super::kept::next_of(&entry.name, (keeper, store), cover).await)
-                    .map_err(Unknown::Unanswered)
             }
-            None => (port.position(&entry.name, cover).await).map_err(Unknown::Store),
         }
-    }
-
-    /// `book`, which `entry`, keeping its own position, did not say where
-    /// it is to be handed from (`error`): handed nothing, so nothing is
-    /// handed out of its order, and owed. Run inline, its stream is held in
-    /// the runtime's memory, as a failure not retried is (decision 14.165),
-    /// and the call is not its failure; a named one's fails the call.
-    fn unanswered(
-        &self,
-        (entry, book): (&ProjectorEntry, &EventBook),
-        error: &KernelError,
-        via: &mut Via<'_, '_>,
-    ) -> Result<(), Report> {
-        match via {
-            Via::Inline => {
-                if let Some(cover) = &book.cover {
-                    self.memory.hold(&entry.name, cover);
-                }
-                Ok(())
-            }
-            Via::Named { waited, .. } => Err(waited.unanswered(&entry.name, book, error)),
-        }
-    }
-
-    /// `book`, behind which `entry`'s catch-up failed with `failure`:
-    /// handed all the same when the catch-up's events were passed (they
-    /// do not decode; decision 14.163), the stream going
-    /// on, else left owed behind them. The catch-up's failure, the first.
-    async fn past_catch_up<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        (book, failure): (&EventBook, Report),
-        letters: &CallLetters<'_>,
-        via: &mut Via<'_, '_>,
-    ) -> Result<(), Report> {
-        let (Some(cover), Some(first), Some(last)) =
-            (book.cover.as_ref(), book.pages.first(), book.pages.last())
-        else {
-            return Err(failure);
-        };
-        let (first, end) = (first.plain_sequence(), last.plain_sequence() + 1);
-        if self.projector_past(port, entry, (cover, first)).await {
-            let _lettered = (self.hand(port, entry, (cover, first, end), book, letters, via)).await;
-        }
-        Err(failure)
-    }
-
-    /// Whether projector `entry`, at `held` on `cover`'s stream, is
-    /// handed nothing there (decision 14.163): the stream parked by its
-    /// letter, or the projector halted ([`Kernel::stopped_in`]); the stream's
-    /// events stay owed, handed once its letters are cleared. A store that
-    /// cannot say hands it.
-    async fn projector_stopped<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        (cover, held): (&Cover, u64),
-    ) -> bool {
-        let at = (entry.name.as_str(), cover, held);
-        self.stopped_in(port, at).await.unwrap_or(false)
-    }
-
-    /// `pages`, read from `cover`'s stream at `entry`'s position `held`,
-    /// handed to it as a catch-up hands a stream's events
-    /// ([`project_request`](super::projector::project_request): each
-    /// upcast, a meta-event left out but counted), its position moved past
-    /// them ([`Self::hand`]). The position after them. A page that does not
-    /// upcast is the projector's failure, its position left where it was.
-    /// A named projector's answer to them is not the call's projection
-    /// ([`Via::behind`]).
-    async fn caught_up<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        (cover, held): (&Cover, u64),
-        pages: Vec<EventPage>,
-        letters: &CallLetters<'_>,
-        via: &mut Via<'_, '_>,
-    ) -> Result<u64, Report> {
-        let Some(last) = pages.last() else {
-            return Ok(held);
-        };
-        let next = last.plain_sequence() + 1;
-        let request =
-            super::projector::project_request(self.registry().catalog(), cover, pages, next)
-                .await
-                .map_err(|error| Report::of(&error))?;
-        let book = request.events.unwrap_or_default();
-        let behind = &mut via.behind();
-        self.hand(port, entry, (cover, held, next), &book, letters, behind)
-            .await?;
-        Ok(next)
-    }
-
-    /// `book` handed to `entry` `via` an inline run ([`Self::project_book`])
-    /// or a SIMPLE call's wait ([`Waited::project`]); none when it holds
-    /// no event. Then its position on `cover`'s stream moved from `held`
-    /// to `next` ([`StorePort::write_mark`]) when handed, or once its failure is
-    /// dead-lettered, the letter in the mark's write: a position moves only
-    /// past what was handed or dead-lettered. A failure not dead-lettered
-    /// (retrying off, or a named projector's, which is its caller's) leaves
-    /// the position, the book owed. A dead-lettered failure moves it only
-    /// as the projector's failure setting says ([`Self::projector_passes`]);
-    /// held, its letter parks the stream ([`Self::held_at_letter`]). A mark the store refuses leaves the
-    /// book owed below it, handed again by the stream's next commit or a
-    /// resume: at least once, and no failure of the projector's.
-    async fn hand<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        (cover, held, next): (&Cover, u64, u64),
-        book: &EventBook,
-        letters: &CallLetters<'_>,
-        via: &mut Via<'_, '_>,
-    ) -> Result<(), Report> {
-        let raised = letters.count();
-        let inline = matches!(via, Via::Inline);
-        // The events' typed payloads: held by the call, or decoded once.
-        let typed = port.handed(cover, &book.pages);
-        let handed = match (book.pages.is_empty(), via) {
-            (true, _) => Ok(()),
-            (false, Via::Inline) => {
-                let book = (book, &typed, false);
-                let projected =
-                    (self.project_book(&entry.name, entry.handler.service(), book, letters)).await;
-                projected.map(drop)
-            }
-            (false, Via::Named { waited, kept }) => {
-                let book = (book, typed);
-                waited
-                    .project(&entry.name, entry.handler.service(), book, *kept)
-                    .await
-            }
-        };
-        let lettered = letters.count() > raised;
-        // An inline run's hold with no letter (a retryable failure not
-        // retried) is the runtime's memory (decision 14.165).
-        match (&handed, inline && !lettered) {
-            (Ok(()), _) => self.memory.release(&entry.name, cover),
-            (Err(_), true) => self.memory.hold(&entry.name, cover),
-            (Err(_), false) => {}
-        }
-        let passed = match &handed {
-            Ok(()) => true,
-            Err(failure) => lettered && Self::projector_passes(failure),
-        };
-        if lettered && !passed {
-            let _owed = self.held_at_letter(port, &entry.name, cover).await;
-        }
-        if passed && entry.handler.keeper().is_some() {
-            // It committed its own position with its view (decision
-            // 14.172): only the call's letters are written, and a letter
-            // the store refuses is the event's one record, so it is
-            // logged as not kept.
-            let _logged = port
-                .keep_letters(Some((cover, next.saturating_sub(1))))
-                .await;
-        } else if passed {
-            let advance = Advance {
-                handler: &entry.name,
-                stream: cover,
-                held,
-                next,
-                unfinished: false,
-            };
-            let _owed = port.write_mark(&advance).await;
-        }
-        handed
     }
 
     /// One committed `book` through the projector `handler`, named `name`,
@@ -1394,91 +1059,6 @@ impl Kernel {
             }));
         }
         Ok(checked)
-    }
-}
-
-/// Why a projector's position is not known: the store could not say, or
-/// the projector, keeping its own (decision 14.172), did not answer.
-enum Unknown {
-    Store(StoreError),
-    Unanswered(KernelError),
-}
-
-/// What a call's projectors are handed: each step's committed book, and,
-/// for a SIMPLE call's named projectors only, a duplicate's own events
-/// first (`duplicate`), handed from each one's position as any book is.
-#[derive(Clone, Copy)]
-struct Committed<'c> {
-    steps: &'c [EventBook],
-    duplicate: Option<&'c EventBook>,
-}
-
-/// How a projector is handed a book, through the one hand and mark
-/// ([`Kernel::hand`]): run inline, its failure retried and dead-lettered;
-/// or as a SIMPLE call's named projector, through the call's wait, its
-/// failure the call's.
-enum Via<'v, 'w> {
-    Inline,
-    /// Through `waited` ([`Waited::project`]), its answer the call's
-    /// projection when `kept` (a book the call committed, not a
-    /// catch-up's).
-    Named {
-        waited: &'v mut Waited<'w>,
-        kept: bool,
-    },
-}
-
-impl<'w> Via<'_, 'w> {
-    /// This way of handing, for the events between a projector's position
-    /// and a book: a named projector's answer to them is not kept.
-    fn behind(&mut self) -> Via<'_, 'w> {
-        match self {
-            Via::Inline => Via::Inline,
-            Via::Named { waited, .. } => Via::Named {
-                waited,
-                kept: false,
-            },
-        }
-    }
-
-    /// `book`, which a store could not say `entry`'s position for, or
-    /// read the events below, left owed so nothing is handed out of
-    /// stream order: an inline projector's is no failure (the stream's
-    /// next commit or a resume hands it); a named one's fails the call,
-    /// which waits on a projector that was handed nothing, the store's
-    /// failure answered whatever failed before it ([`Waited::unread`]).
-    fn owed(
-        &mut self,
-        (entry, book): (&ProjectorEntry, &EventBook),
-        error: StoreError,
-    ) -> Result<(), Report> {
-        match self {
-            Via::Inline => Ok(()),
-            Via::Named { waited, .. } => Err(waited.unread(&entry.name, book, error)),
-        }
-    }
-
-    /// `book`, which `entry` is handed nothing of, its stream parked or
-    /// itself halted (decision 14.163): an inline projector's stays owed,
-    /// no failure; a named one's fails the call, which cannot answer that
-    /// projection and gives no partial answer ([`Waited::stopped`]).
-    fn stopped(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
-        match self {
-            Via::Inline => Ok(()),
-            Via::Named { waited, .. } => Err(waited.stopped(&entry.name, book)),
-        }
-    }
-
-    /// A book at or below the projector's position, which it was handed
-    /// (by another caller's drive, another instance, or the call a resend
-    /// repeats): no projector is handed it again (the Captain's ruling). A
-    /// named one's projection covers the book by its position, when the
-    /// call keeps its answer to the book ([`Waited::covered`]).
-    fn past(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
-        if let Via::Named { waited, kept: true } = self {
-            waited.covered(&entry.name, book);
-        }
-        Ok(())
     }
 }
 
