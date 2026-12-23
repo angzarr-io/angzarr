@@ -78,7 +78,7 @@ use angzarr_proto::v1::Cover;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
 pub use async_nats::jetstream::stream::StorageType;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
-use async_nats::jetstream::{self, message::PublishMessage};
+use async_nats::jetstream::{self, message::PublishMessage, ErrorCode};
 use prost::Message as _;
 
 pub use durable::{DurableFeed, Ticket};
@@ -112,15 +112,28 @@ pub struct Settings {
     pub stream: String,
     /// The subjects' first token: every event is under `<prefix>.>`.
     pub prefix: String,
-    /// How long a delivery may stay unacked before the server sends it
-    /// again ([`Transport::ack_wait`](angzarr_bus::Transport::ack_wait)).
+    /// How long the server waits for a message's answer before it sends it
+    /// again ([`AckWait`]). Only what a handler has, or what waits for its
+    /// turn, is unanswered for long: a held root's messages are not. Each time
+    /// they come again they cost their bytes and no more.
+    ///
+    /// [`AckWait`]: https://docs.nats.io/learn/jetstream/acknowledgment
     pub ack_wait: Duration,
-    /// How many messages a session may have unacked, at least the
-    /// subscription's instances: those in its handlers and those the feed
-    /// holds back behind them.
+    /// How many messages of a consumer may be unanswered at once: at it the
+    /// server sends nothing more, of any stream, until one is answered
+    /// ([`MaxAckPending`]). It bounds what a hub holds of the consumer, too.
+    /// 1,000 by default.
+    ///
+    /// [`MaxAckPending`]: https://docs.nats.io/nats-concepts/jetstream/consumers
     pub window: usize,
-    /// How long the server keeps a durable consumer nobody asks for messages:
-    /// a session that never returns leaves none for ever.
+    /// How long the server keeps a consumer nobody asks for messages
+    /// ([`InactiveThreshold`]): a session that never returns leaves none for
+    /// ever. One that is attached is asked all the time, however quiet its
+    /// streams are. By default as long as [`max_age`](Settings::max_age)'s: a
+    /// consumer made anew after that begins with all the stream holds, which
+    /// is what the old one had yet to bring. Zero for ever.
+    ///
+    /// [`InactiveThreshold`]: https://github.com/nats-io/nats.docs/blob/master/nats-concepts/jetstream/consumers.md
     pub idle: Duration,
     /// The stream's size limit in bytes, `-1` for none: at it, a publish is
     /// refused (the event stays committed, read from the store as a
@@ -148,7 +161,7 @@ impl Default for Settings {
             stream: "ANGZARR".to_string(),
             prefix: "angzarr".to_string(),
             ack_wait: Duration::from_secs(30),
-            window: 64,
+            window: 1000,
             idle: MAX_AGE,
             max_bytes: MAX_BYTES,
             max_messages: -1,
@@ -237,26 +250,92 @@ impl NatsTransport {
         })
     }
 
-    /// The messages of `consumer`, the durable consumer of that name, of
-    /// `scope`'s streams.
+    /// Open the messages of `consumer`, the durable consumer of that name, of
+    /// `scope`'s streams: what [`Hub::attach`] takes. The name is the host's:
+    /// the component and its instance, of letters, digits, `-` and `_`. One
+    /// process at a time reads one name; the server would [split its
+    /// messages](https://docs.nats.io/learn/jetstream/worker-pool) between
+    /// two.
+    ///
+    /// Where the server has no such consumer, one is made that begins with
+    /// everything the stream still holds; the handler's positions drop what it
+    /// has handled. Where it has, the consumer keeps its place and is brought
+    /// to the settings ([`Settings`], and `scope`), and to no limit of
+    /// deliveries. What it does not bring, being before that place, is read
+    /// from the store when its stream next has an event, as any gap is: a
+    /// message dropped at a limit the consumer had, or one of an aggregate that
+    /// is new in `scope`.
+    ///
+    /// Once this returns, what is published is delivered.
     ///
     /// # Errors
     ///
-    /// [`NatsError::Consumer`].
-    pub async fn feed(&self, consumer: &str, _: &Scope) -> Result<DurableFeed, NatsError> {
-        Err(NatsError::Consumer {
+    /// [`NatsError::Consumer`]: the server did not answer or refused, for the
+    /// name, or because the consumer there begins elsewhere or is answered in
+    /// another way, which [cannot be
+    /// changed](https://docs.nats.io/learn/jetstream/policies): the host
+    /// removes it first.
+    ///
+    /// [`Hub::attach`]: angzarr_bus::event_hub::Hub::attach
+    pub async fn feed(&self, consumer: &str, scope: &Scope) -> Result<DurableFeed, NatsError> {
+        let failed = |error: &dyn std::fmt::Display| NatsError::Consumer {
             subscription: consumer.to_string(),
-            ext_err_txt: "not built".to_string(),
+            ext_err_txt: error.to_string(),
+        };
+        let stream = &self.settings.stream;
+        let config = self.durable(consumer, scope);
+        let opened = self.context.create_consumer_on_stream(config, stream).await;
+        let opened: jetstream::consumer::PullConsumer = opened.map_err(|error| failed(&error))?;
+        let pulling = opened.stream().max_messages_per_batch(self.settings.window);
+        let messages = pulling.messages().await.map_err(|error| failed(&error))?;
+        Ok(DurableFeed {
+            consumer: consumer.to_string(),
+            prefix: self.settings.prefix.clone(),
+            stream: stream.clone(),
+            messages: tokio::sync::Mutex::new(messages),
         })
     }
 
-    /// Remove the durable consumer named `consumer`.
+    /// Remove the durable consumer named `consumer`, which will not be opened
+    /// again: its session has ended. One that is not there is removed already.
+    /// A feed of it that is open fails.
     ///
     /// # Errors
     ///
     /// [`NatsError::Close`].
-    pub async fn remove_consumer(&self, _: &str) -> Result<(), NatsError> {
-        Ok(())
+    pub async fn remove_consumer(&self, consumer: &str) -> Result<(), NatsError> {
+        let stream = &self.settings.stream;
+        let removed = (self.context)
+            .delete_consumer_from_stream(consumer, stream)
+            .await;
+        match removed {
+            Ok(_) => Ok(()),
+            Err(error) if is_gone(&error) => Ok(()),
+            Err(error) => Err(NatsError::Close {
+                subscription: consumer.to_string(),
+                ext_err_txt: error.to_string(),
+            }),
+        }
+    }
+
+    /// The durable consumer `name`, as [`NatsTransport::feed`] makes it.
+    fn durable(&self, name: &str, scope: &Scope) -> pull::Config {
+        let aggregates = scope.aggregates().iter();
+        pull::Config {
+            durable_name: Some(name.to_string()),
+            deliver_policy: DeliverPolicy::All,
+            ack_policy: AckPolicy::Explicit,
+            ack_wait: self.settings.ack_wait,
+            // At a limit the server drops the message for this consumer, and
+            // tells nobody who listens.
+            max_deliver: -1,
+            max_ack_pending: i64::try_from(self.settings.window).unwrap_or(i64::MAX),
+            inactive_threshold: self.settings.idle,
+            filter_subjects: aggregates
+                .map(|aggregate| subject::of_aggregate(&self.settings.prefix, aggregate))
+                .collect(),
+            ..pull::Config::default()
+        }
     }
 
     /// The consumer a session of `opening` reads through.
@@ -293,6 +372,12 @@ impl NatsTransport {
             ext_err_txt: error.to_string(),
         }
     }
+}
+
+/// Whether `error` says that there is no such consumer.
+fn is_gone(error: &stream::ConsumerError) -> bool {
+    matches!(error.kind(), stream::ConsumerErrorKind::JetStream(error)
+        if error.error_code() == ErrorCode::CONSUMER_NOT_FOUND)
 }
 
 impl PullTransport for NatsTransport {
@@ -343,8 +428,10 @@ impl Publish for NatsTransport {
 
     /// Each page (a stored event, never an upcast part) to its stream's
     /// subject, its payload the page encoded through the codec and its
-    /// message id the subject and plain sequence; sent in order, then each
-    /// publish's acknowledgement awaited: the server has stored them all.
+    /// message id the subject and plain sequence. Each is sent once the server
+    /// has stored the one before it: sent together, a refused one would be
+    /// stored after its successors at the next attempt ([the order
+    /// trap](https://docs.nats.io/learn/jetstream/advanced-publishing)).
     /// A page the codec cannot encode is refused before anything is sent.
     async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [Page]) -> Result<(), NatsError> {
         let subject = subject::of(&self.settings.prefix, stream);
@@ -364,17 +451,14 @@ impl Publish for NatsTransport {
                     .map_err(|_| unencodable(page))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut acks = Vec::with_capacity(pages.len());
         for page in encoded {
             let sequence = page.plain_sequence();
             let outgoing = PublishMessage::build()
                 .payload(page.encode_to_vec().into())
-                .message_id(format!("{subject}:{sequence}"));
+                .message_id(subject::message_id(&subject, sequence));
             let sent = self.context.send_publish(subject.clone(), outgoing).await;
-            acks.push((sequence, sent.map_err(|error| failed(sequence, &error))?));
-        }
-        for (sequence, ack) in acks {
-            ack.await.map_err(|error| failed(sequence, &error))?;
+            let stored = sent.map_err(|error| failed(sequence, &error))?;
+            stored.await.map_err(|error| failed(sequence, &error))?;
         }
         Ok(())
     }

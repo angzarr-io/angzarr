@@ -57,6 +57,19 @@ pub(crate) fn stream(prefix: &str, subject: &str) -> Option<Cover> {
     })
 }
 
+/// The id of the message that carries the event at `sequence` of the stream
+/// `subject` is of (`Nats-Msg-Id`): the same however often it is published.
+pub(crate) fn message_id(subject: &str, sequence: u64) -> String {
+    format!("{subject}:{sequence}")
+}
+
+/// The sequence `id` names on the stream `subject` is of; `None` for an id
+/// that is not [`message_id`]'s.
+pub(crate) fn sequence(subject: &str, id: &str) -> Option<u64> {
+    let sequence = id.strip_prefix(subject)?.strip_prefix(':')?;
+    sequence.parse().ok()
+}
+
 const ABSENT: &str = "_";
 const PRESENT: &str = "~";
 
