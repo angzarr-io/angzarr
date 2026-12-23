@@ -18,19 +18,23 @@ pub struct Edge<C, R, G: Gate> {
     pub(crate) coordinator: Arc<Coordinator<C, R, G>>,
     /// The host's spawner: what runs each task the edge starts.
     pub(crate) spawn: Arc<dyn Spawn>,
-    /// The host's time: a subscription's poll and its patience.
+    /// The host's time: when a subscription asks the gate again, and its
+    /// patience.
     #[cfg(feature = "subscribe")]
     pub(crate) time: Arc<dyn Time>,
-    /// How a subscription follows its stream once caught up.
+    /// How a subscription follows its streams.
     #[cfg(feature = "subscribe")]
     pub(crate) follow: crate::Follow,
+    /// What its subscriptions share, its clones' included.
+    #[cfg(feature = "subscribe")]
+    pub(crate) desk: crate::desk::Shared,
 }
 
 impl<C, R, G: Gate> Edge<C, R, G> {
     /// `coordinator`, served, each task it starts (with `subscribe`, each
     /// subscription's served half) handed to `spawn`, the host's spawner (a
     /// subscription follows by [`Follow::DEFAULT`](crate::Follow::DEFAULT),
-    /// its poll and patience on `time`, the host's; without `subscribe`
+    /// its waits on `time`, the host's; without `subscribe`
     /// nothing the edge serves waits, and `time` is not kept).
     pub fn new(
         coordinator: Arc<Coordinator<C, R, G>>,
@@ -46,6 +50,8 @@ impl<C, R, G: Gate> Edge<C, R, G> {
             time,
             #[cfg(feature = "subscribe")]
             follow: crate::Follow::DEFAULT,
+            #[cfg(feature = "subscribe")]
+            desk: crate::desk::Shared::default(),
         }
     }
 
@@ -106,6 +112,8 @@ impl<C, R, G: Gate> Clone for Edge<C, R, G> {
             time: Arc::clone(&self.time),
             #[cfg(feature = "subscribe")]
             follow: self.follow,
+            #[cfg(feature = "subscribe")]
+            desk: self.desk.clone(),
         }
     }
 }

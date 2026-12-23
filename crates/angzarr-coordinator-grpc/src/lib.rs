@@ -42,21 +42,28 @@
 //!   committed after (live), with no gap and no duplicate: the subscription
 //!   keeps the next sequence it owes each stream, reads from it, and drops
 //!   what it has delivered. An aggregate subscription lists its aggregate's
-//!   streams at every read, so a stream that starts later, or is forked
-//!   later into an edition it reads, is read from its start. It goes live on the store's commit push
-//!   (`angzarr_ports::CommitNotify`, armed before every read) and polls the
-//!   store's change token as the fallback for commits the push cannot see
-//!   (another process's), every [`Follow::poll`]. The gate's `still_valid`
-//!   is asked again every [`Follow::revalidate_every`] wakes, and a revoked
-//!   caller's stream ends UNAUTHENTICATED. A subscription the caller may
+//!   streams once, at the opening, and reads those with an event past the
+//!   subscriber's cursors. Live, it is told by the store which streams each
+//!   commit wrote (`angzarr_ports::CommitNotify::follow`, begun before the
+//!   list), a stream that starts later, or is forked later into an edition
+//!   it reads, among them, and reads those alone; the subscriptions of one
+//!   edge share that read, so a commit costs the store one however many
+//!   follow it. A commit of another process is not told of: the store is
+//!   served by the process that writes it. The gate's `still_valid`
+//!   is asked again before anything a commit wrote is sent, and besides every
+//!   [`Follow::revalidate`], whatever the subscription waits for, and a
+//!   revoked caller's stream ends UNAUTHENTICATED. A subscription the caller may
 //!   not have (the operation, or a stream it names) is refused
 //!   PERMISSION_DENIED at the call; a stream beyond the arrival's reach is
 //!   an absent one that never grows (the call accepted, nothing of it
 //!   delivered, the stream open until the caller leaves or is revoked); an
-//!   aggregate subscription is sent only the streams the caller may follow. Each subscriber's server-side
+//!   aggregate subscription is sent only the streams the caller may follow,
+//!   asked at each commit to one, and one to a stream the caller may follow
+//!   no longer ends PERMISSION_DENIED. Each subscriber's server-side
 //!   buffer holds at most [`Follow::buffer`] books; when it is full the
 //!   subscription reads no further until the subscriber takes one
-//!   (backpressure; a commit push is a flag, never queued). A buffer that
+//!   (backpressure; what the store tells meanwhile is one entry for each
+//!   stream written, however many commits). A buffer that
 //!   stays full for [`Follow::patience`] drops the subscriber: its stream
 //!   ends RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`
 //!   after the books it holds, and it resubscribes from its cursors
@@ -141,6 +148,8 @@ mod arrival;
 mod bearer;
 mod cursor;
 mod deadline;
+#[cfg(feature = "subscribe")]
+mod desk;
 mod edge;
 mod error;
 mod limits;

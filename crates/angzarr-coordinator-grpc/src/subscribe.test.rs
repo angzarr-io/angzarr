@@ -1,11 +1,13 @@
 //! The subscription's pure parts: the cover it follows, the watermark that
-//! keeps it free of gaps and repeats, its default policy, and what wakes it;
-//! and what it holds for a subscriber, its served half run step by step.
+//! keeps it free of gaps and repeats, its default policy, what it owes of
+//! what it is told; and what it holds for a subscriber, its served half run
+//! step by step.
 
+use std::future::Future;
 use std::time::Duration;
 
 use angzarr_coordinator::{Exposure, Reach};
-use angzarr_ports::CommitSignal;
+use angzarr_ports::{BoxFuture, CommitSignal};
 use angzarr_proto::v1::{EventPage, Sequence, Uuid as WireUuid};
 use angzarr_proto_transport_distributed::v1::OneEdition;
 
@@ -201,13 +203,12 @@ fn the_watermark_never_wraps() {
 #[test]
 fn the_default_policy_is_the_documented_one() {
     assert_eq!(Follow::default(), Follow::DEFAULT);
-    assert_eq!(Follow::DEFAULT.poll, Duration::from_millis(500));
-    assert_eq!(Follow::DEFAULT.revalidate_every.get(), 4);
+    assert_eq!(Follow::DEFAULT.revalidate, Duration::from_secs(2));
     assert_eq!(Follow::DEFAULT.buffer.get(), 16);
     assert_eq!(Follow::DEFAULT.patience, Duration::from_secs(30));
 }
 
-// ----------------------------------------------------------- what wakes
+// ---------------------------------------------------------- the time
 
 /// The host's time on tokio's timer.
 fn tokio_time() -> crate::on_tokio::OnTokio {
@@ -231,20 +232,6 @@ impl Time for Elapsed {
     }
 }
 
-/// Why: a library waits only on its host's time. The poll comes round on
-/// the host's timer: a host whose poll has passed wakes the subscription
-/// at once, however long the poll (never on tokio's own timer).
-#[tokio::test]
-async fn the_poll_comes_round_on_the_hosts_time() {
-    let (tx, _rx) = mpsc::channel(1);
-    let woke = tokio::time::timeout(
-        Duration::from_secs(300),
-        woken(None, &tx, Duration::from_secs(3600), &Elapsed),
-    )
-    .await;
-    assert_eq!(woke, Ok(Woke::Polled));
-}
-
 /// Why: a library waits only on its host's time. A subscriber's patience
 /// runs out on the host's timer: on a host whose patience has passed, a
 /// subscriber whose buffer is full is too slow at once, however long the
@@ -261,69 +248,9 @@ async fn a_subscribers_patience_runs_out_on_the_hosts_time() {
     assert_eq!(sent, Ok(Sent::TooSlow));
 }
 
-/// Why: a push wakes the subscription at once, whatever the poll.
-#[tokio::test]
-async fn a_push_wakes_before_the_poll() {
-    let (tx, _rx) = mpsc::channel(1);
-    let signal = CommitSignal::new();
-    let mut wait = signal.wait();
-    signal.notify();
-    let woke = tokio::time::timeout(
-        Duration::from_secs(300),
-        woken(
-            Some(&mut wait),
-            &tx,
-            Duration::from_secs(3600),
-            &tokio_time(),
-        ),
-    )
-    .await;
-    assert_eq!(woke, Ok(Woke::Pushed));
-}
-
-/// Why: with no push, or none yet, the poll comes round.
-#[tokio::test]
-async fn the_poll_wakes_when_nothing_is_pushed() {
-    let (tx, _rx) = mpsc::channel(1);
-    let signal = CommitSignal::new();
-    let mut wait = signal.wait();
-    let polled = woken(
-        Some(&mut wait),
-        &tx,
-        Duration::from_millis(10),
-        &tokio_time(),
-    )
-    .await;
-    assert_eq!(polled, Woke::Polled);
-    assert_eq!(
-        woken(None, &tx, Duration::from_millis(10), &tokio_time()).await,
-        Woke::Polled
-    );
-}
-
-/// Why: a subscriber that left ends the wait first, even with a push ready.
-#[tokio::test]
-async fn a_subscriber_gone_wins_over_a_push() {
-    let (tx, rx) = mpsc::channel(1);
-    drop(rx);
-    let signal = CommitSignal::new();
-    let mut wait = signal.wait();
-    signal.notify();
-    assert_eq!(
-        woken(
-            Some(&mut wait),
-            &tx,
-            Duration::from_secs(3600),
-            &tokio_time()
-        )
-        .await,
-        Woke::Gone
-    );
-}
-
 // ------------------------------------------------------ the aggregate target
 
-fn order(root: u8, edition: Option<&str>) -> Cover {
+pub(crate) fn order(root: u8, edition: Option<&str>) -> Cover {
     Cover {
         aggregate: "order".to_string(),
         root: Some(WireUuid {
@@ -331,6 +258,19 @@ fn order(root: u8, edition: Option<&str>) -> Cover {
         }),
         edition: edition.map(str::to_string),
     }
+}
+
+/// Where a subscription's subscriber is, by stream.
+fn on(watched: &Watched) -> Vec<(Cover, u64)> {
+    let positions = watched.positions.iter();
+    sorted(positions.map(|(stream, at)| (stream.clone(), at.next)))
+}
+
+fn sorted<T>(streams: impl Iterator<Item = (Cover, T)>) -> Vec<(Cover, T)> {
+    let mut streams: Vec<(Cover, T)> = streams.collect();
+    let root = |cover: &Cover| cover.root.as_ref().map(|root| root.value.to_vec());
+    streams.sort_by_key(|(cover, _)| (root(cover), cover.edition.clone()));
+    streams
 }
 
 fn cursor(cover: Cover, next: u64) -> StreamCursor {
@@ -363,7 +303,7 @@ fn an_aggregate_target_starts_each_listed_stream_at_its_cursor() {
             timeline: Timeline::One(None),
         }
     );
-    assert_eq!(watched.positions, [Position::at(order(1, None), 3)]);
+    assert_eq!(on(&watched), [(order(1, None), 3)]);
 }
 
 /// C-0830: an aggregate target with no aggregate, an empty edition, a cursor whose
@@ -421,40 +361,98 @@ fn a_malformed_aggregate_target_is_invalid_argument() {
     );
 }
 
-/// C-0953, C-0955: what an aggregate's listing adds is each stream of the
-/// subscription's timeline it does not yet read, from its start; another
-/// timeline's streams, and those the gate does not give, are never read,
-/// and a stream already read keeps its watermark.
+/// `watched` opened on a store that holds `listed`.
+fn opened(watched: Watched, listed: Vec<(Cover, u64)>) -> Followed {
+    let reads = Paged::new(listed);
+    let open = Followed::open(&reads, watched, Arc::default());
+    let mut open = std::pin::pin!(open);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match open.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(opened) => opened.expect("opened"),
+        std::task::Poll::Pending => panic!("nothing to wait for"),
+    }
+}
+
+/// What `followed` owes, each stream with its head, taken from it.
+fn owed(followed: &mut Followed) -> Vec<(Cover, u64)> {
+    let taken = std::iter::from_fn(|| followed.owed.take());
+    sorted(taken.map(|(stream, due)| (stream, due.head)))
+}
+
+fn touched(stream: Cover, head: u64) -> Touched {
+    Touched { stream, head }
+}
+
+/// C-0953, C-0955: what an aggregate's listing owes is each stream of the
+/// subscription's timeline with an event past the subscriber's cursor, or
+/// that it gave none for; another timeline's streams are never read, nor one
+/// whose events the subscriber has.
 #[test]
-fn a_listing_adds_the_new_streams_of_the_timeline_from_their_start() {
-    let mut watched = Watched::aggregate(aggregate_from(
-        vec![cursor(order(1, Some("what-if")), 3)],
-        Some("what-if"),
-    ))
-    .unwrap();
-    let listed = vec![
-        order(1, None),
-        order(1, Some("what-if")),
-        order(2, Some("what-if")),
-        order(3, Some("what-if")),
-        order(4, Some("other")),
-    ];
-    watched.admit(listed, &|cover: &Cover| cover != &order(3, Some("what-if")));
-    assert_eq!(
-        watched.positions,
-        [
-            Position::at(order(1, Some("what-if")), 3),
-            Position::at(order(2, Some("what-if")), 0),
-        ]
+fn a_listing_owes_the_timelines_streams_past_their_cursors() {
+    let what_if = |root| order(root, Some("what-if"));
+    let seen = vec![cursor(what_if(1), 3), cursor(what_if(2), 3)];
+    let watched = Watched::aggregate(aggregate_from(seen, Some("what-if"))).unwrap();
+    let mut followed = opened(
+        watched,
+        vec![
+            (order(1, None), 9),
+            (what_if(1), 3),
+            (what_if(2), 4),
+            (what_if(3), 2),
+            (order(4, Some("other")), 5),
+        ],
     );
-    // A stream target lists nothing.
-    let mut one = Watched::stream(StreamFrom {
+    assert_eq!(owed(&mut followed), [(what_if(2), 4), (what_if(3), 2)]);
+    // One stream is read to where it ends; nothing is listed for it.
+    let one = StreamFrom {
         cover: Some(order(1, None)),
         from_sequence: Some(Sequence::at(2)),
-    })
-    .unwrap();
-    one.admit(vec![order(2, None)], &|_: &Cover| true);
-    assert_eq!(one.positions, [Position::at(order(1, None), 2)]);
+    };
+    let mut one = opened(Watched::stream(one).unwrap(), vec![(order(2, None), 1)]);
+    assert_eq!(owed(&mut one), [(order(1, None), UNKNOWN)]);
+}
+
+/// Why: a subscription is told of every commit in the store. It owes the
+/// streams of its own that the subscriber is short of, each once however many
+/// commits wrote it, at the highest head: anything more is a read for
+/// nothing.
+#[test]
+fn what_is_told_is_owed_once_and_only_if_the_subscriber_is_short_of_it() {
+    let seen = vec![cursor(order(1, None), 3)];
+    let watched = Watched::aggregate(aggregate_from(seen, None)).unwrap();
+    let mut followed = opened(watched, Vec::new());
+    let mut elsewhere = order(1, None);
+    elsewhere.aggregate = "payment".to_string();
+    assert!(!followed.told(vec![
+        touched(elsewhere, 9),
+        touched(order(1, Some("what-if")), 9),
+        touched(order(1, None), 3),
+    ]));
+    assert!(followed.told(vec![touched(order(1, None), 5)]));
+    assert!(followed.told(vec![touched(order(2, None), 1), touched(order(1, None), 4)]));
+    let first = followed.owed.take();
+    let due = Due {
+        head: 5,
+        live: true,
+    };
+    assert_eq!(first, Some((order(1, None), due)), "in the order told");
+    assert_eq!(owed(&mut followed), [(order(2, None), 1)]);
+}
+
+/// Why: what is owed from the opening is sent without asking the gate again;
+/// a commit to the stream meanwhile is in the same read, and it is asked for.
+#[test]
+fn a_stream_owed_from_the_opening_and_told_of_since_is_live() {
+    let mut owed = Owed::default();
+    owed.add(order(1, None), 4, false);
+    owed.add(order(1, None), 5, true);
+    owed.add(order(1, None), 4, false);
+    let due = Due {
+        head: 5,
+        live: true,
+    };
+    assert_eq!(owed.take(), Some((order(1, None), due)));
+    assert_eq!(owed.take(), None);
 }
 
 /// An `AggregateFrom` naming no edition: every edition's.
@@ -467,12 +465,11 @@ fn every_from(seen: Vec<StreamCursor>) -> AggregateFrom {
 
 /// C-1081 (decision 14.142): an aggregate subscription naming no edition
 /// covers every edition, main and each named one: a cursor of any edition
-/// is its own stream's, and a listing adds every timeline's new streams
-/// (an edition forked after it opened included), never one the gate does
-/// not give. Taking it as main's would lose every edition's events.
+/// is its own stream's, and a listing owes every timeline's streams. Taking
+/// it as main's would lose every edition's events.
 #[test]
 fn an_aggregate_target_with_no_edition_reads_every_edition() {
-    let mut watched = Watched::aggregate(every_from(vec![
+    let watched = Watched::aggregate(every_from(vec![
         cursor(order(1, None), 2),
         cursor(order(1, Some("what-if")), 4),
     ]))
@@ -484,26 +481,22 @@ fn an_aggregate_target_with_no_edition_reads_every_edition() {
             timeline: Timeline::Every,
         }
     );
-    let listed = vec![
-        order(1, None),
-        order(1, Some("what-if")),
-        order(1, Some("later")),
-        order(2, Some("other")),
-        order(3, None),
-    ];
-    watched.admit(listed, &|cover: &Cover| cover != &order(3, None));
-    let positions: Vec<(Cover, u64)> = watched
-        .positions
-        .iter()
-        .map(|p| (p.cover.clone(), p.next))
-        .collect();
+    let mut followed = opened(
+        watched,
+        vec![
+            (order(1, None), 3),
+            (order(1, Some("what-if")), 5),
+            (order(1, Some("later")), 4),
+            (order(2, Some("other")), 1),
+        ],
+    );
     assert_eq!(
-        positions,
+        owed(&mut followed),
         [
-            (order(1, None), 2),
-            (order(1, Some("what-if")), 4),
-            (order(1, Some("later")), 0),
-            (order(2, Some("other")), 0),
+            (order(1, None), 3),
+            (order(1, Some("later")), 4),
+            (order(1, Some("what-if")), 5),
+            (order(2, Some("other")), 1),
         ]
     );
     let foreign = "angzarr-coordinator-grpc-subscribe-bad-cursor";
@@ -692,7 +685,7 @@ fn too_slow_is_resource_exhausted_under_the_distributed_key() {
 /// A read half over pages held in memory, one stream per cover, each
 /// stream's pages sequenced from 0: each read answered as one book of what
 /// it selects, at the stream's head, and counted.
-struct Paged {
+pub(crate) struct Paged {
     streams: Vec<(Cover, Vec<EventPage>)>,
     exposure: Exposure,
     commits: CommitSignal,
@@ -702,7 +695,7 @@ struct Paged {
 
 impl Paged {
     /// `streams`, each cover with its number of pages.
-    fn new(streams: Vec<(Cover, u64)>) -> Paged {
+    pub(crate) fn new(streams: Vec<(Cover, u64)>) -> Paged {
         let streams = streams
             .into_iter()
             .map(|(cover, pages)| (cover, book(&(0..pages).collect::<Vec<_>>()).pages))
@@ -720,7 +713,7 @@ impl Paged {
         }
     }
 
-    fn books(&self) -> usize {
+    pub(crate) fn books(&self) -> usize {
         self.books.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -768,16 +761,8 @@ impl Queries for Paged {
 }
 
 impl Follows for Paged {
-    fn next_commit(&self) -> Option<CommitWait> {
-        None
-    }
-
-    fn follow(&self) -> Commits {
+    fn follow(&self) -> Follower {
         self.commits.follow()
-    }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        Box::pin(async { Ok(ChangeToken::new([0, 0])) })
     }
 }
 
@@ -1008,7 +993,6 @@ async fn a_caller_revoked_during_a_long_catch_up_is_cut() {
     let reads = Paged::new(vec![(order(1, None), pages)]);
     let coordinator = angzarr_coordinator::Coordinator::new((), reads, gate.clone());
     let follow = Follow {
-        poll: Duration::from_secs(3600),
         revalidate: Duration::from_secs(2),
         ..one_held()
     };

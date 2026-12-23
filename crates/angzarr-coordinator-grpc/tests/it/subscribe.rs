@@ -1,9 +1,7 @@
 //! `Subscribe` over a real Unix socket: one stream, or every stream of an
 //! aggregate, caught up from the subscriber's resume point and then followed
-//! live, as a subscriber that has only a socket path and a token sees it. Live is pushed by the
-//! store's commit signal; a commit the push cannot see (another process's)
-//! is found by the change token's poll. Each test names its follow policy,
-//! so which of the two delivered a page is never in doubt.
+//! live, as a subscriber that has only a socket path and a token sees it.
+//! Live is what the store tells of its commits.
 
 #![cfg(feature = "subscribe")]
 
@@ -11,7 +9,7 @@ use crate::counter;
 use crate::support;
 
 use std::collections::BTreeMap;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -22,9 +20,7 @@ use angzarr_coordinator_grpc::{
     Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
 };
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{
-    BoxFuture, ChangeToken, CommitSignal, CommitWait, Follower, StoreError, WeakCommitSignal,
-};
+use angzarr_ports::{BoxFuture, CommitSignal, Follower, StoreError, Touched, WeakCommitSignal};
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
@@ -40,72 +36,38 @@ use test_dir::TestDir;
 use tonic::transport::Channel;
 use tonic::{Code, Status, Streaming};
 
-/// Longer than any test: a policy whose poll never comes round in one.
+/// Longer than any test.
 const NEVER: Duration = Duration::from_secs(3600);
 /// How long a test waits for what must come.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How long a test watches for what must not come.
 const QUIET: Duration = Duration::from_millis(1500);
 
-/// A follow policy whose subscriber is never too slow: its patience never
-/// runs out in a test.
-fn policy(poll: Duration, revalidate_every: u32, buffer: usize) -> Follow {
-    Follow {
-        poll,
-        revalidate_every: NonZeroU32::new(revalidate_every).unwrap(),
-        revalidate: NEVER,
-        buffer: NonZeroUsize::new(buffer).unwrap(),
-        patience: NEVER,
-    }
-}
-
-/// Pushed only: the poll never comes round.
+/// A subscriber never too slow in a test, and a gate asked again only for a
+/// commit: neither span ends in one.
 fn pushed() -> Follow {
-    policy(NEVER, 1000, 16)
-}
-
-/// A read half whose store does not push: its followers poll alone (what a
-/// commit from another process looks like to this one).
-struct Unpushed<R>(R);
-
-impl<R: Served> Served for Unpushed<R> {
-    fn exposure(&self) -> &Exposure {
-        self.0.exposure()
+    Follow {
+        revalidate: NEVER,
+        patience: NEVER,
+        ..Follow::DEFAULT
     }
 }
 
-impl<R: Queries> Queries for Unpushed<R> {
-    fn streams<'a>(
-        &'a self,
-        aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
-        self.0.streams(aggregate)
-    }
-
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.0.edition_known(name)
-    }
-
-    fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        self.0.events(query)
+/// [`pushed`], one book held for the subscriber.
+fn one_held() -> Follow {
+    Follow {
+        buffer: NonZeroUsize::MIN,
+        ..pushed()
     }
 }
 
-impl<R: Follows> Follows for Unpushed<R> {
-    fn next_commit(&self) -> Option<CommitWait> {
-        None
-    }
-
-    fn follow(&self) -> Follower {
-        CommitSignal::new().follow()
-    }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        self.0.change_token()
-    }
+/// The answer of a read that fails.
+fn failed<T: Send + 'static>() -> BoxFuture<'static, Result<T, ReadError>> {
+    let failure = ReadError::from(StoreError::malformed_stream(cover(1)));
+    Box::pin(async move { Err(failure) })
 }
 
-/// A read half whose change token fails once `failing` is set.
+/// A read half that answers nothing once `failing` is set.
 struct Failing<R> {
     reads: R,
     failing: Arc<AtomicBool>,
@@ -122,6 +84,9 @@ impl<R: Queries> Queries for Failing<R> {
         &'a self,
         aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
+        if self.failing.load(Ordering::SeqCst) {
+            return failed();
+        }
         self.reads.streams(aggregate)
     }
 
@@ -130,69 +95,16 @@ impl<R: Queries> Queries for Failing<R> {
     }
 
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        if self.failing.load(Ordering::SeqCst) {
+            return failed();
+        }
         self.reads.events(query)
     }
 }
 
 impl<R: Follows> Follows for Failing<R> {
-    fn next_commit(&self) -> Option<CommitWait> {
-        self.reads.next_commit()
-    }
-
     fn follow(&self) -> Follower {
         self.reads.follow()
-    }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        if self.failing.load(Ordering::SeqCst) {
-            let failure = ReadError::from(StoreError::malformed_stream(cover(1)));
-            return Box::pin(async move { Err(failure) });
-        }
-        self.reads.change_token()
-    }
-}
-
-/// A read half that counts its catch-up reads.
-struct Counting<R> {
-    reads: R,
-    events: Arc<AtomicUsize>,
-}
-
-impl<R: Served> Served for Counting<R> {
-    fn exposure(&self) -> &Exposure {
-        self.reads.exposure()
-    }
-}
-
-impl<R: Queries> Queries for Counting<R> {
-    fn streams<'a>(
-        &'a self,
-        aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
-        self.reads.streams(aggregate)
-    }
-
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.reads.edition_known(name)
-    }
-
-    fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        self.events.fetch_add(1, Ordering::SeqCst);
-        self.reads.events(query)
-    }
-}
-
-impl<R: Follows> Follows for Counting<R> {
-    fn next_commit(&self) -> Option<CommitWait> {
-        self.reads.next_commit()
-    }
-
-    fn follow(&self) -> Follower {
-        self.reads.follow()
-    }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        self.reads.change_token()
     }
 }
 
@@ -247,21 +159,13 @@ impl<R: Queries> Queries for Recorded<R> {
 }
 
 impl<R: Follows> Follows for Recorded<R> {
-    fn next_commit(&self) -> Option<CommitWait> {
-        self.reads.next_commit()
-    }
-
     fn follow(&self) -> Follower {
         self.reads.follow()
     }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        self.reads.change_token()
-    }
 }
 
-/// A read half pushed by the test's own signal, never the store's: a
-/// subscription waiting live holds a wait on it, so the signal outlives
+/// A read half told of commits by the test's own signal, never the store's:
+/// each subscription follows it, so the signal outlives
 /// every subscription still served and no longer: `ended` tells, with no
 /// sleep, when the server has let every subscription go.
 struct Signalled<R> {
@@ -293,16 +197,8 @@ impl<R: Queries> Queries for Signalled<R> {
 }
 
 impl<R: Follows> Follows for Signalled<R> {
-    fn next_commit(&self) -> Option<CommitWait> {
-        self.signal.upgrade().map(|signal| signal.wait())
-    }
-
     fn follow(&self) -> Follower {
-        self.signal.upgrade().expect("the test's signal").follow()
-    }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        self.reads.change_token()
+        self.signal.upgrade().unwrap_or_default().follow()
     }
 }
 
@@ -502,8 +398,7 @@ async fn each_subscription_is_served_on_a_task_handed_to_the_edges_spawner() {
 
 /// Why: a subscriber resuming from a position gets every page from it
 /// (inclusive), none before it, then each page as it commits, with no gap
-/// or repeat at the seam; the push delivers it, since this policy's poll
-/// never comes round.
+/// or repeat at the seam.
 #[tokio::test]
 async fn catch_up_from_the_resume_point_then_live_pages_as_they_commit() {
     let served = serve("sub-catch-up", pushed()).await;
@@ -518,7 +413,7 @@ async fn catch_up_from_the_resume_point_then_live_pages_as_they_commit() {
 }
 
 /// Why: a subscription that starts before its stream exists waits for it,
-/// and its first page comes by push, not after a poll.
+/// and its first page comes as it commits.
 #[tokio::test]
 async fn a_subscription_to_an_empty_stream_gets_its_first_page_when_it_commits() {
     let served = serve("sub-empty", pushed()).await;
@@ -765,11 +660,10 @@ async fn by_timeline(
 
 /// A read half that, the first time it lists the aggregate's streams,
 /// forks stream 1 into edition "later" with an event of its own, AFTER
-/// the listing was read: the subscription's catch-up has armed its push
-/// and listed, so the new edition's stream is in no listing that
-/// subscription has made, and only the push can bring it in. The fork
-/// lands in the one moment a subscription that lists before arming would
-/// miss for good.
+/// the listing was read: the new edition's stream is not in the one listing
+/// the subscription makes, and only the store's word of the commit can bring
+/// it in. The fork lands in the one moment a subscription that lists before
+/// it follows would miss for good.
 struct ForkingOnList<R> {
     reads: R,
     store: Arc<std::sync::Mutex<Option<Arc<MemoryStore>>>>,
@@ -810,16 +704,8 @@ impl<R: Queries> Queries for ForkingOnList<R> {
 }
 
 impl<R: Follows> Follows for ForkingOnList<R> {
-    fn next_commit(&self) -> Option<CommitWait> {
-        self.reads.next_commit()
-    }
-
     fn follow(&self) -> Follower {
         self.reads.follow()
-    }
-
-    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        self.reads.change_token()
     }
 }
 
@@ -829,7 +715,7 @@ impl<R: Follows> Follows for ForkingOnList<R> {
 /// edition forked while the subscription is live included, once each and
 /// with no main page sent again under an edition's cover. The fork of
 /// "later" is forced into the gap between the catch-up's listing and its
-/// read, so it is found by the push armed before the listing.
+/// read, so it is found by the follower taken before the listing.
 #[tokio::test]
 async fn an_aggregate_subscription_with_no_edition_reads_every_edition_one_forked_live_included() {
     let store = Arc::new(std::sync::Mutex::new(None));
@@ -889,6 +775,36 @@ async fn a_subscription_to_an_edition_forked_from_an_edition_walks_back_through_
         BTreeMap::from([((1, Some("deeper".to_string())), (0..7).collect())])
     );
     quiet(&mut books, "the parent's later event").await;
+}
+
+/// Why: a stream not forked into an edition that exists reads there as
+/// main's, so a commit to main's stream is one to it, told of under main's
+/// cover. Matched by cover alone, the subscription would hear of nothing.
+/// Once it is forked, main's later events are not its own.
+#[tokio::test]
+async fn a_stream_not_forked_into_its_edition_follows_mains() {
+    let served = serve("sub-unforked", pushed()).await;
+    served.write(2, 1, "elsewhere").await;
+    fork_with_own(&served.store, 2, None, "what-if", 1, 0).await;
+    served.write(1, 1, "before").await;
+    let in_edition = Cover {
+        edition: Some("what-if".to_string()),
+        ..cover(1)
+    };
+    let one = from_cover(Some(in_edition.clone()), 0);
+    let cursor = aggregate(&[(1, 0)], Some("what-if"));
+    let mut one = served.subscribe(WRITER, one).await.unwrap();
+    let mut all = served.subscribe(WRITER, cursor).await.unwrap();
+    assert_eq!(sequences(&mut one, 1).await, vec![0]);
+    assert_eq!(by_stream(&mut all, 3).await.get(&1), Some(&vec![0]));
+    served.write(1, 1, "mains").await;
+    assert_eq!(sequences(&mut one, 1).await, vec![1]);
+    assert_eq!(sequences(&mut all, 1).await, vec![1]);
+    fork_with_own(&served.store, 1, None, "what-if", 2, 1).await;
+    assert_eq!(sequences(&mut one, 2).await, vec![2, 3]);
+    assert_eq!(sequences(&mut all, 2).await, vec![2, 3]);
+    served.write(1, 2, "mains-alone").await;
+    quiet(&mut one, "main's later events").await;
 }
 
 /// C-0831, C-0830: an aggregate subscription naming an edition nothing is
@@ -1003,83 +919,18 @@ async fn a_subscriber_that_comes_back_costs_only_the_streams_past_its_cursors() 
     assert_eq!(read, [cover(1), cover(3), cover(4)]);
 }
 
-// ------------------------------------------------ the fallback: the poll
-
-/// Why: a commit the push cannot see (another process's) is still
-/// delivered: the change token's poll finds it.
-#[tokio::test]
-async fn a_commit_the_push_cannot_see_is_found_by_the_poll() {
-    let served = serve_wrapped(
-        "sub-poll",
-        policy(Duration::from_millis(50), 1000, 16),
-        Unpushed,
-    )
-    .await;
-    let mut books = served.subscribe(WRITER, from(1, 0)).await.unwrap();
-    served.write(1, 2, "unpushed").await;
-    assert_eq!(sequences(&mut books, 2).await, vec![0, 1]);
-    served.write(1, 1, "again").await;
-    assert_eq!(sequences(&mut books, 1).await, vec![2]);
-}
-
-/// Why: a poll that finds the change token unchanged reads nothing: the
-/// stream is read again only when something was committed.
-#[tokio::test]
-async fn a_poll_that_sees_no_commit_reads_nothing() {
-    let events = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&events);
-    let served = serve_wrapped(
-        "sub-quiet-poll",
-        policy(Duration::from_millis(10), 1000, 16),
-        move |reads| Counting {
-            reads,
-            events: count,
-        },
-    )
-    .await;
-    let mut books = served.subscribe(WRITER, from(1, 0)).await.unwrap();
-    quiet(&mut books, "nothing committed").await;
-    assert_eq!(events.load(Ordering::SeqCst), 1, "the catch-up alone");
-    served.write(1, 1, "read").await;
-    assert_eq!(sequences(&mut books, 1).await, vec![0]);
-    assert!(events.load(Ordering::SeqCst) >= 2, "the commit is read");
-}
-
-/// Why: with neither a push nor a poll that comes round, nothing wakes the
-/// subscription: what the poll test delivers, the poll delivered.
-#[tokio::test]
-async fn with_no_push_and_no_poll_nothing_is_delivered_live() {
-    let served = serve_wrapped("sub-nothing", pushed(), Unpushed).await;
-    served.write(1, 1, "caught-up").await;
-    let mut books = served.subscribe(WRITER, from(1, 0)).await.unwrap();
-    assert_eq!(
-        sequences(&mut books, 1).await,
-        vec![0],
-        "the catch-up still reads"
-    );
-    served.write(1, 1, "unseen").await;
-    quiet(&mut books, "a commit with nothing to wake on").await;
-}
-
-/// Why: the poll is the policy's: the default poll comes round well within
-/// a quiet spell, so a test relying on a never-polling policy really is
-/// relying on the policy it set.
-#[tokio::test]
-async fn the_default_policy_polls() {
-    let served = serve_wrapped("sub-default", Follow::default(), Unpushed).await;
-    let mut books = served.subscribe(WRITER, from(1, 0)).await.unwrap();
-    served.write(1, 1, "polled").await;
-    assert_eq!(sequences(&mut books, 1).await, vec![0]);
-}
-
-// -------------------------------------------- the gate, every few wakes
+// ------------------------------------------- the gate, asked again
 
 /// Why: a subscription outlives the request that opened it, so the gate is
 /// asked again as it runs: once revoked, the subscriber's stream ends
 /// UNAUTHENTICATED.
 #[tokio::test]
 async fn a_revoked_subscriber_is_cut_unauthenticated() {
-    let served = serve("sub-revoked", policy(Duration::from_millis(20), 2, 16)).await;
+    let follow = Follow {
+        revalidate: Duration::from_millis(20),
+        ..pushed()
+    };
+    let served = serve("sub-revoked", follow).await;
     let mut books = served.subscribe(WRITER, from(1, 0)).await.unwrap();
     served.write(1, 1, "seen").await;
     assert_eq!(sequences(&mut books, 1).await, vec![0]);
@@ -1090,17 +941,6 @@ async fn a_revoked_subscriber_is_cut_unauthenticated() {
         matches!(ended, Ok(Ok(None))),
         "and nothing after: {ended:?}"
     );
-}
-
-/// Why: the gate is asked every few wakes, not on every one: with a
-/// policy of every thousandth wake, a revocation is not noticed in a quiet
-/// spell of a few dozen.
-#[tokio::test]
-async fn the_gate_is_asked_only_every_few_wakes() {
-    let served = serve("sub-few-wakes", policy(Duration::from_millis(20), 1000, 16)).await;
-    let mut books = served.subscribe(WRITER, from(1, 0)).await.unwrap();
-    served.tokens.revoke("writer");
-    quiet(&mut books, "a revocation before its wake").await;
 }
 
 /// Why: a credential dies when its run ends, and what is committed from then
@@ -1398,7 +1238,7 @@ async fn a_subscription_cut_by_the_connection_age_resumes_from_its_position() {
 /// order.
 #[tokio::test]
 async fn a_slow_subscriber_loses_nothing() {
-    let served = serve("sub-slow", policy(NEVER, 1000, 1)).await;
+    let served = serve("sub-slow", one_held()).await;
     let mut books = served.subscribe(WRITER, from(1, 0)).await.unwrap();
     served.write(1, 30, "unread").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1412,8 +1252,8 @@ async fn a_slow_subscriber_loses_nothing() {
 /// and loses nothing. Meanwhile every write completes and another
 /// subscriber is sent everything: neither waits for the slow one. The
 /// stall is forced: the slow subscriber reads nothing until the server has
-/// let it go, which the test's push signal outliving no subscription
-/// tells. Each page, of 16 KiB, is pushed on its own, so it travels as a
+/// let it go, which the test's signal outliving no subscription
+/// tells. Each page, of 16 KiB, is told of on its own, so it travels as a
 /// book of its own: far more books than the transport, the encoder and
 /// the buffer hold between them.
 #[tokio::test]
@@ -1423,7 +1263,7 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_resumes_losing_
     let weak = signal.downgrade();
     let follow = Follow {
         patience: Duration::from_millis(50),
-        ..policy(NEVER, 1000, 1)
+        ..one_held()
     };
     let served = serve_wrapped("sub-too-slow", follow, |reads| Signalled {
         reads,
@@ -1433,9 +1273,13 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_resumes_losing_
     let mut slow = served.subscribe(WRITER, from(1, 0)).await.unwrap();
     let mut other = served.subscribe(WRITER, from(1, 0)).await.unwrap();
     drop(signal);
-    let notify = || weak.upgrade().expect("a subscription waits").notify();
+    let tell = |head| {
+        let signal = weak.upgrade().expect("a subscription waits");
+        let stream = cover(1);
+        signal.wrote(&[Touched { stream, head }]);
+    };
     served.write(1, 5, "read").await;
-    notify();
+    tell(5);
     assert_eq!(sequences(&mut slow, 5).await, (0..5).collect::<Vec<_>>());
     assert_eq!(sequences(&mut other, 5).await, (0..5).collect::<Vec<_>>());
 
@@ -1445,7 +1289,7 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_resumes_losing_
     let page = "x".repeat(16 * 1024);
     for i in 0..BIG {
         served.write(1, 1, &format!("{page}{i}")).await;
-        notify();
+        tell(6 + i as u64);
     }
     assert_eq!(reading.await.unwrap(), everything, "the other is sent all");
     let ended = tokio::time::timeout(Duration::from_secs(60), async {
@@ -1522,7 +1366,8 @@ async fn a_read_that_fails_live_ends_the_stream_with_its_status() {
     );
 }
 
-/// Why: a read that fails at the start is the call's refusal.
+/// Why: an aggregate that cannot be listed at the start is the call's
+/// refusal.
 #[tokio::test]
 async fn a_read_that_fails_at_the_start_is_refused_at_the_call() {
     let served = serve_wrapped("sub-failed-first", pushed(), |reads| Failing {
@@ -1530,6 +1375,6 @@ async fn a_read_that_fails_at_the_start_is_refused_at_the_call() {
         failing: Arc::new(AtomicBool::new(true)),
     })
     .await;
-    let status = served.subscribe(WRITER, from(1, 0)).await.unwrap_err();
+    let status = served.subscribe(WRITER, every_edition()).await.unwrap_err();
     assert_ne!(status.code(), Code::Ok);
 }
