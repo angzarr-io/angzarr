@@ -1253,15 +1253,25 @@ mod parts {
     /// with its letter counted from the store, never BEHIND (it runs in
     /// its trigger's chain); the aggregate the letter is about reports
     /// nothing; a name no component has, no readiness. Removing the
-    /// letter uncounts it and releases the stream, which waits then on
-    /// nothing but its turn: the policy is degraded no longer, and a host
+    /// letter uncounts it and releases the stream, which goes on by
+    /// itself: the policy is degraded no longer, and a host
     /// waiting for the change is woken by the removal, not by polling.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_components_readiness_counts_its_kept_letters_and_wakes_at_their_removal() {
         use angzarr_embedded::v1::{ComponentKind, ReadinessCondition};
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        registry.dispatch_policy(buggy()).unwrap();
+        // A bug its one letter tells of: released, the stream goes on.
+        let mended = std::sync::atomic::AtomicBool::new(false);
+        let once = PolicyDispatch::new("left-right").on_event(
+            "left",
+            MET.trim_start_matches('/'),
+            move |_, _| match mended.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                true => Ok(Vec::new()),
+                false => Err(CodedError::bug("toy-left-right-broken", []).into()),
+            },
+        );
+        registry.dispatch_policy(once).unwrap();
         let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .start()
@@ -1524,8 +1534,7 @@ mod parts {
     /// never drains the runtime, since one handler in trouble must not
     /// stop every command; and since no probe shows its halt, the gauge of
     /// halted handlers counts it. Guards a halt that sets a runtime
-    /// condition, and one that only its log shows. Halted by its setting,
-    /// which a served bus follows (decision 14.171).
+    /// condition, and one that only its log shows.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_halted_handler_is_gauged_and_never_drains_the_runtime() {
         use angzarr_embedded::OnHandlerFailure;
@@ -1537,18 +1546,17 @@ mod parts {
             .spawn_on(crate::counted::current())
             .metrics(metrics.clone())
             .on_handler_failure(OnHandlerFailure::Halt)
-            .bus_from_store(std::time::Duration::from_millis(10))
             .start()
             .await
             .expect("the app starts");
-        current(&app, "left-right").await;
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
-        let _halted = served_change(&app, "left-right").await;
+        app.quiet().await;
         assert_eq!(metrics.halted("left-right"), Some(true));
         app.handle(meet("left", 2), &sampled(2))
             .await
             .expect("the command is answered, the halted policy handed nothing");
+        app.quiet().await;
         assert!(app.runtime_conditions().statuses().readiness);
         assert_eq!(
             app.runtime_readiness().conditions,

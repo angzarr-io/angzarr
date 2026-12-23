@@ -126,7 +126,7 @@ fn ledger_pages(store: &MemoryStore) -> usize {
 }
 
 /// The owner's ruling (the host-clock resend): an owner with no further
-/// traffic must still deliver its owed outputs. An App (sync inline)
+/// traffic must still deliver its owed outputs. An App
 /// whose booking policy's fact to the ledger is not recorded (the
 /// ledger's write unavailable, no retries) leaves it owed; with no
 /// further call, nothing is sent until the host's clock lets the resend
