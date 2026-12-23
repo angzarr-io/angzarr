@@ -98,9 +98,10 @@ async fn a_write_the_medium_refuses_is_kept_and_retried_until_it_lands() {
 }
 
 /// Why (owner ruling, 2026-12-22): a snapshot and a reactor's state are
-/// parts of their one write. A write kept for its medium and redone
-/// without them lands events or a position whose state is lost, which the
-/// store would never have done.
+/// parts of their one write, and so is what its marks say of a wait. A
+/// write kept for its medium and redone without them lands events or a
+/// position whose state is lost, or a stream no start finds again, which
+/// the store would never have done.
 #[tokio::test]
 async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
     let store = Arc::new(FaultyStore::new(MemoryStore::new()));
@@ -126,7 +127,7 @@ async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
         stream: stream(),
         expected: 0,
         next: 1,
-        waiting: None,
+        waiting: Some(angzarr_ports::Waiting::Unfinished),
     }];
     let reacted = Write {
         reactor_state: Some(angzarr_ports::StateWrite {
@@ -145,11 +146,10 @@ async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
         stream: stream(),
     };
     let held = store.inner();
-    assert_eq!(
-        held.position(key).await.map(|at| at.next),
-        Ok(1),
-        "its position landed"
-    );
+    let position = held.position(key).await.unwrap();
+    assert_eq!(position.next, 1, "its position landed");
+    let owed = Some(angzarr_ports::Waiting::Unfinished);
+    assert_eq!(position.waiting, owed, "with what it waits on");
     let kept = held.read_snapshot(stream()).await;
     assert_eq!(kept, Ok(Some(snapshot.clone())), "its snapshot with them");
     let kept = held.read_reactor_state(key).await.unwrap();
