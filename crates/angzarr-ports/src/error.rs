@@ -912,8 +912,9 @@ impl coded_diagnostic::Diagnostic for Cause {
 
 impl std::error::Error for StoreError {}
 
-/// One of every variant, each once: [`crate::diagnostic_samples`].
-pub(crate) fn samples() -> Vec<StoreError> {
+/// One of every [`StoreError`] variant, each once: for a table that must
+/// answer every one, and for [`diagnostic_samples`](crate::diagnostic_samples).
+pub fn store_error_samples() -> Vec<StoreError> {
     let stream = || Cover {
         aggregate: "account".to_string(),
         root: Some(angzarr_proto::v1::Uuid::from_bytes([7; 16])),

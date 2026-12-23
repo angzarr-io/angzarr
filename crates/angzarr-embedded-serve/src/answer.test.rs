@@ -2,7 +2,7 @@
 //! told, keyed as the coordinators key it.
 
 use angzarr_coordinator::angzarr_coordinator_base::{flat_args, Code, Coded};
-use angzarr_embedded::angzarr_ports::{Cause, StoreError};
+use angzarr_embedded::angzarr_ports::{store_error_samples, Cause, StoreError};
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::{KernelError, Recovery};
 
@@ -17,6 +17,43 @@ fn an_unknown_edition_is_not_found_under_the_stores_key() {
     let answered = super::coded(&KernelError::Store(store.clone()));
     assert_eq!(answered, Coded::from(&store));
     assert_eq!(answered.code, Code::NotFound);
+}
+
+/// Why: one store failure reaches a client by two ways, through the edge
+/// that reads the store itself and through the kernel, whose write the store
+/// refused. A client that keys on the answer must meet one key, one status
+/// and one set of args for one failure, whichever way it came, so every
+/// store error is answered alike by both; an error in an edition above all,
+/// whose stream is named apart from its edition.
+#[test]
+fn a_store_failure_is_answered_alike_by_the_kernel_and_by_the_edge() {
+    let in_edition = || Cover {
+        aggregate: "account".to_string(),
+        edition: Some("what-if".to_string()),
+        ..Default::default()
+    };
+    let mut errors = store_error_samples();
+    errors.extend([
+        StoreError::edition_not_forked(in_edition()),
+        StoreError::edition_ended(in_edition()),
+    ]);
+    let mut apart = Vec::new();
+    for error in errors {
+        let edge = Coded::from(&error);
+        let edge = format!("{} {edge}", edge.code as i32);
+        let kernel = (KernelError::Store(error.clone()).as_coded()).map_or_else(
+            || "no answer".to_string(),
+            |kernel| format!("{} {kernel}", kernel.grpc as i32),
+        );
+        if kernel != edge {
+            apart.push(format!("{error}\n    kernel {kernel}\n    edge   {edge}"));
+        }
+    }
+    assert!(
+        apart.is_empty(),
+        "answered apart:\n  {}",
+        apart.join("\n  ")
+    );
 }
 
 /// Why: a store that could not answer is the spec's

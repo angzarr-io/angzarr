@@ -1436,6 +1436,21 @@ fn a_resequenced_replay_on_an_ended_edition_is_refused() {
     let replay = keeping.replay(letter.id, 30);
     assert_eq!(replay.outcome(), WireOutcome::Failed);
     assert_eq!(why_code(&replay), "ANGZARR_REASON_EDITION_ENDED");
+    let Some(ReplayWhy::Reason(why)) = &replay.why else {
+        unreachable!("a reason, by its code");
+    };
+    // The key's args as the store's own refusal gives them: the stream
+    // apart from its edition.
+    assert_eq!(
+        why.flat_args(),
+        [
+            (
+                "stream".to_string(),
+                "account/0a000000-0000-0000-0000-000000000001".to_string()
+            ),
+            ("edition".to_string(), "what-if".to_string()),
+        ]
+    );
     assert_eq!(
         keeping.keeper.reacts.load(SeqCst),
         reacts,

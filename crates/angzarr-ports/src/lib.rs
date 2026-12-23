@@ -143,7 +143,7 @@ pub mod memory;
 
 pub use changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange, CHANGES_PAGE};
 pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
-pub use error::{Arg, Cause, Recovery, StoreError, Unavailability};
+pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
 pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
@@ -196,7 +196,7 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
 /// in every locale, using exactly its args
 /// ([`coded_diagnostic::catalog::check`]).
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    let stores = (error::samples().into_iter())
+    let stores = (store_error_samples().into_iter())
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
     let codecs = (message::samples().into_iter())
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);

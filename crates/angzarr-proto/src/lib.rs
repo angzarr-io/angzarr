@@ -138,6 +138,7 @@ pub enum ReasonSurface {
     Readiness,
 }
 
+pub use coded_error::CodedError;
 pub use google::protobuf::Any;
 pub use io::angzarr::v1;
 pub use send::{BoxFuture, MaybeSend, MaybeSync, Spawn};
@@ -173,6 +174,7 @@ pub fn reason_key_args(key: &str) -> Option<&'static [&'static str]> {
 }
 
 mod any;
+mod coded_error;
 mod diagnostic;
 pub mod ids;
 pub mod protos;

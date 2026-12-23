@@ -388,9 +388,11 @@ fn a_command_to_an_edition_not_forked_is_refused_and_writes_nothing() {
         coded.grpc,
         crate::angzarr_router::error::GrpcCode::FailedPrecondition
     );
+    // The stream alone: its edition is the other arg (C-0633), as the store's
+    // own refusal of the write names it.
     assert_eq!(
         coded.extras.get("stream").map(String::as_str),
-        Some(crate::error::cover_text(&stream).as_str())
+        Some("account/0a000000-0000-0000-0000-000000000001")
     );
     assert_eq!(
         coded.extras.get("edition").map(String::as_str),
@@ -438,9 +440,11 @@ fn an_input_to_an_ended_edition_is_refused_before_its_handler() {
         coded.grpc,
         crate::angzarr_router::error::GrpcCode::FailedPrecondition
     );
+    // The stream alone: its edition is the other arg (C-0633), as the store's
+    // own refusal of the write names it.
     assert_eq!(
         coded.extras.get("stream").map(String::as_str),
-        Some(crate::error::cover_text(&stream).as_str())
+        Some("account/0a000000-0000-0000-0000-000000000001")
     );
     assert_eq!(
         coded.extras.get("edition").map(String::as_str),
