@@ -136,7 +136,7 @@ impl Handled {
     /// The state of the `D` stream `stream` as the call left it
     /// ([`Recorded::state`]): from the commit itself, never read after it.
     /// `None` for a duplicate, which recorded nothing (a duplicate's stream
-    /// is the caller's to [`Kernel::load`]).
+    /// is the caller's to [`Kernel::load`](crate::Kernel::load)).
     pub fn state<D: Aggregate>(
         &self,
         stream: &Cover,

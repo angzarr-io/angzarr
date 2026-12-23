@@ -23,7 +23,7 @@ use crate::stores::Stores;
 
 /// An [`App`] being built from its parts: its registry, its [`Stores`],
 /// and the kernel's settings, each the kernel's default until set, as
-/// [`Kernel`]'s are, but its time: [`TokioTime`], the host runtime's.
+/// [`Kernel`](angzarr_embedded::Kernel)'s are, but its time: [`TokioTime`](crate::TokioTime), the host runtime's.
 /// [`AppBuilder::start`] starts it.
 pub struct AppBuilder<R: Stores> {
     pub(crate) host: Host,
@@ -75,11 +75,11 @@ impl<R: Stores> AppBuilder<R> {
     /// The host's time ([`Time`]): what the kernel waits out a backoff
     /// and times a SIMPLE call on ([`Settings::time_with`]), what its bus
     /// waits on and stamps a served step with, and what its wedge watch
-    /// ticks on. Until given, [`TokioTime`], on the timer of the host's
+    /// ticks on. Until given, [`TokioTime`](crate::TokioTime), on the timer of the host's
     /// tokio runtime, with no thread of its own. Its draw is the host's
     /// randomness for every backoff of the App's: the kernel's retries,
     /// its bus's held deliveries, its rejoin and its test writes
-    /// ([`TokioTime::drawing`] gives the host's own).
+    /// ([`TokioTime::drawing`](crate::TokioTime::drawing) gives the host's own).
     pub fn time_with(mut self, time: Arc<dyn Time>) -> AppBuilder<R> {
         self.settings = self.settings.time_with(time);
         self
@@ -247,12 +247,12 @@ impl<R: Stores> AppBuilder<R> {
     /// at start ([`AppBuilder::resume_at_start`], by default those
     /// [`Stores::at_start`] names) is opened: one that refuses its open
     /// (migrations pending, a backup it cannot create, damage, a file it
-    /// may not open: any [`StoreError`]) fails the start with
+    /// may not open: any [`StoreError`](angzarr_embedded::StoreError)) fails the start with
     /// [`HostError::Store`], carrying the refusal, never
     /// retried, the host's children stopped and its stores closed again
     /// first (decision 14.164, C-1194). Then the outbox entries a crash
     /// left unsent in each of those stores are sent
-    /// ([`Kernel::resume`]) sampled from the host's time
+    /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)) sampled from the host's time
     /// ([`App::sample`]), listing no stream and
     /// reading no history (decision 14.166). What
     /// else a crash left owed is run when an event of its stream next
@@ -278,7 +278,7 @@ impl<R: Stores> AppBuilder<R> {
     /// C-1207). A handler no letter holds is read nothing. A store lost for good meanwhile
     /// (decision 14.164; `health.md` §5) ends the bus's serve, which is
     /// never rejoined, so a lift through it is answered
-    /// [`CatchUpError::StoreLost`] at once, never waited on: the start
+    /// [`CatchUpError::StoreLost`](angzarr_embedded::CatchUpError::StoreLost) at once, never waited on: the start
     /// returns, the answer in [`App::lifted`], and STORE_LOST, set as the
     /// store's call failed, takes its liveness down for the restart that
     /// mends it.

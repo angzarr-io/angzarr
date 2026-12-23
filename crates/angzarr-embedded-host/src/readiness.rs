@@ -132,9 +132,9 @@ where
     /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
     /// streams (decision 14.161), as is a stream it holds in the runtime's
     /// memory at a retryable failure it did not retry, which no letter
-    /// records ([`Kernel::held_in_memory`]; decision 14.165); either way it
+    /// records ([`Kernel::held_in_memory`](angzarr_embedded::Kernel::held_in_memory); decision 14.165); either way it
     /// is HALTED while the streams its park marks hold call for its failure
-    /// setting's halt ([`Kernel::halted`]; decisions 14.163 and 14.176);
+    /// setting's halt ([`Kernel::halted`](angzarr_embedded::Kernel::halted); decisions 14.163 and 14.176);
     /// an aggregate's is empty. A served handler's held
     /// streams and its letters are read as one state: a hold is never
     /// answered beside park marks read before it. A projector keeping its

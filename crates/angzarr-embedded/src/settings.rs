@@ -167,7 +167,7 @@ impl Settings {
     }
 
     /// Bounds a SIMPLE call's wait for the projectors it names
-    /// ([`Kernel::handle_sync`]) by `deadline`, timed on the kernel's
+    /// ([`Kernel::handle_sync`](crate::Kernel::handle_sync)) by `deadline`, timed on the kernel's
     /// time; `None` waits for as long as they take. Unset, it is
     /// [`DEFAULT_SYNC_DEADLINE`](crate::DEFAULT_SYNC_DEADLINE) once the
     /// host gives its time ([`Settings::time_with`]), and `None` without one,

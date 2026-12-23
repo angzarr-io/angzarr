@@ -348,7 +348,7 @@ impl<R: Stores> App<R> {
     /// shared, as [`AppBuilder::runtime_conditions`] handed them: STOPPING
     /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST,
     /// STORE_DAMAGED and STORE_LOCKED as its calls' store outcomes say
-    /// ([`Observed`]); WRITER_WEDGED by each store's wedge watch, naming the store. A
+    /// ([`Observed`](angzarr_embedded::Observed)); WRITER_WEDGED by each store's wedge watch, naming the store. A
     /// component's conditions are never here ([`App::readiness`]).
     pub fn runtime_conditions(&self) -> RuntimeConditions {
         self.opening.conditions.clone()
