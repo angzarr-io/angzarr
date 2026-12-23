@@ -70,7 +70,7 @@ What angzarr promises those who build on it:
 
 A **stream** is the events of one thing, such as one order, in order.
 
-**Books** are only packaging. As in a real one, a book has **pages**, in order, and a **cover** that says which stream it belongs to. Each page is a command, an event or a fact. The cover names the aggregate, the **root** (which order), and the **edition**, when it is a fork of the main history. A stream may be carried in many books, and how it is divided among them means nothing.
+A **page** is one command, event or fact. A **book** is just a group of pages, with a **cover** that says which stream they belong to: the aggregate, the **root** (which order), and the **edition**, when it is a fork of the main history. The same pages can be regrouped into different books at any time, and nothing changes in what they mean.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
