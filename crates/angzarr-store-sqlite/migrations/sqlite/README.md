@@ -53,7 +53,7 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0017 | The store's identity (`store_identity`), made again by an import. |
 | 0018 | The feed park marks (`feed_park_marks`): the letters that park an ingester's feed, with where it holds the feed and the position past the failing record. |
 | 0019 | Each reactor's state on each stream it reacts to (`reactor_states`), with the version its next write expects, stamped with its wire version as `snapshots` rows are. |
-| 0020 | What a handler waits on beside its position (`positions.waiting`), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
+| 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in
@@ -121,7 +121,10 @@ them; an import refuses a store holding any.
 Migration 0020 adds `positions.waiting`, what a handler waits on beside its
 position (angzarr-ports' `Waiting`): NULL for nothing, `''` for a stream it
 has not finished, else the failure's stable code, never a message or an
-argument, since a purge keeps the positions. It marks each stream the letters
+argument, since a purge keeps the positions. `positions.target` names the
+aggregate whose failure it is, NULL for the handler's own and in every row
+the migration marks; a `CHECK` keeps it from standing beside no failure. It
+marks each stream the letters
 of `park_marks` park (`'dead-lettered'`, at 0 where the handler has no
 position). A build before 0016 recorded no park: it held a stream by its
 handler's letter about the very event the position is at (0 with no

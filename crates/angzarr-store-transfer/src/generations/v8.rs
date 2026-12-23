@@ -1,5 +1,6 @@
 //! Schema version 8: version 7's records, each handler's position with what
-//! the handler waits on there (angzarr-ports' `Position::waiting`), and each
+//! the handler waits on there (angzarr-ports' `Position::waiting`) and the
+//! aggregate it waits for (`target`, which the step never names), and each
 //! suspension of a stream with the stream's edition; and the step that brings
 //! version 7 to it. The current version: what an import
 //! lands, through the build's descriptors, and what an upgrade writes.
@@ -69,7 +70,8 @@ pub enum Record {
 
 /// A handler's position on a stream, and what it waits on there: a
 /// failure's stable code, or `""` for work it has not finished; absent
-/// while it waits on nothing.
+/// while it waits on nothing; and the aggregate whose failure it is, absent
+/// where that is not named, and only ever beside a failure.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PositionRecord {
@@ -78,6 +80,8 @@ pub struct PositionRecord {
     pub next: Count,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// A suspension in place: its aggregate, its stream's root (a `UUID` in
@@ -157,6 +161,7 @@ fn record(r: v7::Record, waiting: &mut BTreeMap<Place, Waits>) -> Record {
                 handler: p.handler,
                 next: p.next,
                 waiting: waits.map(|waits| waits.on.to_string()),
+                target: None,
             })
         }
         v7::Record::ReactorState(s) => Record::ReactorState(s),
@@ -292,6 +297,7 @@ impl From<v7::Export> for Export {
                 handler,
                 next: Count(0),
                 waiting: Some(on.to_string()),
+                target: None,
             });
             records.insert(
                 at,

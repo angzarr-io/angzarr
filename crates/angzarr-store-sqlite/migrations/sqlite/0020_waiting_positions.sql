@@ -8,6 +8,12 @@
 -- handler stopped at the stream's first event.
 ALTER TABLE positions ADD COLUMN waiting TEXT;
 
+-- The aggregate whose failure `waiting` is, where the handler waits for that
+-- target; NULL for a failure of its own and for one nobody named, and only
+-- ever beside a failure.
+ALTER TABLE positions ADD COLUMN target TEXT
+CHECK (target IS NULL OR (target <> '' AND ifnull(waiting, '') <> ''));
+
 -- What a start reads: one handler's streams that wait, in stream order,
 -- whatever the number of streams it has handled.
 CREATE INDEX positions_waiting ON positions (handler, domain, edition, root)
@@ -50,7 +56,7 @@ WHEN NOT EXISTS (
 BEGIN
     INSERT INTO positions (handler, domain, edition, root, next, waiting)
     VALUES (OLD.component, OLD.domain, OLD.edition, OLD.root, 0, '')
-    ON CONFLICT (domain, edition, root, handler) DO UPDATE SET waiting = '';
+    ON CONFLICT (domain, edition, root, handler) DO UPDATE SET waiting = '', target = NULL;
 END;
 
 -- A suspension holds one stream, in its edition alone, or a whole aggregate

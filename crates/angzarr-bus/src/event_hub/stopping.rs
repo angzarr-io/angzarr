@@ -201,7 +201,7 @@ fn mark_of(one: &Unhandled) -> Option<Mark<'_>> {
         expected: from,
         next: from,
         waiting: Some(held.map_or(Waiting::Unfinished, |hold| {
-            Waiting::of(&hold.error.key, None)
+            Waiting::of(&hold.error.key, hold.target.as_deref())
         })),
     })
 }

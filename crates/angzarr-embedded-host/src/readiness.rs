@@ -77,10 +77,8 @@ where
             halted: self.kernel.halted(component, parked.len()),
             parked,
             failed: (waiting.into_iter())
-                .filter_map(|(stream, position, _)| match position.waiting? {
-                    Waiting::Failed(code) => Some((stream, code)),
-                    Waiting::Unfinished | Waiting::Target { .. } => None,
-                })
+                .filter_map(|(stream, position, _)| Some((stream, position.waiting?)))
+                .filter(|(_, waiting)| *waiting != Waiting::Unfinished)
                 .collect(),
         })
     }
@@ -211,9 +209,10 @@ struct Marks {
     parked: Vec<Cover>,
     /// Whether its failure setting halts it on those (decision 14.163).
     halted: bool,
-    /// The streams a failure stopped it on, each with the failure's code. A
-    /// stream it only has work left on is not among them.
-    failed: Vec<(Cover, String)>,
+    /// The streams a failure stopped it on, each with the failure, which
+    /// names the target it waits for if it is not its own. A stream it only
+    /// has work left on is not among them.
+    failed: Vec<(Cover, Waiting)>,
 }
 
 impl Marks {
@@ -238,8 +237,8 @@ impl Marks {
         for held in &mut ready.held {
             let Some(stream) = &held.stream else { continue };
             held.parked = self.parked.contains(stream);
-            if let Some((_, code)) = self.failed.iter().find(|(failed, _)| failed == stream) {
-                held.code.clone_from(code);
+            if let Some((_, waiting)) = self.failed.iter().find(|(failed, _)| failed == stream) {
+                held.code = waiting.code().to_string();
             }
         }
         ready
