@@ -21,7 +21,7 @@ The application writes small pieces of business logic: what to decide, and how t
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader sends a command to learn something, and no command writes a read model.
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
-- **Components pass messages.** Handlers are told of events and react with commands and facts. Direct calls, through the coordinator, are the exception.
+- **Components pass messages.** Handlers are told of events and react with commands and facts.
 - **The system is eventually consistent.** A handler that missed something catches up on one stream when that stream's next event arrives, or when a person asks for it.
 
 ## Target Users
@@ -92,7 +92,7 @@ An **upcaster** is a helper, not a component. It is business logic that turns an
 
 ### Components and coordinators
 
-Every component has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service. Components pass messages to each other through their coordinators and the **bus**, never directly.
+Every component has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service. Components pass messages to each other through their coordinators, never directly: events over the **bus**, commands and facts by a gRPC call to the target's coordinator.
 
 ```mermaid
 flowchart LR
@@ -110,8 +110,7 @@ flowchart LR
   end
   bus --> hc
   bus --> pc
-  hc -->|commands, facts| bus
-  bus -->|commands, facts| ac
+  hc -->|"commands, facts (gRPC)"| ac
   pl --> model[(Read model)]
   reader[Reader] --> model
 ```
@@ -159,7 +158,12 @@ A reader never asks for a read model to be brought up to date. There are two kin
 A caller that must see its own write uses the synchronous command, whose answer carries the projector's result. If the projector cannot answer, the call fails but the command stands; sent again, it gets a sequence error.
 
 ### Transient first, durable when it is needed
-A projector or a reactor may keep what it knows in memory (transient) or in a store (durable). Transient is the usual choice for prototyping and early development, and may stay the right one where traffic is low. It fails under high traffic, since each load reads a whole stream. Moving to durable is an easy swap that changes no business logic. For a reactor the long-term choice also depends on its actions: a transient one may act again on old events after a restart, so it may stay transient only if its actions are idempotent, meaning that doing them twice changes nothing more than doing them once.
+What a projector or a reactor knows of one stream may be transient, in memory, or durable, kept as a snapshot is. Changing between them is the host's choice and changes no business logic. That storage is limited on purpose: one entry for each stream, found by its cover. A projector that must list or search keeps its own storage.
+
+Transient is the usual choice for prototyping and early development, and may stay the right one where streams are short and traffic is low, since each miss reads a whole stream. A reactor may stay transient only if its actions are idempotent, since its last one may be done twice. How far it got is always saved, so it never repeats a stream's history.
+
+### Forks are for asking "what if"
+Handlers, reactors included, are given a fork's events as they are given the main history's, and angzarr keeps their snapshots apart for each edition. **An author must look at the edition**: a reactor that does not may charge a real card for an imaginary order. A stream's full address is its aggregate, its root and its edition, never the root alone.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
@@ -174,7 +178,7 @@ A **transient** passes by itself, such as a database that is away: angzarr tries
 While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message until it is handled, or a person has the handler skip it. No failure that a handler answers with stops its other streams; only a person may suspend one.
 
 ### Components communicate by passing messages
-Commands, facts and events, carried by the bus, are the way components communicate. Two things are direct gRPC calls to the coordinator instead, because someone is waiting for the answer: a synchronous call, and an exception callback, such as the one that tells a sender its command was refused. Components never call each other. Using calls throughout was the alternative; it ties a component to others being up at the same moment.
+Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate, by a gRPC call to its coordinator, and the answer comes back the same way: accepted, or refused. If the target is away, the message waits and is tried again; an outbox keeps it through a crash. Sending commands through a broker was the alternative; every aggregate would need a queue of its own, and a way back for refusals.
 
 ### The coordinator has the final say
 Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.
