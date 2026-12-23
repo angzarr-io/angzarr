@@ -38,23 +38,25 @@ use crate::open::Opening;
 /// `kernel`'s memory told to start the host's resend when an owner of it is
 /// left owing: on a task of the host's spawner, through a kernel on that
 /// memory, on `store`, the open store named `name`.
-pub(crate) fn resend_on<S>(opening: &Opening, name: &str, kernel: &Kernel, store: Arc<S>)
+pub(crate) fn resend_on<S>(opening: &Opening, name: &str, kernel: &Kernel, store: &Arc<S>)
 where
     S: Store + Send + Sync + 'static,
 {
-    // Weak: the memory holds what it tells, which must not hold it.
+    // Weak: the memory holds what it tells, which must not hold it; and a
+    // kernel its host keeps holds the memory, and must not hold the store.
     let memory = Arc::downgrade(kernel.memory());
+    let store = Arc::downgrade(store);
     let (settings, name) = (Arc::clone(&opening.settings), name.to_string());
     let (conditions, spawn) = (opening.conditions.clone(), Arc::clone(&opening.spawn));
     kernel.memory().on_owing(Arc::new(move || {
-        let Some(memory) = memory.upgrade() else {
+        let (Some(memory), Some(store)) = (memory.upgrade(), store.upgrade()) else {
             return;
         };
         if !memory.start_resend() {
             return;
         }
         let kernel = Kernel::of_store(&settings, &name).remember_in(memory);
-        let resend = resending(kernel, conditions.clone(), Arc::clone(&store));
+        let resend = resending(kernel, conditions.clone(), store);
         spawn.spawn(Box::pin(resend));
     }));
 }

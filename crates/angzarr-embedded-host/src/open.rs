@@ -99,7 +99,7 @@ impl Opening {
         let observed = Observed::new(store, self.conditions.clone()).watched(Arc::clone(&watch));
         let store = Arc::new(observed);
         let recovering = wedged::recovering(Arc::clone(&store), time(), self.backoff, &*self.spawn);
-        crate::owed::resend_on(self, name, &kernel, Arc::clone(&store));
+        crate::owed::resend_on(self, name, &kernel, &store);
         let handlers = self.in_process.then(|| {
             let spawn = OffWorker {
                 spawn: Arc::clone(&self.spawn),
