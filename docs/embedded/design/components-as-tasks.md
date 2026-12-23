@@ -70,14 +70,15 @@ angzarr code starts its own runtime.
   the store first, its mark moved past what it answered
   (`StorePort::write_mark`, through the crate's one `step_write`), so the
   stream's next commit does not hand those events again.
-- **No bus given, the bus is driven on the caller's call.** An App with no
-  bus (angzarr-embedded-host `driven.rs`) reads the store's change feed
-  for a cursor before the call and, once the kernel has answered, drives
-  the bus from it (`Bus::drive`, `angzarr_bus::Hub::drive`) until it is
-  quiet: the registry's policies, process managers and projectors run in
-  the caller's future, by the same handlers a served bus runs
-  (`angzarr-embedded`'s `Driver`: driven, a failure leaves the work owed,
-  never retried or held). A reaction's failure is not the caller's.
+- **No bus given, the handlers run on tasks of their own.** An App with no
+  bus runs its registry's policies, process managers and projectors through
+  `angzarr-embedded`'s `EventHandlers`: a hub for each
+  (`angzarr_bus::event_hub`), fed by the store's commits, its tasks on the
+  host's spawner. A call returns at its own commit and waits for no
+  handler; `App::quiet` and `App::caught_up` are how a host waits. A
+  reaction's failure is not the caller's: the handler's setting decides it.
+  At a start a handler takes up its own marks, and what a crash left it
+  owing in the outbox is sent; no position is compared with its stream.
 - `Kernel::resume` sends what a process manager's outbox still owes
   (`Run::relay_owed`); what else a crash left owed is run by the bus when
   an event of its stream next arrives, or at a catch-up an operator
@@ -96,7 +97,7 @@ angzarr code starts its own runtime.
     `OrderingKey` up to `Credit`, all inside ONE `serve` future (no spawn).
   - Every receiver is the bus's (decision 14.171): the registry's,
     subscribed by `Bus::registered`, and any projector subscribed beside
-    them. Served or driven (§2.1), the handlers are the
+    them. Served, or on tasks (§2.1), the handlers are the
     same.
   - **A policy step**, `Kernel::react_served` (`served.rs`), follows the
     outbox design: `Run::orders` (`PolicyService::react`, its outputs checked and
@@ -139,8 +140,7 @@ angzarr code starts its own runtime.
     `business_may_block`.
   - **The App hosts the bus.** `AppBuilder::bus_over(transport)`
     (a transport that also publishes, such as angzarr-bus-nats'
-    `NatsTransport` over the host's client) or
-    `AppBuilder::bus_from_store(every)`; its serve is a task
+    `NatsTransport` over the host's client); its serve is a task
     handed to the host's spawner (`AppBuilder::spawn_on`). It is offered over
     one store (an `Arc` of the host's adapter). `App::readiness` is each
     component's readiness (BEHIND from the bus, DEGRADED and UNDELIVERED
@@ -201,7 +201,6 @@ angzarr code starts its own runtime.
 
 | # | What is shared | Between | Symbol |
 |---|---|---|---|
-| X1 | One future: an App given no bus drives every receiver on the caller's call | the called aggregate, every policy, process manager and projector its events reach, every target | `Bus::drive` (angzarr-embedded-host `driven.rs`) |
 | X2 | One `&Registry` read by all components, the targets' `CommandHandlerService` called directly | policy to target | `Run::attempt` through `coordinator::decide` |
 | X3 | One store handle (`StorePort`) writing several components' rows in one step | the policy's outbox entries and position, then the target's events, then the entry cleared | `StorePort::write_managed`, `StorePort::write`, `StorePort::clear_entry` |
 | X4 | The caller's answer carries other components' outcomes | caller and downstream components | `Handled::books`, `Failure::Downstream`, `Failure::Projection` |
@@ -210,7 +209,7 @@ angzarr code starts its own runtime.
 | X7 | A source's upcaster called inside the policy's run | the source aggregate's upcaster and the policy | `Run::parts` through `Catalog::upcast_pages` |
 | X8 | `Arc<Mutex<..>>` lanes inside the hub, shared by every instance of a subscription | within one component | `Hub` internals |
 
-X8 is internal to one component and stays. X1 to X7 are what the tasks
+X8 is internal to one component and stays. X2 to X7 are what the tasks
 remove.
 
 ## 3. Design
@@ -363,7 +362,7 @@ Each is shown to the owner before it lands.
 5. angzarr-embedded-host (its spawner, `Launcher::spawn_on` and a required
    `AppBuilder::spawn_on`, is S1's, in place):
    - the bus is offered per store key, not over one store only, behind the
-     same `bus_over` and `bus_from_store` API, and `start` returns once
+     same `bus_over` API, and `start` returns once
      every subscription is subscribed;
    - the `Remote*Handler` types become the generated gRPC clients of the service
      traits.
@@ -580,10 +579,10 @@ finished and dropped, and whose books come to what the test scripts),
 
 In place:
 
-- the App hosts a bus (`AppBuilder::bus_over`, `bus_from_store`;
+- the App hosts a bus (`AppBuilder::bus_over`;
   `App::catch_up`), and `AppBuilder::start` fails on a refused bus (§2.2);
 - every receiver, the registry's projectors included, is the bus's
-  (decision 14.171), driven on the call when the App hosts no bus (§2.1),
+  (decision 14.171), run on tasks beside the store when the App hosts no bus (§2.1),
   and every projector keeps a position per stream through the shared
   `step_write`;
 - a sync call's named projectors are handed the call's books from their
@@ -657,9 +656,7 @@ Remains:
   - `App::handle_in` and the other verbs call its local client;
     angzarr-embedded-serve is the gRPC server of the same trait.
 - **Removed:**
-  - the driven bus's run of policies and process managers on the
-    caller's future (`Bus::drive`, angzarr-embedded-host `driven.rs`), and
-    the relay deciding a target in the owner's future (`Run::sent`,
+  - the relay deciding a target in the owner's future (`Run::sent`,
     `step` and `attempt` through `coordinator::decide`);
   - `Kernel::resume`, which becomes start-up catch-up per task (Q8);
   - `OnHandlerFailure` moves to the policy task's config.

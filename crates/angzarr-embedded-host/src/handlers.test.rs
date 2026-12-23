@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{Outcome, Report};
-use angzarr_embedded::angzarr_ports::Cause;
+use angzarr_embedded::angzarr_ports::{Cause, EventStore as _, Outbox, OutboxEntry, Uuid, Write};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
@@ -18,12 +18,13 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::Logged;
 use angzarr_embedded::v1::{
-    component_descriptor, ComponentDescriptor, ProjectorDescriptor, ReadinessCondition,
-    RuntimeCondition,
+    command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor, EventRef,
+    Produced, ProjectorDescriptor, ReadinessCondition, RuntimeCondition, Sequence,
 };
 use angzarr_embedded::{Any, Backoff, OnRetryable, Registry, Spawn, StoreError};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
+use prost::{Message as _, Name as _};
 use tokio::sync::Notify;
 
 use crate::bus::tests::{
@@ -314,6 +315,71 @@ async fn what_waits_at_a_stop_is_named_and_handed_at_the_next_start() {
     let ready = app.readiness(VIEW).await.unwrap().expect("a component");
     assert!(ready.held.is_empty(), "{ready:?}");
     app.shutdown(Duration::ZERO).await;
+}
+
+/// Why: a crash between a policy's write and the sending of its output leaves
+/// the output owed on a stream that is done and has no mark, so nothing but
+/// the start would send it. Registered with the event already committed, the
+/// policy is handed nothing: what lands is the owed output, sent once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_output_a_crash_left_owed_is_sent_at_the_start() {
+    let store = MemoryStore::new();
+    let app = running(&store, registry(), current()).await;
+    seat(&app, 1).await;
+    app.shutdown(Duration::ZERO).await;
+    let entry = owed_sit_down();
+    let write = Write {
+        outbox: std::slice::from_ref(&entry),
+        ..Write::by(&entry.origin)
+    };
+    store.write(write).await.expect("the entry is written");
+
+    let app = running(&store, registered(&View::default()), current()).await;
+    app.quiet().await;
+
+    assert_eq!(pages(&store, &cover("player")).len(), 1);
+    let left = Outbox::pending(&store, usize::MAX).await;
+    assert_eq!(left.expect("the outbox"), []);
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// The seating policy's SitDown for the table's first event, as its step
+/// writes it to the outbox.
+fn owed_sit_down() -> OutboxEntry {
+    let id = Uuid::from_bytes([0xa5; 16]);
+    let origin = seating_descriptor().name;
+    let trigger = EventRef {
+        stream: Some(cover("table")),
+        sequence: Some(Sequence::at(0)),
+    };
+    let sit = Any {
+        type_url: "/test.player.v1.SitDown".to_string(),
+        value: Default::default(),
+    };
+    let produced = Produced {
+        component: origin.clone(),
+        causation: Some(trigger.clone()),
+        ..Produced::default()
+    };
+    let book = CommandBook {
+        cover: Some(cover("player")),
+        page: Some(CommandPage {
+            command_id: Some(id.into()),
+            provenance: Some(command_page::Provenance::Produced(produced)),
+            payload: Some(sit),
+            ..CommandPage::default()
+        }),
+    };
+    OutboxEntry {
+        id,
+        origin,
+        message: Any {
+            type_url: format!("/{}", CommandBook::full_name()),
+            value: book.encode_to_vec().into(),
+        },
+        edition: None,
+        trigger,
+    }
 }
 
 /// Why: work a stop cuts off was named nowhere, and a stream with no later
