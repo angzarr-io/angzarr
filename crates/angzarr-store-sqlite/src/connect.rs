@@ -1,6 +1,8 @@
 //! The host's way to make a store's connections ([`SqliteConnections`])
 //! as the store's guarantees want them: every connection made now and held
-//! until the host closes them, none ever made again. A store never calls
+//! until the host closes them, none ever made again, and with them the
+//! way to open one more for as long as a test write of the file takes
+//! (`EventStore::probe`). A store never calls
 //! anything here; a host calls it (or sqlite-store-opener does for it),
 //! holds what it gives, and hands it to [`SqliteStore::over`].
 //!
@@ -402,8 +404,8 @@ pub(crate) async fn file(
     };
     let calls = make(settings.connections, options.clone()).await?;
     let reads = make(settings.readers, options.clone().read_only(true)).await?;
-    let watch = make(1, options).await?;
-    let connections = SqliteConnections::on_file(calls, reads, watch, backups).probed();
+    let watch = make(1, options.clone()).await?;
+    let connections = SqliteConnections::on_file(calls, reads, watch, backups).probed(options);
     #[cfg(test)]
     let connections = connections.counted(opened);
     Ok(connections)

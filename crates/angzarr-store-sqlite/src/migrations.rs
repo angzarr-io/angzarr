@@ -416,6 +416,7 @@ pub(crate) async fn open_writing(
     }
     crate::stamp::check(&mut conn).await?;
     drop(conn);
+    connections.reached().await.map_err(opening)?;
     connections.settled().await;
     Ok(connections)
 }
@@ -445,6 +446,7 @@ pub(crate) async fn open_reading(
     }
     crate::stamp::check(&mut conn).await?;
     drop(conn);
+    connections.reached().await.map_err(opening)?;
     connections.settled().await;
     Ok(connections)
 }

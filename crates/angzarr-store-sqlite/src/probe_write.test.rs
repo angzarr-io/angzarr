@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 
 use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{Arg, CommitNotify, EventStore, StoreError, StreamRef, Unavailability};
+use angzarr_ports::{CommitNotify, EventStore, StoreError, StreamRef, Unavailability};
 use file_system::Fs;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection};
@@ -204,7 +204,10 @@ async fn a_probe_that_finds_another_stores_file_answers_the_store_is_lost() {
     open(&other).await.unwrap().close().await.unwrap();
     let store = open(&path).await.unwrap();
     let theirs = contents(&other).await;
-    real().rename(&path, &beside(&path, "-aside")).unwrap();
+    for file in ["", "-wal", "-shm"] {
+        let aside = beside(&path, &format!("-aside{file}"));
+        real().rename(&beside(&path, file), &aside).unwrap();
+    }
     real().rename(&other, &path).unwrap();
     let probed = store.probe().await;
     assert!(matches!(probed, Err(StoreError::Lost { .. })), "{probed:?}");
@@ -231,11 +234,17 @@ async fn a_probe_of_a_store_opened_to_read_fails() {
 #[tokio::test]
 async fn a_probe_that_meets_another_writers_lock_is_contention() {
     let path = database();
-    let settings = crate::connect::Settings {
-        busy_timeout: std::time::Duration::ZERO,
-        ..crate::test_database::settings()
-    };
-    let store = SqliteStore::over(crate::connect::to_write(&path, &settings).await.unwrap());
+    open(&path).await.unwrap().close().await.unwrap();
+    let impatient = SqliteConnectOptions::new()
+        .filename(&path)
+        .busy_timeout(std::time::Duration::ZERO);
+    let calls = SqlitePoolOptions::new().connect_with(impatient);
+    let store = SqliteStore::over(SqliteConnections::on_file(
+        calls.await.unwrap(),
+        hosts_pool(&path, 1).await,
+        hosts_pool(&path, 1).await,
+        Backups::Skip,
+    ));
     let mut writer = another(&path).await;
     let tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let probed = store.probe().await;
@@ -290,112 +299,112 @@ async fn a_probe_with_no_way_to_open_uses_a_connection_held() {
     store.close().await.unwrap();
 }
 
-/// A full disk under SQLite's write-ahead log: the kernel's own, by the
-/// device that refuses every write with "no space left". Linux has it.
+/// A disk with no room, met by SQLite itself. The kernel gives one to a
+/// process whose files may not grow past nothing (`ulimit -f 0`), refusing
+/// each byte SQLite writes while every read goes on: so the half of a test
+/// that meets it runs in a process of its own, this binary again, on the
+/// file the test made, whose log the test left empty and holds open. (Not
+/// a link to `/dev/full` in the log's place, which SQLite refuses to
+/// follow; nor SQLite's own page limit, which refuses only a write that
+/// needs a new page, and a test write needs none.)
 #[cfg(target_os = "linux")]
 mod full {
     use super::*;
 
-    /// The write-ahead log of the file at `path`, emptied, moved aside and
-    /// a link to `/dev/full` in its place: a connection opened now finds an
-    /// empty log, and every frame it writes there finds the disk full. Ones
-    /// open already keep the log moved aside.
-    async fn fill(path: &Path) {
+    /// The database a test's half on the full disk is given, by this
+    /// variable.
+    const DATABASE: &str = "ANGZARR_TEST_FULL_DISK";
+
+    /// The database to meet a full disk on, where this process is a test's
+    /// half on one.
+    fn disk_full() -> Option<std::path::PathBuf> {
+        std::env::var_os(DATABASE).map(Into::into)
+    }
+
+    /// `test` of this module run again on the database at `path`, in a
+    /// process no file of which can take a byte, `SIGXFSZ` ignored so that
+    /// the write fails and not the process.
+    async fn again_on_a_full_disk(test: &str, path: &Path) {
         let mut conn = another(path).await;
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&mut conn)
             .await
             .unwrap();
         conn.close().await.unwrap();
-        real()
-            .rename(&beside(path, "-wal"), &beside(path, "-room"))
+        let module = module_path!().split_once("::").unwrap().1;
+        let run = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::{test}"), "--nocapture"])
+            .env(DATABASE, path)
+            .output()
             .unwrap();
-        real()
-            .symlink_dir(Path::new("/dev/full"), &beside(path, "-wal"))
-            .unwrap();
-    }
-
-    /// Room again: the log back in its place.
-    fn make_room(path: &Path) {
-        real().remove_file(&beside(path, "-wal")).unwrap();
-        real()
-            .rename(&beside(path, "-room"), &beside(path, "-wal"))
-            .unwrap();
-    }
-
-    /// Whether `probed` is SQLite's own full disk (its result code 13).
-    fn is_full(probed: &Result<(), StoreError>) -> bool {
-        matches!(
-            probed,
-            Err(StoreError::Unavailable { class: Unavailability::Unwritable, cause })
-                if cause.args.contains(&("errno", Arg::Uint(13)))
-        )
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
     }
 
     /// Why: the test write exists to tell a full disk from one with room.
     /// SQLite writes nothing for a row set to what it holds already, and
-    /// says ok, on a full disk as well: the first half here is that trap,
-    /// met on the same disk, and what the store's test write must not do.
+    /// says ok, on a full disk as well: the first statement here is that
+    /// trap, met on the same disk, and what the store's test write must not
+    /// do. Where it fails it leaves the store byte for byte as it was: half
+    /// way, the identity flipped and not put back, the store would be named
+    /// another's, and every projector that keeps its own position would
+    /// clear itself.
     #[tokio::test]
     async fn a_probe_on_a_full_disk_fails() {
-        let path = database();
-        let store = open(&path).await.unwrap();
-        append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
-        fill(&path).await;
-
-        let mut conn = another(&path).await;
-        let same = sqlx::query("UPDATE store_identity SET identity = identity WHERE id = 1")
-            .execute(&mut conn)
-            .await;
-        assert!(same.is_ok(), "a row set to itself writes nothing: {same:?}");
-        conn.close().await.unwrap();
-
-        let probed = store.probe().await;
-        assert!(is_full(&probed), "{probed:?}");
-        make_room(&path);
-        assert_eq!(store.probe().await, Ok(()), "the disk has room again");
-        store.close().await.unwrap();
-    }
-
-    /// Why: a test write that failed half way, the identity flipped and not
-    /// put back, would leave the store named another's: every projector
-    /// that keeps its own position would clear itself.
-    #[tokio::test]
-    async fn a_probe_that_fails_leaves_the_store_byte_for_byte_in_content() {
+        if let Some(path) = disk_full() {
+            let mut conn = another(&path).await;
+            let same = sqlx::query("UPDATE store_identity SET identity = identity WHERE id = 1")
+                .execute(&mut conn)
+                .await;
+            assert!(same.is_ok(), "a row set to itself writes nothing: {same:?}");
+            let store = open(&path).await.unwrap();
+            for _ in 0..2 {
+                let probed = store.probe().await;
+                assert!(unwritable(&probed), "{probed:?}");
+            }
+            assert!(append(&store, stream(1), 1, &[page(1, 2)]).await.is_err());
+            return;
+        }
         let path = database();
         let store = open(&path).await.unwrap();
         append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
         let before = contents(&path).await;
-        fill(&path).await;
-        let probed = store.probe().await;
-        assert!(is_full(&probed), "{probed:?}");
-        make_room(&path);
+        again_on_a_full_disk("a_probe_on_a_full_disk_fails", &path).await;
         assert_eq!(contents(&path).await, before);
+        assert_eq!(store.probe().await, Ok(()), "the disk has room here");
         assert_eq!(append(&store, stream(1), 1, &[page(1, 2)]).await, Ok(2));
         store.close().await.unwrap();
     }
 
     /// Why: a store over a host's own connections has no way to open one,
     /// so it tests on one it holds, and that one meets a full disk as a
-    /// new one does. A connection that comes back with its test write
-    /// still open would fail the next call.
+    /// new one does. A connection that came back with its test write still
+    /// open would fail the next call.
     #[tokio::test]
     async fn a_probe_on_a_held_connection_meets_a_full_disk() {
-        let path = database();
-        let first = open(&path).await.unwrap();
-        fill(&path).await;
-        let store = over_a_hosts_own(&path).await;
-        for _ in 0..3 {
-            let probed = store.probe().await;
-            assert!(is_full(&probed), "{probed:?}");
+        if let Some(path) = disk_full() {
+            let store = over_a_hosts_own(&path).await;
+            for _ in 0..3 {
+                let probed = store.probe().await;
+                assert!(unwritable(&probed), "{probed:?}");
+            }
+            let read = store.read(stream(1), 0, None).await.unwrap();
+            assert_eq!(read.next_sequence, 1, "and reads go on");
+            return;
         }
-        assert_eq!(
-            store.read(stream(1), 0, None).await.unwrap().next_sequence,
-            0
-        );
+        let path = database();
+        let store = open(&path).await.unwrap();
+        append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+        let before = contents(&path).await;
+        again_on_a_full_disk("a_probe_on_a_held_connection_meets_a_full_disk", &path).await;
+        assert_eq!(contents(&path).await, before);
         store.close().await.unwrap();
-        make_room(&path);
-        first.close().await.unwrap();
     }
 }
 

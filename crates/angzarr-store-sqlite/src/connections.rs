@@ -1,14 +1,23 @@
 //! What a store reads and writes with: connections the host made and
-//! holds, handed in as sqlx pools ([`SqliteConnections`]). A store never
-//! opens a connection: every call and every read unit takes one of these
-//! and gives it back. [`crate::connect`] is the host's way to make them as
-//! the store's guarantees want them; a host may make its own instead.
+//! holds, handed in as sqlx pools ([`SqliteConnections`]). A store
+//! opens no connection for a call: every call and every read unit takes one
+//! of these and gives it back. [`crate::connect`] is the host's way to make
+//! them as the store's guarantees want them; a host may make its own
+//! instead.
+//!
+//! One thing opens a connection of its own: a test write
+//! ([`EventStore::probe`](angzarr_ports::EventStore::probe)), since only an
+//! open by path finds the file deleted, replaced or made read-only. The way
+//! to is [`crate::connect`]'s to give, with the connections it makes to a
+//! file. Connections a host made carry none: a store over them tests on one
+//! of the calls', which finds a full disk and misses those three.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use angzarr_ports::CommitSignal;
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
+use sqlx::ConnectOptions;
 use sqlx_core::sync::AsyncSemaphore;
 
 use crate::connect::Backer;
@@ -88,10 +97,20 @@ pub(crate) struct Held {
 
 /// How a store tests that its file takes writes
 /// ([`EventStore::probe`](angzarr_ports::EventStore::probe)): one
-/// connection at a time.
+/// connection at a time, opened for the test write and closed after it.
 pub(crate) struct Probing {
+    /// How it is made: as the calls' connections are, the file never
+    /// created.
+    options: SqliteConnectOptions,
     /// Held by the test write under way.
     pub(crate) turn: AsyncSemaphore,
+}
+
+impl Probing {
+    /// A new connection to the file, for one test write.
+    pub(crate) async fn connect(&self) -> Result<SqliteConnection, sqlx::Error> {
+        self.options.connect().await
+    }
 }
 
 /// Where a store writes the backup it takes before a migration or an undo
@@ -152,12 +171,13 @@ impl SqliteConnections {
         }
     }
 
-    /// These, a store over them able to open a connection for its test
-    /// write.
-    pub(crate) fn probed(mut self) -> Self {
+    /// These, a store over them given the way to open a connection for its
+    /// test write: as `options` do, the file never created.
+    pub(crate) fn probed(mut self, options: SqliteConnectOptions) -> Self {
         Arc::get_mut(&mut self.held)
             .expect("given as they are made")
             .probing = Some(Probing {
+            options: options.create_if_missing(false),
             turn: AsyncSemaphore::new(true, 1),
         });
         self
@@ -196,6 +216,18 @@ impl SqliteConnections {
     /// store's callers ([`Returns`]).
     pub(crate) async fn taken(&self) -> Result<Taken, sqlx::Error> {
         self.held.returns.acquire(&self.held.calls).await
+    }
+
+    /// The watch's connection made to read the file now. SQLite opens the
+    /// write-ahead log beside a file at a connection's first read, by its
+    /// path: left to a test write that asks it whose file this is, it could
+    /// find another store's there.
+    pub(crate) async fn reached(&self) -> Result<(), sqlx::Error> {
+        let mut watch = self.held.returns.acquire(&self.held.watch).await?;
+        sqlx::query("PRAGMA schema_version")
+            .execute(&mut *watch)
+            .await
+            .map(drop)
     }
 
     /// Close every connection, the watch's first, then the read units',

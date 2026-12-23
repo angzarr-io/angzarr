@@ -1365,6 +1365,15 @@ pub(crate) fn store_identity() -> SelectStatement {
         .to_owned()
 }
 
+/// The store's identity set to `identity`, sixteen bytes: a test write's,
+/// changed and then put back.
+pub(crate) fn set_identity(identity: [u8; 16]) -> UpdateStatement {
+    Query::update()
+        .table(StoreIdentity::Table)
+        .value(StoreIdentity::Identity, identity.to_vec())
+        .to_owned()
+}
+
 /// The store's identity made again (an import's): sixteen random bytes,
 /// SQLite's own.
 pub(crate) fn remint_identity() -> UpdateStatement {
