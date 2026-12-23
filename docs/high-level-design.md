@@ -14,7 +14,7 @@ angzarr is a CQRS and event-sourcing framework, supplied as a library. The appli
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader touches the write side, and no command writes a read model.
 
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
-- **Events drive everything else.** Handlers are told of events and react.
+- **Components pass messages.** Handlers are told of events and react with commands and facts. Direct calls, through the coordinator, are the exception.
 - **Business logic sits behind gRPC.** angzarr drives all of it by calling gRPC services, so it can be written in any language and run in angzarr's process or its own.
 - **The system is eventually consistent.** A handler that missed something catches up on one root when that root's next event arrives, or when a person asks for it.
 
@@ -101,8 +101,8 @@ Local and distributed delivery share one implementation of order, waiting and re
 ### A stuck root waits, and says so
 When a handler cannot handle an event, that root alone waits for that handler. It is saved with its cause and target, retried without limit unless the host sets one, and shown in readiness. Skipping is not offered, because later events would then be handled out of order.
 
-### Refusals go straight back
-A refused command returns to its sender as a direct call, not through the bus.
+### Components communicate by passing messages
+Commands, facts and events, carried by the bus, are the way components communicate. Two things are direct gRPC calls to the coordinator instead, because someone is waiting for the answer: a synchronous call, and an exception callback, such as the one that tells a sender its command was refused. Components never call each other. Using calls throughout was the alternative; it ties a component to others being up at the same moment.
 
 ### The coordinator has the final say
 Within angzarr, routing, addressing and storage are never left to business code.
@@ -111,7 +111,7 @@ Within angzarr, routing, addressing and storage are never left to business code.
 angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, upcaster), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. angzarr calls the business logic; the business logic does not call angzarr. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, upcaster), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
 
 ## Success Metrics
 
