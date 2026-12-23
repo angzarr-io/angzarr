@@ -1957,9 +1957,9 @@ impl RuntimeStore for SqliteStore {
                 if ex.execute(statements::lift_suspension(suspension)).await? == 0 {
                     return Err(suspension.not_found());
                 }
-                match suspension.root {
-                    Some(root) => {
-                        let streams = statements::streams_of(&suspension.aggregate, root);
+                match suspension.stream() {
+                    Some(held) => {
+                        let streams = statements::streams_of(held.aggregate, held.root);
                         ex.released(streams).await
                     }
                     None => Ok(()),

@@ -1284,8 +1284,8 @@ const RUNTIME_STATE: [RuntimeState; 4] = [
 fn suspension_row(suspension: &Suspension) -> (String, Vec<u8>, String) {
     (
         suspension.aggregate.clone(),
-        (suspension.root.as_ref())
-            .map(|root| root.as_bytes().to_vec())
+        (suspension.stream())
+            .map(|stream| stream.root.as_bytes().to_vec())
             .unwrap_or_default(),
         suspension.component.clone().unwrap_or_default(),
     )

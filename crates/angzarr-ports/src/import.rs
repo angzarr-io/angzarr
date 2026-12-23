@@ -227,13 +227,8 @@ impl Gathered {
             }
             ImportRow::Suspension(suspension) => {
                 if !self.suspensions.insert(suspension.clone()) {
-                    let scope = Cover {
-                        aggregate: suspension.aggregate.clone(),
-                        root: suspension.root.map(Into::into),
-                        edition: None,
-                    };
                     let component = suspension.component.as_deref().unwrap_or_default();
-                    return twice(&scope, "suspension", component);
+                    return twice(&suspension.scope(), "suspension", component);
                 }
             }
         }

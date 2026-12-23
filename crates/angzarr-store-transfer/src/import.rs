@@ -16,7 +16,8 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::{
     DeadLetter, DeadLetterAt, ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId,
-    Migrations, Position, Replay, ReplayOutcome, ReplayWarning, Suspension, Waiting,
+    Migrations, Position, Replay, ReplayOutcome, ReplayWarning, SuspendedStream, Suspension,
+    Waiting,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -536,8 +537,11 @@ impl<'p> Decoder<'p> {
             })),
             v8::Record::Suspension(s) => ImportRow::Suspension(Suspension {
                 aggregate: s.aggregate.clone(),
-                root: match &s.root {
-                    Some(root) => Some(self.uuid(root, line)?),
+                stream: match &s.root {
+                    Some(root) => Some(SuspendedStream {
+                        edition: None,
+                        root: self.uuid(root, line)?,
+                    }),
                     None => None,
                 },
                 component: s.component.clone(),

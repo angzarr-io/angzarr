@@ -6,7 +6,7 @@ use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
     DeadLetter, DeadLetterAt, LetterId, Replay, ReplayOutcome, ReplayWarning, StoreError,
-    Suspension,
+    SuspendedStream, Suspension,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -240,9 +240,12 @@ pub(crate) fn suspension(
 ) -> Result<Suspension, StoreError> {
     Ok(Suspension {
         aggregate,
-        root: match root {
+        stream: match root {
             [] => None,
-            root => Some(stream_root(root)?),
+            root => Some(SuspendedStream {
+                edition: None,
+                root: stream_root(root)?,
+            }),
         },
         component: Some(component).filter(|c| !c.is_empty()),
     })

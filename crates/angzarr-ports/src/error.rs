@@ -809,8 +809,8 @@ impl StoreError {
                 (
                     "stream",
                     Arg::Str(
-                        (suspension.root.as_ref())
-                            .map(|root| format!("{}/{root}", suspension.aggregate))
+                        (suspension.stream.as_ref())
+                            .map(|held| format!("{}/{}", suspension.aggregate, held.root))
                             .unwrap_or_default(),
                     ),
                 ),
@@ -1029,9 +1029,12 @@ pub fn store_error_samples() -> Vec<StoreError> {
             dead_letters: 1,
         },
         StoreError::PurgeNotEnabled,
-        crate::runtime_store::Suspension::of_stream("order", Uuid::from_bytes([7; 16]))
-            .for_component("order-summary")
-            .not_found(),
+        crate::runtime_store::Suspension::of_stream(crate::stream::StreamRef::main(
+            "order",
+            Uuid::from_bytes([7; 16]),
+        ))
+        .for_component("order-summary")
+        .not_found(),
         StoreError::ImportUnkeptRow {
             kind: "suspension".to_string(),
         },

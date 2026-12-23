@@ -634,6 +634,86 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
     }
 }
 
+/// Lay down in `conn`, a store of a build before a suspension named its
+/// edition: `order` 1's stream in main and in the edition `what-if`, a
+/// position on it in the edition `afar`, whose events another store holds,
+/// and three suspensions: `order` 1 for the ledger, `order` 9, of which the
+/// store holds nothing, for every handler, and every stream of `payment`.
+async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
+    use angzarr_ports::contract::{created_page, page};
+    use angzarr_ports::StreamRef;
+    use prost::Message;
+    let main = root("order", 1);
+    let forked = StreamRef::in_edition("order", "what-if", main.root);
+    let afar = StreamRef::in_edition("order", "afar", main.root);
+    for (stream, n, event) in [(main, 0, page(0, 1)), (forked, 1, created_page(1))] {
+        let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+                   VALUES (?, ?, ?, ?, ?, 1)";
+        put_row(conn, sql, stream, n, event.encode_to_vec()).await;
+    }
+    let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
+               VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
+    put_row(conn, sql, afar, 4, LEDGER.into()).await;
+    for (aggregate, root, component) in [
+        ("order", main.root.as_bytes().to_vec(), LEDGER),
+        ("order", vec![9; 16], ""),
+        ("payment", Vec::new(), ""),
+    ] {
+        sqlx::query("INSERT INTO runtime_state VALUES ('suspension', ?, ?, ?)")
+            .bind(aggregate)
+            .bind(root)
+            .bind(component)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+}
+
+/// Why: a suspension stored before it named an edition held its root in
+/// main and in every edition, and one stored now holds a stream in its
+/// edition alone (C-1446, decision 14.180). An upgrade that read the old
+/// row as main's would hand a handler, with nobody asking, what an operator
+/// stopped it on: so the root is suspended in main and in each edition the
+/// store knows of it, by its events or by a position. A whole aggregate's
+/// is one, as before. Lifting one then hands over its own stream, the
+/// others staying as they were.
+#[tokio::test]
+async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
+    use angzarr_ports::{CommitNotify, RuntimeStore, StreamRef, Suspension, Touched};
+    use sqlx::Connection;
+    for level in UNMARKED_LEVELS.into_iter().filter(|level| *level >= 13) {
+        let path = database();
+        let mut conn = shipped_to(&path, level).await;
+        seed_suspensions(&mut conn).await;
+        conn.close().await.unwrap();
+        let store = crate::test_database::open(&path).await.unwrap();
+        let main = root("order", 1);
+        let edition = |name| StreamRef::in_edition("order", name, main.root);
+        let of = |stream| Suspension::of_stream(stream).for_component(LEDGER);
+        let every = Suspension::of_stream(root("order", 9));
+        let payment = Suspension::of_aggregate("payment");
+        let want = [
+            of(main),
+            every.clone(),
+            of(edition("afar")),
+            of(edition("what-if")),
+            payment.clone(),
+        ];
+        assert_eq!(store.suspensions(LEDGER).await.unwrap(), want, "{level}");
+        assert_eq!(store.suspensions(WALLET).await.unwrap(), [every, payment]);
+        let mut follower = store.follow();
+        for (stream, head) in [(edition("what-if"), 2), (main, 1)] {
+            assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(true));
+            store.resume_suspension(&of(stream)).await.unwrap();
+            assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(false));
+            let stream = stream.to_cover();
+            assert_eq!(follower.next().await, [Touched { stream, head }], "{level}");
+        }
+        let left = store.is_suspended(LEDGER, edition("afar")).await;
+        assert_eq!(left, Ok(true), "from {level}");
+    }
+}
+
 /// The pinned checksum of `name`, which must be pinned.
 fn pinned(name: &str) -> &'static str {
     let found = PINNED.iter().find(|(pinned, _)| *pinned == name);

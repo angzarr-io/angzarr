@@ -695,3 +695,80 @@ fn version_7_steps_to_8_marking_each_parked_stream_in_its_place() {
         .collect();
     assert_eq!(lines, [7, 10, 9], "each at the letter that parks it");
 }
+
+/// WHY: a version 7 suspension held its root in main and in every edition,
+/// and a version 8 one holds a stream in its edition alone (decision
+/// 14.180): read as main's, an edition's stream an operator stopped would
+/// run in the store that lands the file. So each is one for main and one
+/// per edition the file has of the root, by its events or its positions,
+/// in the order a store lists them, and the end counts them. A whole
+/// aggregate's holds every edition as it did.
+#[test]
+fn version_7_steps_to_8_suspending_a_root_in_each_of_its_editions() {
+    let cover = |n, edition: Option<&str>| {
+        let mut cover = json!({"aggregate": "tasks", "root": uuid(n)});
+        if let Some(edition) = edition {
+            cover["edition"] = json!(edition);
+        }
+        cover
+    };
+    let page = |cover: Value| json!({"page": {"cover": cover, "page": {}}});
+    let at = |cover: Value| json!({"position": {"cover": cover, "handler": "a", "next": "1"}});
+    let suspension = |cover: Value, component: Option<&str>| {
+        let mut suspension = cover;
+        if let Some(component) = component {
+            suspension["component"] = json!(component);
+        }
+        json!({"suspension": suspension})
+    };
+    let whole = suspension(json!({"aggregate": "tasks"}), None);
+    let streams = [
+        page(cover(1, None)),
+        page(cover(2, None)),
+        page(cover(1, Some("what-if"))),
+        at(cover(1, Some("afar"))),
+        page(cover(3, Some("other"))),
+    ];
+    let end = |records: &str| json!({"end": {"records": records, "streams": []}});
+    let given = [
+        streams.to_vec(),
+        vec![
+            whole.clone(),
+            suspension(cover(1, None), None),
+            suspension(cover(1, None), Some("b")),
+            suspension(cover(2, None), None),
+            end("9"),
+        ],
+    ]
+    .concat();
+    let migrated = registry()
+        .migrate_from(v7_file(&given), 7)
+        .expect("version 7 migrates");
+    let expected = [
+        streams.to_vec(),
+        vec![
+            whole,
+            suspension(cover(1, None), None),
+            suspension(cover(1, None), Some("b")),
+            suspension(cover(2, None), None),
+            suspension(cover(1, Some("afar")), None),
+            suspension(cover(1, Some("afar")), Some("b")),
+            suspension(cover(1, Some("what-if")), None),
+            suspension(cover(1, Some("what-if")), Some("b")),
+            end("13"),
+        ],
+    ]
+    .concat();
+    assert_eq!(json_of(&migrated.object), expected);
+}
+
+/// WHY: version 7 never wrote a suspension's edition: one in a file that
+/// says it is version 7 is refused as a key that version did not write,
+/// never taken as version 8's on a guess.
+#[test]
+fn a_suspensions_edition_in_a_version_7_file_is_refused() {
+    let record = json!({"suspension": {"aggregate": "tasks", "root": uuid(1),
+        "edition": "what-if"}});
+    assert!(serde_json::from_value::<v7::Record>(record.clone()).is_err());
+    assert!(serde_json::from_value::<v8::Record>(record).is_ok());
+}
