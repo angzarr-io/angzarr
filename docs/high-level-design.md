@@ -57,6 +57,26 @@ What angzarr promises those who build on it:
 
 ## System Design
 
+### The words
+
+A **stream** is the events of one thing, such as one order, in order. Its **root** is its identity.
+
+| Message | Means | Can it be refused? |
+|---|---|---|
+| **Command** | a request to an aggregate to do something | yes |
+| **Fact** | something that already happened elsewhere, given to an aggregate to record | no |
+| **Event** | what an aggregate recorded; never changed | no |
+
+| Component | Its business logic | The outside world |
+|---|---|---|
+| **Aggregate** | decides on commands, records events | may read it, never changes it |
+| **Projector** | builds a read model from events | only writes its read model |
+| **Policy** | turns an event into commands or facts; remembers nothing | none |
+| **Process manager** | the same, for a flow with several steps; remembers where it is | none |
+| **Reactor** | does something outside, then reports what it found | its purpose |
+| **Ingester** | turns an outside feed into facts | only reads it |
+| **Upcaster** | turns an old event into its current form | none |
+
 ### Components and coordinators
 
 Every component has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service. Components pass messages to each other through their coordinators and the **bus**, never directly.
