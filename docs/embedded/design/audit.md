@@ -1178,7 +1178,12 @@ pub struct StateWrite<'a> { stream: StreamRef<'a>, expected: u64, state: &'a Sna
 pub struct Append<'a> { stream: StreamRef<'a>, expected: u64, pages: &'a [EventPage],
     snapshot: Option<&'a Snapshot> }                                       // the stream's, when one is due
 pub trait SnapshotStore { /* read_snapshot, read_reactor_state: each written only by a write */ }
-pub trait PositionStore { fn position(&self, key: PositionKey<'_>) -> impl Future<Output = Result<u64, StoreError>>; }
+pub struct Position { next: u64, waiting: Option<Waiting> }               // where the handler is, and what it waits on there
+pub enum Waiting { Unfinished, Failed(String) }                           // the failure's stable code alone
+pub trait PositionStore {
+    fn position(&self, key: PositionKey<'_>) -> impl Future<Output = Result<Position, StoreError>>;
+    fn waiting(&self, handler: &str) -> impl Future<Output = Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError>>;
+}
 pub trait Store: EventStore + SnapshotStore + PositionStore {}
 ```
 
