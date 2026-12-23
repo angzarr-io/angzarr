@@ -33,11 +33,11 @@ use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
-    DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
-    Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Replay, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Unlanded,
-    Uuid, Watch, Write, Written,
+    DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Follower,
+    Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark,
+    Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation,
+    ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError,
+    StreamChange, StreamRef, Touched, Unlanded, Uuid, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -125,6 +125,8 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge takes the reactors' states on every stream.
     PurgeTakesEveryStreamsStates,
+    /// A reactor's state lands over whatever version is stored: no condition.
+    ReactorStateUnconditional,
     /// Ending an edition takes the reactors' states.
     EndTakesReactorStates,
     // ---- the change feed
@@ -287,6 +289,17 @@ enum Bug {
     PushesRefusals,
     /// It pushes this handle's commits only.
     PushPerHandle,
+    // ---- follow
+    /// It hands no commit over.
+    HandsOverNothing,
+    /// It hands a stream over at the head it had before the commit.
+    HandsOverStaleHead,
+    /// It hands a refused write over too.
+    HandsOverRefusals,
+    /// It hands over the streams a write moved positions on too.
+    HandsOverPositions,
+    /// Of a commit to several streams it hands one over.
+    HandsOverOneStream,
     // ---- core's reads
     /// `read_until_time` excludes events recorded at `until`.
     UntilTimeExclusive,
@@ -730,7 +743,7 @@ struct Bent<'a> {
     parks: Vec<angzarr_ports::Park<'a>>,
     feed_parks: Vec<angzarr_ports::FeedPark<'a>>,
     snapshot: Option<&'a Snapshot>,
-    reactor_state: Option<(StreamRef<'a>, &'a Snapshot)>,
+    reactor_state: Option<StateWrite<'a>>,
 }
 
 impl Bent<'_> {
@@ -1091,7 +1104,7 @@ impl Broken {
     /// `bent`'s reactor state kept where the bug keeps it, if elsewhere
     /// than the store underneath.
     async fn keep_state(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
-        let Some((stream, state)) = bent.reactor_state else {
+        let Some(StateWrite { stream, state, .. }) = bent.reactor_state else {
             return Ok(());
         };
         if self.is(Bug::ReactorStateIsTheSnapshot) {
@@ -1105,6 +1118,30 @@ impl Broken {
             states.push((handler, stream, state.clone()));
         }
         Ok(())
+    }
+
+    /// The reactor's state a write carries, as the bug bends it: dropped,
+    /// or landed over whatever version is stored.
+    async fn bent_state<'a>(
+        &self,
+        write: &Write<'a>,
+    ) -> Result<Option<StateWrite<'a>>, StoreError> {
+        let Some(state) = write.reactor_state else {
+            return Ok(None);
+        };
+        let key = PositionKey {
+            handler: write.owner,
+            stream: state.stream,
+        };
+        Ok(match self.bug {
+            Bug::ReactorStateDropped => None,
+            Bug::ReactorStateNeedsAMark if write.marks.is_empty() => None,
+            Bug::ReactorStateUnconditional => Some(StateWrite {
+                expected: self.inner.read_reactor_state(key).await?.version,
+                ..state
+            }),
+            _ => Some(state),
+        })
     }
 
     /// The snapshot a write carries, as the bug bends it: dropped, or only
@@ -1174,9 +1211,48 @@ impl Broken {
         }
     }
 
+    /// Whether the bug is in what it hands to its followers.
+    fn hands_over_wrongly(&self) -> bool {
+        matches!(
+            self.bug,
+            Bug::HandsOverNothing
+                | Bug::HandsOverStaleHead
+                | Bug::HandsOverRefusals
+                | Bug::HandsOverPositions
+                | Bug::HandsOverOneStream
+        )
+    }
+
+    /// `stream` handed to this handle's own followers at `head`.
+    fn hands_over(&self, stream: StreamRef<'_>, head: u64) {
+        self.local.signal.wrote(&[Touched {
+            stream: stream.to_cover(),
+            head,
+        }]);
+    }
+
+    /// `bent`, landed or refused, handed over as the bug has it.
+    fn hands_over_write(&self, bent: &Bent<'_>) {
+        match (self.bug, bent.stream) {
+            (Bug::HandsOverStaleHead, Some((stream, expected))) => {
+                self.hands_over(stream, expected);
+            }
+            (Bug::HandsOverRefusals, Some((stream, expected))) => {
+                self.hands_over(stream, expected + bent.pages.len() as u64);
+            }
+            (Bug::HandsOverPositions, _) => {
+                for mark in &bent.positions {
+                    self.hands_over(mark.stream, mark.next);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The bookkeeping after `bent` landed: its positions put, its commit
     /// counted.
     async fn landed(&self, bent: &Bent<'_>) {
+        self.hands_over_write(bent);
         for mark in &bent.positions {
             self.shared
                 .positions
@@ -1272,11 +1348,7 @@ impl EventStore for Broken {
             parks,
             feed_parks,
             snapshot: self.bent_snapshot(&write).await?,
-            reactor_state: (write.reactor_state).filter(|_| match self.bug {
-                Bug::ReactorStateDropped => false,
-                Bug::ReactorStateNeedsAMark => !write.marks.is_empty(),
-                _ => true,
-            }),
+            reactor_state: self.bent_state(&write).await?,
         };
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
             return Ok(Written::default());
@@ -1285,6 +1357,10 @@ impl EventStore for Broken {
             Ok(written) => written,
             Err(refused) if self.is(Bug::PushesRefusals) => {
                 self.local.signal.notify();
+                return Err(refused);
+            }
+            Err(refused) if self.is(Bug::HandsOverRefusals) => {
+                self.hands_over_write(&bent);
                 return Err(refused);
             }
             Err(refused) => match self.on_refusal(refused, &mut bent).await? {
@@ -1408,22 +1484,23 @@ impl SnapshotStore for Broken {
         Ok(own)
     }
 
-    async fn read_reactor_state(
-        &self,
-        key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
+        let kept = self.inner.read_reactor_state(key).await?;
+        let version = kept.version;
         if self.is(Bug::ReactorStateIsTheSnapshot) {
-            return self.inner.read_snapshot(key.stream).await;
+            let state = self.inner.read_snapshot(key.stream).await?;
+            return Ok(ReactorState { version, state });
         }
         if !self.keeps_states() {
-            return self.inner.read_reactor_state(key).await;
+            return Ok(kept);
         }
         let (handler, stream) = self.state_key(key);
         let states = self.shared.states.lock().unwrap();
         let kept = states
             .iter()
             .find(|(h, s, _)| (h, s) == (&handler, &stream));
-        Ok(kept.map(|(_, _, state)| state.clone()))
+        let state = kept.map(|(_, _, state)| state.clone());
+        Ok(ReactorState { version, state })
     }
 }
 
@@ -1812,6 +1889,10 @@ impl Editions for Broken {
             return Ok(streams.len() as u64);
         }
         let ended = self.inner.end_edition(name, meta).await?;
+        if let (Bug::HandsOverOneStream, Some((stream, _))) = (self.bug, streams.first()) {
+            let head = self.inner.head(stream.get()).await?.next_sequence;
+            self.hands_over(stream.get(), head);
+        }
         self.shared
             .ended
             .lock()
@@ -1901,6 +1982,13 @@ impl CommitNotify for Broken {
                 wait
             }
             _ => self.inner.next_commit(),
+        }
+    }
+
+    fn follow(&self) -> Follower {
+        match self.hands_over_wrongly() {
+            true => self.local.signal.follow(),
+            false => self.inner.follow(),
         }
     }
 }
@@ -3060,6 +3148,49 @@ fn the_reactor_state_checks_catch_a_state_tied_to_a_mark_or_in_no_edition() {
     );
 }
 
+/// Why: a store that lands a state over whatever version it holds loses
+/// one of two copies' records, or brings back a state removed, and passes
+/// every check that writes one state at a time.
+#[test]
+fn the_reactor_state_checks_catch_a_state_landed_over_one_it_did_not_read() {
+    catches!(
+        a_reactor_alone_writes_its_state_time_after_time,
+        broken,
+        ReactorStateDropped,
+    );
+    catches!(
+        two_writers_of_one_state_land_the_first_alone,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        two_first_states_of_a_reactor_land_the_first_alone,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        a_state_read_before_a_reset_is_not_put_back_after_it,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        a_state_in_the_write_that_resets_replaces_the_one_before,
+        broken,
+        ReactorStateUnconditional,
+    );
+    #[cfg(feature = "purge")]
+    catches!(
+        a_state_read_before_a_purge_is_not_put_back_after_it,
+        broken,
+        ReactorStateUnconditional,
+    );
+    catches!(
+        a_stale_state_refuses_everything_in_its_write,
+        broken,
+        ReactorStateUnconditional,
+    );
+}
+
 /// Why: whatever deletes a reactor's position or its stream's history
 /// deletes its state, that reactor's and that stream's alone, and what
 /// deletes neither deletes none.
@@ -3464,6 +3595,55 @@ fn the_notify_checks_catch_a_push_missing_early_on_refusals_or_per_handle() {
         broken_pair,
         Unpushed,
         PushPerHandle,
+    );
+}
+
+#[test]
+fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
+    catches!(
+        a_follower_misses_no_commit_after_it_attached,
+        broken,
+        HandsOverNothing,
+        HandsOverStaleHead,
+    );
+    catches!(
+        a_slow_follower_costs_one_entry_for_each_stream_behind,
+        broken,
+        HandsOverNothing,
+        HandsOverStaleHead,
+    );
+    catches!(
+        a_refused_write_is_handed_to_nobody,
+        broken,
+        HandsOverRefusals
+    );
+    catches!(
+        a_position_saved_is_handed_to_nobody,
+        broken,
+        HandsOverPositions
+    );
+    catches!(
+        every_stream_an_ended_edition_wrote_is_handed_over,
+        broken,
+        HandsOverNothing,
+        HandsOverOneStream,
+    );
+    #[cfg(feature = "purge")]
+    catches!(
+        a_purge_and_an_edition_ended_are_handed_over,
+        broken,
+        HandsOverNothing,
+        HandsOverOneStream,
+    );
+    catches!(
+        a_stream_no_longer_parked_is_handed_over,
+        broken,
+        HandsOverNothing
+    );
+    catches!(
+        every_stream_imported_is_handed_over,
+        broken,
+        HandsOverNothing
     );
 }
 
@@ -4185,7 +4365,7 @@ mod migrations {
         async fn read_reactor_state(
             &self,
             key: PositionKey<'_>,
-        ) -> Result<Option<Snapshot>, StoreError> {
+        ) -> Result<angzarr_ports::ReactorState, StoreError> {
             self.data.read_reactor_state(key).await
         }
     }

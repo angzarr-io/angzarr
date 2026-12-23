@@ -56,7 +56,7 @@ pub struct KeptWrite {
     removed_letters: Vec<LetterId>,
     parks: Vec<(Cover, usize)>,
     feed_parks: Vec<KeptFeedPark>,
-    reactor_state: Option<(Cover, Snapshot)>,
+    reactor_state: Option<KeptState>,
 }
 
 /// A write's events ([`Append`]), owned.
@@ -66,6 +66,14 @@ struct KeptAppend {
     expected: u64,
     pages: Vec<EventPage>,
     snapshot: Option<Snapshot>,
+}
+
+/// A write's reactor's state ([`angzarr_ports::StateWrite`]), owned.
+#[derive(Clone, Debug, PartialEq)]
+struct KeptState {
+    stream: Cover,
+    expected: u64,
+    state: Snapshot,
 }
 
 /// A write's feed park ([`angzarr_ports::FeedPark`]), owned.
@@ -107,8 +115,11 @@ impl KeptWrite {
                     letter: park.letter,
                 })
                 .collect(),
-            reactor_state: (write.reactor_state)
-                .map(|(stream, state)| (stream.to_cover(), state.clone())),
+            reactor_state: (write.reactor_state).map(|kept| KeptState {
+                stream: kept.stream.to_cover(),
+                expected: kept.expected,
+                state: kept.state.clone(),
+            }),
         }
     }
 
@@ -180,7 +191,11 @@ impl KeptWrite {
             parks: &parks,
             feed_parks: &feed_parks,
             reactor_state: match &self.reactor_state {
-                Some((stream, state)) => Some((StreamRef::try_from(stream)?, state)),
+                Some(kept) => Some(angzarr_ports::StateWrite {
+                    stream: StreamRef::try_from(&kept.stream)?,
+                    expected: kept.expected,
+                    state: &kept.state,
+                }),
                 None => None,
             },
         };
@@ -427,7 +442,7 @@ impl<S: SnapshotStore> SnapshotStore for Retained<'_, S> {
     async fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, StoreError> {
         self.store.read_reactor_state(key).await
     }
 }

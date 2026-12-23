@@ -9,7 +9,6 @@
 spawn = component "{ $aggregate }": could not start "{ $program }" ({ $kind }: { $ext_err_txt })
 describe = component "{ $aggregate }": Describe failed with gRPC code { $grpc_code }: { $cause }
 describe-unreached = component "{ $aggregate }": Describe did not reach its child ({ $ext_err_txt })
-not-exposed = a request for "{ $aggregate }" from { $arrival } was answered as an unknown aggregate: its component is exposed { $expose }
 runtime-gone = the host's executor dropped a task of its start before it ended: its runtime shut down while it started
 probe-refused = the probe's command to component "{ $component }" was refused ({ $type_url }): the handle step needs an input the child handles
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })

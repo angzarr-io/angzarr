@@ -107,7 +107,11 @@ async fn store() -> MemoryStore {
     store
         .write(Write {
             marks: &positions,
-            reactor_state: Some((stream(), &state)),
+            reactor_state: Some(angzarr_ports::StateWrite {
+                stream: stream(),
+                expected: 0,
+                state: &state,
+            }),
             dead_letters: &letters,
             ..Write::append("projector", stream(), 0, &pages)
         })

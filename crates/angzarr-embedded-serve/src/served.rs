@@ -1,19 +1,18 @@
 //! [`ServedApp`]: an embedded application as the edge's command half.
 
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
 use angzarr_coordinator::angzarr_coordinator_base::{
     by_recovery, Answer, Answered, CodedError, DiagnosticToWire,
 };
-use angzarr_coordinator::{Commands, Reach, Served, Synced};
+use angzarr_coordinator::{Commands, Exposure, Served, Synced};
 use angzarr_embedded::angzarr_ports::{BoxFuture, Editions};
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
 use angzarr_embedded::{
     Answer as AppAnswer, Failure, Handled, HandledSync, KernelError, Malformed, Sampled,
 };
-use angzarr_embedded_host::{App, Expose, Stores};
+use angzarr_embedded_host::{App, Stores};
 
 /// What the edge samples each call at: the application's clock and its
 /// minted UUIDv7.
@@ -43,32 +42,9 @@ impl<R: Stores> ServedApp<R> {
     }
 }
 
-/// The reach an aggregate exposed `expose` is served at.
-pub fn reach_of(expose: Expose) -> Reach {
-    match expose {
-        Expose::None => Reach::None,
-        Expose::Loopback => Reach::Loopback,
-        Expose::Ip => Reach::Ip,
-    }
-}
-
-/// Every aggregate `app` exposes, at its reach: the read half's
-/// ([`reads`](crate::reads)), so an aggregate is read where it is written.
-pub fn exposed<R: Stores>(app: &App<R>) -> BTreeMap<String, Reach> {
-    (app.exposure().iter())
-        .map(|(aggregate, expose)| (aggregate.clone(), reach_of(*expose)))
-        .collect()
-}
-
 impl<R: Stores> Served for ServedApp<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        reach_of(
-            self.app
-                .exposure()
-                .get(aggregate)
-                .copied()
-                .unwrap_or_default(),
-        )
+    fn exposure(&self) -> &Exposure {
+        self.app.exposure()
     }
 }
 

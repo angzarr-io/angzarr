@@ -182,6 +182,9 @@ fn an_arc_forwards_the_stores_signal() {
         fn next_commit(&self) -> CommitWait {
             self.0.wait()
         }
+        fn follow(&self) -> Follower {
+            self.0.follow()
+        }
     }
     let store = Arc::new(Pushing(CommitSignal::new()));
     let mut wait = CommitNotify::next_commit(&store);
@@ -206,4 +209,100 @@ fn a_weak_signal_is_the_signal_while_it_is_held() {
     drop(wait);
     assert!(weak.upgrade().is_none(), "gone with its last holder");
     assert!(WeakCommitSignal::default().upgrade().is_none());
+}
+
+// ------------------------------------------------------------ the followers
+
+/// Stream `n`, written up to `head`.
+fn touched(n: u8, head: u64) -> Touched {
+    let root = angzarr_proto::uuid::Uuid::from_bytes([n; 16]);
+    Touched {
+        stream: crate::StreamRef::main("tasks", root).to_cover(),
+        head,
+    }
+}
+
+/// What `follower` has to take now, polled once: `None` while it waits.
+fn taken(follower: &mut Follower) -> Option<Vec<Touched>> {
+    let mut next = std::pin::pin!(follower.next());
+    match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(streams) => Some(streams),
+        Poll::Pending => None,
+    }
+}
+
+/// Why: nothing polls for a commit. A follower not woken by one sleeps on
+/// with the event stored, until some later commit happens to wake it.
+#[test]
+fn a_commit_wakes_the_follower_that_waits() {
+    let signal = CommitSignal::new();
+    let counting = Arc::new(Counting::default());
+    let waker = Waker::from(Arc::clone(&counting));
+    let mut follower = signal.follow();
+    let mut next = std::pin::pin!(follower.next());
+    let mut cx = Context::from_waker(&waker);
+    assert_eq!(next.as_mut().poll(&mut cx), Poll::Pending, "no commit yet");
+    signal.wrote(&[touched(1, 1)]);
+    assert_eq!(counting.0.load(Ordering::SeqCst), 1, "woken by the commit");
+    assert_eq!(
+        next.as_mut().poll(&mut cx),
+        Poll::Ready(vec![touched(1, 1)])
+    );
+}
+
+/// Why: two commits to one stream may be told in the other order: each is
+/// told after it landed, by whichever thread ran it. The earlier one told
+/// last must not lower the head, or the follower reads up to it and the
+/// newest event waits for the stream's next commit.
+#[test]
+fn an_earlier_commit_told_late_does_not_lower_a_streams_head() {
+    let signal = CommitSignal::new();
+    let mut follower = signal.follow();
+    signal.wrote(&[touched(1, 2)]);
+    signal.wrote(&[touched(1, 1)]);
+    assert_eq!(taken(&mut follower), Some(vec![touched(1, 2)]));
+}
+
+/// Why: each handler's follower needs every commit. Were they to share one
+/// list, the first to take a stream would hide it from the others.
+#[test]
+fn what_one_follower_takes_is_still_there_for_another() {
+    let signal = CommitSignal::new();
+    let (mut one, mut two) = (signal.follow(), signal.follow());
+    signal.wrote(&[touched(1, 1)]);
+    assert_eq!(taken(&mut one), Some(vec![touched(1, 1)]));
+    assert_eq!(taken(&mut two), Some(vec![touched(1, 1)]));
+    assert_eq!(taken(&mut one), None, "and each only once");
+}
+
+/// Why: a dispatcher waits on several things at once and drops the ones
+/// that did not come first, so a `next` is dropped at every turn. One that
+/// took its streams with it would lose a commit.
+#[test]
+fn a_next_dropped_while_it_waits_loses_no_commit() {
+    let signal = CommitSignal::new();
+    let mut follower = signal.follow();
+    assert_eq!(taken(&mut follower), None, "polled, then dropped");
+    signal.wrote(&[touched(1, 1)]);
+    assert_eq!(taken(&mut follower), Some(vec![touched(1, 1)]));
+}
+
+/// Why: a component stops and its follower with it, while the store lives
+/// on. A follower still kept would gather every stream written from then on,
+/// for nobody, and hold on to the task it woke.
+#[test]
+fn a_follower_that_left_is_kept_by_nobody() {
+    let signal = CommitSignal::new();
+    let counting = Arc::new(Counting::default());
+    let waker = Waker::from(Arc::clone(&counting));
+    {
+        let mut follower = signal.follow();
+        let mut next = std::pin::pin!(follower.next());
+        let polled = next.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(polled.is_pending());
+    }
+    drop(waker);
+    assert_eq!(Arc::strong_count(&counting), 1, "its waker is let go");
+    signal.wrote(&[touched(1, 1)]);
+    assert_eq!(counting.0.load(Ordering::SeqCst), 0, "nobody to wake");
 }

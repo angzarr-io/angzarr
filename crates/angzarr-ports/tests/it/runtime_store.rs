@@ -24,8 +24,9 @@ use angzarr_ports::contract::runtime_store as suite;
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    EventStore, Export, ExportRow, Import, ImportRow, Imported, RuntimeStore, Slice, StoreError,
-    StreamRef, Suspension, Uuid, Write, Written,
+    CommitNotify, CommitSignal, CommitWait, EventStore, Export, ExportRow, Follower, Import,
+    ImportRow, Imported, RuntimeStore, Slice, StoreError, StreamRef, Suspension, Touched, Uuid,
+    Write, Written,
 };
 
 /// What a [`Kept`] store gets wrong: one bug each.
@@ -72,6 +73,10 @@ enum Bug {
     ImportDrops,
     /// An import's empty-target fence does not look at suspensions.
     ImportFenceIgnores,
+    /// A suspension lifted is handed to no follower.
+    ResumeHandsOverNothing,
+    /// A suspension lifted hands over main's stream alone.
+    ResumeHandsOverMainAlone,
 }
 
 /// `MemoryStore`'s rows and a set of suspensions beside them: clones
@@ -80,6 +85,7 @@ enum Bug {
 struct Kept {
     events: MemoryStore,
     suspensions: Arc<Mutex<Vec<Suspension>>>,
+    signal: CommitSignal,
     bug: Bug,
 }
 
@@ -87,6 +93,7 @@ fn kept(bug: Bug) -> Kept {
     Kept {
         events: MemoryStore::new(),
         suspensions: Arc::new(Mutex::new(Vec::new())),
+        signal: CommitSignal::new(),
         bug,
     }
 }
@@ -128,6 +135,45 @@ impl Kept {
         };
         handler && aggregate && root
     }
+
+    fn lift(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        let mut held = self.suspensions.lock().unwrap();
+        let at = held.iter().position(|s| s == suspension);
+        if self.is(Bug::ResumeLiftsTheScope) {
+            held.retain(|s| s.aggregate != suspension.aggregate || s.root != suspension.root);
+            return Ok(());
+        }
+        match at {
+            Some(at) => {
+                held.remove(at);
+                Ok(())
+            }
+            None if self.is(Bug::ResumeOfNoneAnswers) => Ok(()),
+            None if self.is(Bug::NotFoundNamesNone) => {
+                Err(Suspension::of_aggregate("").not_found())
+            }
+            None => Err(suspension.not_found()),
+        }
+    }
+
+    /// The streams `suspension`, lifted, held, at their heads.
+    async fn released(&self, suspension: &Suspension) -> Result<Vec<Touched>, StoreError> {
+        let mut streams = Vec::new();
+        for cover in self.events.covers(&suspension.aggregate).await? {
+            let stream = StreamRef::try_from(&cover)?;
+            if Some(stream.root) != suspension.root
+                || (stream.edition.is_some() && self.is(Bug::ResumeHandsOverMainAlone))
+            {
+                continue;
+            }
+            let head = self.events.head(stream).await?.next_sequence;
+            streams.push(Touched {
+                stream: cover,
+                head,
+            });
+        }
+        Ok(streams)
+    }
 }
 
 impl RuntimeStore for Kept {
@@ -146,23 +192,12 @@ impl RuntimeStore for Kept {
     }
 
     async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
-        let mut held = self.suspensions.lock().unwrap();
-        let at = held.iter().position(|s| s == suspension);
-        if self.is(Bug::ResumeLiftsTheScope) {
-            held.retain(|s| s.aggregate != suspension.aggregate || s.root != suspension.root);
-            return Ok(());
+        self.lift(suspension)?;
+        let released = self.released(suspension).await?;
+        if !self.is(Bug::ResumeHandsOverNothing) && !released.is_empty() {
+            self.signal.wrote(&released);
         }
-        match at {
-            Some(at) => {
-                held.remove(at);
-                Ok(())
-            }
-            None if self.is(Bug::ResumeOfNoneAnswers) => Ok(()),
-            None if self.is(Bug::NotFoundNamesNone) => {
-                Err(Suspension::of_aggregate("").not_found())
-            }
-            None => Err(suspension.not_found()),
-        }
+        Ok(())
     }
 
     async fn suspensions(&self, component: &str) -> Result<Vec<Suspension>, StoreError> {
@@ -184,6 +219,17 @@ impl RuntimeStore for Kept {
         stream: StreamRef<'_>,
     ) -> Result<bool, StoreError> {
         Ok((self.held().iter()).any(|s| self.covers(s, component, stream)))
+    }
+}
+
+impl CommitNotify for Kept {
+    fn next_commit(&self) -> CommitWait {
+        self.events.next_commit()
+    }
+
+    /// Of the suspensions alone.
+    fn follow(&self) -> Follower {
+        self.signal.follow()
     }
 }
 
@@ -228,7 +274,7 @@ impl angzarr_ports::SnapshotStore for Kept {
     async fn read_reactor_state(
         &self,
         key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<Option<angzarr_ports::angzarr_proto::v1::Snapshot>, StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, StoreError> {
         self.events.read_reactor_state(key).await
     }
 }
@@ -476,6 +522,16 @@ fn the_import_checks_catch_suspensions_dropped_or_unfenced() {
     );
 }
 
+#[test]
+fn the_follow_check_catches_a_resume_handed_to_nobody_or_naming_main_alone() {
+    catches_runtime!(
+        a_lifted_suspension_hands_over_its_streams,
+        kept,
+        ResumeHandsOverNothing,
+        ResumeHandsOverMainAlone,
+    );
+}
+
 /// Why: a check no broken store fails proves nothing: every check the
 /// arms run is named in `CHECKS` and caught here.
 #[test]
@@ -529,6 +585,10 @@ mod an_honest_store_passes_the_suite {
     mod import {
         use super::*;
         angzarr_ports::runtime_store_contract!(import, #[tokio::test], kept(Bug::Honest));
+    }
+    mod follow {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(follow, #[tokio::test], kept(Bug::Honest));
     }
 }
 

@@ -48,6 +48,23 @@ async fn arc_forwards_watch_change_token() {
     contract::a_change_token_changes_when_another_handle_commits((a.clone(), a)).await;
 }
 
+/// The hand-over is the target's own, through an `Arc` and as `dyn
+/// CommitNotify`: a follower of a signal nothing commits on would hear of
+/// nothing.
+#[tokio::test]
+async fn arc_and_dyn_forward_commit_follow() {
+    contract::a_follower_misses_no_commit_after_it_attached(Arc::new(MemoryStore::new())).await;
+    let store = MemoryStore::new();
+    let pushing: Arc<dyn angzarr_ports::CommitNotify> = Arc::new(store.clone());
+    let mut follower = pushing.follow();
+    let s = contract::main_stream("account", 1);
+    contract::append(&store, s, 0, &[contract::page(0, 1)])
+        .await
+        .unwrap();
+    let handed = follower.next().await;
+    assert_eq!(handed.len(), 1, "{handed:?}");
+}
+
 /// The push is the target's own: a wait through one `Arc` is woken by a
 /// commit through another, and `dyn CommitNotify` is the port as it is.
 #[tokio::test]

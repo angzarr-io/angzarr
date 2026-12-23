@@ -272,7 +272,7 @@ mod dedup {
         async fn read_reactor_state(
             &self,
             key: angzarr_ports::PositionKey<'_>,
-        ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
+        ) -> Result<angzarr_ports::ReactorState, crate::StoreError> {
             self.store.read_reactor_state(key).await
         }
     }
@@ -1995,7 +1995,7 @@ mod rules_version {
         async fn read_reactor_state(
             &self,
             key: angzarr_ports::PositionKey<'_>,
-        ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
+        ) -> Result<angzarr_ports::ReactorState, crate::StoreError> {
             self.store.read_reactor_state(key).await
         }
     }

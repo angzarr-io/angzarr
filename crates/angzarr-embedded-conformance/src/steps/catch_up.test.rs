@@ -36,8 +36,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use angzarr_embedded::angzarr_ports::{
     ChangeCursor, ChangeToken, Changed, Changes, DynLetterReads, DynOutbox, DynRuntimeStore,
     EventStore, FeedCursors, Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore,
-    Processed, ReadStore, ReadUnit, Slice, SnapshotStore, Uuid, Watch, Write, WriteLockHook,
-    Written,
+    Processed, ReactorState, ReadStore, ReadUnit, Slice, SnapshotStore, Uuid, Watch, Write,
+    WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -725,10 +725,7 @@ impl SnapshotStore for Counted {
         self.store.read_snapshot(stream).await
     }
 
-    async fn read_reactor_state(
-        &self,
-        key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
         self.store.read_reactor_state(key).await
     }
 }

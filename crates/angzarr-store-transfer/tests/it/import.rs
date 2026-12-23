@@ -106,7 +106,11 @@ async fn source() -> MemoryStore {
     store
         .write(Write {
             marks: &positions,
-            reactor_state: Some((stream(), &reactor_state())),
+            reactor_state: Some(angzarr_ports::StateWrite {
+                stream: stream(),
+                expected: 0,
+                state: &reactor_state(),
+            }),
             dead_letters: &letters,
             ..Write::append("projector", stream(), 0, &pages)
         })
@@ -182,8 +186,8 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
         stream: stream(),
     };
     assert_eq!(
-        target.read_reactor_state(reactor).await,
-        Ok(Some(reactor_state()))
+        target.read_reactor_state(reactor).await.unwrap().state,
+        Some(reactor_state())
     );
     assert_eq!(exported(&target).await, original);
 }

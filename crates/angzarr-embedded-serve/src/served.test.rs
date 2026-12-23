@@ -2,11 +2,10 @@
 //! aggregate, `table` (a hand-written router `CommandHandler`), on a
 //! memory store.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::angzarr_coordinator_base::{Answer, Code};
-use angzarr_coordinator::{Commands, Reach, Served};
+use angzarr_coordinator::{Commands, Exposure, Reach, Served};
 use angzarr_embedded::angzarr_ports::{is_ended, EventStore as _, StreamRef, Write};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -15,16 +14,19 @@ use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover,
-    DeliveryOutcome, EditionCreated, EventDescriptor, EventPage, FactDescriptor, FactOrigin,
-    FactPage, MetaEvent, ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
+    DeliveryOutcome, EditionCreated, EventBook, EventDescriptor, EventPage, FactDescriptor,
+    FactOrigin, FactPage, MetaEvent, ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor,
+    Uuid,
 };
-use angzarr_embedded::{Any, Failure, KernelError, Malformed, Registry, StepError};
-use angzarr_embedded_host::{App, Arrival, Expose, TokioSpawn};
+use angzarr_embedded::{Any, Failure, KernelError, Registry, StepError};
+use angzarr_embedded_host::{App, TokioSpawn};
 
-use super::{exposed, failed, reach_of, ServedApp};
+use super::{failed, ServedApp};
 
 const AGGREGATE: &str = "table";
 const SEAT: &str = "test.table.v1.Seat";
+/// The command the table accepts and records nothing of.
+const WAIT: &str = "test.table.v1.Wait";
 const SEATED: &str = "test.table.v1.Seated";
 const GREETED: &str = "test.table.v1.Greeted";
 const OVERFILL: &str = "test.table.v1.Overfill";
@@ -32,7 +34,7 @@ const TABLE_FULL: &str = "test.table.v1.TableFull";
 const ARRIVE: &str = "test.table.v1.Arrive";
 const ARRIVED: &str = "test.table.v1.Arrived";
 /// The table's one projector.
-const SUMMARY: &str = "table-summary";
+pub(crate) const SUMMARY: &str = "table-summary";
 
 fn any(type_name: &str) -> Any {
     Any {
@@ -41,7 +43,7 @@ fn any(type_name: &str) -> Any {
     }
 }
 
-/// The table: `Seat` is one `Seated`, anything else refused `TableFull`;
+/// The table: `Seat` is one `Seated`, `Wait` nothing, anything else refused `TableFull`;
 /// a fact is one `Arrived`.
 struct Table;
 
@@ -51,21 +53,25 @@ impl CommandHandler for Table {
     }
 
     fn command_types(&self) -> Vec<String> {
-        vec![SEAT.to_string(), OVERFILL.to_string(), ARRIVE.to_string()]
+        [SEAT, WAIT, OVERFILL, ARRIVE].map(str::to_string).to_vec()
     }
 
     async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let seat = (req.command.as_ref())
+        let sent = (req.command.as_ref())
             .and_then(|book| book.page.as_ref())
             .and_then(|page| page.payload.as_ref())
-            .is_some_and(|any| any.type_url.ends_with(SEAT));
-        let answer = match seat {
-            true => cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(SEATED)],
+            .and_then(|any| any.type_url.rsplit('/').next());
+        let accepted = |events| {
+            cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events,
                 state: None,
                 outputs: Vec::new(),
-            }),
-            false => cpb::handle_response::Answer::Refused(any(TABLE_FULL)),
+            })
+        };
+        let answer = match sent {
+            Some(SEAT) => accepted(vec![any(SEATED)]),
+            Some(WAIT) => accepted(Vec::new()),
+            _ => cpb::handle_response::Answer::Refused(any(TABLE_FULL)),
         };
         Ok(cpb::HandleResponse {
             answer: Some(answer),
@@ -98,12 +104,13 @@ impl ProjectorHandler for Summary {
     }
 }
 
-fn descriptor() -> ComponentDescriptor {
+/// The table's descriptor, as an aggregate named `aggregate`.
+fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Table".to_string(),
         rules_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            aggregate: AGGREGATE.to_string(),
+            aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
@@ -113,6 +120,10 @@ fn descriptor() -> ComponentDescriptor {
                 CommandDescriptor {
                     type_name: OVERFILL.to_string(),
                     refuses: vec![TABLE_FULL.to_string()],
+                    ..CommandDescriptor::default()
+                },
+                CommandDescriptor {
+                    type_name: WAIT.to_string(),
                     ..CommandDescriptor::default()
                 },
                 CommandDescriptor {
@@ -139,13 +150,13 @@ fn descriptor() -> ComponentDescriptor {
 }
 
 /// The summary projector's descriptor, as its proto would generate it:
-/// its name its own, of the table.
-fn summary_descriptor() -> ComponentDescriptor {
+/// its name its own, of `aggregates`.
+fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: Summary.name().to_string(),
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-            input_aggregates: vec![AGGREGATE.to_string()],
+            input_aggregates: aggregates.iter().map(|a| a.to_string()).collect(),
             accepts_resequenced: false,
             keeps_position: false,
         })),
@@ -156,10 +167,20 @@ pub(crate) type TableApp = App<Arc<MemoryStore>>;
 
 /// The table and its projector, registered.
 pub(crate) fn table_registry() -> Registry {
+    tables(&[AGGREGATE])
+}
+
+/// The table under each of `aggregates`' names, and its projector of them
+/// all, registered.
+pub(crate) fn tables(aggregates: &[&str]) -> Registry {
     let mut registry = Registry::new();
+    for aggregate in aggregates {
+        registry
+            .command_handler(aggregate, Table, descriptor_of(aggregate))
+            .expect("registers");
+    }
     registry
-        .command_handler(AGGREGATE, Table, descriptor())
-        .and_then(|registry| registry.described_projector(summary_descriptor(), Summary))
+        .described_projector(summary_descriptor(aggregates), Summary)
         .expect("registers");
     registry
 }
@@ -174,7 +195,7 @@ pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
 pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableApp> {
     let app = App::builder(Arc::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::current()))
-        .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
+        .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
         .start()
         .await
         .expect("the app starts");
@@ -211,7 +232,7 @@ pub(crate) fn command(n: u8, type_name: &str) -> CommandBook {
     }
 }
 
-fn fact(n: u8) -> ReferenceBook {
+pub(crate) fn fact(n: u8) -> ReferenceBook {
     ReferenceBook {
         cover: Some(cover(n)),
         page: Some(FactPage {
@@ -278,40 +299,43 @@ async fn a_fact_is_recorded_by_the_app() {
     assert_eq!(app.events(&cover(3)).await.unwrap().len(), 1);
 }
 
-/// Why: the edge refuses an aggregate not exposed to where a request
-/// arrived as it refuses one nobody serves, so the reach is the App's
-/// exposure, configured once; and a refused aggregate is answered exactly
-/// as the App answers one it hides (the kernel's unknown aggregate).
+/// Why: who may reach an aggregate is configured once, so the edge asks the
+/// App's own exposure; and an aggregate it refuses is answered exactly as
+/// the App answers one that is not registered (the kernel's unknown
+/// aggregate).
 #[tokio::test(flavor = "multi_thread")]
-async fn each_aggregate_is_served_at_its_exposure_and_refused_as_the_app_refuses() {
+async fn the_edge_asks_the_apps_exposure_and_refuses_as_the_app_does() {
     let app = table_app(MemoryStore::new()).await;
     let (served, _) = served(Arc::clone(&app));
-    assert_eq!(served.reach(AGGREGATE), Reach::Loopback);
-    assert_eq!(served.reach("elsewhere"), Reach::None);
+    assert_eq!(served.exposure(), app.exposure());
     assert_eq!(
-        exposed(&app),
-        BTreeMap::from([(AGGREGATE.to_string(), Reach::Loopback)])
+        app.exposure(),
+        &Exposure::new([(AGGREGATE, Reach::Loopback)])
     );
-    for (expose, reach) in [
-        (Expose::None, Reach::None),
-        (Expose::Loopback, Reach::Loopback),
-        (Expose::Ip, Reach::Ip),
-    ] {
-        assert_eq!(reach_of(expose), reach);
-    }
 
-    let mut hidden = command(4, SEAT);
-    hidden.cover.as_mut().unwrap().aggregate = "elsewhere".to_string();
+    let mut elsewhere = command(4, SEAT);
+    elsewhere.cover.as_mut().unwrap().aggregate = "elsewhere".to_string();
     let sampled = Samples::starting_at(0).next_sample();
-    let unserved = app.serve(hidden, Arrival::Ip, &sampled).await.unwrap_err();
-    assert_eq!(
-        served.unknown_aggregate("elsewhere"),
-        failed(unserved.answer())
-    );
-    let kernel = KernelError::Malformed(Malformed::UnknownAggregate {
-        aggregate: "elsewhere".to_string(),
-    });
-    assert_eq!(served.unknown_aggregate("elsewhere"), crate::coded(&kernel));
+    let unknown = app.handle(elsewhere, &sampled).await.unwrap_err();
+    assert_eq!(served.unknown_aggregate("elsewhere"), failed(&unknown));
+}
+
+/// Why: a decision may record nothing (a command already met), and its
+/// caller is answered as for any other: applied, with the stream it
+/// addressed, empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_with_no_events_answers_the_addressed_stream_empty() {
+    let (served, _) = served(table_app(MemoryStore::new()).await);
+    let answered = served.handle(command(5, WAIT)).await.expect("handled");
+    let Answer::Accepted(answered) = answered else {
+        panic!("accepted: {answered:?}")
+    };
+    assert_eq!(answered.delivery, DeliveryOutcome::Applied);
+    let empty = EventBook {
+        cover: Some(cover(5)),
+        ..EventBook::default()
+    };
+    assert_eq!(answered.events, Some(empty));
 }
 
 /// Why: a failure downstream of the input (a policy step's) keeps its own

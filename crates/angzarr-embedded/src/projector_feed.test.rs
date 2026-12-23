@@ -141,7 +141,7 @@ impl SnapshotStore for Counting {
     async fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, StoreError> {
         self.inner.read_reactor_state(key).await
     }
 }

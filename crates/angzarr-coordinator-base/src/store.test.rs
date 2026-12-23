@@ -32,7 +32,7 @@ fn row<const N: usize>(
 
 /// One row per `StoreError` variant: its key, its status and its args.
 fn table() -> Vec<Row> {
-    let mut rows = stream_rows();
+    let mut rows = [race_rows(), stream_rows()].concat();
     rows.extend(edition_rows());
     rows.extend(migration_rows());
     rows.extend(import_rows());
@@ -91,10 +91,9 @@ fn failure_rows() -> Vec<Row> {
     ]
 }
 
-/// The rows of the append, read and open-store failures.
-fn stream_rows() -> Vec<Row> {
+/// The rows of the races a write lost.
+fn race_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
-    let in_edition = format!("account/{ROOT}@what-if");
     vec![
         row(
             StoreError::conflict(cover(None), 1, 2),
@@ -114,6 +113,17 @@ fn stream_rows() -> Vec<Row> {
             ],
         ),
         row(
+            StoreError::reactor_state_moved("mailer", cover(None), 1, 2),
+            "angzarr-ports-store-reactor-state-moved",
+            Code::Aborted,
+            [
+                ("reactor", "mailer"),
+                ("stream", &stream),
+                ("expected", "1"),
+                ("actual", "2"),
+            ],
+        ),
+        row(
             StoreError::NotPending {
                 owner: "a".into(),
                 id: angzarr_ports::Uuid::from_bytes([3; 16]),
@@ -125,6 +135,14 @@ fn stream_rows() -> Vec<Row> {
                 ("id", "03030303-0303-0303-0303-030303030303"),
             ],
         ),
+    ]
+}
+
+/// The rows of the append, read and open-store failures.
+fn stream_rows() -> Vec<Row> {
+    let stream = format!("account/{ROOT}");
+    let in_edition = format!("account/{ROOT}@what-if");
+    vec![
         row(
             StoreError::foreign_row("a", "outbox", "b"),
             "angzarr-ports-store-foreign-row",

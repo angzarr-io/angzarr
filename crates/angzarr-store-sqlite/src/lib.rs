@@ -60,6 +60,18 @@
 //! connections and waits for each, so the last one's WAL checkpoint is
 //! done when it returns.
 //!
+//! What a write deletes or replaces is overwritten in the file
+//! (`secure_delete`, on every connection [`connect`] makes to write,
+//! whatever the host's options say), and a purge then empties the
+//! write-ahead log, so no byte of what it removed is in either file. A
+//! reader open meanwhile (a read unit, a backup, another process) or a
+//! writer keeps the log: the purge does not wait, and the next purge or the
+//! close empties it. What is not covered, and is the host's: every copy
+//! made of the store, the backups taken before a migration included; a
+//! file ever written with `secure_delete` off, which holds copies of rows
+//! SQLite moved between pages, deleted or not, until a `VACUUM`; and a
+//! rollback journal the host has SQLite keep (`journal_mode` `PERSIST`).
+//!
 //! Editions are per-stream forks: an edition stream's first own event is its
 //! fork (an `EditionCreated` meta-event, at its parent's head or below it;
 //! the parent is main or an edition holding the stream, decision 14.142),

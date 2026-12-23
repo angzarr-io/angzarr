@@ -5,6 +5,7 @@ use crate::support;
 
 use std::net::SocketAddr;
 
+use angzarr_coordinator::Exposure;
 use angzarr_coordinator_grpc::{
     Arrival, BoundEndpoint, DeclareArrival, ListenError, Listener, Reach, Server,
 };
@@ -12,6 +13,20 @@ use test_dir::TestDir;
 
 fn local() -> SocketAddr {
     "127.0.0.1:0".parse().unwrap()
+}
+
+/// The aggregates a call that arrived from `arrival` reaches, of one served
+/// to nobody, one to this machine and one to the network.
+fn reached_from(arrival: Arrival) -> Vec<&'static str> {
+    let exposure = Exposure::new([
+        ("hidden", Reach::None),
+        ("inside", Reach::Loopback),
+        ("public", Reach::Ip),
+    ]);
+    ["hidden", "inside", "public"]
+        .into_iter()
+        .filter(|aggregate| exposure.admits(aggregate, arrival).is_ok())
+        .collect()
 }
 
 fn tcp_addr(running: &angzarr_coordinator_grpc::Running, index: usize) -> SocketAddr {
@@ -44,9 +59,7 @@ async fn a_loopback_bind_declared_loopback_serves_loopback_reach() {
         let arrival = support::arrival(support::tcp(addr).await).await;
         assert_eq!(arrival, "loopback");
         // What it reaches: loopback and ip aggregates, not the unexposed.
-        assert!(Arrival::Loopback.admitted_by(Reach::Loopback));
-        assert!(Arrival::Loopback.admitted_by(Reach::Ip));
-        assert!(!Arrival::Loopback.admitted_by(Reach::None));
+        assert_eq!(reached_from(Arrival::Loopback), ["inside", "public"]);
     }
 }
 
@@ -92,9 +105,7 @@ async fn a_bridge_listener_declared_ip_reaches_only_ip_reach_aggregates() {
     assert_eq!(running.bound().endpoints()[0].arrival(), Arrival::Ip);
     let arrival = support::arrival(support::tcp(tcp_addr(&running, 0)).await).await;
     assert_eq!(arrival, "ip");
-    assert!(Arrival::Ip.admitted_by(Reach::Ip));
-    assert!(!Arrival::Ip.admitted_by(Reach::Loopback));
-    assert!(!Arrival::Ip.admitted_by(Reach::None));
+    assert_eq!(reached_from(Arrival::Ip), ["public"]);
 }
 
 /// A wide bind with nothing declared is ip: reached here through the

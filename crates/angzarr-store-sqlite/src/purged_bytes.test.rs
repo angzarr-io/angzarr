@@ -1,0 +1,314 @@
+//! What a purge leaves in a store's files (ruling 49): no byte of what it
+//! removed, in the database file or in the write-ahead log (or rollback
+//! journal) beside it. The files are read raw: a purged row is gone for
+//! every query whether its bytes are or not, so nothing the store answers
+//! tells the two apart.
+
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::task::{Context, Waker};
+use std::time::Duration;
+
+use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
+use angzarr_ports::angzarr_proto::v1::{EventBook, EventPage};
+use angzarr_ports::contract::{
+    append, dead_letter, fact_page, main_stream, put_dead_letters, put_snapshot, snapshot,
+};
+use angzarr_ports::{
+    DeadLetter, DeadLetterAt, EventStore, Purge, ReadStore, ReadUnit, StreamRef, Write,
+};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+
+use super::SqliteStore;
+use crate::connect::{to_write, Journal, Settings};
+use crate::test_database::{database, holding, open};
+use crate::{Backups, SqliteConnections};
+
+/// What only the purged stream's events, snapshot, reactor's state and dead
+/// letter hold, each its own.
+const EVENT: &str = "purged-event-bytes";
+const SNAPSHOT: &str = "purged-snapshot-bytes";
+const STATE: &str = "purged-reactor-state-bytes";
+const LETTER: &str = "purged-dead-letter-bytes";
+/// What only a stream nothing purges holds.
+const KEPT: &str = "kept-event-bytes";
+
+/// How long a call that waits on nothing is given: far past what it takes,
+/// so only a call blocked behind another runs out of it.
+const UNBLOCKED: Duration = Duration::from_secs(3);
+
+/// A busy timeout far past [`UNBLOCKED`]: a call that waits on a lock at
+/// all runs out of its time.
+const PATIENT: Duration = Duration::from_secs(600);
+
+/// The `tasks` stream `n`, on the main timeline.
+fn stream(n: u8) -> StreamRef<'static> {
+    main_stream("tasks", n)
+}
+
+/// `marker` with what makes it longer than SQLite's page, so a row holding
+/// it spills into overflow pages, which a delete frees whole.
+fn past_a_page(marker: &str) -> String {
+    format!("{marker}{}", "x".repeat(10_000))
+}
+
+/// A dead letter about `stream`'s event 0, its payload holding `marker`.
+fn letter(stream: StreamRef<'_>, marker: &str) -> DeadLetter {
+    let mut letter = dead_letter(stream, DeadLetterAt::Sequence(0), "mailer", 1);
+    letter.letter.payload = Some(Payload::RejectedEvents(EventBook {
+        cover: Some(stream.to_cover()),
+        pages: vec![fact_page(0, marker)],
+        ..EventBook::default()
+    }));
+    letter
+}
+
+/// Stream 1 with everything a purge removes, each holding its marker (an
+/// event within a page and one past it), and stream 2, which stays.
+async fn filled(store: &SqliteStore) {
+    let events = [fact_page(0, EVENT), fact_page(1, &past_a_page(EVENT))];
+    append(store, stream(1), 0, &events).await.unwrap();
+    append(store, stream(2), 0, &[fact_page(0, KEPT)])
+        .await
+        .unwrap();
+    put_snapshot(store, stream(1), &snapshot(1, SNAPSHOT))
+        .await
+        .unwrap();
+    let state = snapshot(1, STATE);
+    let step = Write {
+        reactor_state: Some(angzarr_ports::StateWrite {
+            stream: stream(1),
+            expected: 0,
+            state: &state,
+        }),
+        ..Write::by("mailer")
+    };
+    store.write(step).await.unwrap();
+    put_dead_letters(store, &[letter(stream(1), LETTER)]).await;
+}
+
+/// Each of the purged stream's markers with the files of the database at
+/// `path` that hold it: none once the purge's bytes are gone.
+fn left(path: &Path) -> Vec<(&'static str, Vec<String>)> {
+    [EVENT, SNAPSHOT, STATE, LETTER]
+        .map(|marker| (marker, holding(path, marker)))
+        .into_iter()
+        .filter(|(_, files)| !files.is_empty())
+        .collect()
+}
+
+/// Stream 1 purged from `store`, at `path`, once each marker is seen to be
+/// in its files: a marker never written would be found in neither.
+async fn purged(store: &SqliteStore, path: &Path) {
+    filled(store).await;
+    assert_eq!(
+        left(path).len(),
+        4,
+        "every marker written: {:?}",
+        left(path)
+    );
+    assert_eq!(store.purge(stream(1), 2).await, Ok(2));
+}
+
+/// Nothing of the purged stream is in the files at `path`, and the stream
+/// beside it still is.
+fn assert_gone(path: &Path) {
+    assert_eq!(left(path), [], "purged, and still in the files");
+    assert!(!holding(path, KEPT).is_empty(), "the stream nothing purged");
+}
+
+/// Why: SQLite unlinks a deleted row and leaves its bytes in the file, and
+/// the write-ahead log keeps the frames that first wrote them. A purge that
+/// stops at the delete answers that the stream's data is destroyed while
+/// anyone who copies the two files can read it.
+#[tokio::test]
+async fn purged_bytes_are_in_neither_file() {
+    let path = database();
+    let store = open(&path).await.unwrap();
+    purged(&store, &path).await;
+    assert_gone(&path);
+    store.close().await.unwrap();
+}
+
+/// Why: as a table grows SQLite splits its pages, moving rows to new ones
+/// and leaving a copy of each in the page it left. Those copies are cleared
+/// as they are made or never: a delete clears the row where it is now. A
+/// store that overwrites only while it purges leaves them behind.
+#[tokio::test]
+async fn a_purge_leaves_no_copy_a_page_split_made() {
+    const STREAMS: u8 = 20;
+    let path = database();
+    let store = open(&path).await.unwrap();
+    // One event a stream a round, so each stream's rows land between
+    // others already there and split their pages.
+    for sequence in 0..12u64 {
+        for n in 0..STREAMS {
+            let marker = if n == 7 { EVENT } else { KEPT };
+            let long = usize::from(n) * 13 + usize::try_from(sequence).unwrap() * 29;
+            let event = fact_page(sequence, &format!("{marker}{}", "x".repeat(long)));
+            append(&store, stream(n), sequence, &[event]).await.unwrap();
+        }
+    }
+    assert!(!holding(&path, EVENT).is_empty(), "written");
+    assert_eq!(store.purge(stream(7), 12).await, Ok(12));
+    assert_gone(&path);
+    store.close().await.unwrap();
+}
+
+/// The events of `stream` as the read unit `unit` reads them.
+async fn read_in(unit: &mut impl ReadUnit, stream: StreamRef<'_>) -> Vec<EventPage> {
+    unit.read(stream, 0, None).await.unwrap().pages
+}
+
+/// Why: an open reader keeps SQLite from emptying the log, and SQLite's own
+/// way is to hold off every writer while it waits for the reader, up to the
+/// busy timeout. A purge that waited would stop the store for as long as a
+/// backup runs; one that failed would report a purge that landed as not
+/// done; and one never finished would leave the bytes for good. So it
+/// answers at once, writes go on, and the next purge, one with nothing to
+/// remove included, overwrites what this one could not.
+#[tokio::test]
+async fn a_purge_under_an_open_reader_answers_at_once_and_the_next_pass_overwrites() {
+    let path = database();
+    let settings = Settings {
+        busy_timeout: PATIENT,
+        ..Settings::default()
+    };
+    let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());
+    filled(&store).await;
+    let mut reader = store.begin_read().await.unwrap();
+    let before = read_in(&mut reader, stream(1)).await;
+
+    let purge = tokio::time::timeout(UNBLOCKED, store.purge(stream(1), 2)).await;
+    assert_eq!(purge.expect("the purge waited on the reader"), Ok(2));
+    let next = [fact_page(1, KEPT)];
+    let write = append(&store, stream(2), 1, &next);
+    let write = tokio::time::timeout(UNBLOCKED, write).await;
+    assert_eq!(write.expect("a write waited on the reader"), Ok(2));
+    assert_eq!(
+        read_in(&mut reader, stream(1)).await,
+        before,
+        "the reader's moment, whole, so its bytes are still in a file"
+    );
+    assert!(!holding(&path, EVENT).is_empty(), "the reader reads them");
+    assert_waits_its_turn(&store).await;
+
+    drop(reader);
+    // Its transaction ends on its connection's own thread: waited for.
+    store.conn().connections().settled().await;
+    assert_eq!(store.purge(stream(1), 3).await, Ok(0), "nothing to remove");
+    assert_gone(&path);
+    store.close().await.unwrap();
+}
+
+/// Every connection `store` writes on still waits [`PATIENT`] for the write
+/// lock: one left impatient by a purge that would not wait refuses a later
+/// write that only had to queue.
+async fn assert_waits_its_turn(store: &SqliteStore) {
+    let size = store.conn().connections().held().calls.size();
+    assert!(size > 0, "its connections are held");
+    let mut taken = Vec::new();
+    for _ in 0..size {
+        let mut conn = store.connection().await.unwrap();
+        let wait: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(u128::try_from(wait), Ok(PATIENT.as_millis()));
+        taken.push(conn);
+    }
+}
+
+/// Why: a client that cancels a purge drops its future at any point, some
+/// between the connection made to wait on no lock and its own wait given
+/// back. After every one the next purge lands and each connection waits its
+/// turn; one left impatient would refuse writes at random from then on.
+#[tokio::test]
+async fn a_purge_dropped_after_any_poll_leaves_no_connection_impatient() {
+    let path = database();
+    let settings = Settings {
+        connections: 1,
+        busy_timeout: PATIENT,
+        ..Settings::default()
+    };
+    let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());
+    let mut finished = false;
+    for polls in 0..200 {
+        finished = {
+            let mut purge = std::pin::pin!(store.purge(stream(1), 0));
+            polled(purge.as_mut(), polls).await
+        };
+        assert_waits_its_turn(&store).await;
+        assert_eq!(store.purge(stream(1), 0).await, Ok(0), "poll {polls}");
+        if finished {
+            break;
+        }
+    }
+    assert!(finished, "the purge ran to its end within the polls tried");
+    store.close().await.unwrap();
+}
+
+/// `call` polled up to `polls` times: whether it ended. Between polls the
+/// connection's thread is let answer, so the polls reach the call's later
+/// steps; what is asserted depends on where a drop falls, never on how long
+/// this takes.
+async fn polled(mut call: Pin<&mut impl Future>, polls: usize) -> bool {
+    let mut cx = Context::from_waker(Waker::noop());
+    for _ in 0..polls {
+        if call.as_mut().poll(&mut cx).is_ready() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    false
+}
+
+/// Why: a host may keep the file in its rollback journal
+/// ([`Journal::AsFound`]), where there is no log to empty. A purge that did
+/// its work only through the log would leave the bytes in the file.
+#[tokio::test]
+async fn purged_bytes_are_in_no_file_of_a_store_in_a_rollback_journal() {
+    let path = database();
+    let settings = Settings {
+        journal: Journal::AsFound,
+        ..Settings::default()
+    };
+    let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());
+    purged(&store, &path).await;
+    assert_gone(&path);
+    store.close().await.unwrap();
+}
+
+/// A pool of `size` connections to the database at `path`, as a host that
+/// knows nothing of `secure_delete` makes its own.
+async fn hosts_pool(path: &Path, size: u32, read_only: bool) -> SqlitePool {
+    SqlitePoolOptions::new()
+        .max_connections(size)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .read_only(read_only),
+        )
+        .await
+        .unwrap()
+}
+
+/// Why: a host may hand a store pools it made itself
+/// ([`SqliteConnections::on_file`]), which none of `connect`'s options
+/// reach. Overwriting is on for every store that can purge, so a store over
+/// them must not purge as if it were and leave the bytes.
+#[tokio::test]
+async fn purged_bytes_are_in_neither_file_of_a_store_over_the_hosts_own_pools() {
+    let path = database();
+    open(&path).await.unwrap().close().await.unwrap();
+    let store = SqliteStore::over(SqliteConnections::on_file(
+        hosts_pool(&path, 2, false).await,
+        hosts_pool(&path, 1, true).await,
+        hosts_pool(&path, 1, false).await,
+        Backups::Skip,
+    ));
+    purged(&store, &path).await;
+    assert_gone(&path);
+    store.close().await.unwrap();
+}

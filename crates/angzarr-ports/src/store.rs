@@ -51,7 +51,9 @@ use crate::stream::{Head, PositionKey, Slice, StreamRef};
 /// **Conditional marks.** Each [`Mark`] states the position it expects to
 /// replace; a stored position that differs refuses the whole write
 /// [`StoreError::PositionMoved`], so a stale or duplicate instance of a
-/// component never moves a position it did not read.
+/// component never moves a position it did not read. A reactor's state
+/// states the version it replaces the same way ([`StateWrite`],
+/// [`StoreError::ReactorStateMoved`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Write<'a> {
     /// The component whose rows these are: an aggregate's or a process
@@ -126,7 +128,43 @@ pub struct Write<'a> {
     /// stream of an edition that does not exist it is refused
     /// [`StoreError::EditionNotFound`]. `None` leaves the one kept as it
     /// is.
-    pub reactor_state: Option<(StreamRef<'a>, &'a Snapshot)>,
+    pub reactor_state: Option<StateWrite<'a>>,
+}
+
+/// A write's owner's state (a reactor's) replaced: on `stream`, from the
+/// version its owner read ([`ReactorState::version`]; 0 when none is
+/// kept) to `state`. Landed only if the stored version is still
+/// `expected` ([`StoreError::ReactorStateMoved`] otherwise): a refusal's
+/// answer moves no position, so nothing else tells two live copies apart
+/// that both read one state. Judged as the write finds the store, before a
+/// [`Mark`] of the same write forgets the state, and after its marks: a
+/// step another copy did whole is refused for its position.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct StateWrite<'a> {
+    pub stream: StreamRef<'a>,
+    pub expected: u64,
+    pub state: &'a Snapshot,
+}
+
+/// A reactor's state on a stream, as a store reads it.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ReactorState {
+    /// How many times it was written since none was kept: 0 while none is,
+    /// 1 at its first write, then one more at each. A removal (a purge of
+    /// the stream, the position there forgotten) deletes the state and its
+    /// version with it, so the next written is at 1 again; an imported one
+    /// is at 1.
+    ///
+    /// **Accepted risk.** A writer that read the state before a removal is
+    /// refused while none is kept, and while the new one's version is not
+    /// the one it read. Once the new count reaches that number the late
+    /// write lands, and replaces the new state unnoticed. It takes a writer
+    /// slower than the removal and every write since; refusing it would
+    /// take a row kept for each state removed, and a removal leaves nothing
+    /// behind.
+    pub version: u64,
+    /// The state; `None` while none is kept.
+    pub state: Option<Snapshot>,
 }
 
 /// A stream a write's owner parks, by one of the write's letters: its
@@ -316,7 +354,9 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// stream not at `expected` ([`StoreError::Conflict`]); pages whose
     /// sequences do not run on from `expected`
     /// ([`StoreError::Discontinuous`]); a mark whose stored position is not
-    /// the one it expects ([`StoreError::PositionMoved`]); a row of a
+    /// the one it expects ([`StoreError::PositionMoved`]); a reactor's
+    /// state whose stored version is not the one it expects
+    /// ([`StoreError::ReactorStateMoved`]); a row of a
     /// component other than its owner ([`StoreError::ForeignRow`]); the
     /// edition refusals above, an ended stream's included. An empty page
     /// list checks `expected` and writes no event; a snapshot it carries
@@ -498,12 +538,13 @@ pub trait SnapshotStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend;
 
     /// The state a reactor (`key.handler`) last wrote on the source stream
-    /// `key.stream` ([`Write::reactor_state`]): one per reactor and stream,
+    /// `key.stream` ([`Write::reactor_state`]), with the version its next
+    /// write expects: one per reactor and stream,
     /// and, as a position, never another edition's.
     fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend;
+    ) -> impl Future<Output = Result<crate::ReactorState, StoreError>> + MaybeSend;
 }
 
 /// Where each handler is on each stream: the next sequence it has yet to
@@ -1466,7 +1507,7 @@ impl<T: SnapshotStore + ?Sized> SnapshotStore for Arc<T> {
     fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend {
+    ) -> impl Future<Output = Result<crate::ReactorState, StoreError>> + MaybeSend {
         (**self).read_reactor_state(key)
     }
 }

@@ -11,10 +11,9 @@
 //! temporal queries answered with none (temporal_query.feature) and a
 //! query in an edition (C-0634, C-0817).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_coordinator::{Allowlist, BodyKind, NoCommands, Reach, ReadOp};
+use angzarr_coordinator::{Allowlist, BodyKind, Exposure, NoCommands, Reach, ReadOp};
 use angzarr_coordinator_grpc::ServedReads;
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::MemoryStore;
@@ -79,10 +78,8 @@ pub(crate) fn app_of(runtime: &Runtime, store: &MemoryStore, registry: Registry)
 }
 
 /// `aggregates`, each served to every arrival.
-pub(crate) fn served_to_all(aggregates: &[&str]) -> BTreeMap<String, Reach> {
-    (aggregates.iter())
-        .map(|aggregate| (aggregate.to_string(), Reach::Ip))
-        .collect()
+pub(crate) fn served_to_all(aggregates: &[&str]) -> Exposure {
+    Exposure::new(aggregates.iter().map(|aggregate| (*aggregate, Reach::Ip)))
 }
 
 /// The read half a query of `aggregate` reaches: the world's application's,

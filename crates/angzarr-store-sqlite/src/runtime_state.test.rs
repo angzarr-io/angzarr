@@ -53,6 +53,11 @@ mod import_on_a_file {
     angzarr_ports::runtime_store_contract!(import, #[tokio::test], open(&database()).await.unwrap());
 }
 
+mod follow {
+    use super::*;
+    angzarr_ports::runtime_store_contract!(follow, #[tokio::test], open_in_memory().await.unwrap());
+}
+
 /// A connection of the test's own, under the store's feet.
 async fn raw(path: &Path) -> SqliteConnection {
     SqliteConnectOptions::new()

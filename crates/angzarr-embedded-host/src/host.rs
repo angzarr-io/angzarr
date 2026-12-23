@@ -101,7 +101,8 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 
 use crate::config::{
-    ComponentKindConfig, Expose, HostConfig, Languages, Launch, Placement, Supervision,
+    languages_known, placement, ComponentKindConfig, Expose, HostConfig, Languages, Launch,
+    Placement, Supervision,
 };
 use crate::error::HostError;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
@@ -279,13 +280,13 @@ struct Remote {
 
 /// The components of `config` the host launches, in its order, each
 /// held to the config's rules first: its languages known
-/// ([`Languages::check`]), names unique, only an aggregate exposed, an upcaster
+/// ([`languages_known`]), names unique, only an aggregate exposed, an upcaster
 /// naming its aggregate, and each placed by its language.
 fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<Remote>, HostError> {
-    languages.check(config)?;
+    languages_known(languages, config)?;
     let mut names = BTreeSet::new();
     let mut remote = Vec::new();
-    for (index, component) in config.components.iter().enumerate() {
+    for component in &config.components {
         if !names.insert(component.name.as_str()) {
             return Err(HostError::DuplicateAggregate {
                 aggregate: component.name.clone(),
@@ -303,8 +304,7 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
                 aggregate: component.name.clone(),
             });
         }
-        let language = languages.of(config, index)?;
-        if let Placement::Remote(launch) = language.placement(component)? {
+        if let Placement::Remote(launch) = placement(languages, component)? {
             remote.push(Remote {
                 aggregate: component.name.clone(),
                 kind: component.kind,

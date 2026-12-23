@@ -291,7 +291,7 @@ fn open_unaudited(
 fn the_composed_halves_are_reachable() {
     let (coordinator, _sink) = coordinator();
     assert_eq!(coordinator.commands(), &());
-    assert_eq!(coordinator.reads().0.len(), 2);
+    assert_eq!(coordinator.reads().0, served());
 }
 
 /// Why: a subscription served on a task of its own carries its caller past

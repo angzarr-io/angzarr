@@ -902,7 +902,7 @@ impl angzarr_ports::SnapshotStore for Unkept {
     async fn read_reactor_state(
         &self,
         key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<Option<crate::v1::Snapshot>, angzarr_ports::StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, angzarr_ports::StoreError> {
         self.0.read_reactor_state(key).await
     }
 }

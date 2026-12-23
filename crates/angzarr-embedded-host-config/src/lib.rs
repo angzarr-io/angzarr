@@ -109,8 +109,9 @@
 //!   [`angzarr_yaml::versioned::LoadError`] whose problem names the key
 //!   path where it goes wrong (`component[1].kind`, `retry.retries`).
 //! - **`language`** is a closed set too, but of the languages the running
-//!   application loads, which this schema cannot know: angzarr-embedded-host
-//!   checks it.
+//!   application loads ([`Languages`]: the built-in ones, and its own),
+//!   which this schema cannot know: angzarr-embedded-host checks it. Where a
+//!   component runs is its language's to say ([`Language::placement`]).
 //!
 //! A component's `kind` is required, with no default: `aggregate` (an
 //! aggregate or a process manager; a child serves
@@ -127,6 +128,9 @@ use angzarr_yaml::versioned::{Fixture, LoadError, Loader, Migrations};
 use serde::Deserialize;
 
 pub use angzarr_yaml;
+
+mod language;
+pub use language::{Language, Languages, Launch, Placement, Unplaced, IN_PROCESS_LANGUAGE};
 
 /// The config's file name, in the application's root.
 pub const FILE_NAME: &str = "angzarr.yaml";

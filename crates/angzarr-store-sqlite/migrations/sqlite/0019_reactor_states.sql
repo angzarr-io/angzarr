@@ -1,9 +1,11 @@
 -- Each reactor's state on each stream it reacts to (spec 14.181;
 -- angzarr-ports' Write::reactor_state). A row per reactor and stream:
 -- `domain`, `edition` and `root` the stream, keyed as `positions` rows are,
--- `state` an encoded Snapshot, as a `snapshots` row's is, and `wire` the
--- package that wrote it. It is written in the step's own transaction, over
--- the one before.
+-- `state` an encoded Snapshot, as a `snapshots` row's is, `version` how many
+-- times the row was written, 1 at its first, and `wire` the package that
+-- wrote it. It is written in the step's own transaction, over the one before
+-- and only while that is at the version its writer read. A row removed takes
+-- its count with it: the next one starts at 1.
 --
 -- A table of its own, not rows of `snapshots`: a snapshot is the stream's
 -- own and can be made again from its events, so all of them may be dropped;
@@ -16,6 +18,7 @@ CREATE TABLE reactor_states (
     root BLOB NOT NULL,
     reactor TEXT NOT NULL,
     state BLOB NOT NULL,
+    version INTEGER NOT NULL,
     wire INTEGER NOT NULL,
     PRIMARY KEY (domain, edition, root, reactor)
 ) WITHOUT ROWID;

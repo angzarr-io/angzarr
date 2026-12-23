@@ -128,7 +128,11 @@ async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
         next: 1,
     }];
     let reacted = Write {
-        reactor_state: Some((stream(), &snapshot)),
+        reactor_state: Some(angzarr_ports::StateWrite {
+            stream: stream(),
+            expected: 0,
+            state: &snapshot,
+        }),
         ..Write::marks("order-mailer", &marks)
     };
     assert_eq!(retained.write(reacted).await, Err(full()));
@@ -143,8 +147,8 @@ async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
     assert_eq!(held.position(key).await, Ok(1), "its position landed");
     let kept = held.read_snapshot(stream()).await;
     assert_eq!(kept, Ok(Some(snapshot.clone())), "its snapshot with them");
-    let state = held.read_reactor_state(key).await;
-    assert_eq!(state, Ok(Some(snapshot)), "the reactor's state with it");
+    let kept = held.read_reactor_state(key).await.unwrap();
+    assert_eq!(kept.state, Some(snapshot), "the reactor's state with it");
 }
 
 /// C-1188: the caller resends the command it was answered UNAVAILABLE for;

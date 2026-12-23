@@ -309,6 +309,32 @@ mod shared_handles_notify {
     angzarr_ports::store_contract!(shared_handles_notify, #[tokio::test], pair());
 }
 
+mod follow {
+    use super::*;
+    angzarr_ports::store_contract!(follow, #[tokio::test], MemoryStore::new());
+}
+
+mod follow_editions {
+    use super::*;
+    angzarr_ports::store_contract!(follow_editions, #[tokio::test], MemoryStore::new());
+}
+
+#[cfg(feature = "purge")]
+mod follow_purge {
+    use super::*;
+    angzarr_ports::store_contract!(follow_purge, #[tokio::test], MemoryStore::new());
+}
+
+mod follow_letters {
+    use super::*;
+    angzarr_ports::store_contract!(follow_letters, #[tokio::test], MemoryStore::new());
+}
+
+mod follow_import {
+    use super::*;
+    angzarr_ports::store_contract!(follow_import, #[tokio::test], MemoryStore::new());
+}
+
 mod until_time {
     use super::*;
     angzarr_ports::store_contract!(until_time, #[tokio::test], MemoryStore::new());

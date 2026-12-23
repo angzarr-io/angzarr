@@ -269,8 +269,8 @@ async fn holding_states(path: &std::path::Path, states: &[(&str, Vec<u8>, i64)])
     let mut conn = raw(path).await;
     for (reactor, state, wire) in states {
         sqlx::query(
-            "INSERT INTO reactor_states (domain, edition, root, reactor, state, wire) \
-             VALUES ('tasks', '', ?, ?, ?, ?)",
+            "INSERT INTO reactor_states (domain, edition, root, reactor, state, version, wire) \
+             VALUES ('tasks', '', ?, ?, ?, 1, ?)",
         )
         .bind(ROOT.to_vec())
         .bind(*reactor)
@@ -306,11 +306,15 @@ async fn rewriting_makes_every_reactors_state_current() {
     )
     .await;
     let store = open(&db).await.unwrap();
-    let read = Ok(Some(current.clone()));
-    assert_eq!(store.read_reactor_state(mailer()).await, read, "as its own");
+    let read = store.read_reactor_state(mailer()).await.unwrap();
+    assert_eq!(read.state, Some(current.clone()), "as its own");
     let done = store.rewrite_to_current().await.unwrap();
     assert_eq!((done.snapshots, done.reactor_states), (0, 1));
-    assert_eq!(store.read_reactor_state(mailer()).await, read, "the same");
+    assert_eq!(
+        store.read_reactor_state(mailer()).await,
+        Ok(read),
+        "the same"
+    );
     store.close().await.unwrap();
     let mut conn = raw(&db).await;
     let rows: Vec<(String, Vec<u8>, i64)> =
@@ -343,7 +347,8 @@ async fn a_reactors_state_raises_the_stamps_newest() {
         let newer = if over {
             "UPDATE reactor_states SET wire = 2"
         } else {
-            "INSERT INTO reactor_states SELECT domain, edition, root, 'biller', state, 2 \
+            "INSERT INTO reactor_states \
+             SELECT domain, edition, root, 'biller', state, version, 2 \
              FROM reactor_states"
         };
         sqlx::query(newer).execute(&mut conn).await.unwrap();

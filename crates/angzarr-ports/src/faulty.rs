@@ -50,7 +50,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use coded_diagnostic::code;
 
-use crate::notify::{CommitNotify, CommitWait};
+use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams,
     Outbox, OutboxEntry, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, Watch,
@@ -727,7 +727,7 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
     async fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    ) -> Result<crate::ReactorState, StoreError> {
         self.inner.read_reactor_state(key).await
     }
 }
@@ -814,6 +814,10 @@ impl<S: CommitNotify> CommitNotify for FaultyStore<S> {
     /// store's commit.
     fn next_commit(&self) -> CommitWait {
         self.inner.next_commit()
+    }
+
+    fn follow(&self) -> Follower {
+        self.inner.follow()
     }
 }
 

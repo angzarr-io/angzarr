@@ -48,9 +48,9 @@ use std::sync::Arc;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, FeedCursors,
-    Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore,
-    ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write,
-    Written,
+    Follower, Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed,
+    ReadStore, ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch,
+    Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -182,6 +182,7 @@ fn sure(error: &StoreError) -> bool {
         error.first(),
         StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
+            | StoreError::ReactorStateMoved { .. }
             | StoreError::NotPending { .. }
     )
 }
@@ -256,7 +257,7 @@ impl<S: SnapshotStore> SnapshotStore for Observed<S> {
     async fn read_reactor_state(
         &self,
         key: PositionKey<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
+    ) -> Result<angzarr_ports::ReactorState, StoreError> {
         self.answered(self.store.read_reactor_state(key).await)
     }
 }
@@ -346,6 +347,10 @@ impl<S: Watch> Watch for Observed<S> {
 impl<S: CommitNotify> CommitNotify for Observed<S> {
     fn next_commit(&self) -> CommitWait {
         self.store.next_commit()
+    }
+
+    fn follow(&self) -> Follower {
+        self.store.follow()
     }
 }
 

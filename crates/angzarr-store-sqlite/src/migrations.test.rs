@@ -249,7 +249,7 @@ const PINNED: [(&str, &str); 19] = [
     ),
     (
         "0019_reactor_states.sql",
-        "9992da54244295d777cc6c46a21859dd70068974a7d9925527a4cc62e0b6dead013d0749a4bb8dcbc6b14038553d00ff",
+        "24ab49af4cdbb4540a1f8c6b558667ec36a02dd07d3e307adf4461dfb3a650c54e9eafa7237f6484c5eee3aebc9523b8",
     ),
 ];
 

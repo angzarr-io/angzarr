@@ -1173,7 +1173,8 @@ pub trait EventStore {
     fn covers(&self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
 }
 pub struct Write<'a> { owner: &'a str, events: Option<Append<'a>>, marks: &'a [Mark<'a>],
-    outbox: &'a [OutboxEntry], reactor_state: Option<(StreamRef<'a>, &'a Snapshot)>, dead_letters: .. }
+    outbox: &'a [OutboxEntry], reactor_state: Option<StateWrite<'a>>, dead_letters: .. }
+pub struct StateWrite<'a> { stream: StreamRef<'a>, expected: u64, state: &'a Snapshot }  // the version it read
 pub struct Append<'a> { stream: StreamRef<'a>, expected: u64, pages: &'a [EventPage],
     snapshot: Option<&'a Snapshot> }                                       // the stream's, when one is due
 pub trait SnapshotStore { /* read_snapshot, read_reactor_state: each written only by a write */ }
@@ -1197,7 +1198,8 @@ claim: each reads the events owed it and does the step, and the store
 decides which result stands. Every reader's position moves by a mark
 conditional on the position its run read (`StoreError::PositionMoved` when
 another instance moved it), in the step's one write with its events and
-its outbox entries (`step_write`), and every append is conditional on the
+its outbox entries (`step_write`), a reactor's state by a write conditional
+on the version read (`StoreError::ReactorStateMoved`), and every append is conditional on the
 length its step loaded (`StoreError::Conflict`). The loser's step is
 covered when the winner moved the position to its next or past (nothing
 of it lands but its dead letters, and none of its outputs is relayed);
@@ -1433,7 +1435,8 @@ stream, its type, its `fact_id` and the reason: a client's fact its sender
 retries (C-0492, C-0786), a policy's fact held and sent again (C-0977,
 C-1051), and one refused because its edition ended, skipped (C-1067). A
 store write refused for contention (`StoreError::Conflict` on an append,
-`StoreError::PositionMoved` on a reader's mark: another process or call
+`StoreError::PositionMoved` on a reader's mark,
+`StoreError::ReactorStateMoved` on a reactor's state: another process or call
 wrote first) is logged under `angzarr_embedded::contention` at each
 refusal, naming the component that lost, the stream, the sequence it
 expected, the one the store held, the refusal's code and its outcome:

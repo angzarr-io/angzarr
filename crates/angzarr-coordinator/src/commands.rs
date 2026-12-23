@@ -6,7 +6,7 @@ use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{CommandBook, Cover, Projection, ReferenceBook};
 
-use crate::{Reach, Served, Unimplemented};
+use crate::{Exposure, Served, Unimplemented};
 
 /// What a sync form answers when accepted: the input's [`Answered`] and the
 /// named projectors' projections, one per projector named.
@@ -99,9 +99,8 @@ pub struct NoCommands;
 /// A coordinator with no command half serves no aggregate: every input is
 /// refused as unserved, and answered `commands-not-served` with its aggregate.
 impl Served for NoCommands {
-    fn reach(&self, aggregate: &str) -> Reach {
-        let _ = aggregate;
-        Reach::None
+    fn exposure(&self) -> &Exposure {
+        Exposure::to_nobody()
     }
 }
 
