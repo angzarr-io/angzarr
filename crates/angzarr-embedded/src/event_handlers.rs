@@ -224,8 +224,6 @@ impl EventHandlers {
         S: Store + Outbox + CommitNotify + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
-        // None is started.
-        let handlers: Vec<EventHandler<S>> = handlers.into_iter().take(0).collect();
         handlers.iter().try_for_each(|one| one.admitted())?;
         let codec = kernel.registry().shared_decoder();
         let codec = codec.unwrap_or_else(|| Arc::new(Opaque));
