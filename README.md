@@ -82,7 +82,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-build-reactors-fulfillment-app` | test-only: the reactors fixture's process manager, generated alone in a crate of its own |
 | `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run |
 | `archlint` | module-level architecture rules for a workspace |
-| `angzarr-store-remote` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
+| `angzarr-store-remote` | the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | the NATS JetStream adapter of the bus transport port (native only) |
 <!-- END licences.sh -->
 
