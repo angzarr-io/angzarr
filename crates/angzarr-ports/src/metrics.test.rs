@@ -135,7 +135,7 @@ fn a_recorder_counts_each_failed_relaunch_per_component_and_reason() {
 
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use opentelemetry::metrics::{
         Counter, Gauge, Histogram, HistogramBuilder, InstrumentBuilder, InstrumentProvider, Meter,
@@ -206,6 +206,14 @@ mod opentelemetry_api {
         }
     }
 
+    /// The global meter provider is the process's, and `cargo test` runs a
+    /// binary's tests at once: a test that installs one holds this until it
+    /// has read what was measured.
+    fn global_provider() -> MutexGuard<'static, ()> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn pair(key: &str, value: &str) -> (String, String) {
         (key.to_string(), value.to_string())
     }
@@ -246,6 +254,7 @@ mod opentelemetry_api {
     #[test]
     fn the_global_default_measures_through_the_installed_provider() {
         let taking = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(taking.clone());
         GlobalOpenTelemetry.refused("a.v1.C", "a.v1.R");
         GlobalOpenTelemetry.causation_depth("a", 2);
@@ -272,6 +281,7 @@ mod opentelemetry_api {
     #[test]
     fn the_global_default_follows_a_provider_installed_after_its_first_measure() {
         let first = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(first.clone());
         GlobalOpenTelemetry.refused("a.v1.C", "a.v1.R");
         let later = Taking::default();
@@ -335,6 +345,7 @@ mod opentelemetry_api {
             )]
         );
         let global = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(global.clone());
         GlobalOpenTelemetry.serve_failed("projector-order-summary", "x-broker-down");
         let names: Vec<(String, u64)> = (global.taken().into_iter())
@@ -361,6 +372,7 @@ mod opentelemetry_api {
             )]
         );
         let global = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(global.clone());
         GlobalOpenTelemetry.relaunch_failed("player", "x-not-serving");
         let names: Vec<(String, u64)> = (global.taken().into_iter())
@@ -375,6 +387,7 @@ mod opentelemetry_api {
     #[test]
     fn the_global_default_counts_a_publish_given_up_through_the_installed_provider() {
         let taking = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(taking.clone());
         GlobalOpenTelemetry.publish_failed("order", "angzarr-bus-nats-publish");
         let names: Vec<(String, u64)> = (taking.taken().into_iter())
@@ -417,6 +430,7 @@ mod opentelemetry_api {
         };
         assert_eq!(taking.taken(), [at(1), at(0)]);
         let global = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(global.clone());
         GlobalOpenTelemetry.handler_halted("projector-order-summary", true);
         let names: Vec<(String, u64)> = (global.taken().into_iter())
