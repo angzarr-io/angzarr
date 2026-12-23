@@ -50,6 +50,8 @@ pub(super) struct Dispatcher<S: Step> {
     /// How many instances are not over.
     alive: usize,
     lost: Arc<AtomicUsize>,
+    /// Who waits for it to owe nothing.
+    asking: Vec<oneshot::Sender<u64>>,
 }
 
 /// Tells how the component ended, however the dispatcher's task does: dropped
@@ -121,6 +123,7 @@ impl<S: Step> Dispatcher<S> {
             free: (0..count).rev().collect(),
             alive: count,
             lost: parts.lost,
+            asking: Vec::new(),
         }
     }
 
@@ -167,6 +170,13 @@ impl<S: Step> Dispatcher<S> {
                 break;
             };
             self.give_to(place, work);
+        }
+        if self.lanes.is_empty() {
+            let turns = self.lanes.turns();
+            for ask in self.asking.drain(..) {
+                // Refused only when who asked has left.
+                let _ = ask.send(turns);
+            }
         }
         if self.closed && self.free.len() == self.alive {
             self.instances.clear();
@@ -271,6 +281,7 @@ impl<S: Step> Dispatcher<S> {
             Message::Call { stream, call } => self.called(stream, call),
             Message::Left { stream } => self.lanes.withdraw(&stream, Call::left),
             Message::Told(touched) => self.notice(touched),
+            Message::Quiet(ask) => self.asking.push(ask),
         }
     }
 
@@ -292,6 +303,7 @@ impl<S: Step> Dispatcher<S> {
 
     fn close(&mut self) {
         self.closed = true;
+        self.asking.clear();
         self.lanes.close();
     }
 }

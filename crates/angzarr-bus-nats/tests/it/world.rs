@@ -467,7 +467,7 @@ pub async fn ended(attached: Attached) -> Result<(), NatsError> {
 }
 
 /// One run of a hub. See the module.
-pub struct Process<H> {
+pub struct Process<H: Handler> {
     pub hub: Hub<H>,
     tasks: Arc<Tasks>,
 }
@@ -541,6 +541,8 @@ impl Noted {
 }
 
 impl Handler for Noted {
+    type Answer = ();
+
     fn wants(&self, stream: &Cover) -> bool {
         stream.aggregate == LEDGER
     }
@@ -572,7 +574,10 @@ impl Handler for Noted {
             }
             let marks = [book.mark(book.next())];
             match self.store.write(Write::marks(HANDLER, &marks)).await {
-                Ok(_) => Handled::To { next: book.next() },
+                Ok(_) => Handled::To {
+                    next: book.next(),
+                    answer: (),
+                },
                 Err(StoreError::PositionMoved { .. }) => Handled::Moved,
                 Err(error) => Handled::Failed(self.coded(&error)),
             }

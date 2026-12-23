@@ -51,11 +51,12 @@ async fn handle<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C)
 }
 
 /// `command` to `aggregate`'s stream at root `n`, the `n`th command, which
-/// must be handled.
+/// must be handled, and everything its events set off done.
 async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
     let Answer::Accepted(_) = handle(app, n, aggregate, command).await else {
         panic!("the command is handled");
     };
+    app.quiet().await;
 }
 
 /// Where the host puts its children's sockets, as the generated `main.rs`

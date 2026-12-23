@@ -45,6 +45,7 @@ fn advance(account: &Cover, held: u64, next: u64) -> Advance<'_> {
         stream: account,
         held,
         next,
+        unfinished: false,
     }
 }
 

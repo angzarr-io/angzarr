@@ -83,6 +83,7 @@ mod instance;
 mod lanes;
 mod local;
 
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -197,9 +198,14 @@ impl<Req> Asked<Req> {
     /// caller stops waiting: what the step gives a service it asks. No time
     /// once the instant has come; no bound where the caller set none.
     pub fn left(&self, now: UnixTime) -> Deadline {
-        let left = self.deadline.map(|fell| fell.duration_since(now));
-        left.map_or(Deadline::NONE, Deadline::within)
+        left(self.deadline, now)
     }
+}
+
+/// The time left at `now` until `deadline`; no bound where there is none.
+pub(crate) fn left(deadline: Option<UnixTime>, now: UnixTime) -> Deadline {
+    let left = deadline.map(|fell| fell.duration_since(now));
+    left.map_or(Deadline::NONE, Deadline::within)
 }
 
 /// Whether a call is still cancelled by its caller leaving.
@@ -215,7 +221,7 @@ impl Cancellation {
         self.closed.store(true, Ordering::Release);
     }
 
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
 }
@@ -309,6 +315,17 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
     /// end: each is an instance fewer, and none is started in its place.
     pub fn lost(&self) -> usize {
         self.lost.load(Ordering::Acquire)
+    }
+
+    /// Wait until it owes nothing: nothing waits, runs or is held. It answers
+    /// a number that grows with whatever the component does or is told of, so
+    /// one that is the same at a second asking says that nothing happened
+    /// between. At once, with 0, for a component that stops.
+    pub fn quiet(&self) -> impl Future<Output = u64> + MaybeSend + 'static {
+        let (ask, answered) = oneshot::channel();
+        // Refused once the component stops: then it is not waited for.
+        self.reach.quiet(ask);
+        async move { answered.await.unwrap_or(0) }
     }
 
     /// Stop it: a call made after this one is refused

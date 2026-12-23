@@ -78,6 +78,28 @@ pub(crate) struct Advance<'a> {
     pub(crate) stream: &'a Cover,
     pub(crate) held: u64,
     pub(crate) next: u64,
+    /// Whether the handler still waits on the stream once there: its waiting
+    /// mark stood, and `next` is not the stream's end ([`Stands`]).
+    pub(crate) unfinished: bool,
+}
+
+/// Where a step's handler stands on its trigger's stream, and what the
+/// step's mark says of it once past the trigger: whether a waiting mark
+/// stays, because it stood and more is owed ([`Waiting::Unfinished`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Stands {
+    pub(crate) next: u64,
+    pub(crate) unfinished: bool,
+}
+
+impl From<u64> for Stands {
+    /// At `next`, waiting on nothing.
+    fn from(next: u64) -> Stands {
+        Stands {
+            next,
+            unfinished: false,
+        }
+    }
 }
 
 impl<'a> Advance<'a> {
@@ -88,7 +110,7 @@ impl<'a> Advance<'a> {
             stream: StreamRef::try_from(self.stream)?,
             expected: self.held,
             next: self.next,
-            waiting: None,
+            waiting: self.unfinished.then_some(Waiting::Unfinished),
         })
     }
 }
@@ -200,12 +222,29 @@ pub(crate) async fn write_parking_letters<S: EventStore>(
     for run in letters.chunk_by(|a, b| component(a) == component(b)) {
         let owner = run[0].letter.source_component.as_str();
         let parks = parks_of(run.len(), owner, park)?;
+        let mark = (park.filter(|park| park.handler == owner)).and_then(|park| park.mark());
+        let marks: Vec<Mark<'_>> = mark.transpose()?.into_iter().collect();
         let write = Write {
             dead_letters: run,
             parks: &parks,
+            marks: &marks,
             ..Write::by(owner)
         };
-        store.write(write).await?;
+        let Err(refused) = store.write(write).await else {
+            continue;
+        };
+        // Another instance went past the trigger: it has nothing to wait for
+        // here, and the failure is told all the same.
+        let past = |mark: &Mark<'_>| refused.covers_mark(mark.next.saturating_add(1));
+        if !marks.iter().any(past) {
+            return Err(refused);
+        }
+        log::contention(owner, &refused, Lost::Covered);
+        let told = Write {
+            dead_letters: run,
+            ..Write::by(owner)
+        };
+        store.write(told).await?;
     }
     Ok(())
 }
@@ -215,6 +254,34 @@ pub(crate) async fn write_parking_letters<S: EventStore>(
 pub(crate) struct Parking<'p> {
     pub(crate) handler: &'p str,
     pub(crate) stream: &'p Cover,
+    /// Where it stays, and why, saved beside its position in the write that
+    /// parks it ([`Halt`]); none for a failure found once its position is
+    /// past the trigger: the stream is marked when its next event finds it
+    /// parked.
+    pub(crate) at: Option<Halt<'p>>,
+}
+
+/// Where a parked handler stays: from `held`, the position its step read, to
+/// `next`, its trigger (past framework pages before it), waiting there for
+/// the failure `code`, its stable code alone.
+#[derive(Clone, Copy)]
+pub(crate) struct Halt<'p> {
+    pub(crate) held: u64,
+    pub(crate) next: u64,
+    pub(crate) code: &'p str,
+}
+
+impl<'p> Parking<'p> {
+    fn mark(&self) -> Option<Result<Mark<'p>, StoreError>> {
+        let Halt { held, next, code } = self.at?;
+        let stream = StreamRef::try_from(self.stream);
+        Some(stream.map(|stream| Mark {
+            stream,
+            expected: held,
+            next,
+            waiting: Some(Waiting::Failed(code.to_string())),
+        }))
+    }
 }
 
 /// The parks of `count` letters of `owner`'s: each parks `park`'s stream
@@ -747,6 +814,7 @@ impl<S: Store> StorePort<'_, S> {
         let parking = park.map(|stream| Parking {
             handler: owner,
             stream,
+            at: None,
         });
         let parks = parks_of(own.len(), owner, parking)?;
         let write = Write {

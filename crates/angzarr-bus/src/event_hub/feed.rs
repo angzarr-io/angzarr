@@ -1,6 +1,5 @@
 //! [`Feed`]: what brings a hub events from outside its process.
 
-use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::pin::{pin, Pin};
 use std::sync::Arc;
@@ -12,8 +11,8 @@ use angzarr_proto::v1::EventPage;
 use coded_diagnostic::Diagnostic;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-use super::reader::{locked, Mail, Reply};
-use super::{Handler, StreamKey};
+use super::reader::{locked, Mail, Reply, Through};
+use super::{Called, Handler, StreamKey};
 use crate::component::Notices;
 use crate::{Fired, Stop};
 
@@ -83,10 +82,10 @@ pub trait Feed: MaybeSend + MaybeSync {
 }
 
 /// What takes a feed's messages in.
-pub(super) struct Taker<H> {
+pub(super) struct Taker<H: Handler> {
     pub(super) handler: Arc<H>,
     pub(super) mail: Arc<Mail>,
-    pub(super) notices: Notices<Infallible, Infallible>,
+    pub(super) notices: Notices<Through, Called<H::Answer>>,
 }
 
 /// A message's ticket, and its feed's own list of what to answer.

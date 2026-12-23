@@ -39,11 +39,12 @@ use std::fmt;
 use crate::driver::Driver;
 use crate::kept::KeptPositions;
 use crate::Outbox;
+use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_bus::Positions as _;
 
 use angzarr_ports::{
     Against, CountsAgainst, DeadLetterAt, DeadLetterStore, FeedParkMark, KeptLetter, LetterId,
-    ListStreams, Mark, Processed, Replay, ReplayOutcome, ReplayWarning, Unlanded, Write,
+    ListStreams, Mark, Processed, Replay, ReplayOutcome, ReplayWarning, Unlanded, Waiting, Write,
 };
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, ComponentKind};
@@ -237,7 +238,9 @@ impl Kernel {
                 stream: held.stream,
                 expected: held.position,
                 next: held.past,
-                waiting: None,
+                // What came while it was parked is owed still: the next turn
+                // that reads to the end says that nothing is.
+                waiting: Some(Waiting::Unfinished),
             })
             .collect();
         let write = Write {
@@ -498,6 +501,8 @@ impl Kernel {
             stream,
             held: position,
             next: past,
+            // As a deleted letter's: what came since is owed still.
+            unfinished: true,
         }];
         let moved: &[Advance<'_>] = if stays { &advance } else { &[] };
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
@@ -842,6 +847,12 @@ impl Kernel {
         if halted || self.handler_named(handler).is_err() {
             return;
         }
+        if let Some(runs) = self.memory.on_tasks(handler) {
+            if self.gone_on(&mut port, &*runs, stream).await {
+                let _held_ran = self.run_held(store, handler, stream, sampled).await;
+            }
+            return;
+        }
         let scope = match setting.halts_at(held.len() + 1) {
             true => Scope::Behind(CatchUpBehind { aggregate: None }),
             false => Scope::Stream(stream.clone()),
@@ -849,6 +860,25 @@ impl Kernel {
         if self.catch_up(store, handler, scope, sampled).await.is_ok() {
             let _held_ran = self.run_held(store, handler, stream, sampled).await;
         }
+    }
+
+    /// A handler that runs on tasks of its own, `runs`, going on with every
+    /// stream its marks name, and waited for on `stream`: whether it handled
+    /// that to its end.
+    async fn gone_on<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        runs: &dyn crate::event_handlers::Runs,
+        stream: &Cover,
+    ) -> bool {
+        let (Ok(()), Ok(head), Ok(stream)) = (
+            runs.take_up().await,
+            port.head(stream).await,
+            StreamKey::try_from(stream),
+        ) else {
+            return false;
+        };
+        matches!(runs.tell(&stream, head).await, Turned::To { .. })
     }
 }
 

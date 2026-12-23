@@ -177,6 +177,16 @@ impl<C> Lanes<C> {
         self.waiting
     }
 
+    /// Whether nothing waits, runs or is held.
+    pub(super) fn is_empty(&self) -> bool {
+        self.lanes.is_empty()
+    }
+
+    /// The last turn given: it grows with whatever is told, given or done.
+    pub(super) fn turns(&self) -> u64 {
+        self.turns
+    }
+
     /// Whether an instance has `stream`.
     pub(super) fn is_taken(&self, stream: &Cover) -> bool {
         let lane = self.lanes.get(stream);

@@ -7,11 +7,12 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use angzarr_ports::{CommitSignal, CommitWait};
 use angzarr_proto::v1::Cover;
 
+use crate::event_handlers::Runs;
 use crate::handle::OutboxOwner;
 
 /// What an event handler (a policy, a process manager, a projector) does
@@ -149,6 +150,10 @@ pub struct RuntimeMemory {
     /// number it was given: what a triggered catch-up of a bus-served
     /// handler is asked through ([`Kernel::catch_up`](crate::Kernel::catch_up)).
     served: Mutex<Served>,
+    /// The event handlers that run on tasks of their own over the store
+    /// ([`EventHandlers`](crate::EventHandlers)), by name. Weak: their steps
+    /// run through this memory.
+    on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
     /// The turns every bus driven over the store takes, and a SIMPLE
     /// call's hand to the projectors it names ([`RuntimeMemory::turns`]).
     turns: angzarr_bus::Turns,
@@ -378,6 +383,19 @@ impl RuntimeMemory {
         let number = served.next;
         served.buses.push((number, standing));
         number
+    }
+
+    /// `handler` runs on tasks of its own, as `runs`.
+    pub(crate) fn runs_on_tasks(&self, handler: &str, runs: &Arc<dyn Runs>) {
+        let mut on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        on_tasks.insert(handler.to_string(), Arc::downgrade(runs));
+    }
+
+    /// `handler`, if it runs on tasks of its own: what hands it an event, and
+    /// nothing beside it.
+    pub(crate) fn on_tasks(&self, handler: &str) -> Option<Arc<dyn Runs>> {
+        let on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        on_tasks.get(handler)?.upgrade()
     }
 
     /// The bus numbered `number` serves no more: it was dropped.

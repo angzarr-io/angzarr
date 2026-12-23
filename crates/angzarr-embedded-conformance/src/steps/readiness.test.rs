@@ -1,21 +1,19 @@
 //! readiness.feature (decision 14.159): each component's second status
 //! beside health, read as an embedded application's host reads it,
 //! `App::readiness` (angzarr-embedded-host) over the scenario's store and
-//! registry. A projector is served on the App's bus (its held streams are
-//! the bus's, `angzarr_bus::Standing`) unless a Given runs it inline; a
-//! policy and a process manager run inline, in their trigger's chain, but
-//! for a policy a Given serves on the bus. A stream a handler holds at a
+//! registry. A projector runs on the App's tasks unless a Given runs it as
+//! this runner's kernel does; a policy and a process manager run as the
+//! kernel does, but for a policy a Given has the App run. A stream a handler holds at a
 //! failure, served or inline (PARK, `OnHandlerFailure::Park`), is
 //! degraded and named (decision 14.166). Every letter is counted from the
 //! store (`DeadLetterStore::letter_counts`).
 //!
-//! The App is started at the When and read once the bus has come to what
+//! The App is started at the When and read once the App has come to what
 //! the Givens set up (its letters kept, its streams held), woken by each
 //! change (`App::readiness_change`), never by
 //! polling; then every stream a Given kept from finishing is let go and
-//! the App shut down. Embedded's health is its serve's: "still serving" is
-//! the bus's serve still running after the read, ended only by the
-//! shutdown, and well.
+//! the App shut down. "Still serving" is the application's own health after
+//! the read, before the shutdown.
 
 use angzarr_embedded::angzarr_ports::HeldCovers as _;
 use std::future::Future;
@@ -48,8 +46,7 @@ use crate::tests::world::Coordinator;
 /// The event a scenario's stream holds.
 const EVENT: &str = "OrderCreated";
 
-/// How often the App's bus polls the store, beside the commits that wake
-/// it.
+/// How often a scenario looks again for what it waits for.
 const EVERY: Duration = Duration::from_millis(5);
 
 /// How long a scenario waits for the bus before it is a hang.
@@ -200,20 +197,20 @@ impl ProjectorService for Projecting {
 /// What a readiness scenario set up, and what its read came to.
 #[derive(Default)]
 pub(crate) struct Readied {
-    /// The projectors on the App's bus.
+    /// The projectors by the App.
     projectors: Vec<Projecting>,
     /// The projectors the kernel runs inline, in the registry.
     pub(crate) inline: Vec<Projecting>,
-    /// The policies served on the App's bus, not the registry.
+    /// The policies served by the App, not the registry.
     pub(crate) bus_policies: Vec<String>,
     /// The policies run inline whose failed trigger stays owed: held in
     /// the memory of the runtime that ran it (decision 14.165).
     inline_owed: Vec<String>,
     /// Whether the kernel keeps a policy's position at a failed trigger.
     stay: bool,
-    /// The letters the bus is to have kept before the read.
+    /// The letters the App is to have kept before the read.
     letters: u64,
-    /// The streams the bus is to hold before the read.
+    /// The streams the App is to hold before the read.
     held: Vec<Cover>,
     /// The readiness read, and whether the bus served on after it.
     read: Option<(ComponentReadiness, bool)>,
@@ -245,7 +242,7 @@ impl Readied {
         }
     }
 
-    /// Whether the policy `name` is served on the App's bus, not the
+    /// Whether the policy `name` is served by the App, not the
     /// registry.
     pub(crate) fn on_bus(&self, name: &str) -> bool {
         self.bus_policies.iter().any(|policy| policy == name)
@@ -259,7 +256,7 @@ impl Readied {
     }
 }
 
-/// The projector `name` of `source`, on the App's bus.
+/// The projector `name` of `source`, by the App.
 pub(crate) fn projector<'w>(w: &'w mut Coordinator, name: &str, source: &str) -> &'w Projecting {
     w.aggregate(source);
     let readied = &mut w.readied;
@@ -271,7 +268,7 @@ pub(crate) fn projector<'w>(w: &'w mut Coordinator, name: &str, source: &str) ->
         .expect("just added")
 }
 
-/// The projector `name` on the App's bus, if the scenario has one.
+/// The projector `name` by the App, if the scenario has one.
 pub(crate) fn projector_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Projecting> {
     w.readied.projectors.iter().find(|p| p.name == name)
 }
@@ -557,7 +554,7 @@ fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
 }
 
-/// Served on the App's bus, so the stream its trigger holds is the bus's
+/// Served by the App, so the stream its trigger holds is the bus's
 /// to name. PARK, `OnHandlerFailure::Park`: the stream held at the dead-lettered
 /// trigger (decision 14.163).
 fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
@@ -568,7 +565,7 @@ fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
 
 // ------------------------------------------- a halt (decisions 14.163, 14.165)
 
-/// Served on the App's bus, under its own setting.
+/// Served by the App, under its own setting.
 fn projector_with_setting(w: &mut Coordinator, name: String, source: String, said: String) {
     projector(w, &name, &source);
     let mode = match said.as_str() {
@@ -685,7 +682,7 @@ fn first_kept(w: &mut Coordinator) {
 
 // ------------------------------------------- an outbox entry that does not decode
 
-/// The policy `name`, served on the App's bus (only a policy a bus serves
+/// The policy `name`, served by the App (only a policy a bus serves
 /// writes an outbox entry), owing the command it produced for the event
 /// at `sequence` of `trigger`'s stream to `to`: its entry, as the kernel
 /// writes one, put in the store when the outbox is relayed.
@@ -847,9 +844,9 @@ async fn command_dead_lettered(w: &mut Coordinator, name: String, inventory: Str
     w.record(&cover, EVENT, None).await;
 }
 
-/// The scenario's registry: the world's, with every projector and bus
-/// policy on the bus. Whether the App serves a bus.
-fn on_bus(w: &Coordinator) -> (angzarr_embedded::Registry, bool) {
+/// The scenario's registry: the world's, with every projector and policy
+/// the App runs.
+fn on_app(w: &Coordinator) -> angzarr_embedded::Registry {
     let mut registry = w.registry();
     for p in &w.readied.projectors {
         crate::tests::store_lost::projected(&mut registry, &p.name, p.clone(), &p.source);
@@ -859,8 +856,7 @@ fn on_bus(w: &Coordinator) -> (angzarr_embedded::Registry, bool) {
         (registry.described_policy(descriptor, policy))
             .unwrap_or_else(|e| panic!("{name} registers: {e}"));
     }
-    let served = !(w.readied.projectors.is_empty() && w.readied.bus_policies.is_empty());
-    (registry, served)
+    registry
 }
 
 fn asked(w: &mut Coordinator, name: String) {
@@ -931,12 +927,12 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
                 now
             }),
         );
-        let read = read.await.expect("the bus came to the Givens in time");
+        let read = read.await.expect("the App came to the Givens in time");
         for projector in &readied.projectors {
             projector.gate.open();
         }
-        let stopped = app.shutdown().await;
-        let serving = stopped.bus.is_none_or(|served| served.is_ok());
+        let serving = app.runtime_conditions().statuses().readiness;
+        app.shutdown(std::time::Duration::ZERO).await;
         (read, serving)
     });
     w.readied.read = Some(read);
@@ -958,7 +954,7 @@ fn app_of(
     runtime: &tokio::runtime::Runtime,
 ) -> angzarr_embedded_host::AppBuilder<Arc<angzarr_embedded::testing::MemoryStore>> {
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
-    let (registry, served) = on_bus(w);
+    let registry = on_app(w);
     let mut builder = App::builder(Arc::new(w.store.clone()), registry)
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
@@ -967,9 +963,6 @@ fn app_of(
         builder = builder.on_handler_failure(OnHandlerFailure::Park);
     }
     builder = builder.handler_failures(w.failures.clone());
-    if served {
-        builder = builder.bus_from_store(EVERY);
-    }
     builder
 }
 
@@ -1010,9 +1003,6 @@ pub(crate) async fn arrives_served(w: &mut Coordinator, name: &str, sequence: u6
     let projected = Arc::clone(&projector_named(w, name).expect("served").sequences);
     let read = runtime.block_on(async {
         let app = builder.start().await.expect("the app starts");
-        let standing = app.standing().expect("the App serves a bus");
-        let waited = tokio::time::timeout(PATIENCE, standing.wait(name));
-        waited.await.expect("served in time");
         w.begin();
         w.record(&cover, EVENT, None).await;
         let handed = || {
@@ -1032,8 +1022,9 @@ pub(crate) async fn arrives_served(w: &mut Coordinator, name: &str, sequence: u6
             .await
             .expect("read")
             .expect("a component");
-        let stopped = app.shutdown().await;
-        (read, stopped.bus.is_none_or(|served| served.is_ok()))
+        let serving = app.runtime_conditions().statuses().readiness;
+        app.shutdown(std::time::Duration::ZERO).await;
+        (read, serving)
     });
     w.readied.read = Some(read);
 }
@@ -1122,7 +1113,7 @@ fn reports_none_undelivered(w: &mut Coordinator, name: String, outputs: u64) {
 
 fn still_serving(w: &mut Coordinator) {
     let (_, serving) = w.readied.read.as_ref().expect("a readiness read");
-    assert!(serving, "the bus served on after the read, to its shutdown");
+    assert!(serving, "the application serves on");
 }
 
 /// The component a scenario's letters are deleted for, and the streams

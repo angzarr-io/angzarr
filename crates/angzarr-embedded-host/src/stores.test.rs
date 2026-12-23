@@ -217,6 +217,16 @@ impl ListStreams for Closable {
     }
 }
 
+impl angzarr_embedded::CommitNotify for Closable {
+    fn next_commit(&self) -> angzarr_embedded::angzarr_ports::CommitWait {
+        self.store.next_commit()
+    }
+
+    fn follow(&self) -> angzarr_embedded::angzarr_ports::Follower {
+        self.store.follow()
+    }
+}
+
 impl angzarr_embedded::Outbox for Closable {
     async fn pending(
         &self,
@@ -308,7 +318,7 @@ async fn a_host_closes_its_store_itself_after_the_app_shut_down() {
         .await
         .unwrap();
     assert!(beside(&path, "-wal") > 0, "the store writes ahead");
-    let shutdown = app.shutdown().await;
+    let shutdown = app.shutdown(std::time::Duration::ZERO).await;
     assert_eq!(shutdown.stores, Ok(()));
     assert!(beside(&path, "-wal") > 0, "the App closed nothing");
     append(&*store, main_stream("table", 1), 1, &[page(1, 1)])
@@ -332,7 +342,7 @@ async fn nothing_in_the_app_closes_a_hosts_store() {
         .await
         .expect("the app starts");
     app.resume_in(&(), &sampled()).await.expect("resumed");
-    let shutdown = app.shutdown().await;
+    let shutdown = app.shutdown(std::time::Duration::ZERO).await;
     assert_eq!(shutdown.stores, Ok(()));
     assert_eq!(store.closes(), 0, "the App closed it");
     append(&*store, main_stream("table", 1), 0, &[page(0, 1)])
@@ -375,7 +385,7 @@ async fn the_builder_says_which_stores_a_start_resumes() {
         let app = builder.start().await.expect("the app starts");
         assert_eq!(stores.opened(), opened, "{resumed:?}");
         assert!(app.resumed().is_empty());
-        app.shutdown().await;
+        app.shutdown(std::time::Duration::ZERO).await;
     }
 }
 
@@ -394,7 +404,7 @@ async fn a_store_set_closes_the_stores_it_opened() {
         .await
         .expect("b opened on a call");
     assert!(stores.closed().is_empty(), "open while the App runs");
-    let shutdown = app.shutdown().await;
+    let shutdown = app.shutdown(std::time::Duration::ZERO).await;
     assert_eq!(shutdown.stores, Ok(()));
     assert_eq!(stores.closes(), 1);
     assert_eq!(stores.closed(), ["a", "b"]);

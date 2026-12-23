@@ -35,13 +35,12 @@ where
         // settle is the kernel's to log: the letters are read as they are.
         let (store, sampled) = (self.store.inner(), Sampled::at(self.kernel.time()));
         let _unsettled = self.kernel.settle_replays(store, component, &sampled).await;
-        // A receiver of a served bus stands as the bus says; an aggregate,
-        // and a receiver of a driven one, as the store and memory say.
+        // A receiver of a served bus stands as the bus says; any other
+        // component, as the store says.
         let receiver = kind != ComponentKind::Aggregate;
         let Some(standing) = self.standing.get().filter(|_| receiver) else {
             let marks = self.marks(component).await?;
-            let mut held = marks.parked.clone();
-            join(&mut held, self.kernel.held_in_memory(component));
+            let held = marks.parked.clone();
             return Ok(Some(marks.readiness(component, kind, held)));
         };
         loop {
@@ -62,9 +61,17 @@ where
     async fn marks(&self, component: &str) -> Result<Marks, StoreError> {
         let store = self.store.inner();
         let letters = store.letter_counts().await?.of(component);
-        let aggregates = self.kernel.registry().catalog().aggregates();
-        let parked = held_at_failure(store, component, aggregates).await?;
-        let waiting = store.waiting(component).await?;
+        let catalog = self.kernel.registry().catalog();
+        let mut waiting = store.waiting(component).await?;
+        // A stream of an aggregate the application no longer has is waited on
+        // by nobody.
+        waiting.retain(|(stream, ..)| catalog.aggregates().any(|one| one == stream.aggregate));
+        let parks = waiting.iter().filter(|(_, _, letters)| !letters.is_empty());
+        let mut parked: Vec<Cover> = parks.map(|(stream, ..)| stream.clone()).collect();
+        // One parked by the failure of an output its step had already written
+        // waits on nothing, its position being past the event.
+        let parks = held_at_failure(store, component, catalog.aggregates()).await?;
+        join(&mut parked, parks);
         Ok(Marks {
             letters,
             halted: self.kernel.halted(component, parked.len()),
@@ -126,14 +133,10 @@ where
     /// store of `key` (`DeadLetterStore::letter_counts`): a bus
     /// subscription's held streams as its bus says
     /// (`Standing::readiness`); no condition says a component is behind
-    /// (decision 14.166), and for one the kernel runs inline a stream it
-    /// holds at a failure,
-    /// its position kept at a trigger it dead-lettered
-    /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
-    /// streams (decision 14.161), as is a stream it holds in the runtime's
-    /// memory at a retryable failure it did not retry, which no letter
-    /// records ([`Kernel::held_in_memory`](angzarr_embedded::Kernel::held_in_memory); decision 14.165); either way it
-    /// is HALTED while the streams its park marks hold call for its failure
+    /// (decision 14.166). For any other handler the store says it: a stream
+    /// whose waiting mark names a failure, or that a letter parks, is among
+    /// its held streams, with the failure's code and whether a person is
+    /// awaited, and it is DEGRADED (decision 14.161); it is HALTED while the streams its park marks hold call for its failure
     /// setting's halt ([`Kernel::halted`](angzarr_embedded::Kernel::halted); decisions 14.163 and 14.176);
     /// an aggregate's is empty. A served handler's held
     /// streams and its letters are read as one state: a hold is never

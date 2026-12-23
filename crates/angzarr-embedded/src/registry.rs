@@ -333,6 +333,11 @@ impl Registry {
         self.codec.as_deref()
     }
 
+    /// [`Self::decoder`], shared.
+    pub(crate) fn shared_decoder(&self) -> Option<Arc<dyn Codec>> {
+        self.codec.clone()
+    }
+
     /// What is registered, read-only: every component's descriptor and
     /// configuration.
     pub fn catalog(&self) -> &Catalog {

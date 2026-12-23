@@ -389,11 +389,11 @@ const UNBOUND_SNAPSHOT_UPCAST: Tag = Tag {
 /// at an event that does not decode; what it waited on is marked in its
 /// position and gone on with at a start; its start time; HandleSync through
 /// the same entry; a stop that says what was left; and a held stream's
-/// reason in its readiness. The runtime here retries within its cap, passes
-/// an undecodable event and reads the change feed at a start.
+/// reason in its readiness. An App runs them so; this runner still
+/// drives them itself, over a kernel with no App.
 const PENDING_HANDLERS_ON_TASKS: Tag = Tag {
     name: "pending_handlers_on_tasks",
-    why: "piece K5 (event handlers on their own tasks): the runtime still retries within a cap, passes an event that does not decode, and catches up from the change feed at a start",
+    why: "piece K5 (event handlers on their own tasks): this runner still drives the handlers itself, retrying within a cap and passing an event that does not decode; an App's run on tasks, tested in angzarr-embedded and angzarr-embedded-host",
 };
 
 /// Fair reading in books: a handler declaring CALL_SHAPE_BOOK handed several

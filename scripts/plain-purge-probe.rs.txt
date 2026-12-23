@@ -187,6 +187,6 @@ async fn probe() -> Result<Vec<String>, String> {
             ));
         }
     }
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
     Ok(failures)
 }

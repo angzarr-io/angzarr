@@ -481,6 +481,21 @@ pub fn serve_failed(subscriptions: &str, failure: &dyn Diagnostic) {
     );
 }
 
+/// A component stopped with work left ([`UnfinishedAtShutdown`]), at warn
+/// under [`BUS`]: `pending` its streams, one line for all of them.
+pub fn unfinished_at_shutdown(component: &str, pending: &[&crate::Pending]) {
+    let unfinished = crate::event_handlers::UnfinishedAtShutdown::of(component, pending);
+    tracing::warn!(
+        target: BUS,
+        component = %component,
+        count = unfinished.count,
+        saved = unfinished.saved,
+        streams = %unfinished.streams,
+        reason = %unfinished.code(),
+        "an event handler stopped with streams still owed: the next start goes on with those saved",
+    );
+}
+
 /// `failed`, an item a bus reported failed, under [`BUS`]: at error when
 /// it was dead-lettered with its stream held, at warn otherwise.
 pub fn item_failed(failed: &Failed) {

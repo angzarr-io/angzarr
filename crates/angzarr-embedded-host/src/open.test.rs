@@ -47,6 +47,9 @@ fn opened(store: MemoryStore) -> Open<MemoryStore> {
         wedged_write_factor: 1,
         backoff,
         spawn: crate::counted::current(),
+        report: crate::bus::unheard(),
+        in_process: true,
+        may_block: true,
     };
     opening.open("memory", kernel, store)
 }
@@ -91,7 +94,8 @@ fn held(stream: Cover, code: &str, parked: bool) -> HeldStream {
 /// to be tried again, must report both, each with the code that stopped it
 /// and whether a person is awaited, or an operator reads "ready" from a
 /// handler that is stuck. A stream it only has work left on is no failure
-/// and is not named.
+/// and is not named, nor is one of an aggregate the application has no
+/// more, which would keep it degraded for good.
 #[tokio::test]
 async fn an_open_store_reports_its_readiness_without_an_app() {
     let store = MemoryStore::new();
@@ -105,6 +109,10 @@ async fn an_open_store_reports_its_readiness_without_an_app() {
     (waits(&store, parked, failed("toy-broken"), &letter).await).unwrap();
     (waits(&store, away, failed("toy-target-away"), &[]).await).unwrap();
     (waits(&store, behind, Waiting::Unfinished, &[]).await).unwrap();
+    // Its aggregate is no longer the application's: nobody can hand it on.
+    let gone = main_stream("chair", 1);
+    let letter = [dead_letter(gone, DeadLetterAt::Sequence(0), HANDLER, 2)];
+    (waits(&store, gone, failed("toy-broken"), &letter).await).unwrap();
     let open = opened(store);
 
     let ready = open.readiness(HANDLER).await.unwrap().expect("a policy");
@@ -118,6 +126,6 @@ async fn an_open_store_reports_its_readiness_without_an_app() {
     );
     let conditions: Vec<_> = ready.conditions().collect();
     assert_eq!(conditions, [ReadinessCondition::Degraded]);
-    assert_eq!(ready.unreplayed_letters, 1);
+    assert_eq!(ready.unreplayed_letters, 2);
     assert_eq!(open.readiness("nowhere").await, Ok(None));
 }

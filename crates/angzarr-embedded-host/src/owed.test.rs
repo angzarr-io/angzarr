@@ -126,7 +126,7 @@ fn ledger_pages(store: &MemoryStore) -> usize {
 }
 
 /// The owner's ruling (the host-clock resend): an owner with no further
-/// traffic must still deliver its owed outputs. An App (sync inline)
+/// traffic must still deliver its owed outputs. An App
 /// whose booking policy's fact to the ledger is not recorded (the
 /// ledger's write unavailable, no retries) leaves it owed; with no
 /// further call, nothing is sent until the host's clock lets the resend
@@ -155,6 +155,7 @@ async fn a_quiet_policys_owed_output_is_sent_on_the_hosts_clock() {
     let seat = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     seat.await.expect("the caller's answer is its decision");
     let inner = app.store().inner();
+    app.quiet().await;
     assert_eq!(ledger_pages(inner), 0, "the fact owed, not recorded");
     let owed = Outbox::pending(inner, 10).await.unwrap();
     assert_eq!(owed.len(), 1, "owed in the outbox: {owed:?}");
@@ -164,7 +165,7 @@ async fn a_quiet_policys_owed_output_is_sent_on_the_hosts_clock() {
 
     timer.open();
     resent(inner).await;
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// `inner`'s ledger recorded once and nothing owed, waited for commit by
@@ -255,8 +256,8 @@ async fn a_quiet_bus_served_policys_owed_output_is_sent_on_the_hosts_clock() {
 
     timer.open();
     resent(&store).await;
-    app.shutdown().await;
-    writer.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
+    writer.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// Why: a host that has shut its App down may move, back up or delete the
@@ -276,7 +277,7 @@ async fn a_kernel_kept_after_shutdown_keeps_no_store() {
     let seat = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     seat.await.expect("the store is open and used");
     let kernel = app.kernel();
-    app.shutdown().await;
+    app.shutdown(Duration::ZERO).await;
     assert_eq!(held.strong_count(), 0, "the store is let go");
     drop(kernel);
 }

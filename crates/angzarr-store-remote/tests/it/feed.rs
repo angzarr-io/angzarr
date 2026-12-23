@@ -105,6 +105,8 @@ enum Does {
 }
 
 impl Handler for Runner {
+    type Answer = ();
+
     fn wants(&self, stream: &Cover) -> bool {
         stream.aggregate == AGGREGATE
     }
@@ -141,7 +143,10 @@ impl Handler for Runner {
             match landed {
                 Ok(_) => {
                     let _ = given();
-                    Handled::To { next: book.next() }
+                    Handled::To {
+                        next: book.next(),
+                        answer: (),
+                    }
                 }
                 Err(StoreError::PositionMoved { .. }) => Handled::Moved,
                 Err(error) => Handled::Failed(self.coded(&error)),

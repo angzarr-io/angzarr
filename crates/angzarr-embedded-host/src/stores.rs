@@ -11,7 +11,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::{Changes, FeedCursors};
-use angzarr_embedded::{EventStore, ListStreams, Outbox, Processed, Store, StoreError};
+use angzarr_embedded::{
+    CommitNotify, EventStore, ListStreams, Outbox, Processed, Store, StoreError,
+};
 
 /// Where an application's streams are kept, by key: an `Arc` of one store
 /// (its key `()`), or the application's own resolver for a store per
@@ -35,6 +37,7 @@ pub trait Stores: Send + Sync {
         + Processed
         + ListStreams
         + Outbox
+        + CommitNotify
         + Changes
         + FeedCursors
         + Send
@@ -87,7 +90,16 @@ pub trait Stores: Send + Sync {
 /// [`App::shutdown`](crate::App::shutdown)).
 impl<S> Stores for Arc<S>
 where
-    S: Store + Processed + ListStreams + Outbox + Changes + FeedCursors + Send + Sync + 'static,
+    S: Store
+        + Processed
+        + ListStreams
+        + Outbox
+        + CommitNotify
+        + Changes
+        + FeedCursors
+        + Send
+        + Sync
+        + 'static,
 {
     type Key = ();
     type Store = Arc<S>;

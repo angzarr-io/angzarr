@@ -6,9 +6,8 @@
 //! Each "process" here is built as a host builds one: its own SQLite
 //! connections to the one database file (`connect::to_write`, a pool of its
 //! own), its own registry and its own `App`, and, where it serves a bus,
-//! its own `Bus` over that App's store and kernel, or the App's own
-//! (`AppBuilder::bus_from_store`). Nothing is shared between the two but
-//! the file.
+//! its own `Bus` over that App's store and kernel. Nothing is shared between
+//! the two but the file.
 //!
 //! Every race is forced, never timed: business code of one process stops
 //! at a gate ([`Gate`]) at the point the race needs, the other process
@@ -431,27 +430,6 @@ impl ProjectorService for Seen {
     }
 }
 
-/// A projector of the table telling the test the sequence of each event
-/// it is handed, as it is handed it.
-struct Told(tokio::sync::mpsc::UnboundedSender<u64>);
-
-impl ProjectorService for Told {
-    fn project<'a>(
-        &'a self,
-        request: &'a cpb::ProjectRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        Box::pin(async move {
-            for page in &request.events.clone().unwrap_or_default().pages {
-                self.0
-                    .send(page.plain_sequence())
-                    .expect("the test listens");
-            }
-            Ok(cpb::ProjectResponse::default())
-        })
-    }
-}
-
 // ----------------------------------------------------------- the hosts
 
 /// The kernel's backoff between race re-runs, waited not at all: a re-run
@@ -490,50 +468,6 @@ impl Time for Never {
     }
 }
 
-/// The bus's poll, fired by the test alone: each [`Ticks::tick`] lets one
-/// wait end, whichever is waited on first from then; and each wait begun
-/// is told to the test (the receiver [`Ticks::new`] hands it), so it knows
-/// how far the bus has gone. A wait is begun by the bus's feed only (the
-/// process takes no command, and nothing of it fails), as each of its
-/// calls begins and after each poll.
-#[derive(Clone)]
-struct Ticks {
-    permits: Arc<tokio::sync::Semaphore>,
-    begun: tokio::sync::mpsc::UnboundedSender<()>,
-}
-
-impl Ticks {
-    /// Ticks none have been given of, and the test's end of the waits begun.
-    fn new() -> (Ticks, tokio::sync::mpsc::UnboundedReceiver<()>) {
-        let (begun, told) = tokio::sync::mpsc::unbounded_channel();
-        let permits = Arc::new(tokio::sync::Semaphore::new(0));
-        (Ticks { permits, begun }, told)
-    }
-
-    /// One poll more.
-    fn tick(&self) {
-        self.permits.add_permits(1);
-    }
-}
-
-impl Time for Ticks {
-    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
-        self.begun.send(()).expect("the test listens");
-        Box::pin(async move {
-            let permit = self.permits.acquire().await.expect("never closed");
-            permit.forget();
-        })
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
-
-    fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::EPOCH
-    }
-}
-
 /// The database file both processes share, in a directory of the test's
 /// own.
 fn shared_file() -> TestDir {
@@ -553,24 +487,6 @@ async fn process(dir: &TestDir, registry: Registry) -> App<Arc<SqliteStore>> {
         .start()
         .await
         .expect("the process's app starts")
-}
-
-/// A process serving a bus from the store, as a host serves one
-/// (`AppBuilder::bus_from_store`): its own connections to `dir`'s
-/// database, its App on `registry`, every receiver of it on its bus,
-/// polled as `ticks` say.
-async fn serving(dir: &TestDir, registry: Registry, ticks: Ticks) -> App<Arc<SqliteStore>> {
-    let path = dir.join("state.db");
-    let connections = connect::to_write(&path, &Default::default())
-        .await
-        .expect("the process opens the shared file");
-    App::builder(Arc::new(SqliteStore::over(connections)), registry)
-        .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
-        .time_with(Arc::new(ticks))
-        .bus_from_store(Duration::from_secs(3600))
-        .start()
-        .await
-        .expect("the serving process's app starts")
 }
 
 /// A bus over `app`'s store, a host's own on a kernel over `served`,
@@ -601,15 +517,6 @@ async fn drain(app: &App<Arc<SqliteStore>>, (name, served): Named) -> Tally {
         .expect("the drain ends")
         .expect("the bus served");
     tally
-}
-
-/// `future`, within a test's patience: a guard against a hang, never a
-/// wait for something to happen.
-async fn within<F: Future>(future: F) -> F::Output {
-    let patience = Duration::from_secs(30);
-    tokio::time::timeout(patience, future)
-        .await
-        .expect("within the test's patience")
 }
 
 /// A receiver a bus serves: its name, and the registry holding it.
@@ -992,49 +899,6 @@ async fn a_bus_projector_in_two_processes_never_moves_its_mark_back() {
     assert_eq!(position(&a, PROJECTOR).await, 2, "never moved back");
 }
 
-/// Why: the App's bus from a SQLite store follows the store's change feed,
-/// which the database keeps and every process reads alike; and what
-/// another process commits rings no wait of this one's (its commits go
-/// over other connections), so the poll finds it. B's bus has opened its
-/// feed and polled once, finding nothing; A then commits on the shared
-/// file, and B's next poll delivers it. The failure mode: a commit of
-/// another process's never delivered by a bus that follows the feed (a
-/// feed that does not span processes, or a poll that does not read it).
-#[tokio::test]
-async fn a_bus_from_the_store_delivers_what_another_process_commits() {
-    let dir = shared_file();
-    let a = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    let (told, mut handed) = tokio::sync::mpsc::unbounded_channel();
-    let mut registry_b = registry(OneEvent::table(), OneEvent::player());
-    let descriptor = ComponentDescriptor {
-        name: PROJECTOR.to_string(),
-        rules_version: "1".to_string(),
-        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-            input_aggregates: vec!["table".to_string()],
-            accepts_resequenced: false,
-            keeps_position: false,
-            per_call: 0,
-        })),
-    };
-    (registry_b.described_projector(descriptor, Told(told))).unwrap();
-    let (ticks, mut begun) = Ticks::new();
-    let b = serving(&dir, registry_b, ticks.clone()).await;
-    // B's feed began its first wait, then, given one poll, its second: it
-    // has read the store and polled, and waits for the next poll.
-    ticks.tick();
-    for _ in 0..2 {
-        within(begun.recv()).await.expect("B's feed waits");
-    }
-
-    seat(&a, 1).await;
-    ticks.tick();
-    let sequence = within(handed.recv()).await.expect("B's projector is told");
-
-    assert_eq!(sequence, 0, "A's Seated, delivered by B's bus");
-    let stopped = b.shutdown().await;
-    assert!(stopped.bus.expect("B's bus").is_ok());
-}
-
 // ------------------------------------------------- e. inline components
 
 /// Why: a policy registered inline runs in the process that committed its
@@ -1111,6 +975,7 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
 
     seat(&b, 1).await;
     seat(&a, 2).await;
+    a.caught_up(&[PROJECTOR]).await.expect("caught up");
     assert_eq!(seen.handed(), [0, 1], "B's event first, then A's own");
 
     seat(&b, 3).await;

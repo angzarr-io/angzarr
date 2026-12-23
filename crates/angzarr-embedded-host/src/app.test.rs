@@ -115,7 +115,7 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
         .collect();
     assert_eq!(events, [Some(noted(0))]);
     assert_eq!(
-        app.shutdown().await.children,
+        app.shutdown(std::time::Duration::ZERO).await.children,
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
@@ -137,7 +137,7 @@ async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
     assert_eq!(removed, head);
     let pages = app.events(&player()).await.unwrap();
     assert!(angzarr_ports::tombstone::is(pages.last().unwrap()));
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// The stream an aggregate's upcaster covers is read through it, as every other
@@ -180,7 +180,7 @@ async fn events_are_read_through_the_aggregates_upcaster() {
             ..noted(0)
         })]
     );
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// A read from a sequence on (a catch-up resuming from its watermark)
@@ -239,7 +239,7 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
     let before = upcast.load(Ordering::SeqCst);
     assert_eq!(app.events_from(&player(), 3).await.unwrap(), []);
     assert_eq!(upcast_by(before), 0, "past the head: nothing read");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// A rule that fails on a stored event is a refused read, named for its
@@ -272,7 +272,7 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
     assert_eq!(source, "test.player.v1.Noted");
     assert_eq!(error.code(), "angzarr-embedded-upcast-answer-keys");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// The player's application, its upcaster registered by `register`.
@@ -323,7 +323,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     .await;
     let read = app.upcast_pages("player", pages.clone()).await;
     assert_eq!(read, Ok(vec![stored(4, AGAIN), stored(5, AGAIN)]));
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 
     let app = ruled(|_| {
         Err(UpcastError::Rule {
@@ -339,7 +339,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
         angzarr_embedded::angzarr_router::error::Code::Internal
     );
     assert_eq!(refused.key, "angzarr-embedded-upcast-rule");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 
     let app = upcast_through(|registry: &mut Registry| {
         let sidecar = Upcaster::new("player-upcaster", "player");
@@ -351,7 +351,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     let refused = refused.expect_err("never described");
     assert_eq!(refused.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
     assert_eq!(refused.args["aggregate"], "player");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// Why: the owner's ruling (2026-12-12): the host supplies the spawner and
@@ -418,7 +418,7 @@ async fn ending_an_edition_ends_its_forked_streams_and_leaves_main() {
         ))
     ));
     assert_eq!(app.events(&player()).await.unwrap().len(), 1, "main");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// The App is shared by every task that sends it commands, and by the
@@ -1230,6 +1230,7 @@ mod parts {
             .expect("the app starts");
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
+        app.quiet().await;
         let left = cover("left", 1);
         let kept = app
             .store()
@@ -1252,16 +1253,25 @@ mod parts {
     /// with its letter counted from the store, never BEHIND (it runs in
     /// its trigger's chain); the aggregate the letter is about reports
     /// nothing; a name no component has, no readiness. Removing the
-    /// letter uncounts it, and a host waiting for the change is woken by
-    /// the removal, not by polling. The trigger's work stays owed (an App
-    /// with no bus drives it; decisions 14.165 and 14.171), so the policy
-    /// stays DEGRADED, its stream held, until the work is handed.
+    /// letter uncounts it and releases the stream, which goes on by
+    /// itself: the policy is degraded no longer, and a host
+    /// waiting for the change is woken by the removal, not by polling.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_components_readiness_counts_its_kept_letters_and_wakes_at_their_removal() {
         use angzarr_embedded::v1::{ComponentKind, ReadinessCondition};
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        registry.dispatch_policy(buggy()).unwrap();
+        // A bug its one letter tells of: released, the stream goes on.
+        let mended = std::sync::atomic::AtomicBool::new(false);
+        let once = PolicyDispatch::new("left-right").on_event(
+            "left",
+            MET.trim_start_matches('/'),
+            move |_, _| match mended.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                true => Ok(Vec::new()),
+                false => Err(CodedError::bug("toy-left-right-broken", []).into()),
+            },
+        );
+        registry.dispatch_policy(once).unwrap();
         let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .start()
@@ -1269,6 +1279,7 @@ mod parts {
             .expect("the app starts");
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
+        app.quiet().await;
         let left = cover("left", 1);
         let stream = StreamRef::try_from(&left).unwrap();
         let letters = app.store().dead_letters(stream).await.unwrap();
@@ -1294,18 +1305,17 @@ mod parts {
         let cleared = changed.await.unwrap().expect("a policy");
         assert_eq!(
             (conditions(&cleared), cleared.unreplayed_letters),
-            (vec![ReadinessCondition::Degraded], 0)
+            (vec![], 0)
         );
-        assert_eq!(cleared.held_covers(), [cover("left", 1)], "still owed");
+        assert_eq!(cleared.held_covers(), [], "released");
     }
 
-    /// Why: a handler run sync inline that holds a stream at a failure
-    /// (its position kept at the trigger it dead-lettered, its work owed:
-    /// decision 14.171, the setting ignored) reports it as its error
+    /// Why: a handler parked on a stream by a failure (its position kept at
+    /// the trigger it dead-lettered: decision 14.163) reports it as its error
     /// (decision 14.161): DEGRADED once, the stream among its held streams,
     /// never BEHIND, its letter count the letter alone.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_inline_policy_holding_a_stream_at_its_failure_reports_it_degraded() {
+    async fn a_policy_parked_on_a_stream_reports_it_degraded() {
         use angzarr_embedded::v1::ReadinessCondition;
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
@@ -1318,6 +1328,7 @@ mod parts {
             .expect("the app starts");
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
+        app.quiet().await;
         let held = app
             .readiness("left-right")
             .await
@@ -1355,13 +1366,11 @@ mod parts {
     }
 
     /// Why: a host waiting on a projector's readiness must be woken by a
-    /// hold a triggered catch-up leaves, never left waiting on a stream no
-    /// event of arrives on. Here the event is stored by another writer, the
-    /// wait armed, and the catch-up (a served bus's semantics, its retry
-    /// budget zero with retrying off) gives the retryable failure up at
-    /// once, its letter parking the stream.
+    /// hold, whoever committed the event it is held on, and though no event
+    /// is committed after it: the event here is another writer's, and the
+    /// hold is a mark alone. What may pass is never lettered.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_host_waiting_on_readiness_is_woken_by_a_catch_ups_hold() {
+    async fn a_host_waiting_on_readiness_is_woken_by_a_hold_with_no_commit() {
         use angzarr_embedded::v1::ReadinessCondition;
         let store = MemoryStore::new();
         let mut registry = Registry::new();
@@ -1383,12 +1392,8 @@ mod parts {
             .start()
             .await
             .expect("the writer starts");
-        writer.handle(meet("left", 1), &sampled(1)).await.unwrap();
-        let ready = app
-            .readiness("left-view")
-            .await
-            .unwrap()
-            .expect("a projector");
+        let ready = app.readiness("left-view").await.unwrap();
+        let ready = ready.expect("a projector");
         assert_eq!(conditions(&ready), []);
 
         let mut changed = std::pin::pin!(app.readiness_change("left-view", &ready));
@@ -1396,61 +1401,22 @@ mod parts {
             std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
         });
         assert!(waiting.await, "unchanged: it waits");
-        let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
-            angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
-        );
-        let caught = app.catch_up(&(), "left-view", behind, &sampled(2)).await;
-        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
-        assert_eq!(
-            outcomes,
-            [angzarr_proto_transport_distributed::v1::CatchUpOutcome::Held],
-            "transient"
-        );
+        writer.handle(meet("left", 1), &sampled(1)).await.unwrap();
         let woken = tokio::time::timeout(std::time::Duration::from_secs(5), changed).await;
-        let held = woken
-            .expect("woken by the hold")
-            .unwrap()
-            .expect("a projector");
+        let held = woken.expect("woken by the hold").unwrap();
+        let held = held.expect("a projector");
         assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
         assert_eq!(held.held_covers(), [cover("left", 1)]);
-        assert_eq!(held.unreplayed_letters, 1, "given up at the budget");
-    }
-
-    /// Once `name` is current on `app`'s served bus: its feed is read
-    /// from before what is committed next.
-    async fn current(app: &App<Arc<MemoryStore>>, name: &str) {
-        let standing = app.standing().expect("it serves a bus");
-        let waited = tokio::time::timeout(std::time::Duration::from_secs(20), standing.wait(name));
-        waited.await.expect("current in time");
-    }
-
-    /// `name`'s readiness once its served bus has held a stream of it:
-    /// woken by each change, never polled.
-    async fn served_change(
-        app: &App<Arc<MemoryStore>>,
-        name: &str,
-    ) -> angzarr_embedded::v1::ComponentReadiness {
-        let held = async {
-            let mut now = app.readiness(name).await.unwrap().expect("a component");
-            while now.held.is_empty() {
-                let changed = app.readiness_change(name, &now).await.unwrap();
-                now = changed.expect("a component");
-            }
-            now
-        };
-        let held = tokio::time::timeout(std::time::Duration::from_secs(20), held);
-        held.await.expect("in time")
+        assert_eq!(held.unreplayed_letters, 0, "it waits for what is away");
     }
 
     /// Why: a handler its failure setting halts reports HALTED (decision
     /// 14.163), beside the DEGRADED its held stream reports: under HALT
     /// its first failure halts it, and a host watching readiness must see
     /// that the handler handles no stream, not just the one held. Its halt
-    /// follows its letters: PARK within its bound is not HALTED. A setting
-    /// is followed where the bus is served (decision 14.171: sync inline
-    /// ignores it).
+    /// follows its letters: PARK within its bound is not HALTED.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_served_policy_its_setting_halts_reports_halted() {
+    async fn a_policy_its_setting_halts_reports_halted() {
         use angzarr_embedded::v1::ReadinessCondition;
         use angzarr_embedded::OnHandlerFailure;
         for (setting, expected) in [
@@ -1466,14 +1432,14 @@ mod parts {
             let app = App::builder(Arc::new(MemoryStore::new()), registry)
                 .spawn_on(crate::counted::current())
                 .on_handler_failure(setting)
-                .bus_from_store(std::time::Duration::from_millis(10))
                 .start()
                 .await
                 .expect("the app starts");
-            current(&app, "left-right").await;
             let answer = app.handle(meet("left", 1), &sampled(1)).await;
             assert!(answer.is_ok(), "the policy's bug is not the caller's");
-            let ready = served_change(&app, "left-right").await;
+            app.quiet().await;
+            let ready = app.readiness("left-right").await.unwrap();
+            let ready = ready.expect("a policy");
             let mut found = conditions(&ready);
             found.sort_by_key(|c| *c as i32);
             assert_eq!(found, expected, "{setting:?}");
@@ -1502,7 +1468,7 @@ mod parts {
         let app = App::builder(store.clone(), registry)
             .spawn_on(crate::counted::current())
             .on_handler_failure(OnHandlerFailure::Halt)
-            .bus_from_store(std::time::Duration::from_millis(10))
+            .bus_over(crate::bus::tests::Flaky::over(store.inner(), 0))
             .start()
             .await
             .expect("the app starts");
@@ -1540,8 +1506,7 @@ mod parts {
     /// never drains the runtime, since one handler in trouble must not
     /// stop every command; and since no probe shows its halt, the gauge of
     /// halted handlers counts it. Guards a halt that sets a runtime
-    /// condition, and one that only its log shows. Halted by its setting,
-    /// which a served bus follows (decision 14.171).
+    /// condition, and one that only its log shows.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_halted_handler_is_gauged_and_never_drains_the_runtime() {
         use angzarr_embedded::OnHandlerFailure;
@@ -1553,18 +1518,17 @@ mod parts {
             .spawn_on(crate::counted::current())
             .metrics(metrics.clone())
             .on_handler_failure(OnHandlerFailure::Halt)
-            .bus_from_store(std::time::Duration::from_millis(10))
             .start()
             .await
             .expect("the app starts");
-        current(&app, "left-right").await;
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
-        let _halted = served_change(&app, "left-right").await;
+        app.quiet().await;
         assert_eq!(metrics.halted("left-right"), Some(true));
         app.handle(meet("left", 2), &sampled(2))
             .await
             .expect("the command is answered, the halted policy handed nothing");
+        app.quiet().await;
         assert!(app.runtime_conditions().statuses().readiness);
         assert_eq!(
             app.runtime_readiness().conditions,
@@ -1599,7 +1563,8 @@ mod parts {
         }
     }
 
-    /// The registry's projectors run on every call's recorded chain.
+    /// The registry's projectors are handed what every call records, and a
+    /// caller that needs it waits for them by name.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_projectors_run_on_every_call() {
         let mut registry = Registry::new();
@@ -1616,13 +1581,13 @@ mod parts {
         for n in 1..=2 {
             app.handle(meet("left", n), &sampled(n)).await.unwrap();
         }
+        app.caught_up(&["counted"]).await.expect("caught up");
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
     }
 
     /// Why: a purge's tombstone is the notice a read model drops the
-    /// stream's rows on. Its readers are fed by the bus, so an App serving
-    /// none must drive it after the purge, as after any call: a purge that
-    /// only wrote it would leave the projector holding what was purged
+    /// stream's rows on. Its readers hear of it as of any commit: a purge
+    /// they did not hear of would leave the projector holding what was purged
     /// until the stream's next event.
     #[cfg(feature = "purge")]
     #[tokio::test(flavor = "multi_thread")]
@@ -1639,9 +1604,11 @@ mod parts {
             .await
             .expect("the app starts");
         app.handle(meet("left", 1), &sampled(1)).await.unwrap();
+        app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 1, "the call's event");
         let removed = app.purge(&cover("left", 1), 1, &sampled(2)).await;
         assert_eq!(removed.ok(), Some(1));
+        app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 2, "then the tombstone");
     }
 
@@ -1971,7 +1938,7 @@ mod hosted {
         assert_eq!(metrics.depths("player"), [0]);
         assert_eq!(app.kernel().sync_deadline(), Some(Duration::from_secs(7)));
         assert_eq!(app.kernel().window_capped_at(), 3, "the window cap");
-        app.shutdown().await;
+        app.shutdown(std::time::Duration::ZERO).await;
     }
 
     /// The process's threads named `name`.
@@ -2019,7 +1986,7 @@ mod hosted {
         assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
         let threads = threads_named(name);
         let app = Arc::into_inner(app).expect("the app is ours again");
-        runtime.block_on(app.shutdown());
+        runtime.block_on(app.shutdown(std::time::Duration::ZERO));
         threads
     }
 
@@ -2061,7 +2028,7 @@ mod hosted {
             .start()
             .await
             .expect("the app starts");
-        let shutdown = app.shutdown().await;
+        let shutdown = app.shutdown(std::time::Duration::ZERO).await;
         assert_eq!(
             shutdown.children,
             [("player".to_string(), ChildExit::Exited(Some(0)))]
@@ -2201,6 +2168,16 @@ mod wedge {
             aggregate: Option<&str>,
         ) -> Result<Vec<(Cover, u64)>, StoreError> {
             self.store.list_streams(aggregate).await
+        }
+    }
+
+    impl angzarr_embedded::CommitNotify for Locked {
+        fn next_commit(&self) -> angzarr_embedded::angzarr_ports::CommitWait {
+            self.store.next_commit()
+        }
+
+        fn follow(&self) -> angzarr_embedded::angzarr_ports::Follower {
+            self.store.follow()
         }
     }
 
@@ -2489,7 +2466,7 @@ mod wedge {
             }
             refused => panic!("{refused:?}"),
         }
-        app.shutdown().await;
+        app.shutdown(std::time::Duration::ZERO).await;
     }
 
     /// `left` registered as the fixtures' meeting aggregate.

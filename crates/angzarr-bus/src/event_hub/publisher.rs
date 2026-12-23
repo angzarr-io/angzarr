@@ -59,6 +59,8 @@ where
     B: Publish + 'static,
     B::Error: Diagnostic,
 {
+    type Answer = ();
+
     fn wants(&self, _: &Cover) -> bool {
         true
     }
@@ -91,7 +93,7 @@ where
                 }
             }
             match self.positions.save(&[book.mark(next)]).await {
-                Ok(()) => Handled::To { next },
+                Ok(()) => Handled::To { next, answer: () },
                 Err(error) => match error.first() {
                     StoreError::PositionMoved { .. } => Handled::Moved,
                     _ => Handled::Failed(self.coded(&error)),

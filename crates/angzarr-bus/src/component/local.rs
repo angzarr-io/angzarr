@@ -26,6 +26,8 @@ pub(super) enum Message<Req, Resp> {
     Left { stream: Cover },
     /// The stream is to be looked at.
     Told(Touched),
+    /// Tell this once nothing is owed.
+    Quiet(oneshot::Sender<u64>),
 }
 
 /// The refusal `reason` of `component`, naming it.
@@ -68,6 +70,11 @@ impl<Req, Resp> Reach<Req, Resp> {
     pub(super) fn tell(&self, touched: Touched) -> Result<(), Touched> {
         let sent = self.inbox.unbounded_send(Message::Told(touched.clone()));
         sent.map_err(|_| touched)
+    }
+
+    /// `ask` told once the component owes nothing; dropped once it stops.
+    pub(super) fn quiet(&self, ask: oneshot::Sender<u64>) {
+        let _ = self.inbox.unbounded_send(Message::Quiet(ask));
     }
 
     /// `request` sent to the dispatcher, unless the component stops.

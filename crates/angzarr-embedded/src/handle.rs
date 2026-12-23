@@ -130,7 +130,7 @@ use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
 use super::state_cache::StateCache;
 use super::store::StreamRef;
-use super::store::{Advance, Parking, Store, StoreError, StorePort};
+use super::store::{Advance, Halt, Parking, Store, StoreError, StorePort};
 use super::stream::Stream;
 use super::sync::Waited;
 #[cfg(feature = "opentelemetry")]
@@ -141,7 +141,7 @@ use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::{Backoff, Editions, Time};
 use angzarr_router::cpb::ProjectorService;
 use angzarr_router::Deadline;
-use coded_diagnostic::Report;
+use coded_diagnostic::{Diagnostic as _, Report};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
@@ -1032,6 +1032,12 @@ impl Kernel {
             };
             let books = committed.duplicate.into_iter().chain(committed.steps);
             let books: Vec<&EventBook> = books.filter(ours).collect();
+            if let Some(runs) = self.memory.on_tasks(&entry.name) {
+                for book in books {
+                    waited.asked(&entry.name, &*runs, book).await;
+                }
+                continue;
+            }
             self.project_named(port, entry, &books, letters, waited)
                 .await;
         }
@@ -1312,6 +1318,7 @@ impl Kernel {
                 stream: cover,
                 held,
                 next,
+                unfinished: false,
             };
             let _owed = port.write_mark(&advance).await;
         }
@@ -1678,7 +1685,8 @@ pub(crate) async fn project_once(
     request: &cpb::ProjectRequest,
     handed: &Handed,
 ) -> Result<Option<angzarr_proto::Any>, (angzarr_router::error::CodedError, bool)> {
-    let dispatched = super::sync::guarded_dispatch(name, handler, request, handed.clone());
+    let at = (handed.clone(), Deadline::NONE);
+    let dispatched = super::sync::guarded_dispatch(name, handler, request, at);
     let error = match dispatched.await {
         Ok(answer) => return Ok(answer.preview),
         Err(error) => error,
@@ -2188,7 +2196,7 @@ impl<'k> Run<'k> {
             return Ok(());
         };
         if first < last {
-            self.moved(port, position, moves)
+            self.moved(port, position, (moves, error.code()))
                 .await
                 .map_err(|e| ((path.clone(), e), Moves::Held))?;
         }
@@ -2219,7 +2227,7 @@ impl<'k> Run<'k> {
             Ok(checked) => checked,
             Err(m) => {
                 let error = StepError::Kernel(KernelError::Malformed(m));
-                self.past_bug(port, positions)
+                self.past_bug(port, positions, error.code())
                     .await
                     .map_err(|e| (e, Moves::Held))?;
                 return Err((error, Moves::BySetting));
@@ -2239,7 +2247,7 @@ impl<'k> Run<'k> {
             Ok(Some(Unlanded::SendersBug(error))) => (error, Moves::BySetting),
             Ok(Some(Unlanded::Unparsed(error) | Unlanded::Done(error))) => (error, Moves::Past),
         };
-        self.moved(port, positions, moves)
+        self.moved(port, positions, (moves, error.code()))
             .await
             .map_err(|e| (e, Moves::Held))?;
         Err((error, moves))
@@ -2278,7 +2286,7 @@ impl<'k> Run<'k> {
                 let error = KernelError::Router(error);
                 let payload = Payload::RejectedEvents(event.clone());
                 dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
-                self.past_bug(port, position).await?;
+                self.past_bug(port, position, error.code()).await?;
                 return Err(StepError::Kernel(error));
             }
         };
@@ -2290,7 +2298,7 @@ impl<'k> Run<'k> {
         match malformed {
             None => Ok(orders),
             Some(malformed) => {
-                self.past_bug(port, position).await?;
+                self.past_bug(port, position, malformed.code()).await?;
                 Err(StepError::Kernel(KernelError::Malformed(malformed)))
             }
         }
@@ -2302,11 +2310,10 @@ impl<'k> Run<'k> {
     /// as the handler's bug, `book`, the events it was handed,
     /// dead-lettered as rejected_events from `component` (at its retries
     /// when it was retried), `position` following the bug setting
-    /// ([`Run::past_bug`]); but past the trigger whatever that says when
-    /// the handler could not parse its input ([`route::is_unparseable`]:
-    /// its trigger, or a process manager's history), which fails the same
-    /// on every run. Driven, a retryable failure is not retried and never
-    /// dead-lettered: its work stays owed (decisions 14.165 and 14.171).
+    /// ([`Run::past_bug`]); what becomes of an input the handler could not
+    /// parse ([`route::is_unparseable`]: its trigger, or a process manager's
+    /// history), and of a failure that may pass once its retries are spent,
+    /// is the driver's to say (`super::driver`).
     async fn reacted<S: Store, T, Call>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -2330,21 +2337,26 @@ impl<'k> Run<'k> {
             Err(error) => error,
         };
         let retried = self.policy_retried(&error);
-        // Driven, a transient failure is owed, never lettered.
-        let owed = !self.driver.retries() && self.transient(&error);
-        let moves = match route::is_unparseable(&error) {
+        let owed = !self.driver.letters_transient() && self.transient(&error);
+        if owed {
+            // Its work stays where it is, tried again: no letter.
+            return Err(match retried {
+                true => StepError::Kernel(KernelError::Router(error)),
+                false => StepError::PolicyFailed(route::report(&error)),
+            });
+        }
+        let moves = match route::is_unparseable(&error) && self.driver.passes_undecodable() {
             true => Moves::Past,
             false => Moves::BySetting,
         };
         let failure = route::report(&error);
         let error = KernelError::Router(error);
         let (payload, cause) = (Payload::RejectedEvents(book.clone()), Cause::Kernel(&error));
-        match (owed, retried) {
-            (true, _) => {}
-            (false, true) => write_at_cap(self.letters, payload, component, cause, retries),
-            (false, false) => dead_letter::write(self.letters, payload, component, cause),
+        match retried {
+            true => write_at_cap(self.letters, payload, component, cause, retries),
+            false => dead_letter::write(self.letters, payload, component, cause),
         }
-        self.moved(port, position, moves).await?;
+        self.moved(port, position, (moves, error.code())).await?;
         Err(match retried {
             true => StepError::Kernel(error),
             false => StepError::PolicyFailed(failure),
@@ -2431,12 +2443,13 @@ impl<'k> Run<'k> {
 
     /// Write `positions` as far as a failed output `moves` them: past the
     /// trigger (what cannot be parsed, a destination's failure), as the
-    /// failure setting says ([`Run::past_bug`]), or not at all.
+    /// failure setting says for a failure of `code` ([`Run::past_bug`]), or
+    /// not at all.
     async fn moved<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         positions: &[Advance<'_>],
-        moves: Moves,
+        (moves, code): (Moves, &str),
     ) -> Result<(), StepError> {
         match moves {
             // Driven, a failure passes nothing: its work stays owed (see
@@ -2446,7 +2459,7 @@ impl<'k> Run<'k> {
                 .write_positions(positions)
                 .await
                 .map_err(|e| StepError::Kernel(KernelError::Store(e))),
-            Moves::BySetting => self.past_bug(port, positions).await,
+            Moves::BySetting => self.past_bug(port, positions, code).await,
             Moves::Held => Ok(()),
         }
     }
@@ -2456,8 +2469,9 @@ impl<'k> Run<'k> {
     /// [`OnHandlerFailure::Skip`]; held at it under
     /// [`OnHandlerFailure::Park`] and [`OnHandlerFailure::Halt`], the
     /// letters raised placed at the trigger, the handler's parking the
-    /// stream in the same write (its park mark, decision 14.168), and the
-    /// position moved up to it (past framework pages before it). Under
+    /// stream in the same write (its park mark, decision 14.168), which also
+    /// moves the position up to the trigger (past framework pages before it)
+    /// and says beside it that the handler waits there for `code`. Under
     /// PARK a failure that parks a stream past the park bound halts the
     /// handler, and is alerted ([`log::halted`]); under HALT every failure
     /// that holds is.
@@ -2465,6 +2479,7 @@ impl<'k> Run<'k> {
         &self,
         port: &mut StorePort<'_, S>,
         positions: &[Advance<'_>],
+        code: &str,
     ) -> Result<(), StepError> {
         if !self.driver.follows_setting() {
             // Driven, a handler has no failure setting: its position stays
@@ -2486,18 +2501,16 @@ impl<'k> Run<'k> {
             let park = Parking {
                 handler: advance.handler,
                 stream: advance.stream,
+                at: Some(Halt {
+                    held: advance.held,
+                    next: trigger.max(advance.held),
+                    code,
+                }),
             };
             port.park_letters(Some((advance.stream, trigger)), Some(park))
                 .await
                 .map_err(store)?;
             self.alert_halted(port, advance.handler).await;
-            if trigger > advance.held {
-                let up = Advance {
-                    next: trigger,
-                    ..*advance
-                };
-                port.write_positions(&[up]).await.map_err(store)?;
-            }
         }
         Ok(())
     }
@@ -2669,7 +2682,7 @@ impl<'k> Run<'k> {
         let orders = match self.handle_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {
-                self.past_bug(port, positions)
+                self.past_bug(port, positions, failed.code())
                     .await
                     .map_err(|e| (e, Moves::Held))?;
                 return Err((failed, Moves::BySetting));
