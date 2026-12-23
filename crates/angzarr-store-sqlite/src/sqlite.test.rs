@@ -3123,12 +3123,12 @@ async fn a_handle_counts_the_statements_it_sends() {
 
 /// Why: every command and every handled event is one write, so a statement
 /// more in judging it is paid on each. What a step costs is what it holds:
-/// `BEGIN` and `COMMIT`; its claim, which clears it; its events' five as
-/// above, less those two; one a mark, which moves it; a state's version and
-/// itself. A fork asks whether the stream is forked already; a forked
-/// stream's events, that and whether it has ended. An edition stream's
-/// mark is one more (does its edition exist),
-/// or two where no fork of the stream itself says so.
+/// `BEGIN` and `COMMIT`; one a claim, which clears it; four for its events,
+/// as above; one a mark, which moves it; two for a state, its version and
+/// itself. A fork asks also whether the stream is forked already, and a
+/// forked stream's events that and whether it has ended. A mark on an
+/// edition's stream costs one more where the stream is forked, which says
+/// that its edition exists, and two where it is not.
 #[tokio::test]
 async fn a_step_is_judged_by_the_statements_that_land_it() {
     let store = open_in_memory().await.unwrap();
