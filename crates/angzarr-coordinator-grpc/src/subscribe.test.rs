@@ -215,6 +215,19 @@ fn tokio_time() -> crate::on_tokio::OnTokio {
     crate::on_tokio::OnTokio::new()
 }
 
+/// `books` sent, each once there is room, until one finds none in time.
+async fn send(subscriber: &Subscriber, books: Vec<EventBook>) -> Result<(), Ending> {
+    for book in books {
+        subscriber.room().await?.send(Ok(book));
+    }
+    Ok(())
+}
+
+/// Whether the subscriber was dropped as too slow.
+fn too_slow(sent: &Result<(), Ending>) -> bool {
+    matches!(sent, Err(Ending::Told(why)) if why.code() == tonic::Code::ResourceExhausted)
+}
+
 /// The host's time whose every wait is already over.
 struct Elapsed;
 
@@ -242,15 +255,15 @@ async fn a_subscribers_patience_runs_out_on_the_hosts_time() {
         Subscriber::channel(held(1, Duration::from_secs(3600)), Arc::new(Elapsed));
     let sent = tokio::time::timeout(
         Duration::from_secs(300),
-        subscriber.send(vec![book(&[0]), book(&[1])]),
+        send(&subscriber, vec![book(&[0]), book(&[1])]),
     )
     .await;
-    assert_eq!(sent, Ok(Sent::TooSlow));
+    assert!(too_slow(&sent.expect("in time")));
 }
 
 // ------------------------------------------------------ the aggregate target
 
-pub(crate) fn order(root: u8, edition: Option<&str>) -> Cover {
+fn order(root: u8, edition: Option<&str>) -> Cover {
     Cover {
         aggregate: "order".to_string(),
         root: Some(WireUuid {
@@ -364,7 +377,7 @@ fn a_malformed_aggregate_target_is_invalid_argument() {
 /// `watched` opened on a store that holds `listed`.
 fn opened(watched: Watched, listed: Vec<(Cover, u64)>) -> Followed {
     let reads = Paged::new(listed);
-    let open = Followed::open(&reads, watched, Arc::default());
+    let open = Followed::open(&reads, watched);
     let mut open = std::pin::pin!(open);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     match open.as_mut().poll(&mut cx) {
@@ -373,10 +386,11 @@ fn opened(watched: Watched, listed: Vec<(Cover, u64)>) -> Followed {
     }
 }
 
-/// What `followed` owes, each stream with its head, taken from it.
-fn owed(followed: &mut Followed) -> Vec<(Cover, u64)> {
+/// The streams `followed` owes, taken from it.
+fn owed(followed: &mut Followed) -> Vec<Cover> {
     let taken = std::iter::from_fn(|| followed.owed.take());
-    sorted(taken.map(|(stream, due)| (stream, due.head)))
+    let sorted = sorted(taken.map(|stream| (stream, ()))).into_iter();
+    sorted.map(|(stream, ())| stream).collect()
 }
 
 fn touched(stream: Cover, head: u64) -> Touched {
@@ -402,19 +416,19 @@ fn a_listing_owes_the_timelines_streams_past_their_cursors() {
             (order(4, Some("other")), 5),
         ],
     );
-    assert_eq!(owed(&mut followed), [(what_if(2), 4), (what_if(3), 2)]);
+    assert_eq!(owed(&mut followed), [what_if(2), what_if(3)]);
     // One stream is read to where it ends; nothing is listed for it.
     let one = StreamFrom {
         cover: Some(order(1, None)),
         from_sequence: Some(Sequence::at(2)),
     };
     let mut one = opened(Watched::stream(one).unwrap(), vec![(order(2, None), 1)]);
-    assert_eq!(owed(&mut one), [(order(1, None), UNKNOWN)]);
+    assert_eq!(owed(&mut one), [order(1, None)]);
 }
 
 /// Why: a subscription is told of every commit in the store. It owes the
 /// streams of its own that the subscriber is short of, each once however many
-/// commits wrote it, at the highest head: anything more is a read for
+/// commits wrote it: anything more is a read for
 /// nothing.
 #[test]
 fn what_is_told_is_owed_once_and_only_if_the_subscriber_is_short_of_it() {
@@ -423,36 +437,19 @@ fn what_is_told_is_owed_once_and_only_if_the_subscriber_is_short_of_it() {
     let mut followed = opened(watched, Vec::new());
     let mut elsewhere = order(1, None);
     elsewhere.aggregate = "payment".to_string();
-    assert!(!followed.told(vec![
+    followed.told(vec![
         touched(elsewhere, 9),
         touched(order(1, Some("what-if")), 9),
         touched(order(1, None), 3),
-    ]));
-    assert!(followed.told(vec![touched(order(1, None), 5)]));
-    assert!(followed.told(vec![touched(order(2, None), 1), touched(order(1, None), 4)]));
-    let first = followed.owed.take();
-    let due = Due {
-        head: 5,
-        live: true,
-    };
-    assert_eq!(first, Some((order(1, None), due)), "in the order told");
-    assert_eq!(owed(&mut followed), [(order(2, None), 1)]);
-}
-
-/// Why: what is owed from the opening is sent without asking the gate again;
-/// a commit to the stream meanwhile is in the same read, and it is asked for.
-#[test]
-fn a_stream_owed_from_the_opening_and_told_of_since_is_live() {
-    let mut owed = Owed::default();
-    owed.add(order(1, None), 4, false);
-    owed.add(order(1, None), 5, true);
-    owed.add(order(1, None), 4, false);
-    let due = Due {
-        head: 5,
-        live: true,
-    };
-    assert_eq!(owed.take(), Some((order(1, None), due)));
-    assert_eq!(owed.take(), None);
+    ]);
+    assert_eq!(followed.owed.take(), None, "nothing it is short of");
+    followed.told(vec![touched(order(1, None), 5)]);
+    followed.told(vec![touched(order(2, None), 1), touched(order(1, None), 4)]);
+    assert_eq!(followed.owed.take(), Some(order(1, None)), "as first told");
+    assert_eq!(followed.owed.take(), Some(order(2, None)));
+    assert_eq!(followed.owed.take(), None, "once each");
+    followed.told(vec![touched(order(1, None), 6)]);
+    assert_eq!(followed.owed.take(), Some(order(1, None)), "and again");
 }
 
 /// An `AggregateFrom` naming no edition: every edition's.
@@ -493,10 +490,10 @@ fn an_aggregate_target_with_no_edition_reads_every_edition() {
     assert_eq!(
         owed(&mut followed),
         [
-            (order(1, None), 3),
-            (order(1, Some("later")), 4),
-            (order(1, Some("what-if")), 5),
-            (order(2, Some("other")), 1),
+            order(1, None),
+            order(1, Some("later")),
+            order(1, Some("what-if")),
+            order(2, Some("other")),
         ]
     );
     let foreign = "angzarr-coordinator-grpc-subscribe-bad-cursor";
@@ -598,10 +595,8 @@ fn held(buffer: usize, patience: Duration) -> Follow {
 async fn a_subscriber_whose_buffer_stays_full_is_dropped_too_slow_after_what_it_holds() {
     let (subscriber, mut rx) =
         Subscriber::channel(held(2, Duration::from_millis(1)), Arc::new(tokio_time()));
-    let sent = subscriber
-        .send(vec![book(&[0]), book(&[1]), book(&[2])])
-        .await;
-    assert_eq!(sent, Sent::TooSlow);
+    let sent = send(&subscriber, vec![book(&[0]), book(&[1]), book(&[2])]).await;
+    assert!(too_slow(&sent), "{sent:?}");
     subscriber.end(status_of(&TooSlow));
     let first = rx.recv().await.expect("held").expect("a book");
     let second = rx.recv().await.expect("held").expect("a book");
@@ -632,10 +627,8 @@ async fn a_subscriber_that_takes_within_its_patience_is_sent_everything() {
         }
         got
     });
-    let sent = subscriber
-        .send(vec![book(&[0]), book(&[1]), book(&[2])])
-        .await;
-    assert_eq!(sent, Sent::Taken);
+    let sent = send(&subscriber, vec![book(&[0]), book(&[1]), book(&[2])]).await;
+    sent.expect("taken");
     drop(subscriber);
     assert_eq!(reader.await.unwrap(), vec![0, 1, 2]);
 }
@@ -646,7 +639,8 @@ async fn a_subscriber_that_left_is_gone() {
     let (subscriber, rx) =
         Subscriber::channel(held(1, Duration::from_secs(3600)), Arc::new(tokio_time()));
     drop(rx);
-    assert_eq!(subscriber.send(vec![book(&[0])]).await, Sent::Gone);
+    let sent = send(&subscriber, vec![book(&[0])]).await;
+    assert!(matches!(sent, Err(Ending::Gone)), "{sent:?}");
 }
 
 /// Why: the stream's last item (a revocation, a failed read, the drop)
@@ -656,7 +650,7 @@ async fn a_subscriber_that_left_is_gone() {
 async fn the_last_item_gets_through_a_full_buffer() {
     let (subscriber, mut rx) =
         Subscriber::channel(held(1, Duration::from_millis(1)), Arc::new(tokio_time()));
-    assert_eq!(subscriber.send(vec![book(&[0])]).await, Sent::Taken);
+    send(&subscriber, vec![book(&[0])]).await.expect("room");
     subscriber.end(Status::unavailable("ended"));
     assert!(rx.recv().await.expect("held").is_ok());
     let last = rx
@@ -685,7 +679,7 @@ fn too_slow_is_resource_exhausted_under_the_distributed_key() {
 /// A read half over pages held in memory, one stream per cover, each
 /// stream's pages sequenced from 0: each read answered as one book of what
 /// it selects, at the stream's head, and counted.
-pub(crate) struct Paged {
+struct Paged {
     streams: Vec<(Cover, Vec<EventPage>)>,
     exposure: Exposure,
     commits: CommitSignal,
@@ -695,7 +689,7 @@ pub(crate) struct Paged {
 
 impl Paged {
     /// `streams`, each cover with its number of pages.
-    pub(crate) fn new(streams: Vec<(Cover, u64)>) -> Paged {
+    fn new(streams: Vec<(Cover, u64)>) -> Paged {
         let streams = streams
             .into_iter()
             .map(|(cover, pages)| (cover, book(&(0..pages).collect::<Vec<_>>()).pages))
@@ -713,7 +707,7 @@ impl Paged {
         }
     }
 
-    pub(crate) fn books(&self) -> usize {
+    fn books(&self) -> usize {
         self.books.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -954,9 +948,13 @@ impl Time for ByHand {
     }
 }
 
-/// A gate of one caller, who owns every stream until it is revoked.
+/// A gate of one caller, who owns every stream until it is revoked, or until
+/// they are taken away.
 #[derive(Clone, Default)]
-struct Revocable(Arc<std::sync::atomic::AtomicBool>);
+struct Revocable(
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl Gate for Revocable {
     type Identity = ();
@@ -970,7 +968,7 @@ impl Gate for Revocable {
     }
 
     fn owns(&self, _identity: &(), _cover: &Cover) -> bool {
-        true
+        !self.1.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn still_valid<'a>(&'a self, _identity: &'a ()) -> BoxFuture<'a, bool> {
@@ -1024,4 +1022,37 @@ async fn a_caller_revoked_during_a_long_catch_up_is_cut() {
     };
     assert_eq!(ended, Some(tonic::Code::Unauthenticated), "after {sent}");
     assert!(sent <= 2 * WINDOW, "what it was sent already: {sent}");
+}
+
+/// Why: a book that is read waits for room in its subscriber's buffer, as long
+/// as the subscriber takes. The caller is judged when there is room, not before
+/// the wait: what it has lost meanwhile is not sent, and is not taken for sent
+/// if it is given back.
+#[tokio::test]
+async fn a_book_that_waited_for_room_is_judged_when_there_is_some() {
+    let gate = Revocable::default();
+    let held = Arc::new(Held::default());
+    let reads = Paged::new(vec![(order(1, None), 3 * WINDOW)]);
+    let commits = reads.commits.clone();
+    let coordinator = angzarr_coordinator::Coordinator::new((), reads, gate.clone());
+    let time = Arc::new(ByHand::default());
+    let edge = Edge::new(Arc::new(coordinator), held.clone(), time).with_follow(one_held());
+    let request = SubscribeRequest {
+        target: Some(subscribe_request::Target::Aggregate(every_from(Vec::new()))),
+    };
+    let subscribed = edge.subscribe(Request::new(request)).await;
+    let mut stream = subscribed.expect("subscribed").into_inner();
+    let mut task = served_half(&held);
+    run_until_it_waits(&mut task);
+    assert_eq!(edge.coordinator.reads().books(), 2, "one waits for room");
+    gate.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(taken(&mut stream).map(|book| book.pages.len()), Some(1000));
+    run_until_it_waits(&mut task);
+    assert_eq!(taken(&mut stream), None, "taken away as it waited");
+
+    gate.1.store(false, std::sync::atomic::Ordering::SeqCst);
+    commits.wrote(&[touched(order(1, None), 3 * WINDOW)]);
+    run_until_it_waits(&mut task);
+    let next = taken(&mut stream).expect("given back");
+    assert_eq!(sequences(&next)[0], WINDOW, "from where it was");
 }

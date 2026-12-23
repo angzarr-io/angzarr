@@ -113,6 +113,46 @@ fn a_handler_of_one_event_a_call_is_handed_one() {
     assert_eq!(world.ledger.books_of(1), [[0], [1], [2]]);
 }
 
+/// Why (upcasting.md, section 7): an upcaster may make two events of a stored
+/// one, both at its sequence, and a position there passes both. Handed the
+/// first alone, the handler would never have the second: no later event brings
+/// it, and nothing says so. So they come together, at the end of a full book
+/// too, and to a handler of one event a call.
+#[test]
+fn the_parts_of_a_split_event_are_handed_together() {
+    let mut world = World::new();
+    world.disk.split(&ledger(1), 63);
+    let _hub = world.start(1);
+    world.disk.commit(1, 65);
+    world.run();
+    let mut whole = events(0, 64);
+    whole.push(63);
+    assert_eq!(world.ledger.books_of(1), [whole, vec![64]]);
+
+    let mut world = World::one_a_call();
+    world.disk.split(&ledger(1), 0);
+    let _hub = world.start(1);
+    world.disk.commit(1, 2);
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [vec![0, 0], vec![1]]);
+}
+
+/// Why: a part the handler could not handle is one it still owes. The event is
+/// handled when all of it is, so all of it is handed again.
+#[test]
+fn a_split_event_that_fails_is_handed_again_whole() {
+    let mut world = World::new();
+    world.disk.split(&ledger(1), 0);
+    world.ledger.next_on(1, Does::Fails("busy"));
+    let _hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    assert_eq!(world.disk.position(1), failed(0, "busy"));
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books_of(1), [[0, 0], [0, 0]]);
+    assert_eq!(world.disk.position(1), at(1));
+}
+
 /// Why: a step may have to end inside its book (a manager's book holds one
 /// instance's events). What it did not handle is handed again, and it alone.
 #[test]

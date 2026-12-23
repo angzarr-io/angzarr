@@ -19,8 +19,10 @@ use angzarr_ports::{BoxFuture, Spawn};
 use angzarr_proto::v1::Cover;
 use angzarr_reads::Reads;
 use angzarr_store_remote::RemoteStore;
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tonic::transport::channel::Change;
 use tonic::transport::{Channel, Endpoint};
 
@@ -106,8 +108,13 @@ impl Daemon {
     /// `store` served on a free loopback port, its subscriptions kept by
     /// `follow`.
     pub async fn serve(store: &Arc<MemoryStore>, follow: Follow) -> Daemon {
+        Daemon::serve_reads(Reads::new(Arc::clone(store)), follow).await
+    }
+
+    /// `reads`, an upcaster before the store or not, served so.
+    pub async fn serve_reads(reads: Reads<Arc<MemoryStore>>, follow: Follow) -> Daemon {
         let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
-        let reads = ServedReads::new(Reads::new(Arc::clone(store)), served);
+        let reads = ServedReads::new(reads, served);
         let door = Arc::new(Doorman::default());
         let gate = Door(Arc::clone(&door));
         let spawn: Arc<dyn Spawn> = Arc::new(OnTestRuntime::here());
@@ -145,9 +152,56 @@ impl Daemon {
         Endpoint::from_shared(format!("http://{}", self.addr)).expect("an endpoint")
     }
 
+    /// What lies between the daemon and a client, until it is cut.
+    pub async fn network(&self) -> Network {
+        Network::to(self.addr).await
+    }
+
     /// The process dies: every connection to it ends at once.
     pub fn die(self) {
         drop(self.running);
+    }
+}
+
+/// A network that can go silent: from then on it carries nothing, either way,
+/// and closes nothing, as when a machine is gone or a bridge is reset.
+pub struct Network {
+    addr: SocketAddr,
+    silent: watch::Sender<bool>,
+}
+
+impl Network {
+    async fn to(daemon: SocketAddr) -> Network {
+        let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
+        let door = door.expect("binds");
+        let addr = door.local_addr().expect("bound");
+        let (silent, heard) = watch::channel(false);
+        tokio::spawn(async move {
+            while let Ok((client, _)) = door.accept().await {
+                let server = TcpStream::connect(daemon).await.expect("connected");
+                let mut heard = heard.clone();
+                tokio::spawn(async move {
+                    let (mut client, mut server) = (client, server);
+                    let silent = async { drop(heard.wait_for(|silent| *silent).await) };
+                    tokio::select! {
+                        _ = copy_bidirectional(&mut client, &mut server) => return,
+                        () = silent => {}
+                    }
+                    // Both ends held open, for ever.
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        Network { addr, silent }
+    }
+
+    pub fn goes_silent(&self) {
+        self.silent.send_replace(true);
+    }
+
+    /// The daemon's address, across this network.
+    pub fn endpoint(&self) -> Endpoint {
+        Endpoint::from_shared(format!("http://{}", self.addr)).expect("an endpoint")
     }
 }
 

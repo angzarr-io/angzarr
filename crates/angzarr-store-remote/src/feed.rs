@@ -23,6 +23,18 @@ use crate::RemoteStore;
 /// host opens another from the positions the handler has then, when it will:
 /// nothing here waits or tries again. What is sent twice for it the hub drops.
 ///
+/// **The host's channel needs HTTP/2 keepalive**
+/// (`Endpoint::http2_keep_alive_interval` and `keep_alive_timeout`). A machine
+/// that is gone closes nothing, and this only listens: on a channel without
+/// it, which is tonic's default, the attachment would wait for ever and the
+/// handler miss everything. No default is set here, for the channel is the
+/// host's.
+///
+/// Why it ended is a [`StoreError::Unavailable`], whose cause has the gRPC
+/// status as its arg `status`: `Unauthenticated` for a credential the writer
+/// refuses, which no new attempt mends. An event the writer cannot upcast ends
+/// the call too, at the same place at each attempt.
+///
 /// The events are the writer's, sent once a commit is durable, so its store
 /// shows every one told of: the hub's [`Events`](angzarr_bus::event_hub::Events)
 /// is to read that same store, the [`RemoteStore`] this was opened on. The

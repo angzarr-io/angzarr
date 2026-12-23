@@ -25,8 +25,10 @@ use angzarr_ports::{
     PositionStore, Processed, Purge, StoreError, StreamRef, Waiting, Write,
 };
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
+use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use angzarr_proto::{Any, CodedError};
+use angzarr_reads::angzarr_coordinator_base::{Input, Key, Upcast, UpcastError, Upcasted};
+use angzarr_reads::Reads;
 use angzarr_store_remote::{RemoteStore, SubscribeFeed};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -511,6 +513,89 @@ async fn a_busy_handler_is_never_dropped_as_too_slow() {
     runner.stop().await;
 }
 
+/// An application's upcaster that makes two events of the first of each
+/// stream, telling them apart by their value.
+struct Splits;
+
+impl Upcast for Splits {
+    fn upcast<'a>(
+        &'a self,
+        _aggregate: &'a str,
+        input: Input<'a>,
+    ) -> BoxFuture<'a, Result<Vec<Upcasted>, UpcastError>> {
+        let Input::Pages(pages) = input else {
+            panic!("a read upcasts pages");
+        };
+        let events = pages.iter().flat_map(|page| {
+            let sequence = page.plain_sequence();
+            let parts: u32 = if sequence == 0 { 2 } else { 1 };
+            (0..parts).map(move |sub| Upcasted {
+                key: Key::Sequence(Sequence {
+                    sequence,
+                    sub,
+                    sub_count: (parts > 1 && sub == 0).then_some(parts),
+                }),
+                payload: Any {
+                    type_url: "type.invalid/contract.v1.Part".to_string(),
+                    value: vec![sub as u8].into(),
+                },
+            })
+        });
+        Box::pin(std::future::ready(Ok(events.collect())))
+    }
+}
+
+/// Why (upcasting.md, section 7): a daemon serves its events upcast, and an
+/// upcaster may split a stored one. In the handler's own process that never
+/// shows; here both parts come at one sequence, and the position passes both,
+/// so each has to have been handed, as itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_part_of_an_event_the_daemon_splits_is_handed() {
+    let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
+    let reads = Reads::new(Arc::clone(&events)).with_upcast(Arc::new(Splits));
+    let daemon = Daemon::serve_reads(reads, Follow::DEFAULT).await;
+    commit(&events, &stream(1), 2).await;
+    let (mut runner, _) = Process::attached(&daemon, &own).await;
+    let mut given = Vec::new();
+    while given.len() < 3 {
+        let (_, pages) = soon(runner.given.recv()).await.expect("given");
+        given.extend(pages.into_iter().map(|page| {
+            let at = page.sequence.expect("a sequence");
+            let Some(event_page::Body::Event(any)) = page.body else {
+                panic!("an event");
+            };
+            (at.sequence, at.sub, any.value.to_vec())
+        }));
+    }
+    let due = [(0, 0, vec![0]), (0, 1, vec![1]), (1, 0, vec![0])];
+    assert_eq!(given, due);
+    runner.stop().await;
+}
+
+/// Why (ruling 44): what cannot be handed holds up its own stream at most. An
+/// event larger than a gRPC client takes by default would end the call, and
+/// every call after it, at the same place, with every other stream of the
+/// aggregate behind it. An event the store holds is one the client takes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_event_is_handed_and_stops_no_other_stream() {
+    let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
+    let mut page = contract::page(0, 1);
+    page.body = Some(event_page::Body::Event(Any {
+        type_url: "type.invalid/contract.v1.Large".to_string(),
+        value: vec![7; 5 << 20].into(),
+    }));
+    write(&events, &stream(1), page).await;
+    commit(&events, &stream(2), 1).await;
+    let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
+    let (mut runner, attachment) = Process::attached(&daemon, &own).await;
+    assert_eq!(
+        runner.given(2).await,
+        just([("1", vec![0]), ("2", vec![0])])
+    );
+    assert!(!attachment.is_finished(), "still attached");
+    runner.stop().await;
+}
+
 // ------------------------------------------------------- the connection
 
 /// Why: a daemon is restarted under its runners. The attachment ends, and
@@ -526,13 +611,37 @@ async fn a_daemon_that_restarts_costs_its_runner_nothing() {
     let attachment = runner.attach().await;
     runner.given(1).await;
     first.die();
-    assert!(!ended(attachment).await.is_empty());
+    let why = ended(attachment).await;
+    assert!(!why.contains("Unauthenticated"), "no refusal: {why}");
 
     commit(&events, &stream(1), 2).await;
     let second = Daemon::serve(&events, Follow::DEFAULT).await;
     address.now(&second).await;
     let _again = runner.attach().await;
     assert_eq!(runner.given(2).await, just([("1", vec![1, 2])]));
+    runner.stop().await;
+}
+
+/// Why: a machine that is gone closes nothing, and an attachment only
+/// listens, so it would wait for ever and its handler miss everything. The
+/// host's channel asks whether the other end is there, as [`SubscribeFeed`]
+/// requires; unanswered, the attachment ends and the host can attach again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_over_a_silent_network_ends_by_the_channels_keepalive() {
+    let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
+    let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
+    commit(&events, &stream(1), 1).await;
+    let network = daemon.network().await;
+    let asked = Duration::from_millis(200);
+    let endpoint = (network.endpoint())
+        .http2_keep_alive_interval(asked)
+        .keep_alive_timeout(asked);
+    let channel = endpoint.connect().await.expect("connected");
+    let mut runner = Process::started(RemoteStore::new(channel), &own);
+    let attachment = runner.attach().await;
+    runner.given(1).await;
+    network.goes_silent();
+    assert!(!ended(attachment).await.is_empty());
     runner.stop().await;
 }
 

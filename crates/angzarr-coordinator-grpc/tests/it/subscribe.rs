@@ -33,6 +33,7 @@ use counter::{
     bearing, commands, counted, cover, Counter, Tokens, AGGREGATE, READER, SEVEN, WRITER,
 };
 use test_dir::TestDir;
+use tokio::sync::Semaphore;
 use tonic::transport::Channel;
 use tonic::{Code, Status, Streaming};
 
@@ -869,30 +870,6 @@ async fn one_commit_reads_only_the_streams_it_wrote() {
     assert_eq!(asked.lists(), 1, "at the start alone");
 }
 
-/// Why: a daemon has a subscriber for each session and each browser. What
-/// one commit costs the store must not grow with them: its events are read
-/// once, and sent to each subscriber that is where the others are.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn one_commit_is_read_once_however_many_subscribers() {
-    const COMMITS: u64 = 20;
-    let (served, asked) = serve_recorded("sub-one-read").await;
-    served.write(1, 1, "before").await;
-    let mut subscribers = Vec::new();
-    for _ in 0..8 {
-        let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
-        assert_eq!(sequences(&mut books, 1).await, vec![0]);
-        subscribers.push(books);
-    }
-    asked.take();
-    for commit in 1..=COMMITS {
-        served.write(1, 1, &format!("live-{commit}")).await;
-        for books in &mut subscribers {
-            assert_eq!(sequences(books, 1).await, vec![commit]);
-        }
-    }
-    assert_eq!(asked.take(), vec![cover(1); 20], "one read a commit");
-}
-
 /// Why: a handler that comes back sends its position on every stream it
 /// knows, thousands for a session of any age. Only those with something past
 /// it are read.
@@ -1031,6 +1008,129 @@ async fn an_unknown_credential_cannot_subscribe() {
     let served = serve("sub-unknown", pushed()).await;
     let status = served.subscribe("nobody", from(1, 0)).await.unwrap_err();
     assert_eq!(status.code(), Code::Unauthenticated);
+}
+
+/// A read half whose reads wait at a door, the first `free` of them aside: the
+/// test does what it will between the asking and the read.
+struct Doored<R> {
+    reads: R,
+    free: AtomicUsize,
+    door: Door,
+}
+
+#[derive(Clone)]
+struct Door {
+    /// One for each read that has come to it.
+    come: Arc<Semaphore>,
+    /// One for each it lets through.
+    open: Arc<Semaphore>,
+}
+
+impl<R: Served> Served for Doored<R> {
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
+    }
+}
+
+impl<R: Queries> Queries for Doored<R> {
+    fn streams<'a>(
+        &'a self,
+        aggregate: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
+        self.reads.streams(aggregate)
+    }
+
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        self.reads.edition_known(name)
+    }
+
+    fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        Box::pin(async move {
+            let (order, one_less) = (Ordering::SeqCst, |free: usize| free.checked_sub(1));
+            if self.free.fetch_update(order, order, one_less).is_err() {
+                self.door.come.add_permits(1);
+                self.door.open.acquire().await.unwrap().forget();
+            }
+            self.reads.events(query).await
+        })
+    }
+}
+
+impl<R: Follows> Follows for Doored<R> {
+    fn follow(&self) -> Follower {
+        self.reads.follow()
+    }
+}
+
+/// The counter served, its reads after the first `free` at a door.
+async fn serve_doored(name: &str, free: usize) -> (Following, Door) {
+    let door = Door {
+        come: Arc::new(Semaphore::new(0)),
+        open: Arc::new(Semaphore::new(0)),
+    };
+    let kept = door.clone();
+    let served = serve_wrapped(name, pushed(), move |reads| Doored {
+        reads,
+        free: AtomicUsize::new(free),
+        door: kept,
+    });
+    (served.await, door)
+}
+
+/// Why: a read shows what was committed up to the moment it is made, and the
+/// subscription's opening is no exception: judged only before it, a caller
+/// whose credential has died would be sent what was committed after.
+#[tokio::test]
+async fn the_opening_sends_nothing_committed_after_a_revocation() {
+    let (served, door) = serve_doored("sub-door-revoked", 0).await;
+    served.append(1).await;
+    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    door.come.acquire().await.unwrap().forget();
+    served.tokens.revoke("writer");
+    served.append(1).await;
+    door.open.add_permits(9);
+    assert_eq!(ended_with(&mut books).await.code(), Code::Unauthenticated);
+}
+
+/// Why: so too for one stream taken from a caller whose credential is good:
+/// asked only before the read, the gate would let through what was written
+/// after it was taken, and no later question would stop it.
+#[tokio::test]
+async fn a_stream_taken_before_its_read_is_not_sent() {
+    let (served, door) = serve_doored("sub-door-taken", 0).await;
+    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    served.append(1).await;
+    door.come.acquire().await.unwrap().forget();
+    served.tokens.take_away("writer", 1);
+    served.append(1).await;
+    served.append(2).await;
+    door.open.add_permits(9);
+    assert_eq!(
+        by_stream(&mut books, 1).await,
+        BTreeMap::from([(2, vec![0])])
+    );
+}
+
+/// Why: a long stream is sent for as long as its subscriber takes to read it.
+/// Judged once, at its beginning, it would be sent whole however early in it
+/// the caller lost it.
+#[tokio::test]
+async fn a_long_stream_taken_away_is_sent_no_further() {
+    let (served, door) = serve_doored("sub-door-long", 1).await;
+    let pages: Vec<EventPage> = (0..5000)
+        .map(|sequence| angzarr_ports::contract::page(sequence, 1))
+        .collect();
+    angzarr_ports::contract::append(&*served.store, stream_in(1, None), 0, &pages)
+        .await
+        .unwrap();
+    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    door.come.acquire().await.unwrap().forget();
+    served.tokens.take_away("writer", 1);
+    served.append(2).await;
+    door.open.add_permits(99);
+    let sent = by_stream(&mut books, 1001).await;
+    assert_eq!(sent.get(&1).map(Vec::len), Some(1000), "the first read");
+    assert_eq!(sent.get(&2), Some(&vec![0]), "and then the next stream");
 }
 
 /// Why: a subscription the caller may not have (no follow read allowed, a
