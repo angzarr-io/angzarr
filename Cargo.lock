@@ -439,6 +439,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-proto-status"
+version = "0.1.0"
+dependencies = [
+ "angzarr-proto",
+ "prost",
+ "tonic",
+]
+
+[[package]]
 name = "angzarr-proto-transport-distributed"
 version = "0.1.0"
 dependencies = [

@@ -64,6 +64,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `spool` | a general point-to-point queue: keyed entries claimed oldest-first per ordering key, settled once, under a guarantee fixed per queue; a Maildir backing and an in-memory one |
 | `angzarr-proto` | prost types of the wire contract |
 | `angzarr-proto-component` | the component contract's tonic stubs |
+| `angzarr-proto-status` | a coded error to and from a gRPC status |
 | `angzarr-proto-transport-embedded` | the local-process transport's constants and keys |
 | `angzarr-proto-transport-distributed` | the distributed transport's stubs and envelopes |
 | `angzarr-router` | the shared client router |

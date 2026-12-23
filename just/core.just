@@ -24,7 +24,7 @@ default:
 
 # Every shared crate, in dependency order. Each has a justfile with check,
 # fmt, fmt-check, build, lint and test (crates/<crate>/justfile).
-SHARED_CRATES := "angzarr-proto angzarr-proto-component angzarr-proto-transport-embedded angzarr-proto-transport-distributed angzarr-ports angzarr-bus angzarr-coordinator-base angzarr-reads angzarr-coordinator angzarr-coordinator-grpc angzarr-yaml angzarr-store-transfer"
+SHARED_CRATES := "angzarr-proto angzarr-proto-component angzarr-proto-status angzarr-proto-transport-embedded angzarr-proto-transport-distributed angzarr-ports angzarr-bus angzarr-coordinator-base angzarr-reads angzarr-coordinator angzarr-coordinator-grpc angzarr-yaml angzarr-store-transfer"
 
 # Run one recipe of every shared crate's justfile, stopping at the first
 # that fails.
