@@ -60,18 +60,18 @@ CREATE TABLE runtime_state_by_edition (
 -- position (a handler's of another store's stream), so that nothing an
 -- operator suspended is handed on by the upgrade. A whole aggregate's row,
 -- whose root x'' is no stream's, stays the one row it is.
+-- The editions' streams are listed first, once, so that the cost is not an
+-- aggregate read for each suspension while the upgrade holds the write lock.
 INSERT INTO runtime_state_by_edition (kind, domain, edition, root, component)
 SELECT kind, domain, '', root, component FROM runtime_state
-UNION
+UNION ALL
 SELECT s.kind, s.domain, e.edition, s.root, s.component
-FROM runtime_state AS s
-JOIN events AS e ON e.domain = s.domain AND e.root = s.root
-    AND e.edition <> ''
-UNION
-SELECT s.kind, s.domain, p.edition, s.root, s.component
-FROM runtime_state AS s
-JOIN positions AS p ON p.domain = s.domain AND p.root = s.root
-    AND p.edition <> '';
+FROM (
+    SELECT domain, edition, root FROM events WHERE edition <> ''
+    UNION
+    SELECT domain, edition, root FROM positions WHERE edition <> ''
+) AS e
+JOIN runtime_state AS s ON s.domain = e.domain AND s.root = e.root;
 
 DROP TABLE runtime_state;
 
