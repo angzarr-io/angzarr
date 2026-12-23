@@ -55,7 +55,7 @@ use angzarr_router::Deadline;
 
 use super::hatch::of_kind;
 use super::misconfigured::Misconfigured;
-use super::policy::{cause_not_in_book, page_of};
+use super::policy::{cause_not_in_book, or_no_callback, page_of};
 
 /// A registered reactor, as a policy's step calls it, a [`PolicyService`]:
 /// its name its descriptor's, its effects its own, and the verdict its
@@ -71,10 +71,20 @@ pub(crate) struct Reacting {
 
 /// The verdict of a reactor declared idempotent: DELIVER for every event,
 /// answered at once, in place of `ReactorService.Verdict`. Every effect of
-/// such a reactor tolerates running again, so every delivery runs it.
+/// such a reactor tolerates running again, so every delivery runs it. It
+/// has no effect of its own: only its verdict is asked.
 pub(crate) struct Delivers;
 
 impl cpb::ReactorService for Delivers {
+    fn react<'a>(
+        &'a self,
+        _req: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        let missing = CodedError::missing(cpb::reactor_service_calls::REACT);
+        Box::pin(std::future::ready(Err(missing)))
+    }
+
     fn verdict<'a>(
         &'a self,
         req: &'a cpb::VerdictRequest,
@@ -156,7 +166,8 @@ impl Reacting {
 
     /// The verdict on `cause`, `book` the trigger's book it is about and
     /// `events` how many verdicts it calls for, judged (reactors.md §3): a
-    /// failure is the verdict's own, its class kept. Any SKIPs, then any
+    /// failure is the verdict's own, its class kept, but for a reactor that
+    /// has no `Verdict`: its bug, naming the call. Any SKIPs, then any
     /// DELIVERs, one per event; outputs only for what it SKIPs; and, from a
     /// reactor that declares one, a state only with a SKIP. Any other answer
     /// is the reactor's bug ([`verdict_invalid`]), and so is an output
@@ -169,7 +180,9 @@ impl Reacting {
     ) -> Result<Judged, CodedError> {
         use cpb::ReactorVerdict::{Deliver, Skip};
         let request = cpb::VerdictRequest { cause: Some(cause) };
-        let answer = self.verdict.verdict(&request, Deadline::NONE).await?;
+        let answer = self.verdict.verdict(&request, Deadline::NONE).await;
+        let answer =
+            answer.map_err(|error| error.of_required(cpb::reactor_service_calls::VERDICT))?;
         let verdicts: Vec<cpb::ReactorVerdict> = (answer.verdicts.iter())
             .map(|value| cpb::ReactorVerdict::try_from(*value).unwrap_or_default())
             .collect();
@@ -263,7 +276,13 @@ impl Reacting {
         let cause = Cause::Refusal(refusal.clone());
         let judged = self.judged(cause, (&book, 1)).await?;
         match judged.skipped {
-            0 => self.effects.handle_refusal(&refusal, Deadline::NONE).await,
+            0 => {
+                let answered = self.effects.handle_refusal(&refusal, Deadline::NONE).await;
+                answered.map_err(|error| {
+                    let callback = cpb::reactor_service_calls::HANDLE_REFUSAL;
+                    or_no_callback(error, callback, req)
+                })
+            }
             _ => Ok(cpb::HandleRefusalResponse {
                 outputs: judged.outputs,
                 state: None,

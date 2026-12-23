@@ -636,6 +636,13 @@ impl CommandHandlerCoordinatorService for BankCoordinator {
             answer: Some(command_result::Answer::Accepted(accepted)),
         })))
     }
+
+    crate::toys::never_called! {
+        record(crate::v1::ReferenceBook) -> Accepted,
+        handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
+        record_sync(angzarr_proto_transport_distributed::v1::RecordSyncRequest) -> angzarr_proto_transport_distributed::v1::AcceptedSync,
+        handle_async(CommandBook) -> (),
+    }
 }
 
 // ---------------------------------------------------------------- running

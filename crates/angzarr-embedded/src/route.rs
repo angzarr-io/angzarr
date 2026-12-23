@@ -196,8 +196,7 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
 /// `AngzarrReason` is the router's own answer, and it and every other
 /// failure are taken as answered: the router's one rule
 /// ([`angzarr_router::error::own_status`]), applied again here to a
-/// handler the router does not wrap (a remote one, a hand-written
-/// `DynHandler`).
+/// handler the router does not wrap (a remote one, one written by hand).
 pub(crate) fn from_handler(error: CodedError) -> CodedError {
     angzarr_router::error::own_status(error)
 }

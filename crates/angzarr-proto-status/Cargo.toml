@@ -14,8 +14,6 @@ publish = false
 angzarr-proto = { path = "../angzarr-proto" }
 # `Time`, the host's clock and timer, which a client's deadline is kept on.
 angzarr-ports = { path = "../angzarr-ports" }
-# `Timestamp`, the RFC 3339 form a passed deadline is named in.
-prost-types = "0.14"
 # The details' encoding.
 prost = "0.14"
 # `Status`: tonic's codegen only, so no transport or runtime is chosen for

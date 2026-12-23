@@ -237,17 +237,11 @@ async fn cut_at<Req, Resp>(
         if let Poll::Ready(answer) = Pin::new(&mut answer).poll(cx) {
             return Poll::Ready(answer);
         }
-        timer.poll(cx).map(|()| Err(deadline_passed(fell)))
+        timer
+            .poll(cx)
+            .map(|()| Err(CodedError::deadline_passed(fell)))
     })
     .await
-}
-
-/// `ANGZARR_REASON_DEADLINE_PASSED`, naming the instant `fell` (RFC 3339, in
-/// UTC), as a gRPC server answers it.
-fn deadline_passed(fell: UnixTime) -> CodedError {
-    let deadline = prost_types::Timestamp::from(fell).to_string();
-    let deadline = (reason_args::DEADLINE.to_string(), deadline);
-    CodedError::spec(AngzarrReason::DeadlinePassed, [deadline])
 }
 
 #[cfg(test)]

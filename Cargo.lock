@@ -173,7 +173,6 @@ dependencies = [
  "angzarr-proto",
  "coded-diagnostic",
  "futures-channel",
- "prost-types",
  "tokio",
 ]
 
@@ -453,7 +452,6 @@ dependencies = [
  "angzarr-ports",
  "angzarr-proto",
  "prost",
- "prost-types",
  "tonic",
 ]
 
