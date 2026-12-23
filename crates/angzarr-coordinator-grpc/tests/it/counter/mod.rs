@@ -302,6 +302,8 @@ pub struct Record {
     pub denied: Vec<String>,
     /// Identities whose token is no longer good.
     pub revoked: BTreeSet<String>,
+    /// Streams taken from an identity that owned them.
+    pub taken: BTreeSet<(String, u8)>,
 }
 
 /// A gate of bearer tokens: three principals, a revocation list the test
@@ -319,6 +321,15 @@ impl Tokens {
             .unwrap()
             .revoked
             .insert(identity.to_string());
+    }
+
+    /// From now on `identity` does not own stream `n` of the counter.
+    pub fn take_away(&self, identity: &str, n: u8) {
+        self.state
+            .lock()
+            .unwrap()
+            .taken
+            .insert((identity.to_string(), n));
     }
 
     /// What the gate has seen so far.
@@ -377,6 +388,10 @@ impl Gate for Tokens {
 
     fn owns(&self, identity: &&'static str, cover: &Cover) -> bool {
         let root = cover.root.as_ref().map(|r| r.value.to_vec());
+        let taken = &self.state.lock().unwrap().taken;
+        if (root.iter().flatten()).any(|n| taken.contains(&(identity.to_string(), *n))) {
+            return false;
+        }
         match *identity {
             "seven" => root == Some(vec![7; 16]),
             "not-eight" => root != Some(vec![8; 16]),

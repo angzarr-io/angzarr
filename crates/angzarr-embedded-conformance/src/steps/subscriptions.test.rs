@@ -27,7 +27,9 @@ use angzarr_coordinator::{
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{Edge, Follow, Follows, Queries, ServedReads};
-use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait, ListStreams as _};
+use angzarr_embedded::angzarr_ports::{
+    BoxFuture, ChangeToken, CommitWait, Follower, ListStreams as _,
+};
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
@@ -61,6 +63,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const HOLDS_ONE: Follow = Follow {
     poll: Duration::from_secs(3600),
     revalidate_every: NonZeroU32::new(1000).expect("non-zero"),
+    revalidate: Duration::from_secs(3600),
     buffer: NonZeroUsize::new(1).expect("non-zero"),
     patience: Duration::from_millis(20),
 };
@@ -70,6 +73,7 @@ const HOLDS_ONE: Follow = Follow {
 const PATIENT: Follow = Follow {
     poll: Duration::from_secs(3600),
     revalidate_every: NonZeroU32::new(1000).expect("non-zero"),
+    revalidate: Duration::from_secs(3600),
     buffer: NonZeroUsize::new(64).expect("non-zero"),
     patience: PATIENCE,
 };
@@ -142,6 +146,10 @@ impl Queries for Counted {
 impl Follows for Counted {
     fn next_commit(&self) -> Option<CommitWait> {
         self.reads.next_commit()
+    }
+
+    fn follow(&self) -> Follower {
+        self.reads.follow()
     }
 
     fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {

@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
 use angzarr_ports::{
-    BoxFuture, ChangeToken, CommitNotify, CommitWait, MaybeSend, MaybeSync, Time, Watch,
+    BoxFuture, ChangeToken, CommitNotify, CommitWait, Follower as Commits, MaybeSend, MaybeSync,
+    Time, Watch,
 };
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
@@ -44,6 +45,9 @@ pub trait Follows: Queries {
     /// the change token alone).
     fn next_commit(&self) -> Option<CommitWait>;
 
+    /// The streams the store's commits write, from this call on.
+    fn follow(&self) -> Commits;
+
     /// The store's change token: what a follower polls to see a commit the
     /// push cannot (another process's).
     fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>>;
@@ -55,6 +59,10 @@ where
 {
     fn next_commit(&self) -> Option<CommitWait> {
         Some(self.reads().store().next_commit())
+    }
+
+    fn follow(&self) -> Commits {
+        self.reads().store().follow()
     }
 
     fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
@@ -71,6 +79,9 @@ pub struct Follow {
     /// How many wakes (a push or a poll) between two of the gate's
     /// `still_valid` checks.
     pub revalidate_every: NonZeroU32,
+    /// How long a subscription goes at most without asking the gate whether
+    /// its caller is still good, whatever is committed meanwhile.
+    pub revalidate: Duration,
     /// How many books the server holds for one subscriber; when they are
     /// all unsent, the subscription reads no further until one is taken.
     pub buffer: NonZeroUsize,
@@ -87,6 +98,7 @@ impl Follow {
     pub const DEFAULT: Follow = Follow {
         poll: Duration::from_millis(500),
         revalidate_every: NonZeroU32::new(4).expect("non-zero"),
+        revalidate: Duration::from_secs(2),
         buffer: NonZeroUsize::new(16).expect("non-zero"),
         patience: Duration::from_secs(30),
     };

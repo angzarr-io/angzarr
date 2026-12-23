@@ -695,6 +695,7 @@ fn too_slow_is_resource_exhausted_under_the_distributed_key() {
 struct Paged {
     streams: Vec<(Cover, Vec<EventPage>)>,
     exposure: Exposure,
+    commits: CommitSignal,
     /// The books handed out holding a page.
     books: std::sync::atomic::AtomicUsize,
 }
@@ -714,6 +715,7 @@ impl Paged {
         Paged {
             streams,
             exposure: Exposure::new([("order", Reach::Ip)]),
+            commits: CommitSignal::new(),
             books: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -768,6 +770,10 @@ impl Queries for Paged {
 impl Follows for Paged {
     fn next_commit(&self) -> Option<CommitWait> {
         None
+    }
+
+    fn follow(&self) -> Commits {
+        self.commits.follow()
     }
 
     fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
@@ -922,4 +928,116 @@ async fn an_aggregate_catch_up_holds_its_buffer_and_one_read_whatever_the_aggreg
     for book in &books {
         assert_eq!(sequences(book), [0, 1, 2, 3, 4]);
     }
+}
+
+/// The host's time as a test's own hand moves it: a wait ends when the test
+/// lets as long pass.
+#[derive(Default)]
+struct ByHand(std::sync::Mutex<Vec<(Duration, tokio::sync::oneshot::Sender<()>)>>);
+
+impl ByHand {
+    /// `span` passes: every wait begun that is no longer than it is over.
+    fn pass(&self, span: Duration) {
+        let mut waits = self.0.lock().unwrap();
+        let begun = std::mem::take(&mut *waits);
+        let (over, left): (Vec<_>, Vec<_>) =
+            begun.into_iter().partition(|(after, _)| *after <= span);
+        *waits = left;
+        for (_, over) in over {
+            let _ = over.send(());
+        }
+    }
+}
+
+impl Time for ByHand {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        let (over, passed) = tokio::sync::oneshot::channel();
+        self.0.lock().unwrap().push((after, over));
+        Box::pin(async move {
+            if passed.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
+    }
+
+    fn now(&self) -> angzarr_ports::UnixTime {
+        angzarr_ports::UnixTime::EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// A gate of one caller, who owns every stream until it is revoked.
+#[derive(Clone, Default)]
+struct Revocable(Arc<std::sync::atomic::AtomicBool>);
+
+impl Gate for Revocable {
+    type Identity = ();
+
+    fn identify<'a>(
+        &'a self,
+        arrival: angzarr_coordinator::Arrival,
+        credential: Option<&'a angzarr_coordinator::Credential>,
+    ) -> BoxFuture<'a, Result<angzarr_coordinator::Principal<()>, Unauthenticated>> {
+        angzarr_coordinator::Trusted.identify(arrival, credential)
+    }
+
+    fn owns(&self, _identity: &(), _cover: &Cover) -> bool {
+        true
+    }
+
+    fn still_valid<'a>(&'a self, _identity: &'a ()) -> BoxFuture<'a, bool> {
+        let good = !self.0.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move { good })
+    }
+}
+
+/// Why: a caller's first subscription to an aggregate may be sent years of
+/// it, for as long as the caller takes to read them. Revoked meanwhile, it
+/// is cut within the policy's time, and the rest is not read for it: asked
+/// only once it had caught up, a revoked caller would be sent the whole
+/// history.
+#[tokio::test]
+async fn a_caller_revoked_during_a_long_catch_up_is_cut() {
+    let pages = 5 * WINDOW;
+    let gate = Revocable::default();
+    let time = Arc::new(ByHand::default());
+    let held = Arc::new(Held::default());
+    let reads = Paged::new(vec![(order(1, None), pages)]);
+    let coordinator = angzarr_coordinator::Coordinator::new((), reads, gate.clone());
+    let follow = Follow {
+        poll: Duration::from_secs(3600),
+        revalidate: Duration::from_secs(2),
+        ..one_held()
+    };
+    let edge = Edge::new(Arc::new(coordinator), held.clone(), time.clone()).with_follow(follow);
+    let request = SubscribeRequest {
+        target: Some(subscribe_request::Target::Aggregate(every_from(Vec::new()))),
+    };
+    let subscribed = edge.subscribe(Request::new(request)).await;
+    let mut stream = subscribed.expect("subscribed").into_inner();
+    let mut task = served_half(&held);
+    run_until_it_waits(&mut task);
+    gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    time.pass(Duration::from_secs(2));
+
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut sent = 0;
+    let mut running = Some(task);
+    let ended = loop {
+        if let Some(mut task) = running.take() {
+            if task.as_mut().poll(&mut cx).is_pending() {
+                running = Some(task);
+            }
+        }
+        match stream.as_mut().poll_next(&mut cx) {
+            std::task::Poll::Ready(Some(Ok(book))) => sent += book.pages.len() as u64,
+            std::task::Poll::Ready(Some(Err(status))) => break Some(status.code()),
+            _ => break None,
+        }
+    };
+    assert_eq!(ended, Some(tonic::Code::Unauthenticated), "after {sent}");
+    assert!(sent <= 2 * WINDOW, "what it was sent already: {sent}");
 }

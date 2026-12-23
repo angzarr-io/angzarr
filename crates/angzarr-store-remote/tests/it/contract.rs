@@ -5,7 +5,6 @@
 //! the credit rule among them.
 
 use std::future::Future;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -13,23 +12,18 @@ use std::time::Duration;
 
 use angzarr_bus::contract::transport::TransportHarness;
 use angzarr_bus::contract::{Brokerish, Carry};
-use angzarr_coordinator::{Coordinator, Exposure, NoCommands, Reach, Trusted};
-use angzarr_coordinator_grpc::{BoundEndpoint, Edge, Listener, Running, ServedReads, Server};
+use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{BoxFuture, EventRead, EventStore, Purge, Spawn, StreamRef, Write};
+use angzarr_ports::{EventRead, EventStore, Purge, StreamRef, Write};
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
     command_cause, event_page, meta_event, ClientCause, CommandCause, Cover, EditionCreated,
     EventMeta, EventPage, MetaEvent, Sequence,
 };
 use angzarr_proto::Any;
-use angzarr_reads::Reads;
 use angzarr_store_remote::{RemoteStore, SubscribeTransport};
-use tokio::runtime::Handle;
-use tonic::transport::Endpoint;
 
-/// The aggregate the checks append to.
-const AGGREGATE: &str = "first";
+use crate::daemon::{Daemon, AGGREGATE};
 
 /// Longer than any check should take: the checks run on real time, over a
 /// real connection.
@@ -41,52 +35,19 @@ struct Served {
     remote: RemoteStore,
     /// How many events were appended: each its own command id.
     commands: AtomicU64,
-    _running: Running,
-}
-
-/// The host's spawner, as this test (the host) gives it to the edge and
-/// its server: each task on the tokio runtime the test runs on.
-struct OnTestRuntime(Handle);
-
-impl Spawn for OnTestRuntime {
-    fn spawn(&self, task: BoxFuture<'static, ()>) {
-        drop(self.0.spawn(task));
-    }
+    _daemon: Daemon,
 }
 
 impl Served {
     /// The edge over a fresh store, on a free loopback port.
     async fn start() -> Served {
         let store = Arc::new(MemoryStore::new());
-        let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
-        let reads = ServedReads::new(Reads::new(Arc::clone(&store)), served);
-        let spawn: Arc<dyn Spawn> = Arc::new(OnTestRuntime(Handle::current()));
-        let edge = Edge::new(
-            Arc::new(Coordinator::new(NoCommands, reads, Trusted)),
-            spawn.clone(),
-            Arc::new(crate::on_tokio::OnTokio::new()),
-        );
-        let running = Server::builder(spawn, std::sync::Arc::new(crate::on_tokio::OnTokio::new()))
-            .add_edge(edge.clone())
-            .add_event_stream(edge)
-            .listen(Listener::tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
-            .bind()
-            .await
-            .expect("binds");
-        let addr = match running.bound().endpoints() {
-            [BoundEndpoint::Tcp { addr, .. }] => *addr,
-            other => panic!("one TCP endpoint, not {other:?}"),
-        };
-        let channel = Endpoint::from_shared(format!("http://{addr}"))
-            .expect("an endpoint")
-            .connect()
-            .await
-            .expect("connected");
+        let daemon = Daemon::serve(&store, Follow::DEFAULT).await;
         Served {
             store,
-            remote: RemoteStore::new(channel),
+            remote: daemon.remote().await,
             commands: AtomicU64::new(0),
-            _running: running,
+            _daemon: daemon,
         }
     }
 
