@@ -1,52 +1,38 @@
-//! angzarr's NATS JetStream adapter of `angzarr-bus`'s transport port: the
-//! live feed ([`PullTransport`], served through
-//! [`Pumped`](angzarr_bus::Pumped)) and the publish side ([`Publish`]).
+//! angzarr's NATS JetStream adapter: the publish side ([`Publish`]) and the
+//! feed that tells an event handler's hub of another process's events
+//! ([`DurableFeed`], opened by [`NatsTransport::feed`]).
 //! Native only: an application wires it in; `angzarr-embedded`'s core does
 //! not depend on it, and stays wasm-clean.
 //!
-//! **Positions are angzarr's, never the broker's.** Each feed is a session:
-//! an ephemeral consumer created when it opens and deleted when it closes,
-//! starting at the beginning or "now" as the opening says, and dropping
-//! (acking) what the opening's marks cover. An ack is sent only after the
-//! bus has recorded its position. What the server keeps of a consumer, or
-//! of acks, is a cache nothing relies on: a lost session is a rejoin from
-//! the marks, with the store's catch-up covering what the feed does not
-//! carry.
+//! **Positions are angzarr's, never the broker's.** Where a handler is in a
+//! stream is its own position, kept with it. A durable consumer remembers only
+//! which messages the server has yet to bring: a message is answered once the
+//! handler's position or its mark is saved, and one that comes again is
+//! dropped by the position.
 //!
 //! **What JetStream adds, kept here and out of the port:**
 //! - one subject per stream, `<prefix>.<aggregate>.<edition>.<root>`
-//!   (`subject.rs`), so a subscription filters its aggregates and JetStream keeps
+//!   (`subject.rs`), so a consumer filters its aggregates and JetStream keeps
 //!   each stream's order;
 //! - message-id dedup of a publish repeated within the stream's duplicate
-//!   window (`Nats-Msg-Id`, the subject and the sequence); the bus drops
-//!   repeats by its marks anyway;
+//!   window (`Nats-Msg-Id`, the subject and the sequence); a handler drops
+//!   repeats by its position anyway;
 //! - retention that refuses a new publish rather than discarding what a
 //!   consumer has not taken (`discard: new`): a full stream fails the
-//!   publish, and loses nothing committed, which a subscription reads
-//!   from the store when a later event of its stream reveals the gap, or
-//!   at its next serve's catch-up.
+//!   publish, and loses nothing committed, which a handler reads
+//!   from the store when a later event of its stream arrives.
 //!
-//! **Bytes stay inside.** The bus hands the adapter pages in memory
-//! ([`Page`]) and is handed pages in memory: the adapter encodes each page
-//! it publishes, and decodes each it delivers, through the application's
-//! codec ([`Codec`]), which the host hands it. On the server a message is
-//! the event page's protobuf, its event under its type URL; an event of a
-//! type the codec does not know travels as the bytes it came as
-//! ([`Page::decoded`]).
+//! **Bytes stay inside.** The adapter is handed pages in memory ([`Page`]) and
+//! encodes each it publishes through the application's codec ([`Codec`]),
+//! which the host hands it. On the server a message is the event page's
+//! protobuf, its event under its type URL.
 //!
-//! **What it cannot read.** A message on the feed's subjects that is not
-//! an event page, or whose subject this adapter does not write, is
-//! terminated, never handed to the bus: the store is where events are, and
-//! its stream's next event or the next catch-up reads it from there. Each
-//! is logged at warn under [`TERMINATED`], naming its subject (`subject`),
-//! the JetStream stream (`stream`) and the decode's text (`ext_err_txt`,
-//! empty for a subject not this adapter's).
-//!
-//! **Settling.** Handled is `ack`, held `nak` with its delay, dead-lettered
-//! `term`. Attempts are not reported ([`Delivery::attempt`] is `None`): a
-//! session's consumer is new, so JetStream's count would restart with each
-//! session, and a message held back in the feed would be counted for a
-//! redelivery its handler never saw. The bus counts them.
+//! **What it cannot read.** A message whose body is no event page still names
+//! its stream and sequence, by its subject and its id, so the hub is told of
+//! the event and reads it from the store. One whose subject this adapter does
+//! not write names nothing: it is terminated, never told, and logged at warn
+//! under [`TERMINATED`], naming its subject (`subject`) and the JetStream
+//! stream (`stream`).
 //!
 //! # What a handler can miss
 //!
@@ -69,8 +55,7 @@
 //! - `async-nats`, NATS's official Rust client (owner ruling 2026-12-09:
 //!   JetStream is embedded's bus), on its `jetstream` feature, TLS by
 //!   `ring`.
-//! - `tokio` (`sync`, `macros`): the feed's lock over the consumer's
-//!   messages, its wake at a settlement, and `select!` between them;
+//! - `tokio` (`sync`): the feed's lock over the consumer's messages;
 //!   async-nats runs on tokio already.
 //! - `futures-util`: `StreamExt::next` over the consumer's messages, which
 //!   async-nats yields as a `futures` stream.
@@ -82,14 +67,13 @@
 
 mod durable;
 mod error;
-mod feed;
 mod subject;
 
 use std::time::Duration;
 
 use std::sync::Arc;
 
-use angzarr_bus::{Codec, DecodeOnce, Opening, Page, Publish, PullTransport, Scope, Start};
+use angzarr_bus::{Codec, Page, Publish, Scope};
 use angzarr_proto::v1::Cover;
 use async_nats::connection::State;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
@@ -100,7 +84,6 @@ use prost::Message as _;
 
 pub use durable::{DurableFeed, Ticket};
 pub use error::NatsError;
-pub use feed::{NatsFeed, NatsToken};
 
 /// This crate's en-US messages, its name first: what an edge's catalog
 /// embeds to render its diagnostics.
@@ -207,16 +190,14 @@ impl Default for Settings {
     }
 }
 
-/// The bus's transport and publish side over one JetStream stream. See the
+/// The feeds and the publish side over one JetStream stream. See the
 /// crate.
 #[derive(Clone)]
 pub struct NatsTransport {
     context: jetstream::Context,
     settings: Settings,
-    /// The application's codec, and what it decoded: shared by every feed
-    /// (every subscription) and every clone, so an event each subscription
-    /// is delivered is decoded once.
-    decode: Arc<DecodeOnce<Arc<dyn Codec>>>,
+    /// The application's codec.
+    codec: Arc<dyn Codec>,
 }
 
 /// Its settings: the context and the codec show nothing of use.
@@ -229,8 +210,8 @@ impl std::fmt::Debug for NatsTransport {
 }
 
 impl NatsTransport {
-    /// Over `client`'s JetStream, as `settings` say, each page encoded and
-    /// decoded through `codec`, the application's. The stream is made or
+    /// Over `client`'s JetStream, as `settings` say, each page encoded
+    /// through `codec`, the application's. The stream is made or
     /// brought to them by [`NatsTransport::ensure_stream`].
     pub fn new(
         client: async_nats::Client,
@@ -251,7 +232,7 @@ impl NatsTransport {
         NatsTransport {
             context,
             settings,
-            decode: Arc::new(DecodeOnce::new(codec)),
+            codec,
         }
     }
 
@@ -374,90 +355,12 @@ impl NatsTransport {
             ..pull::Config::default()
         }
     }
-
-    /// The consumer a session of `opening` reads through.
-    fn consumer(&self, opening: &Opening<'_>) -> pull::Config {
-        let prefix = &self.settings.prefix;
-        let filter_subjects = (opening.scope.aggregates().iter())
-            .map(|aggregate| subject::of_aggregate(prefix, aggregate))
-            .collect();
-        let deliver_policy = match opening.unmarked {
-            Start::Beginning => DeliverPolicy::All,
-            Start::Now => DeliverPolicy::New,
-        };
-        let window = self.window(opening);
-        pull::Config {
-            description: Some(opening.name.to_string()),
-            deliver_policy,
-            ack_policy: AckPolicy::Explicit,
-            ack_wait: self.settings.ack_wait,
-            // The bus decides the last attempt: the server never stops.
-            max_deliver: -1,
-            filter_subjects,
-            max_ack_pending: i64::try_from(window).unwrap_or(i64::MAX),
-            ..pull::Config::default()
-        }
-    }
-
-    fn window(&self, opening: &Opening<'_>) -> usize {
-        (self.settings.window).max(opening.credit.instances().get())
-    }
-
-    fn consumer_failed(opening: &Opening<'_>, error: impl std::fmt::Display) -> NatsError {
-        NatsError::Consumer {
-            subscription: opening.name.to_string(),
-            ext_err_txt: error.to_string(),
-        }
-    }
 }
 
 /// Whether `error` says that there is no such consumer.
 fn is_gone(error: &stream::ConsumerError) -> bool {
     matches!(error.kind(), stream::ConsumerErrorKind::JetStream(error)
         if error.error_code() == ErrorCode::CONSUMER_NOT_FOUND)
-}
-
-impl PullTransport for NatsTransport {
-    type Token = NatsToken;
-    type Error = NatsError;
-    type Feed<'t> = NatsFeed<'t>;
-
-    fn ack_wait(&self) -> Option<Duration> {
-        Some(self.settings.ack_wait)
-    }
-
-    /// Create the session's consumer and start pulling: once this returns,
-    /// whatever is published is delivered (attached).
-    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<NatsFeed<'t>, NatsError> {
-        let config = self.consumer(&opening);
-        let stream = &self.settings.stream;
-        let created = self.context.create_consumer_on_stream(config, stream).await;
-        let consumer: jetstream::consumer::Consumer<pull::Config> =
-            created.map_err(|error| Self::consumer_failed(&opening, error))?;
-        let name = consumer.cached_info().name.clone();
-        let pulling = consumer
-            .stream()
-            .max_messages_per_batch(self.window(&opening));
-        let messages =
-            (pulling.messages().await).map_err(|error| Self::consumer_failed(&opening, error))?;
-        let marks = (opening.marks.iter())
-            .filter(|(cover, _)| opening.scope.holds(cover))
-            .map(|(cover, mark)| (angzarr_bus::OrderingKey::of(cover), *mark))
-            .collect();
-        Ok(NatsFeed {
-            transport: self,
-            subscription: opening.name.to_string(),
-            consumer: name,
-            messages: tokio::sync::Mutex::new(messages),
-            state: std::sync::Mutex::new(feed::State {
-                gate: angzarr_bus::CreditGate::new(opening.credit),
-                marks,
-                held: Default::default(),
-                parked: Default::default(),
-            }),
-            settled: tokio::sync::Notify::new(),
-        })
-    }
 }
 
 impl Publish for NatsTransport {
@@ -489,10 +392,7 @@ impl Publish for NatsTransport {
             type_url: (page.event()).map_or_else(String::new, |event| event.type_url().to_string()),
         };
         let encoded = (pages.iter())
-            .map(|page| {
-                page.encoded(&**self.decode.codec())
-                    .map_err(|_| unencodable(page))
-            })
+            .map(|page| page.encoded(&*self.codec).map_err(|_| unencodable(page)))
             .collect::<Result<Vec<_>, _>>()?;
         for page in encoded {
             let sequence = page.plain_sequence();

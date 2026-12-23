@@ -4,12 +4,8 @@
 //! keyed by their reaction ids, and nothing it handled handed again.
 
 use crate::Settings;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use angzarr_bus::{Bus as _, Following};
 use angzarr_router::cpb;
 use angzarr_router::cpb::ReactorService;
 use angzarr_router::error::{CodedError, RetryableStatus};
@@ -21,7 +17,7 @@ use crate::toys::Edit as _;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
 use crate::v1::{ComponentKind, Cover, EventBook, EventRef, Sequence};
 use crate::DeadLetterStore as _;
-use crate::{Bus, Host, Kernel, Misconfigured, OnHandlerFailure, Payload as _, Registry, Time};
+use crate::{Kernel, Misconfigured, OnHandlerFailure, Payload as _, Registry};
 
 /// The reactor every test registers.
 const BOOKER: &str = "booker";
@@ -335,70 +331,23 @@ fn letters(store: &MemoryStore) -> Vec<(String, ComponentKind)> {
     found
 }
 
-/// A timer that fires as soon as the runtime has run everything else: a
-/// held delivery is handed again at once.
-struct Soon;
-
-impl Time for Soon {
-    fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(tokio::task::yield_now())
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
-
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::from(crate::toys::instant(50))
-    }
-}
-
-/// `kernel`'s registry's receivers served on a bus over `store` until
-/// `done` holds, `live` run once [`BOOKER`] is served: what it commits is
-/// handed while served, as a serve's start catches nothing up (decision
-/// 14.166). `push` is the store whose commits wake the bus.
-async fn served<'h, S>(
-    (store, push): (&'h S, &'h MemoryStore),
-    kernel: &'h Kernel,
-    live: impl FnOnce(),
-    mut done: impl FnMut() -> bool,
-) where
-    S: crate::Store + crate::Outbox + crate::ReadStore + crate::Processed + crate::Watch,
+/// `kernel`'s registry's receivers handed account 1's events once `live` has
+/// committed them, starting again over `store` for as long as a failed step
+/// leaves `done` untrue, which it is by the third start.
+async fn served<S>(store: &S, kernel: &Kernel, live: impl FnOnce(), mut done: impl FnMut() -> bool)
+where
+    S: crate::Store + crate::Outbox + angzarr_ports::CommitNotify + Clone + 'static,
 {
-    let host = Host::new(
-        store,
-        kernel,
-        &Soon,
-        Duration::from_secs(3600),
-        Following::FullScan,
-    );
-    let mut bus = Bus::new(host.pushed_by(push));
-    bus.registered().unwrap();
-    let standing = bus.standing();
-    let (handle, stop) = angzarr_bus::stop();
-    let committed = async move {
-        standing.wait(BOOKER).await;
-        live();
-    };
-    let serving = async {
-        let mut serving = std::pin::pin!(bus.serve(stop, |_: &angzarr_bus::Report<'_>| {}));
-        let mut fired = false;
-        std::future::poll_fn(|cx| {
-            if let std::task::Poll::Ready(ended) = serving.as_mut().poll(cx) {
-                return std::task::Poll::Ready(ended);
-            }
-            if !fired && done() {
-                fired = true;
-                handle.fire();
-            }
-            std::task::Poll::Pending
-        })
-        .await
-    };
-    let bounded = tokio::time::timeout(Duration::from_secs(20), async {
-        tokio::join!(serving, committed).0
-    });
-    bounded.await.expect("the bus kept waiting").unwrap();
+    live();
+    let attended = crate::testing::Attended::new(kernel.clone());
+    attended.told_of(store, &[account()]).await.unwrap();
+    for _ in 0..3 {
+        if done() {
+            return;
+        }
+        attended.take_up(store).await.unwrap();
+    }
+    assert!(done(), "still owed");
 }
 
 /// Account 1 opened, then 5 deposited, written through a registry with no
@@ -492,23 +441,9 @@ fn a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
     assert_eq!(position(&store, BOOKER, &account()), 2);
 }
 
-/// Served on a bus, a reactor's effect runs once per stored event, and its outputs land under their reaction ids.
-#[tokio::test]
-async fn served_a_reactors_effect_runs_once_per_trigger_and_its_outputs_land() {
-    let store = MemoryStore::new();
-    let booker = Booker::delivering();
-    let registry = Arc::new(with(&booker));
-    let kernel =
-        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
-    let past = || position(&store, BOOKER, &account()) >= 2;
-    served((&store, &store), &kernel, || opened_plainly(&store), past).await;
-    assert_eq!(booker.booked(), [0, 1]);
-    assert_eq!(ledger_records(&store), [(0, reaction(0)), (1, reaction(1))]);
-}
-
 /// Decision 14.173: a reactor's private state is its own and rebuildable,
 /// and rebuilding it runs no effect. A reactor restarted afresh (a new
-/// instance, its state empty) on a new bus is handed only what its
+/// instance, its state empty) is handed only what its
 /// position has not passed: the event committed after it, never those it
 /// handled before.
 #[tokio::test]
@@ -520,7 +455,7 @@ async fn a_restarted_reactor_runs_no_effect_for_what_it_handled() {
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let store = &store;
     let past = |at| move || position(store, BOOKER, &account()) >= at;
-    served((store, store), &kernel, || opened_plainly(store), past(2)).await;
+    served(store, &kernel, || opened_plainly(store), past(2)).await;
     assert_eq!(first.booked(), [0, 1]);
 
     let rebuilt = Booker::delivering();
@@ -536,7 +471,7 @@ async fn a_restarted_reactor_runs_no_effect_for_what_it_handled() {
         )
         .unwrap();
     };
-    served((store, store), &kernel, deposit, past(3)).await;
+    served(store, &kernel, deposit, past(3)).await;
     assert_eq!(rebuilt.booked(), [2], "only the event it had not handled");
     assert_eq!(
         first.booked(),
@@ -562,13 +497,7 @@ async fn a_reactors_undeclared_output_is_refused_and_nothing_is_sent() {
     let kernel =
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let lettered = || !letters(&store).is_empty();
-    served(
-        (&store, &store),
-        &kernel,
-        || opened_plainly(&store),
-        lettered,
-    )
-    .await;
+    served(&store, &kernel, || opened_plainly(&store), lettered).await;
     assert_eq!(ledger_records(&store), [], "nothing sent");
     assert_eq!(
         letters(&store),
@@ -591,7 +520,7 @@ async fn a_deliver_verdict_is_asked_with_the_triggers_key_before_its_effect() {
     let kernel =
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let past = || position(&store, BOOKER, &account()) >= 2;
-    served((&store, &store), &kernel, || opened_plainly(&store), past).await;
+    served(&store, &kernel, || opened_plainly(&store), past).await;
     assert_eq!(
         booker.seen(),
         [
@@ -614,7 +543,7 @@ async fn a_skip_verdict_runs_no_effect_and_its_outputs_are_sent() {
     let kernel =
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let past = || position(&store, BOOKER, &account()) >= 2;
-    served((&store, &store), &kernel, || opened_plainly(&store), past).await;
+    served(&store, &kernel, || opened_plainly(&store), past).await;
     assert_eq!(booker.booked(), [0u64; 0], "no effect run");
     assert_eq!(ledger_records(&store), [(0, reaction(0)), (1, reaction(1))]);
 }
@@ -635,13 +564,7 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
     let kernel =
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let lettered = || !letters(&store).is_empty();
-    served(
-        (&store, &store),
-        &kernel,
-        || opened_plainly(&store),
-        lettered,
-    )
-    .await;
+    served(&store, &kernel, || opened_plainly(&store), lettered).await;
     assert_eq!(booker.booked(), [0u64; 0], "no effect run");
     assert_eq!(ledger_records(&store), [], "nothing sent");
     assert_eq!(
@@ -654,10 +577,9 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
 }
 
 /// Decision 14.173: a verdict that fails (the outside system unreachable)
-/// is the step's failure, under the reactor's failure setting, the effect
-/// not run: dead-lettered at the retry cap, the position held at the
-/// trigger (C-1291; HALT's stop of the
-/// whole handler is the shared step's, as a policy's).
+/// is the step's failure: the effect not run and the position held at the
+/// trigger, with no letter whatever the failure setting, for the outside
+/// system may come back.
 #[tokio::test]
 async fn a_failed_verdict_holds_the_position_at_its_trigger() {
     for mode in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
@@ -676,14 +598,8 @@ async fn a_failed_verdict_holds_the_position_at_its_trigger() {
                 .on_retryable(crate::toys::no_retries())
                 .on_handler_failure(mode),
         );
-        let settled = || !letters(&store).is_empty();
-        served(
-            (&store, &store),
-            &kernel,
-            || opened_plainly(&store),
-            settled,
-        )
-        .await;
+        let settled = || !booker.seen().is_empty();
+        served(&store, &kernel, || opened_plainly(&store), settled).await;
         assert_eq!(booker.booked(), [0u64; 0], "{mode:?}: no effect run");
         assert_eq!(ledger_records(&store), [], "{mode:?}: nothing sent");
         assert_eq!(
@@ -691,12 +607,7 @@ async fn a_failed_verdict_holds_the_position_at_its_trigger() {
             0,
             "{mode:?}: the position held"
         );
-        let lettered = letters(&store);
-        assert!(!lettered.is_empty(), "{mode:?}: dead-lettered");
-        assert!(
-            (lettered.iter()).all(|(_, kind)| *kind == ComponentKind::Reactor),
-            "{mode:?}: from the reactor: {lettered:?}"
-        );
+        assert_eq!(letters(&store), [], "{mode:?}: it may pass");
     }
 }
 
@@ -720,13 +631,7 @@ async fn an_invalid_verdict_is_the_reactors_bug() {
         let kernel =
             Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
         let lettered = || !letters(&store).is_empty();
-        served(
-            (&store, &store),
-            &kernel,
-            || opened_plainly(&store),
-            lettered,
-        )
-        .await;
+        served(&store, &kernel, || opened_plainly(&store), lettered).await;
         assert_eq!(booker.booked(), [0u64; 0], "{named}: no effect run");
         assert_eq!(ledger_records(&store), [], "{named}: nothing sent");
         assert_eq!(
@@ -779,7 +684,7 @@ async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
         store.fail([Fault::Unavailable]);
     };
     let past = || position(inner, BOOKER, &account()) >= 1;
-    served((&store, inner), &kernel, live, past).await;
+    served(&store, &kernel, live, past).await;
     assert_eq!(booker.booked(), [0], "the effect ran once");
     let asked = (booker.seen().into_iter())
         .filter(|seen| matches!(seen, Seen::Asked(..)))
@@ -826,7 +731,7 @@ async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
         .unwrap();
     };
     let past = || position(&store, BOOKER, &account()) >= 1;
-    served((&store, &store), &kernel, live, past).await;
+    served(&store, &kernel, live, past).await;
     assert_eq!(ledger_records(&store), [(0, reaction(0))], "held once");
 }
 
@@ -860,7 +765,7 @@ async fn an_idempotent_reactor_is_never_asked_and_runs_on_every_delivery() {
         store.fail([Fault::Unavailable]);
     };
     let past = || position(inner, BOOKER, &account()) >= 1;
-    served((&store, inner), &kernel, live, past).await;
+    served(&store, &kernel, live, past).await;
     assert_eq!(
         booker.seen(),
         [Seen::Booked(0, key(0)), Seen::Booked(0, key(0))],
@@ -893,7 +798,7 @@ async fn a_refusal_is_verdicted_before_its_effect() {
         .unwrap();
     };
     let compensated = || (booker.seen().iter()).any(|seen| matches!(seen, Seen::Compensated(..)));
-    served((&store, &store), &kernel, live, compensated).await;
+    served(&store, &kernel, live, compensated).await;
     let refused = reaction(0).expect("the refused command's id");
     let refusal_key = crate::ids::refusal_fact_id(&refused, BOOKER).ok();
     assert_eq!(
@@ -921,11 +826,7 @@ async fn a_moved_target_comes_back_to_the_reactor_once() {
     booker.expects = Some(5);
     let registry = Arc::new(with(&booker));
     let retrying = crate::OnRetryable::default();
-    let kernel = Kernel::new(
-        Settings::new(registry.clone())
-            .on_retryable(retrying)
-            .time_with(Arc::new(Soon)),
-    );
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(retrying));
     let live = || {
         let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
@@ -937,7 +838,7 @@ async fn a_moved_target_comes_back_to_the_reactor_once() {
         .unwrap();
     };
     let settled = || position(&store, BOOKER, &account()) >= 1 || !letters(&store).is_empty();
-    served((&store, &store), &kernel, live, settled).await;
+    served(&store, &kernel, live, settled).await;
     let refusals = booker.refusals.lock().unwrap().clone();
     assert_eq!(refusals.len(), 1, "told once: {:?}", letters(&store));
     let moved = refusals[0].moved.expect("that the target has moved");

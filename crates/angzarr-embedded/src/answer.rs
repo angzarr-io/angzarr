@@ -182,8 +182,8 @@ pub struct Recorded {
 impl Recorded {
     /// Each committed step's events, one book per step (a step that wrote
     /// no event is not listed), in the order written: a call's, its
-    /// command's alone (its receivers are the bus's, decision 14.171); a
-    /// step the bus ran, each output's and refusal fact's it sent.
+    /// command's alone (its receivers run apart, decision 14.171); a
+    /// handler's step, each output's and refusal fact's it sent.
     pub fn steps(&self) -> &[EventBook] {
         &self.steps
     }

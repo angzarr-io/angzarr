@@ -6,7 +6,7 @@
 //! its feed's client and hands the runtime the ingester
 //! ([`Registry::described_ingester`](super::Registry::described_ingester));
 //! [`Ingest::serve`] is the loop that reads it, a future the host runs on
-//! a task of its own, as it runs a bus's serve. An ingester is never run
+//! a task of its own. An ingester is never run
 //! inside a caller's call: no call reads a feed.
 //!
 //! Each feed is read one call at a time, in order, every feed of the

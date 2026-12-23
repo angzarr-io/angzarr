@@ -199,14 +199,6 @@ pub enum KernelError {
         sequence: u64,
         reason: Report,
     },
-    /// Event `sequence` of `stream`, delivered to a subscription on a bus,
-    /// waits on event `missing`, which no source has, past the retry cap:
-    /// its delivery is dead-lettered and the stream held, never skipped.
-    PredecessorMissing {
-        stream: Box<Cover>,
-        sequence: u64,
-        missing: u64,
-    },
     /// The registry holds `process_manager`, whose outputs go through the
     /// store's outbox, written with its events and position (decision
     /// 14.118), and the store keeps none: the call is refused before
@@ -512,7 +504,6 @@ impl KernelError {
             KernelError::BeforeSnapshot { .. } => Own(code!("before-snapshot")),
             KernelError::UnregisteredAggregate { .. } => Spec(K::AggregateNotRegistered),
             KernelError::Unreadable { .. } => Own(code!("unreadable")),
-            KernelError::PredecessorMissing { .. } => Own(code!("predecessor-missing")),
             KernelError::ProcessManagerWithoutOutbox { .. } => Spec(K::StoreNoOutbox),
             KernelError::Malformed(m) => Wrapped(m.code()),
             KernelError::Replay(error) => Wrapped(error.code()),
@@ -547,7 +538,6 @@ impl KernelError {
             | KernelError::BeforeSnapshot { .. }
             | KernelError::UnregisteredAggregate { .. }
             | KernelError::Unreadable { .. }
-            | KernelError::PredecessorMissing { .. }
             | KernelError::ProcessManagerWithoutOutbox { .. }
             | KernelError::Replay(_) => Recovery::Bug,
         }
@@ -637,42 +627,11 @@ impl From<StoreError> for KernelError {
     }
 }
 
-/// A store lost for good, as the kernel forwards it, is lost to the bus
-/// too: the bus ends its serve on it rather than retry it in place
-/// (decision 14.164).
+/// A store lost for good, as the kernel forwards it, is lost to who runs it
+/// too: nothing is tried again on it (decision 14.164).
 impl angzarr_bus::Lost for KernelError {
     fn is_lost(&self) -> bool {
         matches!(self, KernelError::Store(error) if angzarr_bus::Lost::is_lost(error))
-    }
-}
-
-impl KernelError {
-    /// The cause of the store lost for good this is (decision 14.164), if
-    /// it is one.
-    pub(crate) fn lost_cause(&self) -> Option<&angzarr_ports::Cause> {
-        match self {
-            KernelError::Store(error) => match error.first() {
-                StoreError::Lost { cause } => Some(cause),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
-impl<R> Failure<R> {
-    /// The cause of the store lost for good this failure met (decision
-    /// 14.164), at the originating stream or in a step down the chain, if
-    /// it met one.
-    pub(crate) fn lost_cause(&self) -> Option<&angzarr_ports::Cause> {
-        match self {
-            Failure::Kernel(error) => error.lost_cause(),
-            Failure::Downstream(downstream) => match &downstream.error {
-                StepError::Kernel(error) => error.lost_cause(),
-                StepError::Rejected(_) | StepError::PolicyFailed(_) => None,
-            },
-            Failure::Rejected(_) | Failure::Projection { .. } => None,
-        }
     }
 }
 
@@ -720,7 +679,6 @@ impl KernelError {
             | KernelError::WrongAggregate { stream, .. }
             | KernelError::BeforeSnapshot { stream, .. }
             | KernelError::Unreadable { stream, .. }
-            | KernelError::PredecessorMissing { stream, .. }
             | KernelError::HandlerUnavailable { stream, .. }
             | KernelError::SyncProjectionFailed { stream, .. } => Some(stream),
             KernelError::Malformed(_)
@@ -785,12 +743,6 @@ impl KernelError {
             } => vec![
                 ("sequence", (*sequence).into()),
                 ("reason", Arg::nested(reason)),
-            ],
-            KernelError::PredecessorMissing {
-                sequence, missing, ..
-            } => vec![
-                ("sequence", (*sequence).into()),
-                ("missing", (*missing).into()),
             ],
             KernelError::ProcessManagerWithoutOutbox { process_manager } => {
                 vec![(args::COMPONENT, process_manager.as_str().into())]
@@ -1000,7 +952,7 @@ mod tests;
 /// answered: the router's own where the kernel gives one
 /// ([`KernelError::as_coded`]), else its recovery's (a malformed input
 /// INVALID_ARGUMENT, a business refusal FAILED_PRECONDITION, a retryable
-/// failure UNAVAILABLE, a bug INTERNAL). What a bus's failure report
+/// failure UNAVAILABLE, a bug INTERNAL). What a handler's failure report
 /// carries of a step that failed with no caller left (decision 14.171).
 pub(crate) fn status_of_kernel(error: &KernelError) -> angzarr_proto::google::rpc::Code {
     match error {
@@ -1026,7 +978,7 @@ pub(crate) fn status_of_step(error: &StepError) -> angzarr_proto::google::rpc::C
 }
 
 /// `failure`, a served step's that no caller is left to be answered, as a
-/// bus's fault: a step down the chain's own error (its reason and status,
+/// fault: a step down the chain's own error (its reason and status,
 /// not the chain's wrapper), else the kernel's.
 pub(crate) fn fault_of<R>(failure: &Failure<R>) -> angzarr_bus::Fault
 where
@@ -1044,7 +996,7 @@ where
     }
 }
 
-/// A kernel's failure in a served step, as a bus's fault: its reason and
+/// A kernel's failure in a served step, as a fault: its reason and
 /// its status ([`status_of_kernel`]).
 pub(crate) fn fault_of_kernel(error: &KernelError) -> angzarr_bus::Fault {
     angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))

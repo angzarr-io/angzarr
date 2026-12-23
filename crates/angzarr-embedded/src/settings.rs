@@ -115,8 +115,8 @@ impl Settings {
     }
 
     /// Publishes each step's committed events to `publish`, right after
-    /// the step's write lands ([`crate::Publishes`]): the live feed a bus
-    /// delivers. A publish that fails is tried again as the kernel retries
+    /// the step's write lands ([`crate::Publishes`]): what other processes
+    /// hear of a commit by. A publish that fails is tried again as the kernel retries
     /// ([`Settings::on_retryable`]), then given up and reported
     /// ([`crate::log::PUBLISH`], [`Settings::metrics`]); the commit stands.
     /// None by default.

@@ -299,7 +299,7 @@ pub fn two_retries() -> OnRetryable {
 }
 
 /// Run `future` on this thread to its end, parked while it waits, woken
-/// by its own wakes: the bus needs no runtime of angzarr's.
+/// by its own wakes: the kernel needs no runtime of angzarr's.
 pub fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {

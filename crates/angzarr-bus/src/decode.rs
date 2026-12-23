@@ -1,7 +1,6 @@
-//! Decoding once ([`DecodeOnce`]): what a reader of the store, or a byte
-//! transport, turns the bytes it carries into pages in memory with, each
+//! Decoding once ([`DecodeOnce`]): what a reader of the store turns the bytes it carries into pages in memory with, each
 //! event decoded the first time it is read and shared after, whatever
-//! number of subscriptions reads it.
+//! number of handlers reads it.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -11,7 +10,7 @@ use angzarr_proto::v1::{event_page, Cover, EventPage};
 use angzarr_proto::Any;
 
 /// How many decoded events a [`DecodeOnce`] keeps: enough for every
-/// subscription of a bus to reach a burst of commits before it is
+/// handler to reach a burst of commits before it is
 /// forgotten; past it an event is decoded again, never handed wrong.
 const DECODED: usize = 256;
 

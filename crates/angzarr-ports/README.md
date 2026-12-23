@@ -53,8 +53,7 @@ pub trait Changes {
   across a reopen (continue or overflow, never a silent miss); the in-memory
   store has no persistence, no reopen, and a cursor of another instance is
   foreign. A follower that outlived its store resyncs with a full scan.
-- A store with no feed has no `Changes`; its follower scans in full, and
-  chooses that explicitly (`angzarr-bus`'s `Following::FullScan`).
+- A store with no feed has no `Changes`.
 - The in-memory store and SQLite (`angzarr-store-sqlite`) implement it;
   `FaultyStore` forwards it and can fail a call or make it overflow. Design: angzarr-project's `docs/design/bus-interface.md`
   §16.12.

@@ -28,12 +28,9 @@ kernel is built on, `angzarr_embedded::angzarr_proto`, `angzarr_ports`,
 (off by default: it brings sqlx and SQLite), `angzarr_store_sqlite`. The
 kernel is the crate root (`angzarr_embedded::Kernel`).
 
-The kernel also hosts angzarr core's bus (`angzarr-bus`, normative:
-angzarr-project's `docs/design/bus-interface.md`): `Bus`, built on a `Host`
-(the store, the kernel, the host's `Time` and an optional push), serves
-the registry's receivers and projector subscriptions from the store, over its
-own transport (`StoreFed`) or any other (`Bus::over`), and angzarr core's
-bus conformance suite holds it to the interface.
+The registry's event handlers run on tasks of their own (`EventHandlers`), each
+on a hub of angzarr core's (`angzarr-bus`), told of a stream by the store's
+commits.
 
 | Crate | What it is |
 |---|---|
@@ -43,7 +40,7 @@ bus conformance suite holds it to the interface.
 | [`angzarr-store-sqlite`](../../crates/angzarr-store-sqlite) | angzarr-ports on SQLite, the one SQLite adapter angzarr-embedded and angzarr share: a leaf (nothing of angzarr-embedded), sea-query statements on sqlx, with its migrations; held to the ports' conformance suite |
 | [`angzarr-embedded-serve`](../../crates/angzarr-embedded-serve) | serves an embedded kernel over the coordinator edges |
 | [`sqlite-store-opener`](../../crates/sqlite-store-opener) | places a project's SQLite store and makes its connections |
-| [`angzarr-store-remote`](../../crates/angzarr-store-remote) | the broker-free Subscribe client: a feed of the bus's hub over `Subscribe`, `EventRead` over `GetEvents` |
+| [`angzarr-store-remote`](../../crates/angzarr-store-remote) | the broker-free Subscribe client: a feed of the event hub over `Subscribe`, `EventRead` over `GetEvents` |
 | [`angzarr-embedded-catalog-check`](../../crates/angzarr-embedded-catalog-check) | test-only: every error code has a message, with exactly its args, in every shipped Fluent catalog |
 | [`angzarr-embedded-conformance`](../../crates/angzarr-embedded-conformance) | test-only: the spec's coordinator-contract tier (its `.feature` files read through the `angzarr-project` package) run against the kernel by cucumber; each scenario it does not run is tagged with why, the one record of where angzarr-embedded and the contract part |
 

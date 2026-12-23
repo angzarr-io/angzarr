@@ -1,5 +1,5 @@
 //! The command handler: a command, committed on its own, and the steps
-//! the bus runs for the receivers of what it wrote: atomicity covers one
+//! of the receivers of what it wrote, which run apart from it: atomicity covers one
 //! handling step, never a chain.
 //!
 //! [`Kernel::handle`] runs the book through the five steps (validate,
@@ -15,13 +15,12 @@
 //! handed nothing there until the letter holding it is cleared. One step
 //! per trigger event, each output a step of its own in its target, then
 //! the policy's position on the source in the policy's own write (a write
-//! is one component's: owner-scoped); whose events the bus hands on in
+//! is one component's: owner-scoped); whose events are handed on in
 //! turn, until the chain settles. What follows describes such a step.
 //!
 //! - **A duplicate** (step 3 finds the command's events on its stream) is
 //!   answered [`Handled::Duplicate`] with them; what its stream's
-//!   receivers still owe is the bus's, run at the stream's next event or
-//!   at start.
+//!   receivers still owe is theirs, run at the stream's next event.
 //! - **A failing step keeps every write before it**: nothing is rolled
 //!   back. The failure goes back to the caller with the path to the step
 //!   ([`Failure::Downstream`]). A policy's own error
@@ -73,11 +72,10 @@
 //!   dead-lettered and never translated: its letter is its record, the
 //!   step is done and the chain goes on, as for a fact dead-lettered at its
 //!   destination.
-//! - **Projectors are fed by the bus** on what each step wrote, each the
+//! - **Projectors run on what each step wrote**, each the
 //!   projector port ([`Registry::described_projector`]; a generated one,
 //!   [`Registry::projector`]; one in another process): its failures, by
-//!   their class (retried when served, then dead-lettered, or
-//!   dead-lettered at once), are reported, never a caller's. A failing
+//!   their class (held and tried again, or dead-lettered at once), are reported, never a caller's. A failing
 //!   projection never undoes a write. Each records its position per
 //!   stream, as a policy does, and is handed every event at least once;
 //!   its mark moves past what it was handed, or past an event it failed
@@ -117,7 +115,7 @@ use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, Dead
 use super::error::{class, Class};
 use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
 use super::failures::{FailureSetting, RuntimeMemory};
-use super::halts::{alert_if_halted, halt_sources};
+use super::halts::alert_if_halted;
 use super::log;
 use super::policy::{
     addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, Order, Returned,
@@ -278,8 +276,7 @@ impl Kernel {
         &self.settings
     }
 
-    /// What it measures through ([`Settings::metrics`], or its default): what
-    /// a bus served beside it measures through too.
+    /// What it measures through ([`Settings::metrics`], or its default).
     pub fn measured_by(&self) -> &dyn Metrics {
         &**self.settings.measured_by()
     }
@@ -381,15 +378,6 @@ impl Kernel {
     /// given ([`Kernel::remember_in`]).
     pub fn memory(&self) -> &Arc<RuntimeMemory> {
         &self.memory
-    }
-
-    /// Whether a projector's failure `failure`, dead-lettered, moves
-    /// its position past the run (decision 14.163): only for a run that does
-    /// not decode (bad parsing never retries). Otherwise the position stays
-    /// at the run, and its letter there parks the stream
-    /// (`event-receivers.md` §4).
-    fn projector_passes(failure: &Report) -> bool {
-        super::route::is_unparseable_report(failure)
     }
 
     pub fn registry(&self) -> &Registry {
@@ -1250,8 +1238,7 @@ struct Tries {
 }
 
 /// `handler`, the projector `name`, handed `request` once, its failure
-/// classed (decisions 14.37 and 14.41), inline ([`Kernel::project_book`])
-/// and on a bus ([`Kernel::project_served`]) alike: dispatched through
+/// classed (decisions 14.37 and 14.41): dispatched through
 /// [`guarded_dispatch`](super::sync::guarded_dispatch), so a panic is its
 /// [`ProjectorPanicked`](super::ProjectorPanicked) and its own ABORTED its
 /// bug ([`route::from_handler`]), only a retryable bug
@@ -1333,12 +1320,11 @@ impl<'e> OutboxOwner<'e> {
     }
 }
 
-/// A registered policy (or reactor) or process manager as a bus
-/// subscribes it ([`Bus::registered`](super::Bus::registered)): its
-/// registry entry, its dispatch shared. Public only as the bus's policy
-/// type; no one outside builds one.
+/// A registered policy (or reactor) or process manager as an
+/// [`EventHandler`](crate::EventHandler) runs it: its registry entry, its
+/// dispatch shared.
 #[derive(Clone)]
-pub enum Subscribed {
+pub(crate) enum Subscribed {
     Policy(PolicyEntry),
     Manager(ProcessManagerEntry),
 }
@@ -1425,18 +1411,14 @@ impl<'k> Run<'k> {
             letters,
             recorded: Recorded::default(),
             retry: kernel.retryable(),
-            driver: super::driver::Driver::Served,
+            driver: super::driver::Driver::Call,
             owed_to: Vec::new(),
         }
     }
 
-    /// The run of a step `driver` handed: driven, nothing in it is
-    /// retried, and a failure moves no position (see [`super::driver`]).
+    /// The run of a step `driver` handed (see [`super::driver`]).
     pub(super) fn driven_by(mut self, driver: super::driver::Driver) -> Run<'k> {
         self.driver = driver;
-        if !driver.retries() {
-            self.retry.max_retries = 0;
-        }
         self
     }
 
@@ -2030,9 +2012,6 @@ impl<'k> Run<'k> {
         (moves, code): (Moves, &str),
     ) -> Result<(), StepError> {
         match moves {
-            // Driven, a failure passes nothing: its work stays owed (see
-            // `super::driver`).
-            Moves::Past if !self.driver.moves_past() => Ok(()),
             Moves::Past => port
                 .write_positions(positions)
                 .await
@@ -2056,11 +2035,6 @@ impl<'k> Run<'k> {
         positions: &[Advance<'_>],
         code: &str,
     ) -> Result<(), StepError> {
-        if !self.driver.follows_setting() {
-            // Driven, a handler has no failure setting: its position stays
-            // at the trigger, the work owed (see `super::driver`).
-            return Ok(());
-        }
         let store = |e| StepError::Kernel(KernelError::Store(e));
         for advance in positions {
             let trigger = advance.next.saturating_sub(1);
@@ -2084,7 +2058,7 @@ impl<'k> Run<'k> {
     /// The halt alerted and gauged when the write that has just parked a
     /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
     pub(super) async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        let sources = halt_sources(self.kernel.registry(), &self.kernel.memory, handler);
+        let sources = self.kernel.registry().sources_of(handler);
         let setting = self.kernel.failure_setting(handler);
         alert_if_halted(
             port,
@@ -2570,8 +2544,7 @@ fn edition_ended(failure: &Failure<Rejected>) -> bool {
     angzarr_coordinator_base::rules::skips_fact(reason)
 }
 
-// A bus's handlers through the kernel: a served projector's item, and a
-// served policy's step through the outbox.
+// The steps of policies and process managers, through the outbox.
 #[path = "served.rs"]
 pub(crate) mod served;
 

@@ -1,30 +1,27 @@
-//! A bus's handlers through the kernel ([`super::super::bus`]): a served
-//! projector's item, retried and dead-lettered by its class;
-//! and a served policy's step through the transactional outbox, as the
-//! distributed coordinator takes one (angzarr-project's
-//! `docs/design/policies.md` §5): the stamped outputs written to the outbox
-//! with the policy's position past the trigger in one write, then relayed
-//! (each a step in its target), each cleared once its step is done. A
-//! served process manager's step writes its events, position and outbox
-//! entries in one write.
+//! The steps of event handlers that write to the store, through the
+//! transactional outbox, as the distributed coordinator takes one
+//! (angzarr-project's `docs/design/policies.md` section 5): a policy's stamped
+//! outputs written to the outbox with its position past the trigger in one
+//! write, then relayed (each a step in its target), each cleared once its step
+//! is done; a process manager's events, position and outbox entries in one
+//! write. A handler's hub runs them
+//! ([`EventHandler`](crate::EventHandler)), and so does a letter's replay.
 
 use angzarr_ports::{tombstone, Message, Outbox, OutboxEntry};
-
-use angzarr_bus::Answer as BusAnswer;
 
 use super::*;
 use crate::driver::Driver;
 use crate::policy::Returned;
 use crate::registry::ProcessManagerEntry;
 use crate::snapshot_policy::StepState;
-use crate::store::{step_mark, Parking, Stands, Stepped};
+use crate::store::{step_mark, Stands, Stepped};
 
 impl Kernel {
-    /// One registered policy a bus serves (`policy`) on
+    /// One registered policy (`policy`) on
     /// one event of `source` (`page`, as stored): upcast, reacted to, its
     /// outputs checked and stamped ([`Run::orders`]) and written to the
     /// outbox with the policy's position past the event, in one write; then
-    /// relayed; what they wrote is the bus's to hand on. A framework
+    /// relayed. A framework
     /// meta-event is never a trigger: its position is written alone. The
     /// step is `sampled` (its host's, [`Sampled::at`]). Failed before the write, the position is
     /// where the failure left it (past the event when its bug is
@@ -126,8 +123,8 @@ impl Kernel {
         relayed.map(|()| run.recorded).map_err(downstream)
     }
 
-    /// Relay every entry `owner`, a policy or a process manager a bus
-    /// serves, left owed in the outbox (written with its position, not yet
+    /// Relay every entry `owner`, a policy or a process manager,
+    /// left owed in the outbox (written with its position, not yet
     /// delivered: a crash, or a step that failed and may be run again),
     /// each as its step relays one, its trigger upcast as the step's was
     /// ([`Run::relay_owed_of`]), `sampled`. An
@@ -158,11 +155,10 @@ impl Kernel {
     /// resend, which it drives on its own clock, so an owner with no
     /// further traffic still delivers its owed outputs (the owner's
     /// ruling). An owed output is otherwise sent again only at its owner's
-    /// next step or when its subscription is next opened.
+    /// next step or start.
     ///
-    /// The owners are those the runtime's memory knows owe, each relayed as opening its
-    /// subscription relays it ([`Kernel::relay_served`], one sample of the
-    /// kernel's time each): each target's entries in their order, one that
+    /// The owners are those the runtime's memory knows owe, each relayed on one
+    /// sample of the kernel's time ([`Kernel::relay_served`]): each target's entries in their order, one that
     /// fails again holding the target's later ones unsent behind it, still
     /// owed and logged as owed ([`crate::log::output_owed`]), a step's own
     /// failure logged ([`crate::log::relay_failed`]) and answered `Ok`. An
@@ -195,8 +191,7 @@ impl Kernel {
         failed.map_or(Ok(()), Err)
     }
 
-    /// What opening a subscription answers of `relayed`, the owed work it
-    /// relayed, once settled: a store failure,
+    /// What a relay of owed work answers of `relayed`, once settled: a store failure,
     /// a relayed step's or one keeping the dead letters the steps raised,
     /// whatever failed before it (owner's rulings, 2026-12-12, "store wins
     /// everywhere"); and an upcaster that could not be reached, UNAVAILABLE
@@ -250,129 +245,11 @@ impl Kernel {
             })
     }
 
-    /// A projector a bus serves (`name`, `handler`) handed `book` once, its
-    /// payloads in memory as `handed` holds them,
-    /// its failure classed as an inline projector's is, by the one
-    /// classifier ([`project_once`]: a panic or its own ABORTED is its
-    /// bug): a retryable one held (the bus retries it, on its delay), but
-    /// on its `last` attempt dead-lettered at its cap (`attempt` its
-    /// retries so far); any other dead-lettered at once. Its letter is
-    /// kept in the store, placed at `at`, stamped `now`. Failed, the
-    /// failure as the bus settles it: passed, its letter kept, when
-    /// the run does not decode (decision 14.163);
-    /// else held. Under PARK and HALT the letter kept parks the stream in
-    /// the same write (its park mark, decision 14.168), and the bus holds
-    /// it, handing nothing more while the mark names a letter
-    /// ([`Kernel::stopped`]). A store lost for good keeping the
-    /// letter is [`Answer::Lost`]: the bus ends its serve on it (decision
-    /// 14.164).
-    pub(crate) async fn project_served<S: Store>(
-        &self,
-        store: &S,
-        (name, handler): (&str, &dyn ProjectorService),
-        (book, handed): (&EventBook, Handed),
-        (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
-        (now, driver): (prost_types::Timestamp, Driver),
-    ) -> Result<(), BusAnswer> {
-        let request = cpb::ProjectRequest {
-            events: Some(book.clone()),
-            resequenced: false,
-        };
-        let projected = match (driver.moves_past(), self.sync_deadline()) {
-            // Driven, a projector is bounded by the SIMPLE deadline: one
-            // that has not answered by then holds its work owed, and the
-            // call returns.
-            (false, Some(deadline)) => {
-                let bounded = within(
-                    project_once(name, handler, &request, &handed),
-                    self.time(),
-                    deadline,
-                );
-                match bounded.await {
-                    Some(projected) => projected,
-                    None => {
-                        let cover = book.cover.clone().unwrap_or_default();
-                        self.memory.hold(name, &cover);
-                        let passed = crate::sync::DeadlinePassed { deadline };
-                        let code = angzarr_proto::google::rpc::Code::DeadlineExceeded;
-                        return Err(BusAnswer::Held(angzarr_bus::Fault::of(
-                            Report::of(&passed),
-                            code,
-                        )));
-                    }
-                }
-            }
-            _ => project_once(name, handler, &request, &handed).await,
-        };
-        if !driver.moves_past() {
-            // Driven, no park mark is written (see `crate::driver`): a
-            // stream whose work stays owed after a failure, retryable or
-            // dead-lettered, is held in the runtime's memory until it is
-            // handed (decision 14.165), so the projector's readiness names
-            // it.
-            let cover = book.cover.clone().unwrap_or_default();
-            match &projected {
-                Ok(_) => self.memory.release(name, &cover),
-                Err(_) => self.memory.hold(name, &cover),
-            }
-        }
-        let (error, retryable) = match projected {
-            Ok(_) => return Ok(()),
-            Err(failed) => failed,
-        };
-        let error = KernelError::Router(error);
-        let failure = crate::error::fault_of_kernel(&error);
-        // A retryable failure is held while retries remain; driven, none
-        // do, and it is kept by no letter (see `crate::driver`).
-        if retryable && (!last || !driver.moves_past()) {
-            return Err(BusAnswer::Held(failure));
-        }
-        let letters = CallLetters::new(self.settings.dead_letters(), Some(now));
-        let payload = Payload::RejectedEvents(book.clone());
-        let component = Component::projector(name);
-        match retryable {
-            true => write_at_cap(&letters, payload, component, Cause::Kernel(&error), attempt),
-            false => dead_letter::write(&letters, payload, component, Cause::Kernel(&error)),
-        }
-        if !driver.moves_past() {
-            // Driven, the bug is lettered and its work owed: held, no
-            // setting followed (see `crate::driver`).
-            let mut port = self.port(store, &letters);
-            return match port.write_letters(None).await {
-                Ok(()) => Err(BusAnswer::Held(failure)),
-                Err(error) => Err(store_failed(error)),
-            };
-        }
-        let mut port = self.port(store, &letters);
-        let passes = Self::projector_passes(&failure.cause);
-        let park = match (passes, at) {
-            (false, Some((stream, _))) => Some(Parking {
-                handler: name,
-                stream,
-                at: None,
-            }),
-            _ => None,
-        };
-        let parks = park.is_some();
-        match port.park_letters(at, park).await {
-            Ok(()) if passes => Err(BusAnswer::Passed(failure)),
-            Ok(()) => {
-                if parks {
-                    self.alert_halted(&mut port, name).await;
-                }
-                Err(BusAnswer::Held(failure))
-            }
-            Err(error) => Err(store_failed(error)),
-        }
-    }
-
-    /// One process manager a bus serves (`manager`, never one of the
-    /// registry's) on one event of `source` (`page`, as stored, the
-    /// position held at `recorded`): its step as an inline one's
+    /// One process manager (`manager`) on one event of `source` (`page`, as stored, the
+    /// position held at `recorded`): its step
     /// ([`Run::run_manager`]: upcast, its instance read, its answer checked
     /// and written with its position past the event and its outputs in the
-    /// outbox, in one write, then each output sent and its entry cleared),
-    /// then what it wrote settled, as after [`Kernel::handle`]. A framework
+    /// outbox, in one write, then each output sent and its entry cleared). A framework
     /// meta-event is never a trigger: its position is written alone. A
     /// write another instance covered is the step done.
     pub(crate) async fn manage_served<S: Store + Outbox>(
@@ -412,31 +289,6 @@ impl Kernel {
         };
         let settled = stepped.map(|()| run.recorded).map_err(downstream);
         owed_first(&manager.name, earlier, settled)
-    }
-
-    /// Keep the dead letter of `component`'s (a subscription's) delivery at
-    /// `sequence` of `stream`, waiting on `missing`, which no source has
-    /// ([`KernelError::PredecessorMissing`]), placed at the delivery.
-    pub(crate) async fn missing_served<S: Store>(
-        &self,
-        store: &S,
-        component: Component<'_>,
-        (stream, sequence, missing): (&Cover, u64, u64),
-        now: prost_types::Timestamp,
-    ) -> Result<(), StoreError> {
-        let letters = CallLetters::new(self.settings.dead_letters(), Some(now));
-        let error = KernelError::PredecessorMissing {
-            stream: Box::new(stream.clone()),
-            sequence,
-            missing,
-        };
-        let payload = Payload::RejectedEvents(EventBook {
-            cover: Some(stream.clone()),
-            ..EventBook::default()
-        });
-        dead_letter::write(&letters, payload, component, Cause::Kernel(&error));
-        let mut port = self.port(store, &letters);
-        port.write_letters(Some((stream, sequence))).await
     }
 }
 
@@ -501,7 +353,7 @@ fn trigger_of(delivered: &Identified) -> EventRef {
 /// `stepped`, a served step's answer, with what sending its owner's owed
 /// outputs first came to ([`Run::relay_owed_first`], `earlier`): a store
 /// lost for good there (a cascade whose first is one too) is the step's
-/// answer, whatever failed in the step, so the serve ends on it (decision 14.164); any other failure is
+/// answer, whatever failed in the step (decision 14.164); any other failure is
 /// logged, naming `owner` ([`crate::log::relay_failed`]), its output owed
 /// again, and the step's answer stands, since that failure is the earlier
 /// trigger's output's, reported when it was first left owed.
@@ -513,7 +365,7 @@ fn owed_first(
     match earlier {
         Ok(()) => stepped,
         Err((_, StepError::Kernel(error @ KernelError::Store(_))))
-            if error.lost_cause().is_some() =>
+            if angzarr_bus::Lost::is_lost(&error) =>
         {
             Err(keep_failure(stepped.err(), Failure::Kernel(error)))
         }
@@ -522,34 +374,6 @@ fn owed_first(
             stepped
         }
     }
-}
-
-/// What a bus is answered for a step that failed on `error`, a store
-/// failure: [`BusAnswer::Lost`] for a store lost for good (decision
-/// 14.164, a cascade whose first is one too), its serve to end on it;
-/// held, as the kernel's store failure, for any other.
-pub(crate) fn store_failed(error: StoreError) -> BusAnswer {
-    match error.first() {
-        StoreError::Lost { cause } => BusAnswer::Lost(cause.clone()),
-        _ => BusAnswer::Held(crate::error::fault_of_kernel(&KernelError::Store(error))),
-    }
-}
-
-/// `work`'s output, or `None` once `deadline` has passed on `time` first.
-async fn within<T>(
-    work: impl std::future::Future<Output = T>,
-    time: &dyn angzarr_ports::Time,
-    deadline: std::time::Duration,
-) -> Option<T> {
-    let mut work = std::pin::pin!(work);
-    let mut timer = time.sleep(deadline);
-    std::future::poll_fn(move |cx| {
-        if let std::task::Poll::Ready(out) = work.as_mut().poll(cx) {
-            return std::task::Poll::Ready(Some(out));
-        }
-        timer.as_mut().poll(cx).map(|()| None)
-    })
-    .await
 }
 
 #[cfg(test)]

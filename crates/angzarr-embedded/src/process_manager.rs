@@ -77,7 +77,7 @@ impl Run<'_> {
     }
 
     /// [`Run::relay_owed`] for `owner` alone: a registered process manager,
-    /// or a registered policy a bus serves.
+    /// or a registered policy.
     ///
     /// Each target's entries are sent in their order, and one left owed
     /// holds the target's later ones unsent ([`Run::relay_entries`]); the
@@ -98,7 +98,7 @@ impl Run<'_> {
         relayed
     }
 
-    /// What `owner`, a policy or a process manager a bus serves, left
+    /// What `owner`, a policy or a process manager, left
     /// owed, sent before its step sends anything of its own, when the
     /// runtime's memory says it owes any ([`RuntimeMemory::owes`]): an
     /// output owed to a target is resent at the owner's next step, and

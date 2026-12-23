@@ -390,11 +390,11 @@ impl<'w> Waited<'w> {
     /// The call failed at the named projector `name`, handed nothing of
     /// `book`'s stream: the stream parked for it, or it halted, by its
     /// failure setting (decision 14.163). Its cause names the projector and
-    /// the stream ([`Stopped`](crate::bus::Stopped)). The call's failure,
+    /// the stream ([`Stopped`]). The call's failure,
     /// as answered to every named projector after ([`Self::keep`]).
     pub(crate) fn stopped(&mut self, name: &str, book: &EventBook) -> Report {
         let stream = book.cover.clone().unwrap_or_default();
-        let cause = Report::of(&crate::bus::Stopped::of(name, &stream));
+        let cause = Report::of(&Stopped::of(name, &stream));
         Report::of(self.keep(failed_at(name, book, cause), false))
     }
 
@@ -454,6 +454,42 @@ impl<'w> Waited<'w> {
                 })
             })
             .collect())
+    }
+}
+
+/// Why a named projector was handed nothing of a stream: its stream
+/// parked, or it halted, by its failure setting (decision 14.163).
+#[derive(Debug)]
+pub(crate) struct Stopped {
+    handler: String,
+    stream: String,
+}
+
+impl Stopped {
+    pub(crate) fn of(handler: &str, stream: &Cover) -> Stopped {
+        Stopped {
+            handler: handler.to_string(),
+            stream: crate::error::cover_text(stream),
+        }
+    }
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for Stopped {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("handler-stopped")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![
+            ("handler", self.handler.as_str().into()),
+            ("stream", self.stream.as_str().into()),
+        ]
     }
 }
 

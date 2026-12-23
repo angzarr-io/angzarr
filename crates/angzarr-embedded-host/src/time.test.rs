@@ -88,9 +88,9 @@ fn waits_pending_together() {
 }
 
 /// Why: a wait counts from when it is made, not from when it is first
-/// polled: the bus starts a held sequence's not-before beside its
-/// redelivery and first polls it when the redelivery arrives, so a wait
-/// that started at its first poll would wait a second delay there. A wait
+/// polled: what is held has its delay armed when it fails and may be
+/// polled only once other work is done, so a wait that started at its first
+/// poll would wait longer than its delay. A wait
 /// made, then polled only once its delay has passed on the host's clock,
 /// is done at that first poll.
 #[test]

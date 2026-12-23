@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_bus::Positions as _;
-use angzarr_embedded::angzarr_ports::{EventStore as _, Processed as _, StoreError};
+use angzarr_embedded::angzarr_bus::event_hub::StreamKey;
+use angzarr_embedded::angzarr_ports::{EventStore as _, Mark, Processed as _, StoreError};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
@@ -20,7 +20,7 @@ use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, Cover, EventPage, ProjectorDescriptor,
 };
-use angzarr_embedded::{CatchUpError, KeptPositions, OnHandlerFailure, Registry};
+use angzarr_embedded::{CatchUpError, EventHandler, OnHandlerFailure, Registry};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
 
@@ -797,17 +797,25 @@ async fn asks_where(w: &mut Coordinator, name: String) {
     told(w).await;
 }
 
-/// The coordinator's tracker of the projector's own positions (the one a
-/// bus serves it with) recording its move past `past` from the position
-/// it read.
+/// The projector's own positions, as its running handler holds them,
+/// recording its move past `past` from the position it read.
 async fn advances(w: &mut Coordinator, name: String, past: u64, read: u64) {
     begin(w);
-    let projector = angzarr_embedded::Projector::new(&name, def(w, &name).handler())
-        .keeping_position(def(w, &name).keeps);
-    let kept = KeptPositions::of(projector).expect("it keeps its own");
+    let registry = Arc::new(w.registry());
+    let store = Arc::new(w.store.clone());
+    let handlers = EventHandler::all(&w.kernel(&registry), &store);
+    let handler = handlers.iter().find(|handler| handler.name() == name);
+    let positions = handler.expect("it runs").positions();
     let cover = w.order();
     let cover = w.kept.stream.clone().unwrap_or(cover);
-    let advanced = kept.record(&name, &cover, (read + 1, past + 1)).await;
+    let stream = StreamKey::try_from(&cover).expect("a stream");
+    let mark = Mark {
+        stream: stream.at(),
+        expected: read + 1,
+        next: past + 1,
+        waiting: None,
+    };
+    let advanced = positions.save(&[mark]).await;
     w.kept.advanced = Some(advanced);
 }
 
@@ -935,10 +943,9 @@ fn refuses_advance(w: &mut Coordinator, name: String, status: String, reason: St
     );
 }
 
-/// The tracker's refusal is one the bus takes as covered: another
-/// instance moved the projector to the advance's next sequence or past
-/// (`StoreError::covers_mark`, which the hub applies to every record it
-/// is refused), so nothing is owed and nothing reported.
+/// The refusal is one a step takes as covered: another instance moved the
+/// projector to the advance's next sequence or past
+/// (`StoreError::covers_mark`), so nothing is owed and nothing reported.
 fn covered(w: &mut Coordinator) {
     let advanced = w.kept.advanced.as_ref().expect("an advance");
     let refusal = advanced.as_ref().expect_err("refused");

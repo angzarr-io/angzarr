@@ -113,6 +113,10 @@ use futures_channel::oneshot;
 use crate::component::{self, Cancellation, Deadline, Hold, Limits, Running};
 use crate::{RetryPolicy, StopHandle};
 
+/// What a stream waits for where the store misses an event it was told of:
+/// its mark's failure.
+const MISSING: &str = coded_diagnostic::code!("predecessor-missing");
+
 pub use events::Events;
 pub use feed::{Answer, Feed, Notice};
 pub use key::StreamKey;
@@ -324,7 +328,6 @@ where
         events: parts.events,
         mail: Arc::clone(&mail),
         retry: RetryPolicy {
-            cap: None,
             backoff: parts.retry,
         },
         time: Arc::clone(&time),

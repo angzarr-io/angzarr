@@ -58,11 +58,6 @@ pub enum Misconfigured {
         aggregate: String,
         component: String,
     },
-    /// A policy subscribed on a bus with its positions kept in memory
-    /// (`Subscription::ephemeral`): a policy's position must move with its
-    /// outputs in the store's one write, which a position in memory cannot
-    /// (bus-interface.md section 17). `ANGZARR_REASON_POSITIONS_NOT_ATOMIC`.
-    EphemeralPolicy { component: String },
     /// A hand-written component registered by a name its generated
     /// descriptors do not hold ([`GeneratedDescriptors`](super::GeneratedDescriptors)):
     /// its proto declares no component of that name.
@@ -141,7 +136,6 @@ impl Diagnostic for Misconfigured {
             M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
             M::NoInputAggregate { .. } => AngzarrReason::NoInputAggregate,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
-            M::EphemeralPolicy { .. } => AngzarrReason::PositionsNotAtomic,
             M::UnknownComponent { .. } => AngzarrReason::ComponentNotDeclared,
             M::DescriptorUndecodable { .. } => AngzarrReason::DescriptorUndecodable,
             M::UpcasterNotItsComponent { .. } => AngzarrReason::UpcasterNotItsComponent,
@@ -192,7 +186,7 @@ impl Diagnostic for Misconfigured {
                     text(args::AGGREGATE, aggregate),
                 ]
             }
-            M::EphemeralPolicy { component } | M::UnknownComponent { component } => {
+            M::UnknownComponent { component } => {
                 vec![text(args::COMPONENT, component)]
             }
             M::DescriptorUndecodable {

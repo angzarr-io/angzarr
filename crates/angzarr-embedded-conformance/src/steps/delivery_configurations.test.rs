@@ -133,8 +133,7 @@ fn same_request(w: &mut Coordinator, name: &str) {
 }
 
 /// `name`'s readiness as an App reads it: its letters
-/// and the streams their park marks hold, in the store; the streams the
-/// runtime's memory holds; its halt, as its failure setting says of the
+/// and the streams their park marks hold, in the store; its halt, as its failure setting says of the
 /// streams parked.
 async fn readiness(w: &mut Coordinator, name: &str) -> ComponentReadiness {
     let registry = Arc::new(w.registry());
@@ -142,14 +141,9 @@ async fn readiness(w: &mut Coordinator, name: &str) -> ComponentReadiness {
     let counts = w.store.letter_counts().await.expect("counted");
     let aggregates = registry.catalog().aggregates();
     let held = held_at_failure(&w.store, name, aggregates).await;
-    let mut held = held.expect("the park marks");
+    let held = held.expect("the park marks");
     let kernel = w.kernel(&registry);
     let halted = kernel.halted(name, held.len());
-    for stream in kernel.held_in_memory(name) {
-        if !held.contains(&stream) {
-            held.push(stream);
-        }
-    }
     let holds = Holds {
         streams: held,
         halted,

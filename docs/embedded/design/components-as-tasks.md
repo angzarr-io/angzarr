@@ -57,8 +57,7 @@ angzarr code starts its own runtime.
      future;
   3. runs `finish`, which hands a SIMPLE call's named projectors what the
      call committed (`project_waited`). Every other reader, policy,
-     process manager or projector, the registry's included, is the bus's
-     (decision 14.171; §2.2).
+     process manager or projector, runs on tasks of its own.
 - The caller awaits its own step and its named projectors.
   `Handled::Applied(Recorded)` carries the call's books; a named
   projector's failure is the call's
@@ -70,9 +69,9 @@ angzarr code starts its own runtime.
   the store first, its mark moved past what it answered
   (`StorePort::write_mark`, through the crate's one `step_write`), so the
   stream's next commit does not hand those events again.
-- **No bus given, the handlers run on tasks of their own.** An App with no
-  bus runs its registry's policies, process managers and projectors through
-  `angzarr-embedded`'s `EventHandlers`: a hub for each
+- **The handlers run on tasks of their own.** An App runs its registry's
+  policies, process managers and projectors through `angzarr-embedded`'s
+  `EventHandlers`: a hub for each
   (`angzarr_bus::event_hub`), fed by the store's commits, its tasks on the
   host's spawner. A call returns at its own commit and waits for no
   handler; `App::quiet` is how a host waits. A
@@ -80,25 +79,13 @@ angzarr code starts its own runtime.
   At a start a handler takes up its own marks, and what a crash left it
   owing in the outbox is sent; no position is compared with its stream.
 - `Kernel::resume` sends what a process manager's outbox still owes
-  (`Run::relay_owed`); what else a crash left owed is run by the bus when
+  (`Run::relay_owed`); what else a crash left owed is run when
   an event of its stream next arrives, or at a catch-up an operator
   triggers (`Kernel::catch_up`).
 
 ### 2.2 The other paths
 
-- **The bus** (angzarr-embedded `bus.rs`):
-  - `Bus<'h, S, T>` wraps `angzarr_bus::Hub<'h, T, P, KernelDispatch>`, which
-    borrows its positions (`&'h P`).
-  - A bus serves the registry's policies and process managers
-    (`Bus::registered`); a bus projector is a `Projector` (its name, its
-    `ProjectorService` and whether it keeps its own position).
-  - The hub keeps per-(subscription, stream) marks in lanes:
-    `Positions::marks` is read once per serve, and `CreditGate` admits by
-    `OrderingKey` up to `Credit`, all inside ONE `serve` future (no spawn).
-  - Every receiver is the bus's (decision 14.171): the registry's,
-    subscribed by `Bus::registered`, and any projector subscribed beside
-    them. Served, or on tasks (§2.1), the handlers are the
-    same.
+- **The event handlers** (angzarr-embedded `event_handler.rs`, `served.rs`):
   - **A policy step**, `Kernel::react_served` (`served.rs`), follows the
     outbox design: `Run::orders` (`PolicyService::react`, its outputs checked and
     stamped), written to the outbox with the policy's position past the
@@ -115,40 +102,21 @@ angzarr code starts its own runtime.
       owner's next step (`Run::relay_owed_first`), when its subscription is
       next opened (`Kernel::relay_served`), and on the host's clock
       (`Kernel::resend_owed`).
-  - **A process-manager step**, `Kernel::manage_served`, is served as a
-    policy's is: its events, its position and its outputs' outbox entries
-    in one write, then each output sent. A registry holding a process
-    manager over a store with no outbox is refused
-    (`KernelError::ProcessManagerWithoutOutbox`).
-  - `Kernel::project_served` handles a projector's item, its mark written
-    by the hub.
-  - A subscription reports where it stands, served by a running serve or
-    not and the streams a failure holds (`angzarr_bus::Standing`,
-    `Bus::standing`): its part of the component's readiness (decision
-    14.159). A serve's start catches nothing up (decision 14.166): a stream
-    is filled when an event of it arrives, or by a catch-up an operator
-    triggers through the standing (`Kernel::catch_up`).
+  - **A process-manager step**, `Kernel::manage_served`, is a policy's: its
+    events, its position and its outputs' outbox entries in one write, then
+    each output sent. A registry holding a process manager over a store with
+    no outbox is refused (`KernelError::ProcessManagerWithoutOutbox`).
 - **The App** (angzarr-embedded-host `app.rs`):
   - `App<R: Stores>` holds its `Host`, its stores, and one `Open` per key
     (`open.rs`): the store, observed, its `Kernel`, its wedge watch and the
     tasks beside it, opened once at the first call that names the key. A
-    call runs through that kernel; the bus's serve holds a clone of it.
+    call runs through that kernel; its event handlers hold a clone of it.
   - `off_worker` wraps a call in `tokio::task::block_in_place` when
     `business_may_block`.
-  - **The App hosts the bus.** `AppBuilder::bus_over(transport)`
-    (a transport that also publishes, such as angzarr-bus-nats'
-    `NatsTransport` over the host's client); its serve is a task
-    handed to the host's spawner (`AppBuilder::spawn_on`). It is offered over
-    one store (an `Arc` of the host's adapter). `App::readiness` is each
-    component's readiness (BEHIND from the bus, DEGRADED and UNDELIVERED
-    from the store's letter counts), never its health, which stays SERVING;
-    `App::shutdown` drains it first (`Shutdown::bus`).
-  - **`AppBuilder::start` returns `Result<App, Misconfigured>`**: it
-    resumes each store (`Kernel::resume`), then builds the bus and
-    subscribes the registry's receivers; a subscription the bus refuses
-    fails the start, the App stopped again first.
-  - Given no bus, the App drives one on each call (§2.1); given one, the
-    same receivers are served on its task.
+  - `App::readiness` is each component's readiness (BEHIND from its
+    positions, DEGRADED and UNDELIVERED from the store's marks and letter
+    counts), never its health, which stays SERVING.
+  - **`AppBuilder::start` returns `Result<App, Misconfigured>`.**
   - `App::exposure` says who may reach each aggregate from outside
     (angzarr-coordinator's `Exposure`, built from the config): every edge
     in front of the App asks it, and the App's own calls ask nothing.
@@ -166,7 +134,7 @@ angzarr code starts its own runtime.
     `Launcher::start` is awaited on, else `HostError::NoRuntime`; the App
     requires one (`AppBuilder::spawn_on`, else `Misconfigured::NoSpawner`)
     and `run` takes it. Handed to it: each child's supervisor, the copy of
-    each of its output streams (`output.rs`), the App's bus, the blocking
+    each of its output streams (`output.rs`), the App's event handlers, the blocking
     read of the config's file, and every task a child's gRPC channel keeps
     (tonic's connection and request buffer, hyper's HTTP/2 connection, and
     each call's), through hyper's executor seam (`rpc.rs`'s `OnSpawn`,
@@ -352,14 +320,9 @@ Each is shown to the owner before it lands.
 3. `Registry`:
    - the four handler registrations take generated service implementations;
    - `name` and `sources` come from the descriptor (Describe);
-   - `Bus` and `Host` in angzarr-embedded change (an owned hub).
-4. angzarr-bus: `Hub<'h, ..>` and `&'h P` become owned or `Arc`. `Dispatch`
-   may gain a sync drive (`HandleSync` through a lane).
+4. angzarr-bus: the hub may gain a sync drive (`HandleSync` through a lane).
 5. angzarr-embedded-host (its spawner, `Launcher::spawn_on` and a required
    `AppBuilder::spawn_on`, is S1's, in place):
-   - the bus is offered per store key, not over one store only, behind the
-     same `bus_over` API, and `start` returns once
-     every subscription is subscribed;
    - the `Remote*Handler` types become the generated gRPC clients of the service
      traits.
 6. Proto crates and codegen:
@@ -577,11 +540,8 @@ finished and dropped, and whose books come to what the test scripts),
 
 In place:
 
-- the App hosts a bus (`AppBuilder::bus_over`;
-  `App::catch_up`), and `AppBuilder::start` fails on a refused bus (§2.2);
-- every receiver, the registry's projectors included, is the bus's
-  (decision 14.171), run on tasks beside the store when the App hosts no bus (§2.1),
-  and every projector keeps a position per stream through the shared
+- every receiver, the registry's projectors included, runs on tasks beside
+  its store (§2.1), and every projector keeps a position per stream through the shared
   `step_write`;
 - a sync call's named projectors are handed the call's books from their
   positions, and their marks move past what they answered (§2.1).
@@ -609,14 +569,6 @@ Remains:
   - a sync call's named projectors are called through
     `Local`, as a `ProjectorCoordinatorService`;
   - `Failure::Projection` goes;
-  - an App that registers projectors and hosts no bus is refused when built
-    (D5);
-  - the App's bus is offered per store key, its builder API unchanged
-    (§4 item 5); the host's adapter for a transport's error
-    (`bus.rs`'s `Reported`) goes if the bus takes any `Diagnostic` as a
-    transport's error;
-  - `Hub<'h, ..>` and `&'h P` become owned or `Arc`, because a task is
-    `'static`.
 - **Bounds:** the hub keeps the credit (N instances). A full projector inbox
   on HandleSync is the caller's `COMPONENT_BUSY`.
 - **Acceptance tests (sketches):**
@@ -719,12 +671,12 @@ crates, plus the conformance crates.
 | Row / part | Relation |
 |---|---|
 | hydrated-fiftieth (1): a sync call moves the position; the bus re-delivery is dropped | **Is S4.** Registering and sync-calling a host projector work (`Registry::described_projector`), and the call moves the named projector's mark; the dropped re-delivery comes with projectors on the bus. |
-| hydrated-fiftieth (2): a per-subscription caught-up signal | In place, as readiness beside health (decision 14.159): `angzarr_bus::Standing` (served, held streams), `DeadLetterStore::letter_counts` (degraded, undelivered), `App::readiness`. It survives S4, because the hub becomes the dispatcher. |
+| hydrated-fiftieth (2): a per-subscription caught-up signal | In place, as readiness beside health (decision 14.159): the handler's marks (held streams), `DeadLetterStore::letter_counts` (degraded, undelivered), `App::readiness`. |
 | crested-wrongness: owner-scoped `Write`, conditional marks, the process managers' outbox, catch-up then bus handover, every reader's position through one `step_write` | In place. S4 and S5 build on them. |
 | crested-wrongness, the rest: projectors moved onto the bus, an outbox for inline policies, Handle answering its own stream, `Kernel::resume` removed | **In S4 and S5** (D5). |
 | unsent-transfer (1) `Any.value` as `Bytes`; (2) no clone of pages no upcast rule names | In place. Fan-out of one `EventBook` to N task inboxes shares each payload's one allocation. |
 | unsent-transfer (3): NATS publish forwards the stored bytes | Independent of this work (angzarr-bus-nats); it needs `Publish` to take bytes, which is the owner's call. |
-| unsent-transfer (4): filter delivery by `type_url` before upcast | **After S5**, in the task's dispatcher, where it belongs once (the handler's declared inputs come from Describe, D4). Before then it would edit the delivery paths S4 and S5 rewrite (`Kernel::react_served`, `Kernel::manage_served`, `Kernel::project_served`, `Kernel::project_waited`, the hub's dispatch). |
+| unsent-transfer (4): filter delivery by `type_url` before upcast | **After S5**, in the task's dispatcher, where it belongs once (the handler's declared inputs come from Describe, D4). Before then it would edit the delivery paths S4 and S5 rewrite (`Kernel::react_served`, `Kernel::manage_served`, `Kernel::project_waited`, the hub's dispatch). |
 
 **Order:**
 

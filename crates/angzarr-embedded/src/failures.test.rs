@@ -1,5 +1,5 @@
-//! The failure setting's halt (decisions 14.163 and 14.176) and what the
-//! runtime keeps in memory (decision 14.165).
+//! The failure setting's halt (decisions 14.163 and 14.176) and each
+//! handler's own setting (decision 14.163).
 
 use std::num::NonZeroU32;
 
@@ -10,10 +10,6 @@ fn setting(mode: OnHandlerFailure, bound: u32) -> FailureSetting {
         mode,
         park_bound: NonZeroU32::new(bound).unwrap(),
     }
-}
-
-fn stream(root: u128) -> Cover {
-    crate::toys::cover("order", root)
 }
 
 /// The setting every handler follows unless told otherwise: PARK, at most
@@ -53,43 +49,17 @@ fn a_handlers_own_setting_is_its_alone() {
     assert_eq!(HandlerFailures::default().of("summary"), None);
 }
 
-/// Decision 14.165: an inline transient hold is memory, named until the
-/// handler's next successful step on the stream releases it, each stream
-/// once, one handler's not another's. Guards a hold never released, named
-/// twice, or shown for the wrong handler.
+/// A parked feed let go of is not a commit, so the memory signals it: a wait
+/// armed before it resolves, and not until then. Guards a host watching
+/// readiness never woken by it.
 #[test]
-fn a_transient_hold_is_held_until_released() {
-    let memory = RuntimeMemory::new();
-    memory.hold("p", &stream(1));
-    memory.hold("p", &stream(1));
-    memory.hold("p", &stream(2));
-    assert_eq!(memory.held_streams("p"), [stream(1), stream(2)]);
-    assert!(memory.held_streams("q").is_empty());
-    memory.release("p", &stream(1));
-    assert_eq!(memory.held_streams("p"), [stream(2)]);
-    memory.release("q", &stream(2));
-    memory.release("p", &stream(2));
-    assert!(memory.held_streams("p").is_empty());
-}
-
-/// Decision 14.165: a hold is not a commit, so the memory signals its own
-/// changes: a wait armed before a stream is held or released resolves; a
-/// hold or release that changes nothing does not. Guards a host watching
-/// readiness never woken by what only the memory records, or woken for
-/// nothing.
-#[test]
-fn a_change_of_what_the_memory_holds_resolves_a_wait() {
+fn a_feed_let_go_of_resolves_a_wait() {
     use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
     let memory = RuntimeMemory::new();
-    let resolves = |change: &dyn Fn(&RuntimeMemory)| {
-        let mut wait = std::pin::pin!(memory.changed());
-        change(&memory);
-        let mut cx = Context::from_waker(Waker::noop());
-        wait.as_mut().poll(&mut cx) == Poll::Ready(())
-    };
-    assert!(resolves(&|m| m.hold("p", &stream(1))), "held");
-    assert!(!resolves(&|m| m.hold("p", &stream(1))), "already held");
-    assert!(resolves(&|m| m.release("p", &stream(1))), "released");
-    assert!(!resolves(&|m| m.release("p", &stream(1))), "nothing held");
+    let mut wait = std::pin::pin!(memory.changed());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+    memory.feed_released();
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()));
 }

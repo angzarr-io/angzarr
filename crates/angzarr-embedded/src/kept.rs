@@ -10,21 +10,16 @@
 //! store is a position, and nothing is cached between asks. Wherever the
 //! runtime needs its position it asks:
 //!
-//! - **on a bus**: its subscription's tracker is [`KeptPositions`], which
-//!   lists the projector's positions where a serve reads its marks, asks
-//!   it for one stream's where a drive reads that stream's mark, records
-//!   nothing after it answers an event handled (the bus reads its mark
-//!   back, and reports one not past the event), and tells it to move past
-//!   an event it did not handle (a letter deleted:
-//!   `ProjectorService.Advance`). [`Bus`](super::Bus) gives a
-//!   self-positioned projector's subscription this tracker itself.
+//! - **an event handler's** ([`EventHandler`](super::EventHandler)) position
+//!   on a stream is what it answers ([`OwnPositions`]): nothing is recorded
+//!   after it answers an event handled, and it is told to move past an event
+//!   it did not handle (`ProjectorService.Advance`);
+//! - **a letter deleted** moves it past the letter's events the same way.
 //!
 //! Two parts are for the owner's review (decision 14.172):
 //!
 //! - **The store's identity.** Every ask carries the store's identity
-//!   ([`EventStore::identity`](angzarr_ports::EventStore::identity)); a
-//!   bus's tracker carries the one its host was told
-//!   ([`Host::identified`](super::Host::identified)), none until told. A
+//!   ([`EventStore::identity`](angzarr_ports::EventStore::identity)). A
 //!   projector asked under another than the one it stamped clears itself
 //!   before it answers.
 //! - **Purge and rebuild.** A purge's tombstone is handed to it as any
@@ -41,13 +36,12 @@
 //! A sequencing fault it answers (decision 14.172 as amended:
 //! `ANGZARR_REASON_POSITION_MOVED`, `_DISCONTINUOUS`, `_CONFLICT`) is the
 //! store's own fault of that kind ([`StoreError::PositionMoved`],
-//! [`StoreError::Discontinuous`], [`StoreError::Conflict`]), so the bus
-//! handles it as it handles its own: never a failure to answer.
+//! [`StoreError::Discontinuous`], [`StoreError::Conflict`]), so it is
+//! handled as the store's own is: never a failure to answer.
 
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{self, StreamKey, WaitingStream};
-use angzarr_bus::Positions;
 use angzarr_ports::{
     Arg, BoxFuture, Cause, Mark, Position, PositionKey, Store, StoreError, StreamRef, Write,
 };
@@ -120,16 +114,13 @@ pub(crate) fn unanswered(name: &str, error: &CodedError) -> KernelError {
     }
 }
 
-/// A self-positioned projector's positions, as a bus's tracker reads them
-/// ([`Positions`]): its marks are what it lists (`ListPositions`, every
-/// page), one stream's what it answers asked for that stream
-/// (`Positions`), each one past the last sequence it applied, asked under
-/// the store's identity it was given ([`KeptPositions::under`]); a mark
-/// recorded is the projector told to move past the event
-/// (`ProjectorService.Advance`), which, at or past it already, changes
-/// nothing; and it is never atomic with outputs, so a projector's alone.
-/// Nothing is held between reads.
-pub struct KeptPositions {
+/// The positions a self-positioned projector keeps: one stream's is what it
+/// answers asked for that stream (`Positions`), one past the last sequence it
+/// applied, asked under the store's identity it was given
+/// ([`KeptPositions::under`]); it is moved past an event it did not handle by
+/// being told to (`ProjectorService.Advance`), which, at or past it already,
+/// changes nothing. Nothing is held between reads.
+pub(crate) struct KeptPositions {
     projector: Projector,
     store: Option<angzarr_proto::uuid::Uuid>,
 }
@@ -138,7 +129,7 @@ impl KeptPositions {
     /// The positions `projector` keeps; `None` if it keeps none
     /// ([`Projector::keeping_position`]). Asked under no
     /// store's identity until told ([`KeptPositions::under`]).
-    pub fn of(projector: Projector) -> Option<KeptPositions> {
+    pub(crate) fn of(projector: Projector) -> Option<KeptPositions> {
         projector.keeper()?;
         Some(KeptPositions {
             projector,
@@ -147,13 +138,13 @@ impl KeptPositions {
     }
 
     /// Asked under `store`, the store's identity.
-    pub fn under(self, store: Option<angzarr_proto::uuid::Uuid>) -> KeptPositions {
+    pub(crate) fn under(self, store: Option<angzarr_proto::uuid::Uuid>) -> KeptPositions {
         KeptPositions { store, ..self }
     }
 
     /// One past the last sequence the projector applied on `stream`, as it
     /// answers asked for that stream alone; 0 for one it never saw.
-    async fn one(&self, stream: &Cover) -> Result<u64, StoreError> {
+    pub(crate) async fn one(&self, stream: &Cover) -> Result<u64, StoreError> {
         let Some(keeper) = self.projector.keeper() else {
             return Ok(0);
         };
@@ -172,7 +163,11 @@ impl KeptPositions {
     /// (`ProjectorService.Advance`, decision 14.172 as amended): what a
     /// handler that did not handle the event (a letter deleted) is
     /// recorded by. A move to 0 forgets nothing it holds: nothing is asked.
-    async fn advanced(&self, stream: &Cover, (from, to): (u64, u64)) -> Result<(), StoreError> {
+    pub(crate) async fn advanced(
+        &self,
+        stream: &Cover,
+        (from, to): (u64, u64),
+    ) -> Result<(), StoreError> {
         let (Some(keeper), Some(past)) = (self.projector.keeper(), to.checked_sub(1)) else {
             return Ok(());
         };
@@ -185,29 +180,6 @@ impl KeptPositions {
         match keeper.advance(&request, Deadline::NONE).await {
             Ok(_) => Ok(()),
             Err(error) => Err(faulted(self.projector.name(), Some(stream), &error)),
-        }
-    }
-
-    /// Every position the projector lists, page after page, as marks.
-    async fn listed(&self) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let Some(keeper) = self.projector.keeper() else {
-            return Ok(Vec::new());
-        };
-        let mut marks = Vec::new();
-        let mut page_token = String::new();
-        loop {
-            let request = cpb::ListPositionsRequest {
-                page_token,
-                store: self.store.as_ref().map(stamp),
-                ..Default::default()
-            };
-            let page = keeper.list_positions(&request, Deadline::NONE).await;
-            let page = page.map_err(|error| faulted(self.projector.name(), None, &error))?;
-            marks.extend((page.positions.into_iter()).filter_map(as_mark));
-            if page.next_page_token.is_empty() {
-                return Ok(marks);
-            }
-            page_token = page.next_page_token;
         }
     }
 }
@@ -307,15 +279,9 @@ impl<S: Store + 'static> event_hub::Positions for OwnPositions<S> {
     }
 }
 
-/// A listed position as a mark: its stream, one past its sequence; none
-/// for an entry naming no stream or no sequence (never seen).
-fn as_mark(held: cpb::StreamPosition) -> Option<(Cover, u64)> {
-    Some((held.stream?, held.sequence?.sequence + 1))
-}
-
-/// `error`, projector `name`'s answer to an ask about `stream` (none for a
-/// listing, which names its stream in the fault's `stream` arg), as a
-/// tracker reports it: a sequencing fault as the store's own of that kind
+/// `error`, projector `name`'s answer to an ask about `stream` (none for an
+/// ingester's feed, which the fault's `stream` arg names), as the store
+/// reports it: a sequencing fault as the store's own of that kind
 /// ([`sequencing`]); any other as [`unlisted`].
 pub(crate) fn faulted(name: &str, stream: Option<&Cover>, error: &CodedError) -> StoreError {
     sequencing(name, stream, error).unwrap_or_else(|| unlisted(error))
@@ -416,11 +382,10 @@ impl coded_diagnostic::Diagnostic for PositionCallMissing {
     }
 }
 
-/// A projector's failure to list or answer its positions that is no
-/// sequencing fault, as a tracker reports one: a
-/// transient store failure (its tracker could not answer, so the serve
-/// reads its marks again), its cause [`PositionsUnlisted`], or
-/// [`PositionCallMissing`] for one without the call: a tracker answers a
+/// A projector's failure to answer its position that is no sequencing fault,
+/// as [`OwnPositions`] reports one: a transient store failure (it could not
+/// answer, so it is asked again), its cause [`PositionsUnlisted`], or
+/// [`PositionCallMissing`] for one without the call: positions answer a
 /// store's errors alone, so what says it is a bug is the cause.
 fn unlisted(error: &CodedError) -> StoreError {
     if let Some(missing) = call_missing(error) {
@@ -472,56 +437,6 @@ impl coded_diagnostic::Diagnostic for PositionsUnlisted {
 
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
         vec![("code", self.code.as_str().into())]
-    }
-}
-
-impl Positions for KeptPositions {
-    fn atomic_with_outputs(&self) -> bool {
-        false
-    }
-
-    /// It commits its position with its view: after it answers an event
-    /// handled, the bus reads it back, and records nothing.
-    fn self_recorded(&self) -> bool {
-        true
-    }
-
-    fn record<'a>(
-        &'a self,
-        _name: &'a str,
-        stream: &'a Cover,
-        moved: (u64, u64),
-    ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(self.advanced(stream, moved))
-    }
-
-    fn marks<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
-        Box::pin(self.listed())
-    }
-
-    fn mark<'a>(
-        &'a self,
-        _name: &'a str,
-        stream: &'a Cover,
-    ) -> BoxFuture<'a, Result<u64, StoreError>> {
-        Box::pin(self.one(stream))
-    }
-}
-
-/// `subscription` as a bus serves it: a projector's that keeps its own
-/// position tracked by [`KeptPositions`] over it, asked under `store`, the
-/// store's identity, whatever tracker it named; any other unchanged.
-pub(crate) fn tracked<Q>(
-    subscription: angzarr_bus::Subscription<Projector, Q>,
-    store: Option<angzarr_proto::uuid::Uuid>,
-) -> angzarr_bus::Subscription<Projector, Q> {
-    let kept = match subscription.handler() {
-        angzarr_bus::Handler::Projector { projector, .. } => KeptPositions::of(projector.clone()),
-        angzarr_bus::Handler::Policy(_) => None,
-    };
-    match kept {
-        Some(positions) => subscription.positions(Arc::new(positions.under(store))),
-        None => subscription,
     }
 }
 

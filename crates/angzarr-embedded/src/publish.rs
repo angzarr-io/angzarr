@@ -13,9 +13,9 @@
 //! [`crate::log::PUBLISH`] and counted by the kernel's metrics
 //! ([`Metrics::publish_failed`]); it is never dead-lettered. Given up, or
 //! never made (a crash between the commit and it), a publish loses
-//! nothing: the events are in the store, and a subscription reaches them
-//! from it when a later event of their stream reveals the gap, or at its
-//! next serve's catch-up (a stream's last event waits until then).
+//! nothing: the events are in the store, and a handler reaches them
+//! from it when a later event of their stream arrives, or at a catch-up an
+//! operator triggers.
 //!
 //! The events are published in memory ([`Page`]), each typed as the step
 //! made it: a broker's adapter encodes them inside its port, through the

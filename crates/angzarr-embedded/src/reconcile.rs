@@ -107,10 +107,7 @@ impl Kernel {
         };
         let past = book.pages.last().map_or(first, EventPage::plain_sequence) + 1;
         let identity = store.identity().await?;
-        let next = kept_by
-            .under(identity)
-            .mark(handler, &letter.stream)
-            .await?;
+        let next = kept_by.under(identity).one(&letter.stream).await?;
         Ok(next >= past)
     }
 }

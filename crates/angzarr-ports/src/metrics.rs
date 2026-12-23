@@ -6,8 +6,8 @@
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
 //! | [`Metrics::pm_skipped`] | counter [`PM_SKIPPED`] | [`PROCESS_MANAGER`], [`EVENT_TYPE`] | an event a process manager skips for want of an instance is never dead-lettered (the owner's ruling Q2, 2026-12-09), so only this count shows it |
-//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (when its stream's next event reveals the gap, or at the next serve's catch-up), so only this count shows a broker refusing (the owner's ruling, 2026-12-13) |
-//! | [`Metrics::serve_failed`] | counter [`SERVE_FAILED`] | [`SUBSCRIPTION`], [`REASON`] | a bus serve that ends on a failure rejoins by itself and never drains the runtime (decision 14.164), so only this count and its log show a transport failing |
+//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling, 2026-12-13) |
+//! | [`Metrics::serve_failed`] | counter [`SERVE_FAILED`] | [`SUBSCRIPTION`], [`REASON`] | a projector that keeps its own position answers an event handled and its position does not say so (decision 14.172): its stream is not held for it, so only this count, its log and the host's report show it |
 //! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling, 2026-12-16) |
 //! | [`Metrics::handler_halted`] | gauge [`HANDLER_HALTED`] | [`COMPONENT`] | a halted handler is alerted once when it halts and touches no health status (decision 14.164), so only this gauge, 1 while it is halted and 0 otherwise, lets an alert rule fire on a halt that lasts |
 //!
@@ -51,11 +51,10 @@ pub const EVENT_TYPE: &str = "event_type";
 /// The counter of publishes given up: one per publish of a step's
 /// committed events that still failed at its last attempt.
 pub const PUBLISH_FAILED: &str = "angzarr.publish_failed";
-/// The counter of bus serves that ended on a failure: one per subscription
-/// the serve served, at each failure.
+/// The counter of sequencing anomalies: one each time an event handler's
+/// position does not say what the handler answered.
 pub const SERVE_FAILED: &str = "angzarr.serve_failed";
-/// The subscription a serve that failed served, a [`SERVE_FAILED`]
-/// attribute.
+/// The event handler an anomaly is of, a [`SERVE_FAILED`] attribute.
 pub const SUBSCRIPTION: &str = "subscription";
 /// The gauge of halted event handlers: 1 while the handler is halted, 0
 /// once it is not.
@@ -93,8 +92,8 @@ pub trait Metrics: Send + Sync {
     /// up, failing with `reason` (the broker's code) at its last attempt.
     fn publish_failed(&self, aggregate: &str, reason: &str);
 
-    /// A bus serve of `subscription` ended on a failure with `reason` (its
-    /// code), and rejoins.
+    /// The position of the event handler `subscription` does not say what the
+    /// handler answered: an anomaly, with `reason` its code.
     fn serve_failed(&self, subscription: &str, reason: &str);
 
     /// Event handler `component` was halted (`true`) or its halt cleared

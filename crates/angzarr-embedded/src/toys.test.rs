@@ -399,7 +399,7 @@ pub trait Named {
     }
 }
 
-/// `projector` as a bus's subscription holds it.
+/// `projector` as the registry holds it.
 pub fn held(
     projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
 ) -> crate::Projector {
@@ -433,7 +433,7 @@ pub fn component_descriptor(policy: &impl Named) -> crate::v1::ComponentDescript
 }
 
 /// The toys' registry with test policy `P` registered as its descriptor
-/// declares it: what a bus serves it from.
+/// declares it: what runs it from.
 pub fn serving<P: DeclaredPolicy>(policy: P) -> Registry {
     let mut served = registry();
     served.policy(declared_policy::<P>(), policy).unwrap();
@@ -2170,45 +2170,7 @@ impl crate::toys::DeclaredPolicy for Unlucky {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
-/// Account deposits → the ledger, reading each deposit as a generated
-/// adapter reads its trigger: here its bytes do not decode, so it answers
-/// the payload's decode failure as the adapter does (`Report::of` the
-/// [`crate::PayloadError`], into a [`crate::markup::Bug`]).
-pub struct Undecodable;
-
-impl crate::Policy for Undecodable {
-    type Sources = Account;
-    fn on_event(
-        &self,
-        event: &crate::markup::Received<'_>,
-        _ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
-        let event = event.any();
-        let Ok(crate::toys::AccountEvent::Deposited(_)) =
-            crate::toys::AccountEvent::from_any(event)
-        else {
-            return Ok(None);
-        };
-        let garbled = crate::Any {
-            type_url: event.type_url.clone(),
-            value: vec![0xff_u8].into(),
-        };
-        match crate::toys::AccountEvent::from_any(&garbled) {
-            Err(error) => Err(crate::markup::IntoBug::into_bug(crate::markup::Report::of(
-                &error,
-            ))),
-            Ok(decoded) => panic!("garbled bytes decoded: {decoded:?}"),
-        }
-    }
-}
-
-impl crate::toys::DeclaredPolicy for Undecodable {
-    const NAME: &'static str = "undecodable";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
-}
-
-/// The failures each drive of a [`crate::testing::Attended`] reported, kept in the
+/// The failures each call of a [`crate::testing::Attended`] reported, kept in the
 /// order reported ([`Reports::told`] is its observer): where a test reads
 /// a reaction's failure, its cause and the status a caller of the step
 /// would have been answered, since a call's answer is its own decision
@@ -2266,7 +2228,7 @@ impl Reports {
     }
 }
 
-/// The one failure the drives reported of subscription `name`
+/// The one failure the calls reported of handler `name`
 /// ([`Reports`]): where a reaction's failure is read, its cause and the
 /// status a caller of the step would have been answered.
 #[track_caller]

@@ -58,7 +58,7 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
             Report::Served(angzarr_bus::Report::Anomaly(anomaly)) => {
                 angzarr_embedded::log::anomaly(anomaly);
             }
-            Report::Served(_) | Report::Unfinished(_) => {}
+            Report::Unfinished(_) => {}
         }
         host(report);
     })

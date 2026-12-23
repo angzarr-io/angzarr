@@ -95,8 +95,7 @@
 //! owed is run by position when its stream's next event arrives, or by a
 //! catch-up an operator triggers ([`Kernel::catch_up`], decision 14.166).
 //! Projectors run on written events only: the registry's
-//! ([`Registry::described_projector`]) and any subscribed beside them,
-//! handed an event at a time by the bus. A reaction's trigger edge, which
+//! ([`Registry::described_projector`]), handed a stream's events in order. A reaction's trigger edge, which
 //! no event records, is the reaction's own causation, for tracing.
 //!
 //! An ingester ([`Registry::described_ingester`], decision 14.173) is
@@ -107,7 +106,6 @@
 mod aggregate;
 mod answer;
 mod book;
-mod bus;
 mod catalog;
 mod check;
 mod codec;
@@ -182,20 +180,10 @@ mod typed_delivery;
 #[path = "late_fact.test.rs"]
 mod late_fact;
 
-// angzarr core's bus conformance suite, against the hosted bus.
-#[cfg(test)]
-#[path = "bus_contract.test.rs"]
-mod bus_contract;
-
 // The kernel over the shared SQLite adapter.
 #[cfg(test)]
 #[path = "sqlite.test.rs"]
 mod sqlite;
-
-// Every event receiver fed by the bus, served or driven (decision 14.171).
-#[cfg(test)]
-#[path = "fed.test.rs"]
-mod fed;
 
 // The crates re-exported at the root, as a dependent names them.
 #[cfg(test)]
@@ -203,8 +191,8 @@ mod fed;
 mod reexports;
 
 pub use aggregate::{Aggregate, NotSnapshotted, State};
-/// angzarr core's bus interface, which [`Bus`] implements,
-/// re-exported so a dependent names the one this crate is built on.
+/// angzarr-bus, the components on tasks and the hub of event handlers this
+/// crate runs on, re-exported so a dependent names the one it is built on.
 pub use angzarr_bus;
 pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// angzarr-ports, angzarr's shared storage contract, which the kernel runs
@@ -260,7 +248,6 @@ pub use angzarr_router::PageContext;
 pub use angzarr_store_sqlite;
 pub use answer::{Answer, Handled, Recorded};
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
-pub use bus::{Bus, Host, KernelDispatch, StoreFed, Undelivered};
 pub use catalog::{Catalog, Description};
 pub use check::{
     check, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed, Sampled,
@@ -289,7 +276,6 @@ pub use handle::{
 };
 pub use hatch::{GeneratedDescriptors, Projector};
 pub use ingester::{Ingest, Ingested, Ingesting};
-pub use kept::KeptPositions;
 pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
@@ -394,7 +380,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(kept::PositionCallMissing {
         call: angzarr_router::cpb::projector_service_calls::LIST_POSITIONS.to_string(),
     }));
-    samples.push(Box::new(bus::Stopped::of("bookkeeping", &sample_stream())));
+    samples.push(Box::new(sync::Stopped::of("bookkeeping", &sample_stream())));
     // The escape hatch's refusals, under their spec keys (decision
     // 14.157): a hand-written component's descriptor not found,
     // or undecodable.
@@ -541,11 +527,6 @@ fn kernel_samples() -> Vec<KernelError> {
         KernelError::HandlerUnavailable {
             stream: Box::new(sample_stream()),
             cause: "not-running".to_string(),
-        },
-        KernelError::PredecessorMissing {
-            stream: Box::new(sample_stream()),
-            sequence: 9,
-            missing: 4,
         },
         KernelError::SyncNoProjectors,
         KernelError::ProcessManagerWithoutOutbox {

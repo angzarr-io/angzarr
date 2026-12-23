@@ -8,7 +8,6 @@ use crate::Settings;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use angzarr_bus::Bus as _;
 use angzarr_ports::StoreError;
 use angzarr_router::cpb::ProjectorService;
 use angzarr_router::send::BoxFuture;
@@ -20,7 +19,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, no_retries, registry, seq, Account, AccountCmd, Edit as _};
 use crate::v1::{CommandBook, Cover, EventPage};
 use crate::Payload as _;
-use crate::{Bus, Host, Kernel, KernelError, MemoryDeadLetters, Registry};
+use crate::{Kernel, KernelError, MemoryDeadLetters, Registry};
 
 /// The self-positioned projector's name.
 pub(crate) const VIEW: &str = "projector-account-view";
@@ -674,15 +673,15 @@ fn a_projector_that_cannot_answer_is_handed_nothing_until_it_does() {
 }
 
 /// Why (decision 14.172 as amended): a sequencing fault a self-positioned
-/// projector answers is the store's own fault of that kind, so the bus
-/// handles it as it handles its own (a move at or past the mark covers a
+/// projector answers is the store's own fault of that kind, so it is
+/// handled as the store's own is (a move at or past the mark covers a
 /// record; any other leaves the stream owed, reported under its kind).
-/// Read as a failure to list, it was a transient failure retried for
-/// ever, its kind lost. A listing names its stream in the `stream` arg.
+/// Read as a failure to answer, it would be a transient failure retried
+/// for ever, its kind lost. Where the ask names no stream (an ingester's
+/// feed), the fault's `stream` arg does.
 #[test]
 fn a_sequencing_fault_a_projector_answers_is_the_stores_own_of_that_kind() {
     use crate::angzarr_router::error::AngzarrReason;
-    use angzarr_bus::Positions as _;
     let stream = cover("account", 1);
     let cases = [
         (
@@ -705,10 +704,10 @@ fn a_sequencing_fault_a_projector_answers_is_the_stores_own_of_that_kind() {
         let viewed = Viewed::default();
         viewed.db().fault = Some(sequencing(reason, &stream, 2, other));
         let kept = super::KeptPositions::of(crate::toys::held(viewed)).expect("it keeps its own");
-        let asked = kept.mark(VIEW, &stream).ready();
+        let asked = kept.one(&stream).ready();
         assert_eq!(asked, Err(own.clone()), "{reason:?}, asked of its stream");
-        let listed = kept.marks(VIEW).ready();
-        assert_eq!(listed, Err(own), "{reason:?}, in a listing");
+        let named = super::faulted(VIEW, None, &sequencing(reason, &stream, 2, other));
+        assert_eq!(named, own, "{reason:?}, the fault naming the stream");
     }
 }
 
@@ -776,47 +775,6 @@ fn a_resend_hands_a_self_positioned_projector_past_the_book_nothing() {
     assert_eq!(viewed.view(&stream), [0, 1], "once");
 }
 
-/// Why (decision 14.172): on a bus, a serve reads a self-positioned
-/// projector's marks from the projector, never the store, and writes none
-/// after it answers.
-#[tokio::test]
-async fn a_bus_serves_a_self_positioned_projector_from_its_own_marks() {
-    let registry = Arc::new(registry());
-    let store = MemoryStore::new();
-    for n in 1..=3 {
-        handled(&store, &registry, nth(n), n as i64);
-    }
-    let stream = cover("account", 1);
-    let viewed = Viewed::default().applied(&stream, &[0, 1]);
-    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
-    let every = std::time::Duration::from_secs(3600);
-    let host = Host::new(
-        &store,
-        &kernel,
-        &Never,
-        every,
-        angzarr_bus::Following::FullScan,
-    );
-    let mut bus = Bus::new(host.pushed_by(&store));
-    let projector = crate::toys::held(viewed.clone());
-    let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::new(1).unwrap());
-    let scope = angzarr_bus::Scope::aggregate("account");
-    (bus.subscribe(angzarr_bus::Subscription::projector(
-        scope, credit, projector,
-    )))
-    .unwrap();
-    let hub = bus.standing();
-    let scope = angzarr_bus::Scope::aggregate("account");
-    let subscriptions = vec![(VIEW, &scope)];
-    let drained = angzarr_bus::contract::drain_to_heads(&store, &hub, &subscriptions);
-    let (stop, mut watching) = drained.await.unwrap();
-    let report = move |report: &angzarr_bus::Report<'_>| watching(report);
-    bus.serve(stop, report).await.expect("served");
-    assert_eq!(viewed.handed(), [2], "handed from its own mark, 2");
-    assert_eq!(viewed.view(&stream), [0, 1, 2]);
-    assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
-}
-
 /// Why (decision 14.172): the opt-in is the projector's alone; one that
 /// keeps no position of its own is tracked by the store exactly as before.
 #[test]
@@ -831,23 +789,6 @@ fn a_projector_keeping_no_position_of_its_own_is_tracked_by_the_store() {
         position(&store, "projector-account-plain", &cover("account", 1)),
         2
     );
-}
-
-/// A wait that never ends: the bus's poll never fires in these tests.
-struct Never;
-
-impl crate::Time for Never {
-    fn now(&self) -> crate::angzarr_ports::UnixTime {
-        crate::angzarr_ports::UnixTime::EPOCH
-    }
-
-    fn sleep(&self, _: std::time::Duration) -> crate::angzarr_ports::BoxFuture<'_, ()> {
-        Box::pin(std::future::pending())
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
 }
 
 /// Why (decision 14.172 as amended; dlq-admin.md): deleting the letter that
@@ -980,13 +921,12 @@ fn an_operator_is_told_which_position_call_is_left_out() {
     }
 }
 
-/// Why: a bus reads a self-positioned projector's marks through its
-/// tracker, which answers a store's errors alone. One that cannot list them
-/// because the call is left out says so in the error's cause, not that its
-/// listing failed.
+/// Why: an event handler reads a self-positioned projector's position as
+/// it reads the store's, answered a store's errors alone. One that has left
+/// the call out says so in the error's cause, not that it could not answer.
 #[test]
-fn a_tracker_names_the_position_call_left_out() {
-    let call = cpb::projector_service_calls::LIST_POSITIONS;
+fn a_position_read_names_the_call_left_out() {
+    let call = cpb::projector_service_calls::POSITIONS;
     let faulted = super::faulted(VIEW, None, &CodedError::missing(call));
     let cause = angzarr_ports::Cause::new(
         "angzarr-embedded-position-call-missing",

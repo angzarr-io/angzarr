@@ -67,7 +67,7 @@ struct Handler {
 /// [`markup::Projected`]), with the aggregates whose committed events it is
 /// run for.
 ///
-/// Its handler is shared, so the bus that feeds it (decision 14.171) holds
+/// Its handler is shared, so what runs it holds
 /// the one the registry holds.
 pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
@@ -95,12 +95,11 @@ pub(crate) struct IngesterEntry {
 
 /// A registered policy or reactor (decision 14.173), as a policy's step
 /// dispatches it, held in the registry's one list in registration order;
-/// its dispatch shared, so the bus that feeds it holds the registry's own.
+/// its dispatch shared, so what runs it holds the registry's own.
 /// A reactor's dispatch is its [`Reacting`](super::reactor::Reacting): its
-/// verdict, then its effect, in a policy's React's place. Public only
-/// inside the bus's policy type ([`Subscribed`](super::handle::Subscribed)).
+/// verdict, then its effect, in a policy's React's place.
 #[derive(Clone)]
-pub struct PolicyEntry {
+pub(crate) struct PolicyEntry {
     name: String,
     /// The aggregates whose events it handles.
     sources: Vec<String>,
@@ -173,10 +172,9 @@ impl PolicyEntry {
 
 /// A registered process manager (decision 14.136), as its descriptor
 /// declares it, with the handler angzarr-router dispatches it through,
-/// shared, so the bus that feeds it holds the registry's own. Public only
-/// inside the bus's policy type ([`Subscribed`](super::handle::Subscribed)).
+/// shared, so what runs it holds the registry's own.
 #[derive(Clone)]
-pub struct ProcessManagerEntry {
+pub(crate) struct ProcessManagerEntry {
     /// Its name: its outputs' component, its position's handler.
     pub(crate) name: String,
     /// The aggregate its instances' streams are of.
@@ -933,8 +931,8 @@ impl Registry {
     /// The aggregates whose streams may be held by event handler `name`'s
     /// letters (decision 14.163): those it reads, for a projector, a policy
     /// or a process manager the registry holds; every aggregate of the
-    /// catalog for one it does not (a handler a bus serves, its scope the
-    /// bus's), as a host's readiness reads them, its letters being only
+    /// catalog for one it does not (a child's ingester, a handler no longer
+    /// registered), as a host's readiness reads them, its letters being only
     /// ever on streams it reads.
     pub(crate) fn sources_of(&self, name: &str) -> Vec<String> {
         let policy = self.policies.iter().find(|entry| entry.name() == name);

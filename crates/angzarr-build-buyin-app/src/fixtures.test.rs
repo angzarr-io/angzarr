@@ -1,6 +1,6 @@
 //! What the tests share: books as a client sends them, the store the
 //! kernel runs on in memory, and the timer and runner a retry test drives
-//! the kernel or a bus with.
+//! the kernel with.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -63,9 +63,8 @@ pub fn pages(store: &Mem, cover: &Cover) -> Vec<EventPage> {
 }
 
 /// Waits that end as soon as everything else ready has run (one yield),
-/// each backoff kept: the kernel's and the bus's timer, so every retry
-/// runs now and in order, and a bus's poll loop never starves its
-/// deliveries.
+/// each backoff kept: the kernel's timer, so every retry runs now and in
+/// order.
 #[derive(Default)]
 pub struct Waits(Mutex<Vec<Duration>>);
 
@@ -121,7 +120,7 @@ pub fn two_retries() -> OnRetryable {
 }
 
 /// Run `future` on this thread to its end, parked while it waits, woken
-/// by its own wakes: the bus needs no runtime of angzarr's.
+/// by its own wakes: the kernel needs no runtime of angzarr's.
 pub fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {

@@ -1,10 +1,7 @@
 //! A general point-to-point queue: writers put keyed entries, consumers
-//! compete to claim them, and each claimed entry is settled once. Its shapes
-//! are a pull bus feed's (angzarr-bus's `Feed`): [`Queue::try_next`] hands a
-//! token and a [`Delivery`], and [`Queue::settle`] answers it with a
-//! [`Settle`]. It shares a bus name only where it behaves as the bus does:
-//! the feed's `next` waits for a delivery, and `try_next` never waits. It is
-//! a separate interface all the same: nothing fans out, no consumer has a
+//! compete to claim them, and each claimed entry is settled once. [`Queue::try_next`]
+//! hands a token and a [`Delivery`], and never waits; [`Queue::settle`]
+//! answers it with a [`Settle`]. Nothing fans out, no consumer has a
 //! position, and the queue has a [`Guarantee`].
 //!
 //! It depends on no angzarr crate (archlint's `spool-is-general`), so it can
@@ -194,8 +191,7 @@ pub enum Next<T, M> {
     Unreadable(Unreadable),
 }
 
-/// How a claimed entry is settled (angzarr-bus's `Settle`, and
-/// `Unconfirmed`, the queue's own).
+/// How a claimed entry is settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Settle {
     /// Delivered (the receiver applied it, or answered it a duplicate):

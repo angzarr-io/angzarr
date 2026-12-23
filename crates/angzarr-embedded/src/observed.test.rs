@@ -297,7 +297,7 @@ async fn owed_by(store: &MemoryStore, owner: &str) -> Uuid {
     entries[0].id
 }
 
-/// A memory store whose calls on the ports a bus is served on answer
+/// A memory store whose calls on the ports beside the base ones answer
 /// `refusal` while it holds one, and the store's answer otherwise.
 #[derive(Default)]
 struct Refusing {
@@ -452,14 +452,14 @@ impl angzarr_ports::CommitNotify for Refusing {
     }
 }
 
-/// `Refusing`, shared as a bus holds its store, observed.
+/// `Refusing`, shared as handlers hold their store, observed.
 fn observed_shared() -> (Observed<std::sync::Arc<Refusing>>, RuntimeConditions) {
     let conditions = RuntimeConditions::new();
     let store = Observed::new(std::sync::Arc::new(Refusing::default()), conditions.clone());
     (store, conditions)
 }
 
-/// The reads a bus makes of its store beside the base ports'.
+/// The reads made of a store beside the base ports'.
 #[derive(Clone, Copy, Debug)]
 enum BusRead {
     Pending,
@@ -484,12 +484,12 @@ async fn bus_read(store: &Observed<std::sync::Arc<Refusing>>, read: BusRead) -> 
     }
 }
 
-/// Decision 14.164 (`health.md` §4): a bus is served on its store
+/// Decision 14.164 (`health.md` §4): handlers run on their store
 /// observed, so the reads it makes beyond the base ports (the outbox's
 /// pending entries, a one-moment read's start, the change token and the
 /// change feed) set STORE_UNREADABLE when the medium refuses them and
 /// clear it when answered, as a call's reads do. Unobserved, a runtime
-/// whose bus could not read its store would report ready.
+/// whose handlers could not read its store would report ready.
 #[tokio::test]
 async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
     let reads = [
@@ -592,7 +592,7 @@ async fn an_outbox_clear_the_medium_refuses_sets_unwritable_until_one_commits() 
     assert!(conditions.readiness().conditions.is_empty());
 }
 
-/// A bus is woken by its store's commits through the observed store: a
+/// A handler is woken by its store's commits through the observed store: a
 /// wait armed on it is the store's own, resolved by the next commit made
 /// through any handle.
 #[tokio::test]

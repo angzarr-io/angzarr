@@ -34,8 +34,7 @@ angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distr
 # crate's `opentelemetry`, off by default) is the metrics port's
 # OpenTelemetry implementation.
 angzarr-ports = { path = "../angzarr-ports" }
-# angzarr's bus interface (angzarr core's angzarr-bus): the trait a bus
-# hosted on a kernel implements, with projector and policy subscriptions.
+# The components on tasks and the hub of event handlers that run on them.
 angzarr-bus = { path = "../angzarr-bus" }
 # angzarr's shared client router: business dispatch (handlers, typed
 # refusals and the refusal path), implemented once for every runtime. The
@@ -77,11 +76,9 @@ opentelemetry = ["angzarr-ports/opentelemetry"]
 # The kernel's test support (`angzarr_embedded::testing`), for an
 # application's tests: angzarr-ports' MemoryStore and FaultyStore (its
 # `memory` and `faulty` features), and the pipeline on one stream in memory,
-# with no store (`Stream::execute`), for tests of the pipeline's steps,
-# and angzarr-bus's test kit (its `contract` feature) for a serve's drain to
-# the heads (`testing::drain_to_heads`).
+# with no store (`Stream::execute`), for tests of the pipeline's steps.
 # Tests only; an application runs `Kernel::handle`.
-test-support = ["angzarr-ports/memory", "angzarr-ports/faulty", "angzarr-bus/contract"]
+test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
 # The purge capability: purging enabled on the ports, on the SQLite store and
 # in `Kernel::purge`. OFF by default: the default build keeps all history;
 # `Purge` and `Kernel::purge` are in it and refuse (`PurgeNotEnabled`), and
@@ -93,7 +90,7 @@ purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite?/purg
 # runtime, on the shared SQLite adapter (sqlite.test.rs); components written
 # by hand on angzarr-embedded as a dependent sees it (`::angzarr_embedded`,
 # hand_written.test.rs); with `sqlite` on, so the re-export is tested, and
-# `test-support`, its fixtures. The bus's tests run its instances
+# `test-support`, its fixtures. Its handlers' tests run them
 # concurrently on tokio, each bounded by tokio's timer (`time`). `purge` is on
 # for the tests so the purge path is compiled, tested and mutated.
 # angzarr-ports' `contract` is for its `put_snapshot`, which puts a snapshot
@@ -101,8 +98,6 @@ purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite?/purg
 [dev-dependencies]
 angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "contract"] }
-# The bus interface's conformance suite, run against the hosted bus.
-angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 # The crossing's test (`crossing.test.rs`): a store an older build exported
 # (`fixtures/schema-1`), imported and folded by this kernel, its digest

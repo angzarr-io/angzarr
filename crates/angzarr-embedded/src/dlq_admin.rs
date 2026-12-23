@@ -39,7 +39,6 @@ use crate::driver::Driver;
 use crate::kept::KeptPositions;
 use crate::Outbox;
 use angzarr_bus::event_hub::{StreamKey, Turned};
-use angzarr_bus::Positions as _;
 
 use angzarr_ports::{
     Against, CountsAgainst, DeadLetterAt, DeadLetterStore, FeedParkMark, KeptLetter, LetterId,
@@ -223,7 +222,7 @@ impl Kernel {
             let identity = store.identity().await.map_err(unavailable)?;
             let moved = (held.position, held.past);
             let kept_by = kept_by.under(identity);
-            let advanced = kept_by.record(handler, &kept.letter.stream, moved);
+            let advanced = kept_by.advanced(&kept.letter.stream, moved);
             advanced.await.map_err(unavailable)?;
         }
         let marks: Vec<Mark<'_>> = (held.iter().filter(|_| tracked))
@@ -443,8 +442,7 @@ impl Kernel {
                     replaying.replay_projected(store, &mut port, &letters, handler, &stream);
                 projected.await
             }
-            // A policy or process manager steps as the bus steps it
-            // (decision 14.171).
+            // A policy or process manager steps as its own tasks step it.
             false => (replaying.owed_served(store, handler, &stream, sampled)).await,
         };
         let position = self.position_of(store, handler, &stream).await?;
@@ -765,10 +763,9 @@ impl Kernel {
         marked.map_err(|e| Report::of(&e))
     }
 
-    /// `handler`'s owed work on `stream`, a policy or process manager the
-    /// bus feeds: each event from its position handed to its served step
-    /// ([`Kernel::react_served`], [`Kernel::manage_served`]), the one the
-    /// bus runs, in order, until one fails. Its failure, as a report.
+    /// `handler`'s owed work on `stream`, a policy or process manager:
+    /// each event from its position handed to its served step
+    /// ([`Kernel::react_served`], [`Kernel::manage_served`]), in order, until one fails. Its failure, as a report.
     async fn owed_served<S: Store + Outbox>(
         &self,
         store: &S,
@@ -800,7 +797,7 @@ impl Kernel {
             .find(|entry| entry.name == handler);
         let mut recorded = held;
         for page in &pages.pages {
-            let step = (sampled.clone(), Driver::Served);
+            let step = (sampled.clone(), Driver::Call);
             let stepped = match (policy, manager) {
                 (Some(entry), _) => {
                     self.react_served(store, entry, (stream, recorded), (page, None), step)
@@ -826,8 +823,7 @@ impl Kernel {
     /// lifted its halt (one more parked stream would halt it), on every
     /// stream it is behind on, the events of each dropped while it was
     /// halted; then the resequenced replays the park held run
-    /// ([`Kernel::run_held`]). A handler the registry does not run (a bus
-    /// serves it) is left to its bus. A catch-up that fails leaves what it
+    /// ([`Kernel::run_held`]). A handler the registry does not run is left alone. A catch-up that fails leaves what it
     /// did not hand owed, as any failed catch-up does: handed by the
     /// stream's next event or the next catch-up, never part of the admin
     /// call's answer.
@@ -1027,7 +1023,7 @@ impl Kernel {
         match self.kept(handler) {
             Some(kept) => {
                 let identity = store.identity().await?;
-                kept.under(identity).mark(handler, stream).await
+                kept.under(identity).one(stream).await
             }
             None => {
                 let stream = StreamRef::try_from(stream)?;

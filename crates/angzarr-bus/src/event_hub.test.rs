@@ -16,7 +16,7 @@ use super::fixture::{
     append_to, event, failure, key, ledger, now, position_in, put_in, Does, World, UNREAD,
 };
 use super::stopping::PIECE;
-use super::{Saved, StreamKey, Turned, Unhandled};
+use super::{Saved, StreamKey, Turned, Unhandled, MISSING};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -302,7 +302,7 @@ fn a_missing_event_holds_its_stream_and_is_never_skipped() {
     world.disk.commit(1, 2);
     world.run();
     assert!(world.ledger.books().is_empty());
-    assert_eq!(world.disk.position(1), failed(0, crate::MISSING));
+    assert_eq!(world.disk.position(1), failed(0, MISSING));
 
     world.disk.faulty.hollow(false);
     world.pass(SECOND);
@@ -376,7 +376,7 @@ fn an_event_missing_in_the_middle_is_never_skipped() {
     world.run();
     world.pass(SECOND);
     assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
-    assert_eq!(world.disk.position(1), failed(2, crate::MISSING));
+    assert_eq!(world.disk.position(1), failed(2, MISSING));
 }
 
 /// Why: a purge keeps an ended edition's `EditionEnded`, so that one may
@@ -395,7 +395,7 @@ fn an_editions_end_after_a_lost_event_is_no_purge() {
     world.pass(SECOND);
     assert_eq!(world.ledger.books(), [(stream.clone(), vec![4])]);
     let position = position_in(world.disk.plain(), &stream);
-    assert_eq!(position, failed(5, crate::MISSING));
+    assert_eq!(position, failed(5, MISSING));
 }
 
 /// The edition "trial" ended.
@@ -432,13 +432,11 @@ fn a_purged_ended_edition_goes_on_from_its_end() {
 #[test]
 fn a_start_does_not_take_a_missing_event_for_the_end() {
     let mut world = World::new();
-    world
-        .disk
-        .put(1, 0, Some(Waiting::Failed(crate::MISSING.into())));
+    world.disk.put(1, 0, Some(Waiting::Failed(MISSING.into())));
     let hub = world.start(1);
     now(hub.take_up()).expect("read");
     world.run();
-    assert_eq!(world.disk.position(1), failed(0, crate::MISSING));
+    assert_eq!(world.disk.position(1), failed(0, MISSING));
     world.disk.commit(1, 1);
     world.pass(SECOND);
     assert_eq!(world.disk.position(1), at(1));

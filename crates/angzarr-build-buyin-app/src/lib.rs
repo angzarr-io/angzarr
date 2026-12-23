@@ -24,7 +24,7 @@ pub mod default_wallet;
 pub mod default_wallet_table_policy;
 
 // What the tests share: the registry, books, and the timer and runner a
-// retry test drives the kernel or a bus with.
+// retry test drives the kernel with.
 #[cfg(test)]
 #[path = "fixtures.test.rs"]
 mod fixtures;

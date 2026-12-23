@@ -2,9 +2,7 @@
 //! per subject, and the helpers they share.
 
 mod codec;
-mod contract;
 mod durable;
-mod feed;
 mod publisher;
 mod server;
 mod stream;

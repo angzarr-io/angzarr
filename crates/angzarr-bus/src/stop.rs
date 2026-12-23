@@ -1,21 +1,8 @@
-//! The stop signal: how a caller ends a [`Bus::serve`](crate::Bus::serve).
-//!
-//! Every broker has a way to stop consuming and leave cleanly (RabbitMQ
-//! `basic.cancel`, then closing the channel, which requeues what is
-//! unacknowledged: <https://www.rabbitmq.com/docs/consumers>; Kafka
-//! `consumer.close()` after committing:
-//! <https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html>;
-//! a JetStream `drain`: <https://docs.nats.io/using-nats/developer/receiving/drain>;
-//! SQS, stop polling and let the visibility timeout return what was not
-//! deleted: <https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html>).
-//! None of them can say when a consumer is "caught up" (a push consumer is
-//! given no empty signal, a Kafka `poll` just returns nothing, SQS counts
-//! are eventually consistent), so the contract has no idle: a serve ends
-//! when its caller says so.
+//! The stop signal: how a caller ends what it runs, an attachment of the hub's
+//! or an ingester's loop.
 //!
 //! [`stop`] makes the pair: the [`StopHandle`] the caller fires (from any
-//! task, and from inside a report callback), and the [`Stop`] a serve is
-//! given and hands on to each transport. Firing is one way and once; it
+//! task), and the [`Stop`] what it ends is given. Firing is one way and once; it
 //! needs no runtime (a waker list under a lock), so it serves wasm and
 //! native alike.
 
@@ -38,7 +25,7 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A new stop: the handle that fires it, and the stop a serve takes.
+/// A new stop: the handle that fires it, and the stop it fires.
 pub fn stop() -> (StopHandle, Stop) {
     let shared = Arc::new(Mutex::new(Shared::default()));
     (
@@ -57,9 +44,7 @@ pub struct StopHandle {
 }
 
 impl StopHandle {
-    /// Tell the serve holding this stop to drain: take no new delivery,
-    /// settle what is in flight, record the positions, close its transports,
-    /// and return.
+    /// Tell what holds this stop to end.
     pub fn fire(&self) {
         let waiting = {
             let mut shared = lock(&self.shared);
@@ -71,7 +56,7 @@ impl StopHandle {
     }
 }
 
-/// A serve's stop. Cloned to each transport it runs.
+/// What says that its handle has fired: cloneable, each clone told.
 #[derive(Clone)]
 pub struct Stop {
     shared: Arc<Mutex<Shared>>,

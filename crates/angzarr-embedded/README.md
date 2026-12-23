@@ -16,11 +16,9 @@ SQLite store too (`angzarr_embedded::angzarr_store_sqlite`) with the
 `sqlite` feature, off by default, so an application pins none of them
 itself.
 
-The kernel also hosts angzarr core's bus (`Bus`, on a `Host`: the store, the
-kernel, the host's `Time` and an optional push): it serves the registry's
-projectors, policies and process managers from the store, over its own transport or any other
-(`Bus::over`), held to angzarr-bus's conformance suite
-(angzarr-project's `docs/design/bus-interface.md`).
+The registry's projectors, policies, reactors and process managers run on
+tasks of their own (`EventHandlers`), each on angzarr-bus's hub, told of a
+stream by every commit and reading it from the store.
 
 ## The model
 

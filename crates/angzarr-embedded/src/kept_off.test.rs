@@ -6,8 +6,7 @@
 use crate::Settings;
 use std::sync::Arc;
 
-use angzarr_bus::Bus as _;
-use angzarr_ports::faulty::{FaultyStore, PositionTouch};
+use angzarr_ports::faulty::FaultyStore;
 
 use super::*;
 use crate::toys::{every_behind, Scope};
@@ -55,41 +54,6 @@ fn a_sync_calls_named_hand_keeps_off_the_store_position() {
     }
     assert_eq!(viewed.handed(), [0, 1, 2]);
     untouched(&store, "sync");
-}
-
-/// Why: a served bus reads every mark of a subscription at its start and a
-/// stream's as it fills it; both must be the projector's own.
-#[tokio::test]
-async fn a_served_bus_keeps_off_the_store_position() {
-    let store = faulty();
-    store.forbid_positions(VIEW);
-    written(&store, 3);
-    let stream = cover("account", 1);
-    let viewed = Viewed::default().applied(&stream, &[0]);
-    let registry = Arc::new(registry());
-    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
-    let every = std::time::Duration::from_secs(3600);
-    let following = angzarr_bus::Following::FullScan;
-    let host = Host::new(&store, &kernel, &Never, every, following);
-    let mut bus = Bus::new(host.pushed_by(&store));
-    let projector = crate::toys::held(viewed.clone());
-    let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::new(1).unwrap());
-    let scope = angzarr_bus::Scope::aggregate("account");
-    let subscription = angzarr_bus::Subscription::projector(scope, credit, projector);
-    bus.subscribe(subscription).unwrap();
-    bus.standing().ask(VIEW, stream.clone(), 3);
-    let (handle, stop) = angzarr_bus::stop();
-    let report = move |report: &angzarr_bus::Report<'_>| {
-        if let angzarr_bus::Report::Handled { sequence: 2, .. } = report {
-            handle.fire();
-        }
-    };
-    let served = bus.serve(stop, report);
-    let served = tokio::time::timeout(std::time::Duration::from_secs(60), served);
-    served.await.expect("served in time").expect("served");
-    assert_eq!(viewed.view(&stream), [0, 1, 2]);
-    let touches: Vec<PositionTouch> = store.position_touches();
-    assert!(touches.is_empty(), "{touches:#?}");
 }
 
 /// Why: an operator's catch-up finds where the projector is behind, hands

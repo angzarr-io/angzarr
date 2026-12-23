@@ -1,16 +1,14 @@
 //! An event handler's failure setting (decision 14.163), each handler's
-//! own with the application's as its default, and what the runtime holds
-//! about its handlers' failures in memory, never in the store (decision
-//! 14.165): which streams an inline handler holds at a retryable failure
-//! it did not retry. A halt is not held: it is read from the park marks,
-//! against the handler's [`FailureSetting`] (decision 14.176).
+//! own with the application's as its default, and what the runtime remembers
+//! of its handlers in memory, never in the store (decision 14.165). A halt is
+//! not among it: it is read from the park marks, against the handler's
+//! [`FailureSetting`] (decision 14.176).
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use angzarr_ports::{CommitSignal, CommitWait};
-use angzarr_proto::v1::Cover;
 
 use crate::event_handlers::Runs;
 use crate::handle::OutboxOwner;
@@ -120,38 +118,21 @@ impl HandlerFailures {
 }
 
 /// What a runtime holds about its event handlers in memory, never in its
-/// store (decision 14.165), so a restart starts with an empty one:
-///
-/// - **Inline transient holds.** A stream an inline handler holds at a
-///   retryable failure it did not retry (retrying off): a transient is
-///   never dead-lettered, so no letter records the hold. Readiness names it
-///   (DEGRADED, 0 letters); the handler's next step that succeeds on the
-///   stream releases it; after a restart the stream is work owed, run
-///   when the stream's next event arrives or by a catch-up an operator
-///   triggers ([`Kernel::catch_up`](crate::Kernel::catch_up)).
+/// store (decision 14.165), so a restart starts with an empty one: which run
+/// on tasks of their own, and which owe an output.
 ///
 /// A halt is not among them: it is read from the park marks in the store,
 /// against the handler's [`FailureSetting`] (decision 14.176).
 ///
 /// One per store, shared by every kernel the application builds over that
-/// store ([`Kernel::remember_in`](crate::Kernel::remember_in)). A hold is
-/// not a commit, so a host watching readiness waits on
-/// [`RuntimeMemory::changed`] beside the store's commits.
+/// store ([`Kernel::remember_in`](crate::Kernel::remember_in)).
 #[derive(Default)]
 pub struct RuntimeMemory {
-    held: Mutex<Held>,
     changed: CommitSignal,
-    /// The standing of each bus a kernel over this memory serves, by the
-    /// number it was given: what a triggered catch-up of a bus-served
-    /// handler is asked through ([`Kernel::catch_up`](crate::Kernel::catch_up)).
-    served: Mutex<Served>,
     /// The event handlers that run on tasks of their own over the store
     /// ([`EventHandlers`](crate::EventHandlers)), by name. Weak: their steps
     /// run through this memory.
     on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
-    /// The turns every bus driven over the store takes, and a SIMPLE
-    /// call's hand to the projectors it names ([`RuntimeMemory::turns`]).
-    turns: angzarr_bus::Turns,
     /// The outbox owners (the registry's policies and process managers)
     /// whose relay left an output owed in this runtime: each step of one
     /// sends what it owes first ([`RuntimeMemory::owes`]), and the host's
@@ -179,35 +160,16 @@ struct Owing {
     resending: bool,
 }
 
-/// The buses served over a [`RuntimeMemory`].
-#[derive(Default)]
-struct Served {
-    next: u64,
-    buses: Vec<(u64, angzarr_bus::Standing)>,
-}
-
 impl std::fmt::Debug for RuntimeMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RuntimeMemory")
-            .field("held", &*self.lock())
-            .finish_non_exhaustive()
+        f.debug_struct("RuntimeMemory").finish_non_exhaustive()
     }
-}
-
-/// What a [`RuntimeMemory`] holds.
-#[derive(Debug, Default)]
-struct Held {
-    transient: BTreeMap<String, Vec<Cover>>,
 }
 
 impl RuntimeMemory {
     /// Nothing held: what a runtime starts with.
     pub fn new() -> RuntimeMemory {
         RuntimeMemory::default()
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn owing(&self) -> MutexGuard<'_, Owing> {
@@ -240,8 +202,7 @@ impl RuntimeMemory {
     }
 
     /// `told` called each time an outbox owner is left owing an output,
-    /// whatever left it owed (a call's step, a drive, a served step, a
-    /// subscription opened): what a host starts its resend of what is owed
+    /// whatever left it owed (a handler's step, a resend, a replay): what a host starts its resend of what is owed
     /// on, on its own clock ([`RuntimeMemory::start_resend`]). None until
     /// given; each call replaces the last. Called with no lock of the
     /// memory's held, so it may read the memory.
@@ -303,21 +264,10 @@ impl RuntimeMemory {
         self.owing().resending = false;
     }
 
-    /// The store's turns on a handler and a stream (decision 14.171, the
-    /// sync configuration; [`angzarr_bus::Turns`]): every bus driven over
-    /// the store (a call's, a start's, a triggered catch-up's) takes them
-    /// ([`angzarr_bus::Hub::turning`]), and so does a SIMPLE call's hand to
-    /// the projectors it names, each where it reads the handler's position,
-    /// so no handler is handed one event twice and a drive never waits for
-    /// one over other streams. A served bus takes none: its lanes order it.
-    pub(crate) fn turns(&self) -> &angzarr_bus::Turns {
-        &self.turns
-    }
-
-    /// A wait armed now, resolved at the next change of what the memory
-    /// holds (a stream held or released): a host reads readiness again
-    /// then. Arm it before reading,
-    /// so a change between the read and the wait is not missed.
+    /// A wait armed now, resolved when an ingester's parked feed is let go of
+    /// ([`Kernel::delete_dead_letter`](crate::Kernel::delete_dead_letter)),
+    /// which is no commit: a host reads readiness again then. Arm it before
+    /// reading, so a change between the read and the wait is not missed.
     pub fn changed(&self) -> CommitWait {
         self.changed.wait()
     }
@@ -326,58 +276,6 @@ impl RuntimeMemory {
     /// go of (decision 14.173), which a serve holding the feed waits on.
     pub(crate) fn feed_released(&self) {
         self.changed.notify();
-    }
-
-    /// Wakes every [`RuntimeMemory::changed`] wait when `moved`.
-    fn moved(&self, moved: bool) {
-        if moved {
-            self.changed.notify();
-        }
-    }
-
-    /// `handler`, run inline, holds `stream` at a retryable failure it did
-    /// not retry.
-    pub(crate) fn hold(&self, handler: &str, stream: &Cover) {
-        let moved = {
-            let mut memory = self.lock();
-            let held = memory.transient.entry(handler.to_string()).or_default();
-            let new = !held.contains(stream);
-            if new {
-                held.push(stream.clone());
-            }
-            new
-        };
-        self.moved(moved);
-    }
-
-    /// `handler` handled a step on `stream`: whatever it held there in
-    /// memory is released.
-    pub(crate) fn release(&self, handler: &str, stream: &Cover) {
-        let moved = {
-            let mut memory = self.lock();
-            let Some(held) = memory.transient.get_mut(handler) else {
-                return;
-            };
-            let before = held.len();
-            held.retain(|s| s != stream);
-            let moved = held.len() < before;
-            if held.is_empty() {
-                memory.transient.remove(handler);
-            }
-            moved
-        };
-        self.moved(moved);
-    }
-
-    /// A bus whose subscriptions stand as `standing` serves handlers over
-    /// this memory, until [`RuntimeMemory::unserved`] with the number
-    /// answered.
-    pub(crate) fn served(&self, standing: angzarr_bus::Standing) -> u64 {
-        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
-        served.next += 1;
-        let number = served.next;
-        served.buses.push((number, standing));
-        number
     }
 
     /// `handler` runs on tasks of its own, as `runs`.
@@ -391,31 +289,6 @@ impl RuntimeMemory {
     pub(crate) fn on_tasks(&self, handler: &str) -> Option<Arc<dyn Runs>> {
         let on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
         on_tasks.get(handler)?.upgrade()
-    }
-
-    /// The bus numbered `number` serves no more: it was dropped.
-    pub(crate) fn unserved(&self, number: u64) {
-        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
-        served.buses.retain(|(held, _)| *held != number);
-    }
-
-    /// The standing of the bus that serves handler `name`, the latest
-    /// built when more than one subscribes it: `None` when no bus does.
-    pub(crate) fn served_by(&self, name: &str) -> Option<angzarr_bus::Standing> {
-        let served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
-        (served.buses.iter().rev())
-            .find(|(_, standing)| standing.sources(name).is_some())
-            .map(|(_, standing)| standing.clone())
-    }
-
-    /// The streams `handler` holds in memory at a retryable failure it
-    /// did not retry, in the order it came to hold them.
-    pub fn held_streams(&self, handler: &str) -> Vec<Cover> {
-        self.lock()
-            .transient
-            .get(handler)
-            .cloned()
-            .unwrap_or_default()
     }
 }
 

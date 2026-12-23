@@ -371,7 +371,7 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     assert_eq!(
         metrics.serve_failures("projector-account", "x-down"),
         1,
-        "what a bus beside the kernel measures through is the kernel's"
+        "what a host measures through is the kernel's"
     );
 }
 

@@ -12,11 +12,12 @@ use angzarr_proto::CodedError;
 
 use super::events::{Pages, Read};
 use super::roots::{Left, Roots};
+use super::MISSING;
 use super::{Answer, Book, Called, Events, Handled, Handler, Positions, StreamKey, Turned};
 use crate::component::{
     unless_panicked, Answered, Asked, Behind, Cancellation, Hold, Outcome, Step,
 };
-use crate::{RetryPolicy, MISSING};
+use crate::RetryPolicy;
 
 /// What a message is answered through, whichever feed it came by.
 pub(super) trait Reply: MaybeSend {

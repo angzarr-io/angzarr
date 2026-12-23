@@ -38,16 +38,16 @@
 //! past the bound, none of this process's holding the lock, set
 //! STORE_LOCKED, which a write that commits clears.
 //!
-//! The ports a bus is served on pass through, observed as the base ports
-//! are, so the bus's own writes and reads set and clear the conditions as
+//! The ports beside the base ones pass through, observed as the base ports
+//! are, so their writes and reads set and clear the conditions as
 //! a call's do: the relay's side of the outbox ([`Outbox`]: `pending` a
 //! read, `clear` a write), the feed's cursors ([`FeedCursors`]: kept, a
 //! write), a one-moment read ([`ReadStore::begin_read`]
 //! and every read made in the unit it begins, [`ObservedReads`]), the
 //! change token ([`Watch`]) and the change feed ([`Changes`]), each a
 //! read; the commit push ([`CommitNotify`]) passes through as it is. Each
-//! is where the store underneath has it, a shared store (an `Arc`, as a
-//! bus is served on) included: angzarr-ports' `Arc<T>` forwards them.
+//! is where the store underneath has it, a shared store (an `Arc`, as
+//! handlers hold it) included: angzarr-ports' `Arc<T>` forwards them.
 //!
 //! The outbox, the letter reads and the runtime state a store hands out
 //! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner

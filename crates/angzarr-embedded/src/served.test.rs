@@ -1430,6 +1430,70 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
     assert!(ledger_records(store.inner()).is_empty(), "never recorded");
 }
 
+/// A failure, made anew each time.
+type Fails = fn() -> CodedError;
+
+/// A policy that fails on every event with what it holds.
+struct Failing(Fails);
+
+impl angzarr_router::cpb::PolicyService for Failing {
+    fn react<'a>(
+        &'a self,
+        _: &'a angzarr_router::cpb::ReactRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<angzarr_router::cpb::ReactResponse, CodedError>> {
+        Box::pin(std::future::ready(Err((self.0)())))
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a angzarr_router::pb::RefusedCommand,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<angzarr_router::cpb::HandleRefusalResponse, CodedError>> {
+        unreachable!("it sends nothing")
+    }
+}
+
+/// Why: what a failure becomes depends on whether anything hands the event
+/// again. The handler's tasks do: a failure that may pass is held with no
+/// letter, and an input that does not decode waits for its setting. A call (a
+/// letter's replay) ends with the step: the first is dead-lettered once its
+/// retries are spent, and the second is passed.
+#[tokio::test]
+async fn a_failed_step_is_settled_by_what_handed_its_event() {
+    use angzarr_router::error::{PayloadKind, RetryableStatus::Unavailable};
+    let away = || CodedError::retryable_bug(Unavailable, "toy-away", []);
+    let unread = || CodedError::undecodable(PayloadKind::Event, "t", "m", "bad varint");
+    let cases: [(Fails, Driver, (usize, u64)); 4] = [
+        (away, Driver::OnTasks, (0, 0)),
+        (away, Driver::Call, (1, 0)),
+        (unread, Driver::OnTasks, (1, 0)),
+        (unread, Driver::Call, (1, 1)),
+    ];
+    for (n, (fails, driver, left)) in cases.into_iter().enumerate() {
+        let store = MemoryStore::new();
+        let registry = Arc::new(registry());
+        opened(&store, &registry, 1, 5);
+        let account = cover("account", 1);
+        let page = account_page(&store, 0);
+        let mut failing = crate::toys::registry();
+        let descriptor = crate::toys::policy_descriptor("failing", &["account"], &[]);
+        (failing.described_policy(descriptor, Failing(fails))).unwrap();
+        let kernel = Kernel::new(Settings::new(registry).on_retryable(no_retries()));
+        let step = (at_clock(), driver);
+        let stepped = kernel.react_served(
+            &store,
+            entry_of(&failing),
+            (&account, 0),
+            (&page, None),
+            step,
+        );
+        assert!(stepped.await.is_err(), "case {n}");
+        let position = position(&store, "failing", &account);
+        assert_eq!((stored_letters(&store).len(), position), left, "case {n}");
+    }
+}
+
 /// Why: a view that says how far it has got answers what it is handed: each
 /// event with the stream's next sequence after it.
 #[tokio::test]

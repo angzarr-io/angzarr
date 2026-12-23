@@ -14,17 +14,15 @@
 //!   a stream no event arrives on is caught up only when an operator
 //!   triggers it ([`Kernel::catch_up`](super::Kernel::catch_up), decision
 //!   14.166);
-//! - **on the bus**, a [`Subscription`](super::Subscription) of a
-//!   [`Bus`](super::Bus): handed one event at a time by each of a pool of
-//!   instances (the bus's module).
+//! - **named by a SIMPLE call**
+//!   ([`Kernel::handle_sync`](super::Kernel::handle_sync)), which waits for
+//!   the running projector to answer the call's events.
 //!
 //! What a projector is handed, any way, is per stream; no order crosses
 //! streams, and nothing numbers across them:
 //!
 //! - a book of one stream's events, in sequence order, after the last it
-//!   was handed of that stream, `next_sequence` the stream's length (on
-//!   the bus, one event, and out of order only when several of a stream
-//!   are asked for at once);
+//!   was handed of that stream, `next_sequence` one past the last of them;
 //! - a TOMBSTONE ([`angzarr_ports::tombstone`]), the event a purge leaves
 //!   of a stream, is an ordinary event in a book: it resets that stream.
 //!   Whatever the projector held of it before is gone, and the events

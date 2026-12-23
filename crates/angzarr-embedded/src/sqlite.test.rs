@@ -807,38 +807,15 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
     }
 }
 
-/// A timer that never fires: the bus is woken by nothing but its start.
-#[cfg(feature = "purge")]
-struct Idle;
-
-#[cfg(feature = "purge")]
-impl crate::Time for Idle {
-    fn sleep(
-        &self,
-        _: Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
-
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
-    }
-}
-
 #[cfg(feature = "purge")]
 /// Why: a projector registered after a purge, nothing written since, has
 /// only the tombstone to be handed; every event below it is deleted. On the
 /// SQLite store as on memory that is no miss (bus-interface.md section 7):
-/// a drain to the heads hands the tombstone and ends, rather than holding
-/// it as missing until it is dead-lettered and never reaching the head.
+/// it is handed the tombstone, rather than holding the stream at an event
+/// it takes for missing.
 #[tokio::test]
-async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_tombstone() {
+async fn a_projector_new_to_a_purged_stream_with_nothing_since_is_handed_its_tombstone() {
     use crate::Purge;
-    use angzarr_bus::Bus as _;
     let registry = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
@@ -852,32 +829,15 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
     }
     let stream = StreamRef::try_from(&purged).unwrap();
     store.purge(stream, 2).await.unwrap();
-    let host = crate::Host::new(
-        &store,
-        &kernel,
-        &Idle,
-        Duration::from_secs(3600),
-        angzarr_bus::Following::FullScan,
-    );
-    let mut bus = crate::Bus::new(host);
-    let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::MIN);
-    let quiet = crate::toys::held(Quiet);
-    let scope = angzarr_bus::Scope::aggregate("account");
-    let subscription = angzarr_bus::Subscription::projector(scope.clone(), credit, quiet);
-    assert!(bus.subscribe(subscription).is_ok());
-    let standing = bus.standing();
-    let (stop, watching) =
-        angzarr_bus::contract::drain_to_heads(&store, &standing, &[("quiet", &scope)])
-            .await
-            .unwrap();
-    let served = angzarr_bus::contract::Tally::new();
-    let serving = tokio::time::timeout(
-        Duration::from_secs(20),
-        bus.serve(stop, served.and(watching)),
-    );
-    serving.await.expect("the drain ended").unwrap();
-    assert_eq!(served.handled(), 1, "the tombstone");
-    assert!(served.failures().is_empty(), "no miss");
+    let mut registry = toys::registry();
+    registry.handler_projector(&["account"], Quiet).unwrap();
+    let reports = toys::Reports::new();
+    let kernel = Kernel::new(Settings::new(Arc::new(registry)));
+    let late = crate::testing::Attended::new(kernel).told(reports.told());
+    late.told_of(&store, std::slice::from_ref(&purged))
+        .await
+        .unwrap();
+    assert!(reports.failed().is_empty(), "no miss");
     let key = PositionKey {
         handler: "quiet",
         stream,

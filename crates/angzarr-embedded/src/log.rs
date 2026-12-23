@@ -61,39 +61,28 @@
 //!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
 //!   readiness reports STORE_DAMAGED beside it (`crate::Observed`).
 //!
-//! - a bus serve that ended on a failure (decision 14.164): at error under
-//!   [`SERVE`], naming the subscriptions it served ([`SUBSCRIPTION`]) and
-//!   the failure: its code ([`REASON`]) and its code and args ([`ERROR`]).
-//!   It rejoins by itself; the failure is never discarded.
+//! - what an event handler tells of an event that failed
+//!   (`angzarr_bus::Report`), whatever the host's report callback does with
+//!   it: under [`BUS`], naming the handler ([`SUBSCRIPTION`]), the failure's
+//!   code ([`REASON`]) and its code and args ([`ERROR`]), the stream
+//!   ([`STREAM`]), the sequence ([`SEQUENCE`], when it has one) and what
+//!   became of it ([`OUTCOME`]: `held`, handed again after its retry delay,
+//!   and `passed`, its position past it, not handed again, at warn (its
+//!   failure dead-lettered, or a policy's or process manager's output owed in
+//!   the outbox, logged under [`RELAY`]); `dead_lettered`, dead-lettered with
+//!   its stream held, at error).
 //!
-//! - what a bus serve or drive reports of an item that failed, or of a
-//!   subscription it could not start (`angzarr_bus::Report`), whatever the
-//!   host's report callback does with it: under [`BUS`], naming the
-//!   subscription ([`SUBSCRIPTION`]) and the failure: its code
-//!   ([`REASON`]) and its code and args ([`ERROR`]). An item failed names
-//!   its stream ([`STREAM`]), its sequence ([`SEQUENCE`], when it has one)
-//!   and what became of it ([`OUTCOME`]: `held`, handed again after its
-//!   retry delay, and `passed`, its position past it, not handed again,
-//!   at warn (its failure dead-lettered, or a policy's or process
-//!   manager's output owed in the outbox, logged under [`RELAY`]);
-//!   `dead_lettered`, dead-lettered with its stream held, at error). A
-//!   subscription not started (its marks unread, or its restart cursor
-//!   one the change feed no longer keeps, its start's catch-up skipped)
-//!   is at error: its handler's chain waits on it.
-//!
-//! - a sequencing anomaly a bus serve or drive reports
-//!   (`angzarr_bus::Anomaly`; decision 14.172 as amended): a mark its
-//!   handler's commit did not move past an event it answered handled, a
-//!   mark read behind where the bus recorded it, or one past its stream's
-//!   head. At error under [`SEQUENCING`], whatever the host's report
-//!   callback does with it, naming the subscription ([`SUBSCRIPTION`]),
-//!   the stream ([`STREAM`]) and the anomaly: its code ([`REASON`]) and
-//!   its code and args ([`ERROR`]).
+//! - a sequencing anomaly an event handler tells of
+//!   (`angzarr_bus::Anomaly`; decision 14.172 as amended): a position its
+//!   handler's commit did not move past an event it answered handled. At
+//!   error under [`SEQUENCING`], whatever the host's report callback does
+//!   with it, naming the handler ([`SUBSCRIPTION`]), the stream ([`STREAM`])
+//!   and the anomaly: its code ([`REASON`]) and its code and args
+//!   ([`ERROR`]).
 //!
 //! - a relayed step's own failure (not the store's, nor an upcaster
-//!   unreached, which are answered): opening a subscription, as each
-//!   serve and each drive does, relays what its policy or process manager
-//!   left owed in the outbox, and a step's own failure is answered `Ok`,
+//!   unreached, which are answered): a start and the host's
+//!   resend relay what a policy or process manager left owed in the outbox, and a step's own failure is answered `Ok`,
 //!   dead-lettered or left owed again. At warn under [`RELAY`], naming the
 //!   owner ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its
 //!   code and args ([`ERROR`]).
@@ -105,7 +94,7 @@
 //!   output to the same target, unsent. It holds only its target: its
 //!   owner's later outputs to that target wait behind it, its source
 //!   stream and its other targets go on. It is resent at its owner's next
-//!   step, first, when its subscription is next opened, and at each
+//!   step, first, when its handler is started, and at each
 //!   resend its host drives on its own clock. At warn under
 //!   [`RELAY`], naming the owner ([`COMPONENT`]), the target ([`STREAM`])
 //!   and, for a failed one, its code ([`REASON`]) and its code and args
@@ -149,7 +138,7 @@
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
-use angzarr_bus::{Anomaly, Failed, Outcome, Unstarted};
+use angzarr_bus::{Anomaly, Failed, Outcome};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
@@ -172,12 +161,9 @@ pub const CONTENTION: &str = "angzarr_embedded::contention";
 pub const PUBLISH: &str = "angzarr_embedded::publish";
 /// The target of damage found in the store while running.
 pub const STORE: &str = "angzarr_embedded::store";
-/// The target of a bus serve that ended on a failure.
-pub const SERVE: &str = "angzarr_embedded::serve";
-/// The target of what a bus reports of an item that failed, or of a
-/// subscription it could not start.
+/// The target of what an event handler tells of an event that failed.
 pub const BUS: &str = "angzarr_embedded::bus";
-/// The target of a sequencing anomaly a bus reports.
+/// The target of a sequencing anomaly an event handler tells of.
 pub const SEQUENCING: &str = "angzarr_embedded::sequencing";
 /// The target of a relayed owed step's own failure.
 pub const RELAY: &str = "angzarr_embedded::relay";
@@ -186,7 +172,7 @@ pub const RELAY: &str = "angzarr_embedded::relay";
 pub const LETTER: &str = "angzarr_embedded::letter";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
-/// The subscriptions a serve that failed served, a [`SERVE`] field.
+/// The event handler that tells of it, by name.
 pub const SUBSCRIPTION: &str = "subscription";
 /// The target of an event handler's halt.
 pub const HANDLER: &str = "angzarr_embedded::handler";
@@ -231,8 +217,8 @@ pub const AGGREGATE: &str = "aggregate";
 /// version of the reactor's state.
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
-/// (`covered`, `answered`, `rerun` or `given_up`), or of an item a bus
-/// reports failed (`held`, `passed` or `dead_lettered`).
+/// (`covered`, `answered`, `rerun` or `given_up`), or of an event
+/// its handler failed on (`held`, `passed` or `dead_lettered`).
 pub const OUTCOME: &str = "outcome";
 /// The field naming the first sequence of the events a publish given up
 /// carried.
@@ -469,18 +455,6 @@ pub fn child_relaunch_failed(component: &str, failed: u32, failure: &dyn Diagnos
     );
 }
 
-/// A bus serve of `subscriptions` that ended on `failure` (decision
-/// 14.164), at error under [`SERVE`]: it rejoins by itself.
-pub fn serve_failed(subscriptions: &str, failure: &dyn Diagnostic) {
-    tracing::error!(
-        target: SERVE,
-        subscription = %subscriptions,
-        reason = %failure.code(),
-        error = %failure,
-        "a bus serve ended on a failure, and rejoins",
-    );
-}
-
 /// A component stopped with work left ([`UnfinishedAtShutdown`]), at warn
 /// under [`BUS`]: `pending` its streams, one line for all of them.
 pub fn unfinished_at_shutdown(component: &str, pending: &[&crate::Pending]) {
@@ -496,7 +470,7 @@ pub fn unfinished_at_shutdown(component: &str, pending: &[&crate::Pending]) {
     );
 }
 
-/// `failed`, an item a bus reported failed, under [`BUS`]: at error when
+/// `failed`, an event a handler failed on, under [`BUS`]: at error when
 /// it was dead-lettered with its stream held, at warn otherwise.
 pub fn item_failed(failed: &Failed) {
     let (outcome, level) = match failed.outcome {
@@ -515,7 +489,7 @@ pub fn item_failed(failed: &Failed) {
             outcome,
             reason = %failed.cause.code(),
             error = %failed.cause,
-            "a bus item failed",
+            "an event failed at its handler",
         );
         return;
     }
@@ -527,27 +501,11 @@ pub fn item_failed(failed: &Failed) {
         outcome,
         reason = %failed.cause.code(),
         error = %failed.cause,
-        "a bus item failed",
+        "an event failed at its handler",
     );
 }
 
-/// `unstarted`, a subscription a bus reported it could not start, at
-/// error under [`BUS`]: the bus goes on trying.
-pub fn unstarted(unstarted: &Unstarted) {
-    let subscription = match unstarted {
-        Unstarted::MarksUnread { subscription, .. }
-        | Unstarted::CursorOverflowed { subscription } => subscription,
-    };
-    tracing::error!(
-        target: BUS,
-        subscription = %subscription,
-        reason = %unstarted.code(),
-        error = %unstarted,
-        "a bus subscription not started",
-    );
-}
-
-/// `anomaly`, a sequencing anomaly a bus reported, at error under
+/// `anomaly`, a sequencing anomaly a handler tells of, at error under
 /// [`SEQUENCING`]: a position that cannot be trusted, never absorbed.
 pub fn anomaly(anomaly: &Anomaly) {
     tracing::error!(
@@ -556,7 +514,7 @@ pub fn anomaly(anomaly: &Anomaly) {
         stream = %cover_text(&anomaly.stream),
         reason = %anomaly.code(),
         error = %anomaly,
-        "a bus sequencing anomaly",
+        "a sequencing anomaly",
     );
 }
 
@@ -580,8 +538,7 @@ pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
 /// it to its retries and holds it to send again), or none for one owed
 /// behind an earlier output to the same target, unsent. It is not
 /// dead-lettered: it is resent at `owner`'s next step, before anything of
-/// that step's, when its subscription is next opened (a serve's
-/// start, each drive), and at each resend the host drives
+/// that step's, when its handler is started, and at each resend the host drives
 /// ([`crate::Kernel::resend_owed`]).
 pub(crate) fn output_owed(owner: &str, target: &Cover, failure: Option<&dyn Diagnostic>) {
     let target = cover_text(target);

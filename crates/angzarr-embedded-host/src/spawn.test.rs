@@ -51,7 +51,7 @@ fn tokio_spawn_current_is_the_runtime_it_is_called_on() {
     assert_eq!(thread.as_deref(), Some("the-callers"));
 }
 
-/// Why: the crate awaits the end of a task it handed the host (the bus's
+/// Why: the crate awaits the end of a task it handed the host (a stop's
 /// drain, a config's read) as tokio's `JoinHandle` gives it: its output,
 /// and its panic resumed in the awaiter, never lost on the host's
 /// executor.

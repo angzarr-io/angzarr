@@ -57,7 +57,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-embedded-conformance` | test-only: the coordinator-contract tier on the kernel |
 | `angzarr-scenario-tags` | test-only: the scenario tags of a spec tier, and the check that each still holds |
 | `angzarr-ports` | the shared storage contract and its conformance suite |
-| `angzarr-bus` | the bus interface and its conformance kit |
+| `angzarr-bus` | components on tasks, and the hub that hands events to event handlers |
 | `angzarr-sealed` | a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers |
 | `angzarr-yaml` | a strict YAML subset |
 | `angzarr-store-transfer` | a store carried across a proto generation |
@@ -83,7 +83,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run |
 | `archlint` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams |
-| `angzarr-bus-nats` | the NATS JetStream adapter of the bus transport port (native only) |
+| `angzarr-bus-nats` | the NATS JetStream adapter: the publish side and an event hub's feed (native only) |
 <!-- END licences.sh -->
 
 ## Building

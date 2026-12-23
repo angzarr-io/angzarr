@@ -204,13 +204,6 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
     let s = |text: &str| text.to_string();
     let cases = [
         (
-            M::EphemeralPolicy {
-                component: s("bookkeeping"),
-            },
-            R::PositionsNotAtomic,
-            vec!["bookkeeping"],
-        ),
-        (
             M::UnknownComponent {
                 component: s("ledgr"),
             },

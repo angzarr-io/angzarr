@@ -437,7 +437,7 @@ impl<'s, S> StorePort<'s, S> {
     /// the kernel retries). The commit stands whatever the publish
     /// answers, so here is where a publish given up is decided, and
     /// reported, once: logged ([`log::publish_given_up`]) and counted
-    /// (`Metrics::publish_failed`). Its events still reach a subscription
+    /// (`Metrics::publish_failed`). Its events still reach a handler
     /// from the store (`crate::publish`). Each page is published in memory
     /// ([`Page`]): typed as the call holds it, else decoded once through the
     /// application's codec, else as its bytes.

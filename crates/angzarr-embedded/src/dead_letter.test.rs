@@ -364,19 +364,18 @@ fn letter_for(cause: Cause) -> AngzarrDeadLetter {
     )
 }
 
-/// A kernel error the spec has no key for keeps angzarr-embedded's code: a
-/// delivery waiting on an event no source has, which the spec does not
-/// have (embedded's own bound on a subscription's wait).
+/// A kernel error the spec has no key for keeps angzarr-embedded's code: an
+/// event of the store that cannot be read back, which the spec does not have.
 #[test]
 fn a_kernel_error_with_no_spec_key_keeps_its_own_code() {
-    let error = KernelError::PredecessorMissing {
+    let error = KernelError::Unreadable {
         stream: Box::new(cover("account", 1)),
         sequence: 3,
-        missing: 2,
+        reason: coded_diagnostic::Report::new("toy-unread".to_string()),
     };
     let letter = letter_for(Cause::Kernel(&error));
     let diagnostic = error.to_wire();
-    assert_eq!(diagnostic.code, code!("predecessor-missing"));
+    assert_eq!(diagnostic.code, code!("unreadable"));
     assert_eq!(letter.why, Some(Why::Reason(diagnostic)));
     assert_eq!(letter.retry_count, 0);
 }

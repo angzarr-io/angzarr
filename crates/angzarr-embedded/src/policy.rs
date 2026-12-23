@@ -605,8 +605,8 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// dead-lettered, and holds only its own target: later outputs to that
 /// target wait behind it, unsent, so a target records them in order,
 /// while outputs to other targets, and the source stream's later events,
-/// go on. It is resent at the next step, first, when the
-/// subscription is next opened, and at each resend the host drives on
+/// go on. It is resent at the next step, first, when its
+/// handler is started, and at each resend the host drives on
 /// its own clock ([`Kernel::resend_owed`](crate::Kernel::resend_owed)). Code that needs one output committed
 /// before another chains them: it sends the first, and reacts to the
 /// event that output records by sending the second.

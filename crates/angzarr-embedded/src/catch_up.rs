@@ -1,8 +1,7 @@
 //! The behind diagnostic and the triggered catch-up, in process
 //! (angzarr-project's `docs/design/readiness-admin.md` §5 and §6; decision
 //! 14.166): ReadinessAdminService's ListBehindStreams and CatchUp as this
-//! runtime answers them for the event handlers its registry runs and those
-//! a bus serves, an internal API its host calls in process (decision
+//! runtime answers them for the event handlers its registry runs, an internal API its host calls in process (decision
 //! 14.167). Each answers the service's own messages (`BehindStream`,
 //! `StreamCatchUp`) and takes its request's scope (`CatchUpRequest.scope`),
 //! the local fast path standing in for the RPC.
@@ -37,17 +36,6 @@
 //!   to clear the scope (`ProjectorService.Clear`), then caught up from
 //!   sequence 0; any other handler is refused, its positions never moving
 //!   back.
-//! - **A handler a bus serves** (one the registry does not hold, a bus's
-//!   subscription) is caught up through its bus
-//!   ([`angzarr_bus::Standing::catch_up`]): the serve that runs it hands
-//!   the stream through the stream's lane, as an arriving event's fill
-//!   does, and answers once it settled; asked while no serve runs it, it
-//!   waits for the next. Its sources are its subscription's scope. Once a
-//!   serve of the bus has ended on a store lost for good, none runs again
-//!   (decision 14.164): the catch-up is answered
-//!   [`CatchUpError::StoreLost`] at once, never left waiting; one waiting
-//!   on a bus dropped is answered [`CatchUpError::ComponentNotFound`] at
-//!   once, as one asked after the drop is.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -89,11 +77,6 @@ pub enum CatchUpError {
     /// `ANGZARR_REASON_STORE_DAMAGED`, any other UNAVAILABLE
     /// `ANGZARR_REASON_STORE_UNAVAILABLE`.
     StoreUnavailable { cause: StoreError },
-    /// The store was lost for good under the bus that serves the handler,
-    /// whose serve ended on it and never runs again until the runtime is
-    /// restarted (decision 14.164): UNAVAILABLE
-    /// `ANGZARR_REASON_STORE_LOST`, the loss the `cause`.
-    StoreLost { cause: coded_diagnostic::Report },
     /// A projector that keeps its own position (decision 14.172) did not
     /// say where it is: UNAVAILABLE
     /// `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`, its own failure the
@@ -123,9 +106,9 @@ impl CatchUpError {
             {
                 Code::DataLoss
             }
-            CatchUpError::StoreUnavailable { .. }
-            | CatchUpError::StoreLost { .. }
-            | CatchUpError::PositionUnanswered { .. } => Code::Unavailable,
+            CatchUpError::StoreUnavailable { .. } | CatchUpError::PositionUnanswered { .. } => {
+                Code::Unavailable
+            }
             CatchUpError::PositionCallMissing { .. } => Code::Internal,
         }
     }
@@ -151,7 +134,6 @@ impl Diagnostic for CatchUpError {
                 StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
                 _ => AngzarrReason::StoreUnavailable,
             },
-            CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
             CatchUpError::PositionUnanswered { .. } => AngzarrReason::ProjectorPositionUnanswered,
             CatchUpError::PositionCallMissing { .. } => AngzarrReason::UnhandledHandlerError,
         };
@@ -179,7 +161,6 @@ impl Diagnostic for CatchUpError {
             ],
             CatchUpError::RequestInvalid { field } => vec![(args::FIELD, (*field).into())],
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
-            CatchUpError::StoreLost { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::PositionCallMissing { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::PositionUnanswered { component, cause } => vec![
                 (args::COMPONENT, component.as_str().into()),
@@ -207,20 +188,6 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
         },
         CatchUpError::StoreUnavailable {
             cause: StoreError::PurgeNotEnabled,
-        },
-        CatchUpError::StoreLost {
-            cause: coded_diagnostic::Report::of(&StoreError::Lost {
-                cause: angzarr_ports::Cause::new(
-                    "angzarr-store-sqlite-unavailable",
-                    [
-                        ("errno", angzarr_ports::Arg::Uint(10)),
-                        (
-                            "ext_err_txt",
-                            angzarr_ports::Arg::Str("disk I/O error".to_string()),
-                        ),
-                    ],
-                ),
-            }),
         },
         CatchUpError::PositionUnanswered {
             component: "order-summary".to_string(),
@@ -275,14 +242,12 @@ fn key(cover: &Cover) -> Key {
     )
 }
 
-/// The event handler a call names: the registry's, or a bus's.
+/// The event handler a call names.
 #[derive(Clone)]
 pub(super) enum Handler<'r> {
     Projector(&'r ProjectorEntry),
-    /// A policy or a process manager: its steps run as a chain's.
+    /// A policy or a process manager.
     Stepped,
-    /// A subscription a bus serves, caught up through its standing.
-    Served(angzarr_bus::Standing),
 }
 
 impl Handler<'_> {
@@ -291,7 +256,7 @@ impl Handler<'_> {
     fn keeper(&self) -> Option<&dyn angzarr_router::cpb::ProjectorService> {
         match self {
             Handler::Projector(entry) => entry.handler.keeper(),
-            Handler::Stepped | Handler::Served(_) => None,
+            Handler::Stepped => None,
         }
     }
 }
@@ -489,17 +454,12 @@ impl Kernel {
         self.catch_up(store, component, scope, sampled).await
     }
 
-    /// The event handler the registry runs as `component`, else the
-    /// subscription a bus serves under that name.
+    /// The event handler the registry runs as `component`.
     pub(super) fn handler_named(&self, component: &str) -> Result<Handler<'_>, CatchUpError> {
         if component.is_empty() {
             return Err(CatchUpError::RequestInvalid { field: "component" });
         }
         let named = || component.to_string();
-        // A receiver a served bus runs is caught up by its serve.
-        if let Some(standing) = self.memory().served_by(component) {
-            return Ok(Handler::Served(standing));
-        }
         let projector = (self.registry().projectors().iter()).find(|entry| entry.name == component);
         match (self.registry().kind_of(component), projector) {
             (Some(ComponentKind::Projector), Some(entry)) => Ok(Handler::Projector(entry)),
@@ -512,10 +472,7 @@ impl Kernel {
             (Some(ComponentKind::Aggregate), _) => {
                 Err(CatchUpError::NotEventHandler { component: named() })
             }
-            _ => match self.memory().served_by(component) {
-                Some(standing) => Ok(Handler::Served(standing)),
-                None => Err(CatchUpError::ComponentNotFound { component: named() }),
-            },
+            _ => Err(CatchUpError::ComponentNotFound { component: named() }),
         }
     }
 
@@ -526,12 +483,7 @@ impl Kernel {
         component: &str,
         aggregate: Option<&str>,
     ) -> Result<Vec<String>, CatchUpError> {
-        let mut sources = self.registry().sources_of(component);
-        if sources.is_empty() {
-            let served = self.memory().served_by(component);
-            let read = served.and_then(|standing| standing.sources(component));
-            sources = read.unwrap_or_default();
-        }
+        let sources = self.registry().sources_of(component);
         let Some(aggregate) = aggregate else {
             return Ok(sources);
         };
@@ -570,7 +522,6 @@ impl Kernel {
             Handler::Projector(_) | Handler::Stepped => Err(CatchUpError::ComponentNotFound {
                 component: name.to_string(),
             }),
-            Handler::Served(standing) => served_owed(standing, name, &cover, ran).await,
         }?;
         let _unkept = port.write_letters(None).await;
         let position = self.handler_at(&mut port, (name, &handler), &cover).await?;
@@ -626,34 +577,6 @@ impl Kernel {
             None => port.position(name, cover).await.map_err(unavailable),
         }
     }
-}
-
-/// Subscription `name`'s bus asked to hand `cover`'s stream from its
-/// position to the head read, through its lane; what it dead-lettered in
-/// the answer. Its handler's failure is in the outcome, never the call's;
-/// a store lost for good under the bus is the call's, and so is the bus
-/// dropped while the call waited for its serve (the handler not found).
-async fn served_owed(
-    standing: &angzarr_bus::Standing,
-    name: &str,
-    cover: &Cover,
-    mut ran: Ran,
-) -> Result<Ran, CatchUpError> {
-    if ran.from >= ran.head {
-        return Ok(ran);
-    }
-    let filled = (standing.catch_up(name, cover.clone(), ran.head).await).map_err(|cause| {
-        match cause.code() == AngzarrReason::ComponentStopped.as_str_name() {
-            // The bus was dropped while the catch-up waited for its serve:
-            // no bus serves the handler now, as one asked after finds.
-            true => CatchUpError::ComponentNotFound {
-                component: name.to_string(),
-            },
-            false => CatchUpError::StoreLost { cause },
-        }
-    })?;
-    ran.lettered = filled.lettered;
-    Ok(ran)
 }
 
 /// A named stream's cover checked: an aggregate, and a root of 16 bytes.

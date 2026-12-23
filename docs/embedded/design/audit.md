@@ -486,10 +486,10 @@ to 14.42's rules (a rules version, a state type, an input aggregate), and the ca
 twice, an upcaster for another aggregate or none, a remote source). A
 reader's position is keyed by its name, so a policy, a projector and a
 process manager share one name space: a reader of a name any reader holds,
-of whatever kind, inline or on the application's bus, is refused
+of whatever kind, is refused
 (`ANGZARR_REASON_DUPLICATE_COMPONENT`), since two readers of one name would
 share one position, each skipping what the other handled. Only the readers
-one registry and its bus hold are checked: another registry's kernel and another process are not seen. Each
+one registry holds are checked: another registry's kernel and another process are not seen. Each
 refusal is a spec key, verbatim (the descriptor rules' `ANGZARR_REASON_*`
 readiness keys, `ANGZARR_REASON_DUPLICATE_COMPONENT`).
 
@@ -970,9 +970,9 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   systems) is a policy whose target records the change in its own events.
   A command to a retired or never-created target is a policy bug: decide
   refuses it, and the step fails loudly.
-- **Projectors** run on each step's events once written, catch up
-  from the store (see [Projectors](#projectors)), or are served from it
-  an event at a time (see [The bus](#the-bus)).
+- **Projectors** are handed each step's events once written (see [Event
+  handlers](#event-handlers)), and catch up from the store when an operator
+  asks (see [Projectors](#projectors)).
 
 ### Projectors
 
@@ -984,32 +984,21 @@ remote one (a child's `ProjectorService`) are the same port, with one rule
 for failures (decision 14.41: a bug dead-lettered at once; a retryable
 failure retried under `OnRetryable`, then dead-lettered; its own ABORTED
 is its bug). It
-runs two ways, and a third on [the bus](#the-bus):
+runs three ways:
 
-- **Inline**, registered (`Registry::described_projector`, or
-  `Registry::projector` for a generated one), by its descriptor: after each step, it is handed
-  the step's committed book of each of its sources, and awaited before the
-  call returns; a failure is the caller's `Failure::Projection`, and the
-  commit stands. It records its position per stream in the store's
-  positions under its name, as a policy does, through the same
-  conditional mark: one with none starts a stream at 0, one short of a
-  commit is first handed the events between (another process's commit,
-  history from before it was registered), and its mark moves past what it
-  was handed, or past a failed book with that book's dead letter in one
-  write. `Kernel::resume` (an application's start) catches each up from
-  its mark. Delivery is at least once. A projector a `handle_sync` call
-  names is handed the call's events the same way, from its mark, and its
-  mark moves past them, so the stream's next commit does not hand them
-  again; its failure, or a position the store cannot read, fails the call
-  and moves no mark. Of the named projectors' failures, a store failure
-  is the call's answer whatever failed before it, else the first (owner's
-  ruling "store wins everywhere", 2026-12-12). A named projector's failure
-  is the call's answer over any failure the chain met, a store failure
-  included: the spec's exception to that ruling (sync_modes.feature,
-  C-0677: a named projector that fails after the decision commits fails
-  the whole call `ANGZARR_REASON_SYNC_PROJECTION_FAILED`; no mode waits
-  for reactions, policies and process managers always running
-  asynchronously).
+- **On its own tasks**, registered (`Registry::described_projector`, or
+  `Registry::projector` for a generated one), by its descriptor, as every
+  [event handler](#event-handlers): after a commit it is handed its stream's
+  events from its position on, and no call waits for it.
+- **Named by a call** (`handle_sync`): it is handed the call's events by the
+  call itself, from its position, the events between read from the store
+  first, and its position moves past them, so its own tasks do not hand them
+  again. Its failure, or a position the store cannot read, fails the call and
+  moves no position. Of the named projectors' failures, a store failure is
+  the call's answer whatever failed before it, else the first (owner's ruling
+  "store wins everywhere", 2026-12-12). The decision stands: the call is
+  answered `ANGZARR_REASON_SYNC_PROJECTION_FAILED` (sync_modes.feature,
+  C-0677); no mode waits for reactions.
 - **Caught up**, when an operator asks (`Kernel::catch_up`): one stream, or
   every stream it is behind on, each from where the projector is on it. The
   running handler is asked for a turn of the stream, so what a commit hands
@@ -1044,97 +1033,39 @@ rebuild and the command context): a purged stream reads as never written, so
 an aggregate that decides "exists" on it accepts a re-create, with no
 workaround on folded state.
 
-### The bus
+### Event handlers
 
-The bus is angzarr core's generic bus (`angzarr_bus::Hub`, the
-`angzarr_bus::Bus` interface; angzarr-project's
-`docs/design/bus-interface.md`) hosted on the kernel
-(`Bus::new(Host::new(store, kernel, clock, wait, every, following))`,
-`following` is `Following::Changes(store)` for a store with a change feed
-(a commit costs the streams it touched) or, explicitly and slower,
-`Following::FullScan`; `Host::pushed_by` for the store's push, `Host::retrying` for its retry
-policy), over the store's own transport (`StoreFed`: angzarr core's
-`StoreTransport`, a pull feed woken by the commit, served through
-`Pumped`) or any other push transport (`Bus::over`): one API with the
-distributed coordinator's, held to angzarr core's conformance suite
-(`bus_contract.test.rs`), with nothing of its own beside it. It holds its
-slots and marks only, never an event: each is read from the store when it
-is handed, and a delivery past its stream's mark waits while one fill
-reads the predecessors from the store and hands them first.
+A policy, a process manager and a projector each run on tasks of their own
+(`EventHandlers`), each on a hub of angzarr core's (`angzarr_bus::event_hub`),
+which decides what the handler is given, in what order, and what waits. The
+host gives the tasks a place to run (`Spawn`) and the time (`Time`).
 
-- **Subscribe** a projector (a `Projector`: its name, its `ProjectorService` and
-  whether it keeps its own position,
-  over a `Scope` of aggregates, at a `Credit` of instances)
-  or the registry's policies and process managers (`Bus::registered`, each
-  over its input aggregates, one event of a stream at a time); several subscriptions share one `Bus`,
-  each its own pool, its name the component's (it keys its positions).
-  A subscription named as any reader the registry runs inline (a policy,
-  a projector, a process manager) is refused (never both, and never two
-  readers of one name), and so is a remote source.
-- **One event per instance.** When an instance returns handled, the bus
-  records the event and hands that instance the next owed event of any
-  stream of its scope. No order crosses streams.
+- **Told by commits.** The hub is told which stream has events and how far; it
+  reads them from the store, from the handler's position, and never looks
+  through the store for work. A start takes up only the streams the handler
+  has marked, and sends what a crash left owed in its outbox.
 - **One event of a stream in flight**, always, so a stream is handled in
-  order; work items to run side by side are streams of their own.
-- **A position is one mark** per (subscription, stream), under the
-  subscription's name, written after the handler returns (at least once);
-  a crash hands again only what the mark does not cover. A policy's mark,
-  an inline policy's, is written by the kernel with the step's outputs.
-- **A missing predecessor holds its stream**: its waiting deliveries are
-  held with the retry delay, and at the cap dead-lettered, the letter
-  naming the sequence they wait on (`predecessor-missing`); a sequence is
-  never skipped.
-- **A policy's event is a step through the outbox**
-  (`Kernel::react_served`): the kernel reacts, routes and stamps the
-  outputs, writes them to the outbox with the position in one write,
-  relays each as a step in its target and clears it (a refused command's
-  entry replaced by its HandleRefusal fact's in one write), and settles the
-  inline chain and projectors after it; an entry left pending (a crash, a
-  failure run again) is relayed when the policy is next served
-  (`Kernel::relay_served`), as a served process manager's owed output
-  is sent (the same), before its subscription is
-  served, each with its trigger upcast as its step's was. A store failure
-  there, a relayed step's or one keeping its dead letters included, fails
-  the serve (owner's rulings, 2026-12-12): the entry stays pending (unless
-  its step gave up at the retry cap) and a transient failure is not
-  retried in place. So does an upcaster that could not be reached (a
-  sidecar not described yet), UNAVAILABLE
-  `ANGZARR_REASON_UPCASTER_UNAVAILABLE`: an entry whose trigger it would
-  upcast stays pending, unrelayed (upcasting.md §5: queued deliveries stay
-  queued). Of several failures, a store
-  failure is answered whatever failed before it, as everywhere a step's
-  outputs or owed entries are walked: a served step's outputs, a refused
-  command's replacements, a process manager's outputs, and
-  `Kernel::resume`'s owed outputs, the steps after them and its
-  projectors' catch-up; and a store failure keeping a served step's dead
-  letters is its answer over the step's own failure (owner's ruling
-  "store wins everywhere", 2026-12-12). A relayed step's own failure is
-  the kernel's, dead-lettered or its entry left pending, and the
-  subscription is served. `Kernel::resume` never touches a bus's policy.
-- **Woken by a commit** (the store's `CommitNotify`, armed before each
-  read), with the store's `Watch` token polled on the host's timer as
-  the fallback, which a store without push has alone. A pool reads its
-  streams' heads (one read unit, as a catch-up step does) only when
-  something may have been committed and an instance of it is free.
-- **Failures are classed as an inline projector's**
-  (`Kernel::project_served`): retried to the cap and dead-lettered (the
-  letter kept at the event), then passed or held as the projector's
-  failure setting says (decision 14.163): passed for an
-  event that does not decode; otherwise the letter holds the
-  stream, and the bus hands it nothing more while the letter stands
-  (`Kernel::stopped`, as a served policy's); one not yet dead-lettered is
-  held (`Held { after }`, the retry policy's delay) and handed again, its
-  stream waiting for it. Attempts are counted in memory: a restart
-  resets them. A policy's failure is
-  its step's. Every failure is reported as it happens (`Report::Failed`). A
-  purged stream is handed its tombstone, an event at the next sequence (a
-  policy is not called for it; its position moves past it); a stream with
-  its events below a tombstone deleted is recovered from the tombstone; a
-  fork page is never handed, though its sequence counts.
-- **Runtime-agnostic.** The instances run concurrently inside the serve's
-  one future, with no thread or task of its own; it runs until its `Stop`
-  fires, then drains (no new delivery, what is in flight settled, its
-  position recorded) and returns; what it served is what it reported.
+  order; no order crosses streams, and as many streams at once as the handler
+  has instances.
+- **A position is one mark** per (handler, stream), under the handler's name:
+  written in the step's one write with its outputs, or for a projector after
+  it answers. Delivery is at least once.
+- **A failure holds its stream**, marked, and it alone. A transient failure is
+  tried again after its delay, for as long as it takes; any other is
+  dead-lettered and parks its stream until the letter is replayed or deleted,
+  or halts the handler, as its failure setting says. Each is reported as it
+  happens (`Report::Failed`).
+- **An event the store misses holds its stream** as a failure does: a sequence
+  is never skipped. A purged stream is handed its tombstone, an event at the
+  next sequence; a fork page is never handed, though its sequence counts.
+- **A policy's or a process manager's event is a step through the outbox:**
+  the kernel reacts, routes and stamps the outputs, writes them to the outbox
+  with the position (and a process manager's own events) in one write, sends
+  each as a step in its target and clears it. One left owed holds only its
+  target, and is sent again at the handler's next step or start.
+- **Another process's handler** is told through a feed
+  (`angzarr_bus::event_hub::Feed`): a broker's, or the event stream service's
+  subscription.
 
 ### Re-runs
 
@@ -1631,22 +1562,6 @@ impl<P: ProjectorService> CatchUp<P> {
     pub async fn follow<S: ReadStore + Store + Changes>(&mut self, store: &S, catalog: &Catalog,
         wait: &dyn Time, every: Duration, more: impl FnMut(Option<&Caught>) -> bool)
         -> Result<(), KernelError>;
-}
-// projectors and policies served by instances, an event at a time:
-// angzarr core's angzarr_bus::Bus (subscribe, serve), and nothing beside it
-impl<'h, S> Host<'h, S> {
-    pub fn new(store: &'h S, kernel: &'h Kernel, time: &'h dyn Time,
-        every: Duration, following: angzarr_bus::Following<'h>) -> Host<'h, S>;
-    pub fn pushed_by(self, notify: &'h dyn CommitNotify) -> Host<'h, S>;
-}
-impl<'h, S> Bus<'h, S> {
-    pub fn new(host: Host<'h, S>) -> Bus<'h, S>;
-}
-impl<S: ReadStore + Store + Processed + Watch> angzarr_bus::Bus for Bus<'_, S> {
-    type Projector = Projector;
-    type Policy = Subscribed;   // a registered policy or process manager: Bus::registered
-    type Refused = Misconfigured;
-    type Error = KernelError;
 }
 // registration
 impl Registry {

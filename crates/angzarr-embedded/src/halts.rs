@@ -1,6 +1,5 @@
 //! Who is waiting and why: a handler's streams parked by their letters, the
-//! handler halted by how many are, and the streams it holds in memory at a
-//! failure no letter records. Whether a step is handed ([`Kernel::stopped`]),
+//! handler halted by how many are. Whether a step is handed ([`Kernel::stopped`]),
 //! the park set at a failure, and the halt alerted when that park halts the
 //! handler.
 
@@ -8,17 +7,16 @@ use angzarr_ports::metrics::Metrics;
 use angzarr_proto::v1::Cover;
 
 use super::dead_letter::CallLetters;
-use super::failures::{FailureSetting, RuntimeMemory};
+use super::failures::FailureSetting;
 use super::handle::Kernel;
 use super::log;
-use super::registry::Registry;
 use super::store::{Store, StoreError, StorePort};
 
 impl Kernel {
     /// Whether event handler `handler`, its position at `position` on
     /// `stream`, is handed nothing there (decision 14.163): its stream
     /// parked, or the handler halted, under its failure setting. What a
-    /// bus serving it asks before each step.
+    /// call asks before a step.
     pub(crate) async fn stopped<S: Store>(
         &self,
         store: &S,
@@ -62,7 +60,7 @@ impl Kernel {
         port: &mut StorePort<'_, S>,
         handler: &str,
     ) -> Result<bool, StoreError> {
-        let sources = halt_sources(self.registry(), &self.memory, handler);
+        let sources = self.registry().sources_of(handler);
         let setting = self.failure_setting(handler);
         halted_by_marks(port, handler, (setting, &sources)).await
     }
@@ -70,7 +68,7 @@ impl Kernel {
     /// The halt alerted and gauged when the write that has just parked a
     /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
     pub(crate) async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        let sources = halt_sources(self.registry(), &self.memory, handler);
+        let sources = self.registry().sources_of(handler);
         let setting = self.failure_setting(handler);
         alert_if_halted(port, handler, (setting, &sources), self.measured_by()).await;
     }
@@ -82,29 +80,6 @@ impl Kernel {
     /// restarted.
     pub fn halted(&self, component: &str, held: usize) -> bool {
         self.failure_setting(component).halts_at(held)
-    }
-
-    /// The streams event handler `component`, run inline, holds in memory
-    /// at a retryable failure it did not retry (decision 14.165): no
-    /// letter records them. What a host names among its held streams.
-    pub fn held_in_memory(&self, component: &str) -> Vec<Cover> {
-        self.memory.held_streams(component)
-    }
-}
-
-/// The aggregates event handler `handler` reads, over which its park
-/// marks are counted: the registry's, else those of the bus `memory`
-/// holds that serves it; none when neither knows it.
-pub(crate) fn halt_sources(
-    registry: &Registry,
-    memory: &RuntimeMemory,
-    handler: &str,
-) -> Vec<String> {
-    match registry.sources_of(handler) {
-        sources if !sources.is_empty() => sources,
-        _ => (memory.served_by(handler))
-            .and_then(|standing| standing.sources(handler))
-            .unwrap_or_default(),
     }
 }
 

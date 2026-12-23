@@ -1,6 +1,5 @@
 //! A stream's JetStream subject: `<prefix>.<aggregate>.<edition>.<root>`, one
-//! subject per stream (its [`OrderingKey`](angzarr_bus::OrderingKey)'s
-//! place), so an aggregate's subjects are `<prefix>.<aggregate>.>` and JetStream
+//! subject per stream, so an aggregate's subjects are `<prefix>.<aggregate>.>` and JetStream
 //! keeps a stream's messages in its order.
 //!
 //! Each token is reversible, so a delivery names its stream from its subject

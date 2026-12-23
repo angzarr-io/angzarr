@@ -3,18 +3,13 @@ name = "angzarr-bus"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "angzarr's bus interface: subscriptions of projectors and policies served from a stream store, one trait for the in-process and the distributed bus, and the conformance suite every implementation runs"
+description = "angzarr's components on tasks, and the hub that hands events to its event handlers: what each gets, in what order, and what waits"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
 [features]
-# The conformance suite: `angzarr_bus::contract` and `bus_contract!`. An
-# implementation enables it for its own tests (under dev-dependencies).
-contract = ["dep:tokio", "angzarr-ports/memory", "angzarr-ports/faulty"]
-# The suite's purge checks and the harness's `purge`: an implementation with
-# the purge capability, and the hub reading again from the store every event
-# a delivery carries (a broker's copy may be of a purged event). Off by
-# default.
+# The hub reading again from the store every event a message carries (a
+# broker's copy may be of a purged event). Off by default.
 purge = ["angzarr-ports/purge"]
 
 # The handler types are each implementation's (angzarr-router's traits
@@ -26,8 +21,7 @@ purge = ["angzarr-ports/purge"]
 coded-diagnostic = { workspace = true }
 # `MaybeSend`/`MaybeSync`, the ports' one bound that differs by target.
 angzarr-ports = { path = "../angzarr-ports" }
-# The wire types a delivery names (Cover, EventPage, EventRef, UUID) and
-# `ids::reaction_id`, which the suite checks routed outputs against.
+# The wire types an event is carried in (Cover, EventPage).
 angzarr-proto = { path = "../angzarr-proto" }
 # The channels between a component's callers, its dispatcher and its instances
 # (`component`): an inbox and one-shot replies that know when either end is
@@ -35,21 +29,15 @@ angzarr-proto = { path = "../angzarr-proto" }
 # tokio into the crate.
 futures-channel = "0.3.32"
 
-# The suite's reference run (`contract::reference`), under `contract` only:
-# tokio's timer for the hub's own waits.
-tokio = { version = "1", features = ["time"], optional = true }
-
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
 
-# The suite's reference run (tests/it/contract.rs): the in-memory store, made
-# to fail on demand, on tokio's runtime and timer.
+# The in-memory store, made to fail on demand; and tokio's runtime, for the
+# tests on threads.
 [dev-dependencies]
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
-# Its own suite, so `test-pkg angzarr-bus` builds it alone.
-angzarr-bus = { path = ".", features = ["contract"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).

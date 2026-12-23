@@ -49,12 +49,12 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
             Code::Internal
         )
     );
-    let deep = KernelError::PredecessorMissing {
+    let deep = KernelError::Unreadable {
         stream: Box::new(stream()),
         sequence: 3,
-        missing: 2,
+        reason: coded_diagnostic::Report::new("toy-unread".to_string()),
     };
-    assert_eq!(deep.code(), code!("predecessor-missing"));
+    assert_eq!(deep.code(), code!("unreadable"));
     assert!(deep.as_coded().is_none(), "no spec key: no wire answer");
     assert_eq!(
         coded(KernelError::HandlerUnavailable {
@@ -481,12 +481,12 @@ fn a_store_failure_is_coded_under_its_classs_key_with_its_cause_alone() {
     }
 }
 
-/// Decision 14.164: the bus ends its serve on a store lost for good, and
-/// knows it by the kernel's error, so the kernel's forwarding of the
+/// Decision 14.164: nothing is tried again on a store lost for good, which
+/// a host knows by the kernel's error, so the kernel's forwarding of the
 /// store's error must keep it lost, and nothing else may read as lost (a
-/// passing store taken for lost would end a serve that should have waited).
+/// passing store taken for lost would end what should have waited).
 #[test]
-fn a_kernel_error_is_lost_to_the_bus_only_when_the_store_is_lost() {
+fn a_kernel_error_is_lost_only_when_the_store_is_lost() {
     use angzarr_bus::Lost as _;
     use angzarr_ports::{Cause, StoreError};
 
@@ -503,46 +503,8 @@ fn a_kernel_error_is_lost_to_the_bus_only_when_the_store_is_lost() {
     assert!(!KernelError::SyncNoProjectors.is_lost());
 }
 
-/// Decision 14.164: a bus-served step that met a store lost for good must
-/// answer it lost, at the originating stream or in a step down the chain,
-/// for the bus to end its serve rather than hand the trigger again on a
-/// store that can no longer be trusted; nothing else may read as lost.
-#[test]
-fn a_failure_names_the_lost_stores_cause_only_when_it_met_one() {
-    use angzarr_ports::{Cause, StoreError};
-
-    use super::{Downstream, Failure, KernelError, StepError};
-    let cause = || Cause::new("x-cause", []);
-    let lost = || KernelError::Store(StoreError::Lost { cause: cause() });
-    let down = |error| {
-        Failure::<()>::Downstream(Box::new(Downstream {
-            path: Vec::new(),
-            error,
-            dead_letters: Vec::new(),
-        }))
-    };
-    assert_eq!(lost().lost_cause(), Some(&cause()));
-    assert_eq!(Failure::<()>::Kernel(lost()).lost_cause(), Some(&cause()));
-    assert_eq!(down(StepError::Kernel(lost())).lost_cause(), Some(&cause()));
-    let passing = KernelError::Store(StoreError::transient(cause()));
-    assert_eq!(passing.lost_cause(), None);
-    assert_eq!(Failure::<()>::Kernel(passing.clone()).lost_cause(), None);
-    assert_eq!(down(StepError::Kernel(passing)).lost_cause(), None);
-    let report = coded_diagnostic::Report::of(&lost());
-    assert_eq!(down(StepError::Rejected(report.clone())).lost_cause(), None);
-    assert_eq!(down(StepError::PolicyFailed(report)).lost_cause(), None);
-    assert_eq!(Failure::Rejected(()).lost_cause(), None);
-    let projection = Failure::<()>::Projection {
-        committed: Vec::new(),
-        failures: Vec::new(),
-        dead_letters: Vec::new(),
-    };
-    assert_eq!(projection.lost_cause(), None);
-}
-
 /// A store lost for good whose rollback then failed (a cascade, the loss
-/// first) is still lost: its cause is the loss's, and it is lost to the
-/// bus; a contention whose rollback met a lost store is still contention,
+/// first) is still lost: a contention whose rollback met a lost store is still contention,
 /// classified by its first error, the cause.
 #[test]
 fn a_cascade_is_lost_only_when_its_first_error_is() {
@@ -553,10 +515,8 @@ fn a_cascade_is_lost_only_when_its_first_error_is() {
     let cause = || Cause::new("x-cause", []);
     let rollback = || StoreError::transient(Cause::new("x-rollback", []));
     let lost = KernelError::Store(StoreError::Lost { cause: cause() }.then(rollback()));
-    assert_eq!(lost.lost_cause(), Some(&cause()));
     assert!(lost.is_lost());
     let contended = KernelError::Store(rollback().then(StoreError::Lost { cause: cause() }));
-    assert_eq!(contended.lost_cause(), None);
     assert!(!contended.is_lost());
 }
 

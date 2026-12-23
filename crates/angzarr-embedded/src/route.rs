@@ -148,19 +148,6 @@ pub(crate) fn is_unparseable(error: &CodedError) -> bool {
     unparsed(&error.key, cause.map(String::as_str))
 }
 
-/// [`is_unparseable`], of a failure as the kernel reports it: its code,
-/// and its `cause` arg.
-pub(crate) fn is_unparseable_report(failure: &Report) -> bool {
-    let cause = failure
-        .args()
-        .into_iter()
-        .find_map(|(name, arg)| match arg {
-            Arg::Str(cause) if name == angzarr_proto::v1::reason_args::CAUSE => Some(cause),
-            _ => None,
-        });
-    unparsed(failure.code(), cause.as_deref())
-}
-
 /// Whether `code`, or its `cause`, is the key of an input that does not
 /// parse.
 fn unparsed(code: &str, cause: Option<&str>) -> bool {

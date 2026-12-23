@@ -28,9 +28,9 @@
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
-use angzarr_bus::{Anomalous, Anomaly, Failed, Fault, Outcome, Report};
+use angzarr_bus::{Anomaly, Failed, Fault, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{BoxFuture, Codec, Opaque, Outbox, Park, PositionKey, Write};
+use angzarr_ports::{BoxFuture, Codec, Message, Opaque, Outbox, Page, Park, PositionKey, Write};
 use angzarr_proto::v1::{angzarr_dead_letter::Payload, Cover, EventBook, EventPage};
 use angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_router::error::{Code, CodedError};
@@ -148,10 +148,8 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         told(&Report::Anomaly(&Anomaly {
             subscription: self.name().to_string(),
             stream: book.stream.cover().clone(),
-            kind: Anomalous::Unmoved {
-                sequence: book.next().saturating_sub(1),
-                mark,
-            },
+            sequence: book.next().saturating_sub(1),
+            mark,
         }));
     }
 
@@ -253,7 +251,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             return self.passed(book, None).await;
         }
         let handed = (book.pages.first())
-            .map(|page| super::bus::handed(&events, page))
+            .map(|page| handed(&events, page))
             .unwrap_or_default();
         if projector.keeper().is_some() {
             // Its business code saves the position itself.
@@ -401,7 +399,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             unfinished: mark.waiting.is_some(),
         };
         let stream = book.stream.cover();
-        let (at, page) = ((stream, stands), (&bytes, super::bus::typed(page)));
+        let (at, page) = ((stream, stands), (&bytes, typed(page)));
         let step = (Sampled::at(self.kernel.time()), Driver::OnTasks);
         let store = &*self.store;
         let stepped = match subscribed {
@@ -576,6 +574,30 @@ fn coded_fault(fault: &Fault) -> CodedError {
 /// `report`, no status of whose is known.
 fn coded_report(report: &coded_diagnostic::Report) -> CodedError {
     CodedError::from_diagnostic(Code::Internal, &report.to_wire())
+}
+
+/// `page`'s event, if it is in memory: none where it is carried as its
+/// bytes, which its handler decodes.
+fn typed(page: &Page) -> Option<&Message> {
+    page.event().filter(|event| event.as_opaque().is_none())
+}
+
+/// What of `book` (`page`, upcast) a projector is handed in memory: each
+/// part of the page whose payload is still the type it was carried as.
+fn handed(book: &EventBook, page: &Page) -> Handed {
+    let mut handed = Handed::default();
+    let Some(event) = typed(page) else {
+        return handed;
+    };
+    for part in &book.pages {
+        let at = part.sequence.unwrap_or_default();
+        let same =
+            angzarr_router::page_event(part).is_some_and(|any| any.type_url == event.type_url());
+        if same && at.sequence == page.plain_sequence() {
+            handed.push(&at, event.clone());
+        }
+    }
+    handed
 }
 
 #[cfg(test)]

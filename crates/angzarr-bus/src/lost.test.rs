@@ -1,6 +1,6 @@
-//! Which store failure is a lost store: the one class the bus never retries
-//! in place (decision 14.164). A transient or unwritable store, or a
-//! damaged one, taken for lost would end a serve that should have waited;
+//! Which store failure is a lost store: the one class nothing is tried again on
+//! (decision 14.164). A transient or unwritable store, or a
+//! damaged one, taken for lost would give up what should have waited;
 //! a lost one taken for any other would be retried on a connection that
 //! can no longer be trusted.
 

@@ -151,7 +151,6 @@ pub(crate) fn projector_of(
 /// serves (its generated trait, so one in this process and one in another
 /// are held alike), and whether it keeps its own position (decision
 /// 14.172), as its descriptor declares it. A clone is the same projector.
-/// What a [`Bus`](super::Bus)'s subscription hands events to.
 #[derive(Clone)]
 pub struct Projector {
     name: String,

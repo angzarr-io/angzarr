@@ -82,13 +82,13 @@ fn a_spec_keyed_kernel_failure_keeps_its_key_args_and_status() {
 /// status its recovery names.
 #[test]
 fn any_other_kernel_failure_is_its_own_code_under_its_recovery() {
-    let error = KernelError::PredecessorMissing {
+    let error = KernelError::Unreadable {
         stream: Box::new(Cover {
             aggregate: "player".to_string(),
             ..Default::default()
         }),
         sequence: 3,
-        missing: 2,
+        reason: angzarr_embedded::coded_diagnostic::Report::new("toy-unread".to_string()),
     };
     assert!(error.as_coded().is_none(), "the case is not spec-keyed");
     assert_eq!(error.recovery(), Recovery::Bug);

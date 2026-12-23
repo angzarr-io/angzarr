@@ -2,7 +2,7 @@
 //! generated registration: run after the commit by the kernel, one
 //! instance for every stream, the events its interface lists alone, and
 //! its `Bug` dead-lettered, at once, or, marked retryable, retried to the
-//! kernel's cap, beside a call and on a bus; and caught up from the store.
+//! kernel's cap; and caught up from the store.
 
 use angzarr_embedded::Settings;
 use std::convert::Infallible;

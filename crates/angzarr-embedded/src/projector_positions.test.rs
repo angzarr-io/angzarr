@@ -1,6 +1,6 @@
 //! A projector's position: every event reader records how far it is on
-//! each stream and is handed every event at least once, a projector the
-//! bus hands an event at a time through the same reads and the same
+//! each stream and is handed every event at least once, a projector
+//! handed an event at a time through the same reads and the same
 //! conditional mark as a policy. A projector with no
 //! position starts each stream at 0; one behind a commit is handed what it
 //! missed first; a restart resumes each stream from its mark. A SIMPLE

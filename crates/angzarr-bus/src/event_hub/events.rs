@@ -181,3 +181,7 @@ fn run_from(start: u64, pages: Vec<EventPage>, end: u64) -> impl Iterator<Item =
         follows
     })
 }
+
+#[cfg(all(test, feature = "purge"))]
+#[path = "events.test.rs"]
+mod tests;
