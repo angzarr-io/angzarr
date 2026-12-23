@@ -403,7 +403,7 @@ pub(crate) async fn file(
     let calls = make(settings.connections, options.clone()).await?;
     let reads = make(settings.readers, options.clone().read_only(true)).await?;
     let watch = make(1, options).await?;
-    let connections = SqliteConnections::on_file(calls, reads, watch, backups);
+    let connections = SqliteConnections::on_file(calls, reads, watch, backups).probed();
     #[cfg(test)]
     let connections = connections.counted(opened);
     Ok(connections)

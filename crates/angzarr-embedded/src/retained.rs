@@ -406,6 +406,10 @@ impl<S: EventStore> EventStore for Retained<'_, S> {
         self.store.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.store.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.store.covers(aggregate).await
     }

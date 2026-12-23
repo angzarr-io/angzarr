@@ -1292,6 +1292,60 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
     writer.shutdown().await;
 }
 
+/// Why (decision 14.200; `health.md` §4): the bus pauses while the store's
+/// medium refuses writes, so once it has paused no write of the bus's can
+/// find room, and an application no caller sends commands to makes no other.
+/// Nothing found out that the disk had room again: the bus stood still
+/// until a restart. The App's test writes find out, and the bus takes up
+/// the event it could not handle, with no call made to the App.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_that_met_a_full_disk_goes_on_after_it_with_no_call() {
+    use angzarr_embedded::angzarr_ports::Cause;
+    use angzarr_embedded::v1::RuntimeCondition;
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let mut seated = registry();
+    (seated.described_policy(seating_descriptor(), seating())).unwrap();
+    let app = App::builder(Arc::new(faulty.clone()), seated)
+        .spawn_on(crate::counted::current())
+        .rejoin_on(angzarr_embedded::Backoff {
+            initial: Duration::from_millis(1),
+            max: Duration::from_millis(5),
+            ..crate::bus::REJOIN
+        })
+        .bus_over(Flaky::over(&store, 0))
+        .start()
+        .await
+        .expect("the bus serves");
+    served(app.standing(), &[POLICY]).await;
+    let full = angzarr_embedded::StoreError::unwritable(Cause::new("x-disk-full", []));
+    faulty.refuse_writes(Some(full));
+    let writer = App::builder(Arc::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the writer starts");
+    writer
+        .handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("committed by another writer");
+    let conditions = app.runtime_conditions();
+    until(|| conditions.holds(RuntimeCondition::Unwritable)).await;
+    until(|| faulty.probes() >= 3).await;
+    assert!(
+        conditions.holds(RuntimeCondition::Unwritable),
+        "the test writes met the full disk too"
+    );
+    assert!(pages(&store, &cover("player")).is_empty());
+
+    faulty.refuse_writes(None);
+    until(|| !pages(&store, &cover("player")).is_empty()).await;
+    assert!(app.runtime_readiness().conditions.is_empty());
+    app.shutdown().await;
+    writer.shutdown().await;
+}
+
 /// Why (silent-error audit F2): the App's bus is served under its
 /// store's identity (decision 14.172), what each self-positioned projector
 /// is asked under. A failed read of it was taken as "no identity", the bus

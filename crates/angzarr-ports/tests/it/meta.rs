@@ -188,6 +188,10 @@ enum Bug {
     PositionOnlyDropped,
     /// A writer that lost a race lands its pages after the winner's.
     LastWriterWins,
+    /// A sound store refuses its test write.
+    ProbeRefused,
+    /// A test write leaves an event of its own.
+    ProbeLeavesAnEvent,
     // ---- purge
     #[cfg(feature = "purge")]
     /// A purge keeps the snapshot.
@@ -1457,6 +1461,17 @@ impl EventStore for Broken {
     fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
         let offered: &dyn angzarr_ports::DynLetterReads = self;
         (!self.is(Bug::LetterReadsHidden)).then_some(offered)
+    }
+
+    async fn probe(&self) -> Result<(), StoreError> {
+        if self.is(Bug::ProbeRefused) {
+            return Err(StoreError::unwritable(angzarr_ports::Cause::new("x", [])));
+        }
+        if self.is(Bug::ProbeLeavesAnEvent) {
+            let own = contract::main_stream("account", 9);
+            contract::append(&self.inner, own, 0, &[contract::page(0, 1)]).await?;
+        }
+        self.inner.probe().await
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
@@ -2987,6 +3002,16 @@ fn the_append_checks_catch_a_gap_and_an_unchecked_expected_length() {
 }
 
 #[test]
+fn the_probe_check_catches_a_sound_store_refusing_it_and_one_that_leaves_something() {
+    catches!(
+        a_probe_lands_and_leaves_the_store_as_it_was,
+        broken,
+        ProbeRefused,
+        ProbeLeavesAnEvent
+    );
+}
+
+#[test]
 fn the_empty_append_check_catches_one_that_skips_the_check_or_creates() {
     catches!(
         an_empty_append_checks_and_creates_nothing,
@@ -3790,6 +3815,7 @@ fn an_honest_broken_store_passes_every_check() {
         append_checks_the_expected_length_and_continuity,
         append_refuses_a_stale_first_sequence,
         an_empty_append_checks_and_creates_nothing,
+        a_probe_lands_and_leaves_the_store_as_it_was,
         read_is_bounded_by_from_and_to,
         a_read_of_no_such_stream_is_empty_at_zero,
         a_read_past_the_end_is_empty_but_knows_the_end,
@@ -4347,6 +4373,10 @@ mod migrations {
             command_id: Uuid,
         ) -> Result<Vec<EventPage>, StoreError> {
             self.data.find_command(stream, command_id).await
+        }
+
+        async fn probe(&self) -> Result<(), StoreError> {
+            self.data.probe().await
         }
 
         async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {

@@ -127,6 +127,10 @@ impl EventStore for Counting {
         self.inner.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.inner.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.count(|calls| calls.covers += 1);
         self.inner.covers(aggregate).await

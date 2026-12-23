@@ -163,6 +163,10 @@ impl EventStore for Closable {
         self.store.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.store.probe().await
+    }
+
     async fn covers(
         &self,
         aggregate: &str,

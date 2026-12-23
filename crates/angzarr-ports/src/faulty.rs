@@ -14,6 +14,9 @@
 //!   through [`EventStore::outbox`] or the store itself).
 //!   [`FaultyStore::fail_replay_record`] fails one replay record
 //!   ([`DeadLetterStore::record_replay`]).
+//! - **A medium that refuses** ([`FaultyStore::refuse_writes`]): every
+//!   write fails, the test write ([`EventStore::probe`]) with them, until
+//!   the test says it takes them again: a full disk, then room.
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, position read,
@@ -186,6 +189,10 @@ struct Hook<S> {
 /// What a test told the store, and what the store saw.
 struct Script<S> {
     faults: VecDeque<Fault>,
+    /// What the medium refuses every write with, while it does.
+    refusing: Option<StoreError>,
+    /// Test writes made.
+    probes: u32,
     hooks: Vec<Hook<S>>,
     writes: Vec<WriteRecord>,
     attempts: u32,
@@ -225,6 +232,8 @@ impl<S> Default for Script<S> {
     fn default() -> Self {
         Script {
             faults: VecDeque::new(),
+            refusing: None,
+            probes: 0,
             hooks: Vec::new(),
             writes: Vec::new(),
             attempts: 0,
@@ -312,6 +321,24 @@ impl<S> FaultyStore<S> {
     /// place of any faults still due; once they run out, nothing does.
     pub fn fail(&self, faults: impl IntoIterator<Item = Fault>) {
         self.script().faults = faults.into_iter().collect();
+    }
+
+    /// The medium refuses every write from now with `refusal` (a full disk,
+    /// say), or takes them again (`None`): a write, a purge, an outbox
+    /// clear, a feed cursor kept and a test write ([`EventStore::probe`])
+    /// each fail with it, landing nothing. The faults still due wait.
+    pub fn refuse_writes(&self, refusal: Option<StoreError>) {
+        self.script().refusing = refusal;
+    }
+
+    /// The medium's refusal of a write, while it refuses.
+    fn medium_takes_writes(&self) -> Result<(), StoreError> {
+        self.script().refusing.clone().map_or(Ok(()), Err)
+    }
+
+    /// Test writes tried ([`EventStore::probe`]).
+    pub fn probes(&self) -> u32 {
+        self.script().probes
     }
 
     /// The `nth` stream read from now (1: the next) fails: the store could
@@ -519,6 +546,9 @@ impl<S> FaultyStore<S> {
     fn next_fault(&self) -> Fault {
         let mut script = self.script();
         script.attempts += 1;
+        if let Some(refusal) = &script.refusing {
+            return Fault::Error(refusal.clone());
+        }
         script.faults.pop_front().unwrap_or(Fault::Sound)
     }
 
@@ -552,6 +582,9 @@ where
 {
     let fails = {
         let mut script = locked(script);
+        if let Some(refusal) = &script.refusing {
+            return Err(refusal.clone());
+        }
         let made = script.clears;
         script.clears += 1;
         script.failing_clears.remove(&made)
@@ -667,6 +700,16 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         self.inner.find_command(stream, command_id).await
     }
 
+    /// The store underneath's test write, counted
+    /// ([`FaultyStore::probes`]): refused while the medium refuses
+    /// ([`FaultyStore::refuse_writes`]), and by no scripted fault, which is
+    /// a write's.
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.script().probes += 1;
+        self.medium_takes_writes()?;
+        self.inner.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.inner.covers(aggregate).await
     }
@@ -758,14 +801,16 @@ impl<S: crate::Purge> crate::Purge for FaultyStore<S> {
     }
 }
 
-/// The cursors underneath, forwarded, never failed: a fault is a write's,
-/// a read's or the feed's.
+/// The cursors underneath, forwarded: a scripted fault is a write's, a
+/// read's or the feed's, so only a medium that refuses writes
+/// ([`FaultyStore::refuse_writes`]) refuses to keep one.
 impl<S: FeedCursors> FeedCursors for FaultyStore<S> {
     async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
         self.inner.feed_cursor(key).await
     }
 
     async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
+        self.medium_takes_writes()?;
         self.inner.keep_feed_cursor(key, cursor).await
     }
 }

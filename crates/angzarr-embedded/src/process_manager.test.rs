@@ -882,6 +882,10 @@ impl crate::EventStore for Unkept {
         self.0.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), angzarr_ports::StoreError> {
+        self.0.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, angzarr_ports::StoreError> {
         self.0.covers(aggregate).await
     }

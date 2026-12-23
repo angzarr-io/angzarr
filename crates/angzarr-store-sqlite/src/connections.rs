@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use angzarr_ports::CommitSignal;
 use sqlx::sqlite::SqlitePool;
+use sqlx_core::sync::AsyncSemaphore;
 
 use crate::connect::Backer;
 use crate::returns::{Returns, Taken};
@@ -77,9 +78,20 @@ pub(crate) struct Held {
     pub(crate) returns: Arc<Returns>,
     /// Where a backup before a migration is written: see [`Backups`].
     pub(crate) backups: Backups,
+    /// The way to open a test write's connection, where whoever made these
+    /// gave one ([`crate::connect`] does, for a file).
+    pub(crate) probing: Option<Probing>,
     /// How many connections [`crate::connect`] opened for these.
     #[cfg(test)]
     pub(crate) opened: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// How a store tests that its file takes writes
+/// ([`EventStore::probe`](angzarr_ports::EventStore::probe)): one
+/// connection at a time.
+pub(crate) struct Probing {
+    /// Held by the test write under way.
+    pub(crate) turn: AsyncSemaphore,
 }
 
 /// Where a store writes the backup it takes before a migration or an undo
@@ -133,10 +145,22 @@ impl SqliteConnections {
                 signal: CommitSignal::new(),
                 returns: Arc::default(),
                 backups,
+                probing: None,
                 #[cfg(test)]
                 opened: Arc::default(),
             }),
         }
+    }
+
+    /// These, a store over them able to open a connection for its test
+    /// write.
+    pub(crate) fn probed(mut self) -> Self {
+        Arc::get_mut(&mut self.held)
+            .expect("given as they are made")
+            .probing = Some(Probing {
+            turn: AsyncSemaphore::new(true, 1),
+        });
+        self
     }
 
     /// These, counting the connections opened for them on `opened`.

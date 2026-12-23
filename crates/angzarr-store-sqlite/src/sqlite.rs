@@ -1625,6 +1625,13 @@ impl EventStore for SqliteStore {
             .await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        if let Some(probing) = &self.conn.held.held().probing {
+            let _turn = probing.turn.acquire(1).await;
+        }
+        Ok(())
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn.exec().await?.covers(aggregate).await
     }
@@ -2635,6 +2642,10 @@ mod handover_tests;
 #[cfg(test)]
 #[path = "held.test.rs"]
 mod held_tests;
+
+#[cfg(test)]
+#[path = "probe_write.test.rs"]
+mod probe_write_tests;
 
 #[cfg(test)]
 #[path = "runtime_state.test.rs"]

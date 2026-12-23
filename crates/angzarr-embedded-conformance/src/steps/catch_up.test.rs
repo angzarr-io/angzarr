@@ -690,6 +690,10 @@ impl EventStore for Counted {
         self.store.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.store.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.listing();
         self.turn().await;

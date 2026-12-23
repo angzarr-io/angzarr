@@ -221,6 +221,10 @@ impl<S: EventStore> EventStore for Observed<S> {
         self.answered(self.store.find_command(stream, command_id).await)
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.store.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.answered(self.store.covers(aggregate).await)
     }

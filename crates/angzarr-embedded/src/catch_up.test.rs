@@ -245,6 +245,10 @@ impl angzarr_ports::EventStore for Broken {
         Err((self.0)())
     }
 
+    async fn probe(&self) -> Result<(), crate::StoreError> {
+        Err((self.0)())
+    }
+
     async fn covers(&self, _aggregate: &str) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
         Err((self.0)())
     }

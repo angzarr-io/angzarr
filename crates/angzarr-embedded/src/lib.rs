@@ -136,6 +136,7 @@ mod policy;
 mod projector;
 mod publish;
 mod reactor;
+mod recover;
 mod registry;
 mod retained;
 mod root;
