@@ -9,8 +9,9 @@ use std::sync::Arc;
 use angzarr_embedded::angzarr_ports::runtime_readiness::Statuses;
 use angzarr_embedded::angzarr_ports::{BoxFuture, Cause};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, RuntimeCondition, StateDescriptor,
@@ -32,32 +33,34 @@ const SEATED: &str = "test.table.v1.Seated";
 /// A table that answers its one command with its one event.
 struct Table;
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![SEAT.to_string()]
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![Any {
-                    type_url: format!("/{SEATED}"),
-                    value: Default::default(),
-                }],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "1".to_string(),
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![Any {
+                        type_url: format!("/{SEATED}"),
+                        value: Default::default(),
+                    }],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("it takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("it takes no facts") })
     }
 }
 

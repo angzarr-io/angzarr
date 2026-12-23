@@ -706,7 +706,7 @@ impl<'k> Kernel<'k> {
                     .as_ref()
                     .map(|cover| port.handed(cover, &book.pages));
                 let projected = (book, &typed.unwrap_or_default(), true);
-                (self.project_book(&entry.name, &*entry.handler, projected, letters)).await
+                (self.project_book(&entry.name, entry.handler.service(), projected, letters)).await
             }
             Receiver::Policy(policy) => {
                 let reacted = run.react_at(port, policy, book, &[], &[]).await;
@@ -994,7 +994,7 @@ impl Kernel<'_> {
     /// whose positions the store keeps.
     fn kept(&self, handler: &str) -> Option<KeptPositions> {
         let projector = (self.registry.projectors().iter()).find(|entry| entry.name == handler);
-        KeptPositions::of(Arc::clone(&projector?.handler))
+        KeptPositions::of(projector?.handler.clone())
     }
 
     /// `handler`'s next sequence on `stream`: what its own tracker

@@ -14,8 +14,10 @@ use angzarr_ports::{DeadLetterStore as _, LetterId};
 use angzarr_bus::StopHandle;
 
 use crate::angzarr_router::cpb;
+use crate::angzarr_router::cpb::IngesterService;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
-use crate::angzarr_router::router::IngesterComponent;
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::account;
 use crate::toys::prelude::*;
 use crate::toys::{cover, no_retries, payloads, registry, stored, AccountEvent};
@@ -151,104 +153,112 @@ fn closed() -> CodedError {
     CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-payments-db-closed", [])
 }
 
-impl IngesterComponent for Payments {
-    fn name(&self) -> &str {
-        INGESTER
-    }
-
-    async fn read(&self, req: &cpb::ReadRequest) -> Result<cpb::ReadResponse, CodedError> {
-        if req.feed == SECOND {
-            return Ok(self.read_second(read_past(req.from.as_ref())));
-        }
-        let from = read_past(req.from.as_ref());
-        {
-            let mut db = self.db();
-            db.calls.push(format!("read {from}"));
-            if db.reads_failing > 0 {
-                db.reads_failing -= 1;
-                return Err(closed());
+impl IngesterService for Payments {
+    fn read<'a>(
+        &'a self,
+        req: &'a cpb::ReadRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReadResponse, CodedError>> {
+        Box::pin(async move {
+            if req.feed == SECOND {
+                return Ok(self.read_second(read_past(req.from.as_ref())));
             }
-        }
-        let rootless = self.db().rootless;
-        let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
-        let facts: Vec<cpb::IngestedFact> = left
-            .map(|(id, n)| cpb::IngestedFact {
-                cover: Some(crate::v1::Cover {
-                    root: payments().root.filter(|_| rootless != Some(n)),
-                    ..Default::default()
-                }),
-                fact: Some(crate::pack(&account::fact::PaymentReceived {
-                    cents: n as i64 * 100,
-                })),
-                external_id: id.to_string(),
-                after: Some(past(n)),
+            let from = read_past(req.from.as_ref());
+            {
+                let mut db = self.db();
+                db.calls.push(format!("read {from}"));
+                if db.reads_failing > 0 {
+                    db.reads_failing -= 1;
+                    return Err(closed());
+                }
+            }
+            let rootless = self.db().rootless;
+            let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
+            let facts: Vec<cpb::IngestedFact> = left
+                .map(|(id, n)| cpb::IngestedFact {
+                    cover: Some(crate::v1::Cover {
+                        root: payments().root.filter(|_| rootless != Some(n)),
+                        ..Default::default()
+                    }),
+                    fact: Some(crate::pack(&account::fact::PaymentReceived {
+                        cents: n as i64 * 100,
+                    })),
+                    external_id: id.to_string(),
+                    after: Some(past(n)),
+                })
+                .collect();
+            if facts.is_empty() {
+                if let Some(stop) = &self.db().stop {
+                    stop.fire();
+                }
+                return Ok(cpb::ReadResponse::default());
+            }
+            Ok(cpb::ReadResponse {
+                facts,
+                through: Some(past(RECORDS.len() as u64)),
             })
-            .collect();
-        if facts.is_empty() {
-            if let Some(stop) = &self.db().stop {
-                stop.fire();
-            }
-            return Ok(cpb::ReadResponse::default());
-        }
-        Ok(cpb::ReadResponse {
-            facts,
-            through: Some(past(RECORDS.len() as u64)),
         })
     }
 
-    async fn positions(
-        &self,
-        req: &cpb::FeedPositionsRequest,
-    ) -> Result<cpb::FeedPositionsResponse, CodedError> {
-        let mut db = self.db();
-        db.calls.push("positions".to_string());
-        db.stamped.push(req.store.clone());
-        if db.closed {
-            // Asked again after its failure: the serve never took the
-            // first failure for "never read"; stop it there.
-            let asked = db.calls.iter().filter(|call| *call == "positions").count();
-            if let (2.., Some(stop)) = (asked, &db.stop) {
-                stop.fire();
+    fn positions<'a>(
+        &'a self,
+        req: &'a cpb::FeedPositionsRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::FeedPositionsResponse, CodedError>> {
+        Box::pin(async move {
+            let mut db = self.db();
+            db.calls.push("positions".to_string());
+            db.stamped.push(req.store.clone());
+            if db.closed {
+                // Asked again after its failure: the serve never took the
+                // first failure for "never read"; stop it there.
+                let asked = db.calls.iter().filter(|call| *call == "positions").count();
+                if let (2.., Some(stop)) = (asked, &db.stop) {
+                    stop.fire();
+                }
+                return Err(closed());
             }
-            return Err(closed());
-        }
-        let mut positions = vec![cpb::FeedPosition {
-            feed: FEED.to_string(),
-            cursor: db.held.map(past),
-        }];
-        if let Some(held) = db.second {
-            positions.push(cpb::FeedPosition {
-                feed: SECOND.to_string(),
-                cursor: held.map(past),
-            });
-        }
-        Ok(cpb::FeedPositionsResponse { positions })
+            let mut positions = vec![cpb::FeedPosition {
+                feed: FEED.to_string(),
+                cursor: db.held.map(past),
+            }];
+            if let Some(held) = db.second {
+                positions.push(cpb::FeedPosition {
+                    feed: SECOND.to_string(),
+                    cursor: held.map(past),
+                });
+            }
+            Ok(cpb::FeedPositionsResponse { positions })
+        })
     }
 
-    async fn advance(
-        &self,
-        req: &cpb::FeedAdvanceRequest,
-    ) -> Result<cpb::FeedAdvanceResponse, CodedError> {
-        let (to, from) = (read_past(req.past.as_ref()), read_past(req.held.as_ref()));
-        let mut db = self.db();
-        if req.feed == SECOND {
-            db.calls.push(format!("{SECOND}: advance {to}"));
-            db.second = Some(Some(to));
-            return Ok(cpb::FeedAdvanceResponse {});
-        }
-        db.calls.push(format!("advance {to} from {from}"));
-        db.stamped.push(req.store.clone());
-        if std::mem::take(&mut db.moved_once) {
-            db.held = Some(to);
-            return Err(moved(to, from));
-        }
-        if let Some(store) = db.watched.clone() {
-            db.at_advance.push(recorded(&store));
-        }
-        if db.held.unwrap_or(0) < to {
-            db.held = Some(to);
-        }
-        Ok(cpb::FeedAdvanceResponse {})
+    fn advance<'a>(
+        &'a self,
+        req: &'a cpb::FeedAdvanceRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::FeedAdvanceResponse, CodedError>> {
+        Box::pin(async move {
+            let (to, from) = (read_past(req.past.as_ref()), read_past(req.held.as_ref()));
+            let mut db = self.db();
+            if req.feed == SECOND {
+                db.calls.push(format!("{SECOND}: advance {to}"));
+                db.second = Some(Some(to));
+                return Ok(cpb::FeedAdvanceResponse {});
+            }
+            db.calls.push(format!("advance {to} from {from}"));
+            db.stamped.push(req.store.clone());
+            if std::mem::take(&mut db.moved_once) {
+                db.held = Some(to);
+                return Err(moved(to, from));
+            }
+            if let Some(store) = db.watched.clone() {
+                db.at_advance.push(recorded(&store));
+            }
+            if db.held.unwrap_or(0) < to {
+                db.held = Some(to);
+            }
+            Ok(cpb::FeedAdvanceResponse {})
+        })
     }
 }
 
@@ -697,21 +707,21 @@ fn an_aggregate_described_again_to_take_a_command_an_ingester_sends_is_refused()
 /// aggregate by its descriptor alone.
 struct Unasked;
 
-impl crate::angzarr_router::router::CommandHandler for Unasked {
-    fn name(&self) -> &str {
-        "account"
+impl crate::angzarr_router::cpb::CommandHandlerService for Unasked {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move { unreachable!("registered, never asked") })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        unreachable!("registered, never asked")
-    }
-
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("registered, never asked")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("registered, never asked") })
     }
 }
 

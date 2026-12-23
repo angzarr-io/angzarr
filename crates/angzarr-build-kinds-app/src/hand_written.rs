@@ -1,36 +1,37 @@
 //! Components written by hand in place of generated ones, naming nothing of
 //! the generator's but the domain layer's types and the names
-//! (`crate::names`): the tally, angzarr-router's `ProjectorHandler`, and a
+//! (`crate::names`): the tally, a `ProjectorService`, and a
 //! policy on angzarr-router's `PolicyDispatch`, each registered by the
 //! generated one's descriptor (`Registry::described_projector`,
 //! `Registry::described_policy`): the proto stays their only declaration.
 
+use angzarr_router::Deadline;
 use angzarr_router::cpb;
+use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::{self, PolicyDispatch};
-use angzarr_router::router::ProjectorHandler;
+use angzarr_router::send::BoxFuture;
 use prost::Name as _;
 
 /// Counts the ledger's events, a committed book at a time. Its name is its
 /// descriptor's once registered.
 pub struct Tally;
 
-impl ProjectorHandler for Tally {
-    fn name(&self) -> &str {
-        crate::names::TALLY
-    }
-
-    async fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let events = req.events.clone().unwrap_or_default();
-        let aggregate = events
-            .cover
-            .as_ref()
-            .map_or("", |cover| cover.aggregate.as_str());
-        println!("tally: {} events from {aggregate}", events.pages.len());
-        Ok(cpb::ProjectResponse::default())
+impl ProjectorService for Tally {
+    fn project<'a>(
+        &'a self,
+        req: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let events = req.events.clone().unwrap_or_default();
+            let aggregate = events
+                .cover
+                .as_ref()
+                .map_or("", |cover| cover.aggregate.as_str());
+            println!("tally: {} events from {aggregate}", events.pages.len());
+            Ok(cpb::ProjectResponse::default())
+        })
     }
 }
 

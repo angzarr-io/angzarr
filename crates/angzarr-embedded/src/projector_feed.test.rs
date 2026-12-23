@@ -252,8 +252,14 @@ fn caught_up_with_idle(stored: bool) -> (Counting, Registry, Recorder, CatchUp<R
     }
     let recorder = Recorder::default();
     let mut catch_up = match stored {
-        true => CatchUp::tracked(&["account"], recorder.clone(), durable(store.memory())).unwrap(),
-        false => CatchUp::new(&["account"], recorder.clone()).unwrap(),
+        true => CatchUp::tracked(
+            "recorder",
+            &["account"],
+            recorder.clone(),
+            durable(store.memory()),
+        )
+        .unwrap(),
+        false => CatchUp::new("recorder", &["account"], recorder.clone()).unwrap(),
     };
     let first = changed(&mut catch_up, &store, &registry);
     assert_eq!(first.map(|c| c.handed().len()), Some(IDLE as usize));

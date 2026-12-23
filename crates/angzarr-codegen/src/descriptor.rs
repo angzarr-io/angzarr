@@ -102,12 +102,10 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             sends: component.sends.clone(),
             per_call: component.per_call.into(),
         }),
-        // A generated projector keeps no position of its own: a projector
-        // that does (decision 14.172) is hand-written, answering its keeper.
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
             input_aggregates: component.sources.clone(),
             accepts_resequenced: component.accepts_resequenced,
-            keeps_position: false,
+            keeps_position: component.keeps_position,
             per_call: component.per_call.into(),
         }),
     };

@@ -3,20 +3,22 @@
 //! handled there, for the application's own command and for a policy's
 //! step alike, and its answer comes back as a local aggregate's would.
 //!
-//! The coordinator here is a fake [`CoordinatorPort`]: it records every
+//! The coordinator here is a fake [`CommandHandlerCoordinatorService`]: it records every
 //! command (`Handle`) and fact (`Record`) it is handed and answers with
 //! what the test gave it.
 
 use crate::toys::Declares as _;
 use std::sync::{Arc, Mutex};
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
     self, HandleRequest, HandleResponse, ProjectRequest, ProjectResponse, RecordRequest,
     RecordResponse,
 };
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use super::*;
 use crate::toys::prelude::*;
@@ -79,44 +81,57 @@ impl FakeCoordinator {
     }
 
     /// The test's answer, for a call on `cover`.
-    fn reply(&self, cover: Option<crate::v1::Cover>) -> Coordinated<'_> {
-        let reply = self.reply.clone();
-        Box::pin(async move {
-            match reply {
-                Reply::Failed(error) => Err(error),
-                Reply::Refused(refusal) => Ok(Answered::Refused(refusal)),
-                Reply::Events(delivery, payloads) => Ok(Answered::Accepted {
+    fn reply(&self, cover: Option<&crate::v1::Cover>) -> Result<CommandResult, CodedError> {
+        let answer = match self.reply.clone() {
+            Reply::Failed(error) => return Err(error),
+            Reply::Refused(refusal) => command_result::Answer::Refused(refusal),
+            Reply::Events(delivery, payloads) => {
+                let page = |(n, payload): (usize, Any)| EventPage {
+                    sequence: Some(Sequence::at(n as u64)),
+                    body: Some(crate::v1::event_page::Body::Event(payload)),
+                    ..EventPage::default()
+                };
+                let mut accepted = Accepted {
                     events: Some(EventBook {
-                        cover,
-                        pages: payloads
-                            .into_iter()
-                            .enumerate()
-                            .map(|(n, payload)| EventPage {
-                                sequence: Some(Sequence::at(n as u64)),
-                                body: Some(crate::v1::event_page::Body::Event(payload)),
-                                ..EventPage::default()
-                            })
-                            .collect(),
+                        cover: cover.cloned(),
+                        pages: payloads.into_iter().enumerate().map(page).collect(),
                         ..EventBook::default()
                     }),
-                    delivery,
-                }),
+                    ..Accepted::default()
+                };
+                accepted.set_delivery(delivery);
+                command_result::Answer::Accepted(accepted)
             }
+        };
+        Ok(CommandResult {
+            answer: Some(answer),
         })
     }
 }
 
-impl CoordinatorPort for FakeCoordinator {
-    fn handle(&self, book: CommandBook) -> Coordinated<'_> {
-        let cover = book.cover.clone();
-        self.handed.lock().unwrap().push(book);
-        self.reply(cover)
+impl CommandHandlerCoordinatorService for FakeCoordinator {
+    fn handle<'a>(
+        &'a self,
+        book: &'a CommandBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        self.handed.lock().unwrap().push(book.clone());
+        Box::pin(std::future::ready(self.reply(book.cover.as_ref())))
     }
 
-    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
-        let cover = book.cover.clone();
-        self.recorded.lock().unwrap().push(book);
-        self.reply(cover)
+    fn record<'a>(
+        &'a self,
+        book: &'a ReferenceBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+        self.recorded.lock().unwrap().push(book.clone());
+        let recorded = self.reply(book.cover.as_ref()).map(|result| {
+            let Some(command_result::Answer::Accepted(accepted)) = result.answer else {
+                panic!("a fact is never refused");
+            };
+            accepted
+        });
+        Box::pin(std::future::ready(recorded))
     }
 }
 
@@ -126,34 +141,36 @@ fn deposited() -> Vec<Any> {
 }
 
 /// An in-process aggregate, `till`, hand-written as the router's
-/// `CommandHandler`: every command is answered with one `Rung` event.
+/// `CommandHandlerService`: every command is answered with one `Rung` event.
 struct Till;
 
 const RUNG: &str = "toy.till.v1.Rung";
 
-impl CommandHandler for Till {
-    fn name(&self) -> &str {
-        "Till"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.till.v1.Ring".to_string()]
-    }
-
-    async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        Ok(HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(&format!("/{RUNG}"))],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "till-1".to_string(),
+impl CommandHandlerService for Till {
+    fn handle<'a>(
+        &'a self,
+        _: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(&format!("/{RUNG}"))],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "till-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        Err(CodedError::bug("toy-till-records-no-fact", []))
+    fn record<'a>(
+        &'a self,
+        _: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-till-records-no-fact", [])) })
     }
 }
 
@@ -204,17 +221,10 @@ fn deposit(n: u128) -> CommandBook {
 fn an_aggregate_resolves_to_a_local_handler_or_a_remote_coordinator() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let registry = registry_with(&coordinator);
-    assert!(
-        matches!(registry.target("till"), Some(Target::Local(h)) if h.name() == "Till"),
-        "{:?}",
-        registry.target("till")
-    );
-    assert!(
-        matches!(registry.target("bank"), Some(Target::Remote(_))),
-        "{:?}",
-        registry.target("bank")
-    );
-    assert!(registry.target("nowhere").is_none());
+    assert!(registry.handler("till").is_some() && registry.remote_coordinator("till").is_none());
+    assert!(registry.handler("bank").is_none() && registry.remote_coordinator("bank").is_some());
+    assert!(registry.handler("nowhere").is_none());
+    assert!(registry.remote_coordinator("nowhere").is_none());
 }
 
 /// One aggregate is handled in one place: routing an aggregate registered here
@@ -517,16 +527,22 @@ fn till_policy(name: &str, source: &str) -> PolicyDispatch {
     PolicyDispatch::new(name).on_event(source, RUNG, |_, _| Ok(vec![]))
 }
 
-/// A projector, as the router's `ProjectorHandler`, that projects nothing.
+/// A projector, as the generated `ProjectorService`, that projects nothing.
 struct Quiet;
 
-impl angzarr_router::router::ProjectorHandler for Quiet {
+impl angzarr_router::cpb::ProjectorService for Quiet {
+    fn project<'a>(
+        &'a self,
+        _: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move { Ok(ProjectResponse::default()) })
+    }
+}
+
+impl crate::toys::Named for Quiet {
     fn name(&self) -> &str {
         "quiet"
-    }
-
-    async fn dispatch(&self, _: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        Ok(ProjectResponse::default())
     }
 }
 
@@ -594,7 +610,10 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
         })
     );
     assert!(registry.remote("vault", coordinator.clone()).is_ok());
-    assert!(registry.target("bank").is_none(), "not routed remote");
+    assert!(
+        registry.remote_coordinator("bank").is_none(),
+        "not routed remote"
+    );
 }
 
 /// Remote defaults are the remote coordinator's (owner ruling): a command

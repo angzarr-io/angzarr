@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_bus::{Outcome, Report};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
 use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
-use angzarr_embedded::angzarr_router::router::ProjectorHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, ProjectorDescriptor, ReadinessCondition,
 };
@@ -42,25 +44,30 @@ impl View {
     }
 }
 
-impl ProjectorHandler for View {
+impl ProjectorService for View {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.clone().unwrap_or_default().pages;
+            let types = pages.iter().filter_map(|page| {
+                let event = angzarr_embedded::angzarr_router::page_event(page)?;
+                Some(event.type_url.trim_start_matches('/').to_string())
+            });
+            self.seen.lock().unwrap().extend(types);
+            match self.failing.load(Ordering::SeqCst) {
+                true => Err(CodedError::bug("toy-view-down", [])),
+                false => Ok(cpb::ProjectResponse::default()),
+            }
+        })
+    }
+}
+
+impl crate::described::Named for View {
     fn name(&self) -> &str {
         VIEW
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let pages = request.events.clone().unwrap_or_default().pages;
-        let types = pages.iter().filter_map(|page| {
-            let event = angzarr_embedded::angzarr_router::page_event(page)?;
-            Some(event.type_url.trim_start_matches('/').to_string())
-        });
-        self.seen.lock().unwrap().extend(types);
-        match self.failing.load(Ordering::SeqCst) {
-            true => Err(CodedError::bug("toy-view-down", [])),
-            false => Ok(cpb::ProjectResponse::default()),
-        }
     }
 }
 

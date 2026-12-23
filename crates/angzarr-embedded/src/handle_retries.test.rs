@@ -7,6 +7,8 @@
 //! (sync inline), nothing is retried and a transient failure is owed,
 //! never lettered.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -128,16 +130,24 @@ struct FlakyProjector {
     calls: Arc<AtomicUsize>,
 }
 
-impl angzarr_router::router::ProjectorHandler for FlakyProjector {
+impl angzarr_router::cpb::ProjectorService for FlakyProjector {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            match self.calls.fetch_add(1, SeqCst) < self.fail_first {
+                true => Err(down()),
+                false => Ok(cpb::ProjectResponse::default()),
+            }
+        })
+    }
+}
+
+impl crate::toys::Named for FlakyProjector {
     fn name(&self) -> &str {
         "flaky-view"
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        match self.calls.fetch_add(1, SeqCst) < self.fail_first {
-            true => Err(down()),
-            false => Ok(cpb::ProjectResponse::default()),
-        }
     }
 }
 
@@ -250,7 +260,43 @@ struct FlakyPolicy {
     translates: Arc<AtomicUsize>,
 }
 
-impl angzarr_router::router::PolicyComponent for FlakyPolicy {
+impl angzarr_router::cpb::PolicyService for FlakyPolicy {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            if self.calls.fetch_add(1, SeqCst) < self.fail_first {
+                return Err(down());
+            }
+            let record = crate::pack(&crate::toys::ledger::Record {
+                source_sequence: 0,
+                cents: 1,
+            });
+            let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
+            Ok(cpb::ReactResponse {
+                outputs: crate::angzarr_router::policy::caused_by(
+                    vec![output],
+                    first_page(request),
+                ),
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            self.translates.fetch_add(1, SeqCst);
+            Err(CodedError::bug("toy-translates-nothing", []))
+        })
+    }
+}
+
+impl crate::toys::Named for FlakyPolicy {
     fn name(&self) -> &str {
         "flaky-policy"
     }
@@ -260,28 +306,6 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::ledger::Record)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        if self.calls.fetch_add(1, SeqCst) < self.fail_first {
-            return Err(down());
-        }
-        let record = crate::pack(&crate::toys::ledger::Record {
-            source_sequence: 0,
-            cents: 1,
-        });
-        let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
-        Ok(cpb::ReactResponse {
-            outputs: crate::angzarr_router::policy::caused_by(vec![output], first_page(request)),
-        })
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        self.translates.fetch_add(1, SeqCst);
-        Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
 
@@ -492,7 +516,38 @@ fn a_kernel_answers_the_snapshot_policy_it_was_given() {
 /// handler cannot take (a negative payment: its ingest panics, a bug).
 struct NegativePayment;
 
-impl angzarr_router::router::PolicyComponent for NegativePayment {
+impl angzarr_router::cpb::PolicyService for NegativePayment {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let from_one = request.events.as_ref().and_then(|t| t.cover.as_ref())
+                == Some(&cover("account", 1));
+            let outputs = match from_one {
+                true => vec![crate::angzarr_router::policy::fact(
+                    cover("account", 2).root,
+                    crate::toys::AccountFact::PaymentReceived(-1).to_any(),
+                )],
+                false => Vec::new(),
+            };
+            Ok(cpb::ReactResponse {
+                outputs: crate::angzarr_router::policy::caused_by(outputs, first_page(request)),
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-translates-nothing", [])) })
+    }
+}
+
+impl crate::toys::Named for NegativePayment {
     fn name(&self) -> &str {
         "negative-payment"
     }
@@ -502,28 +557,6 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let from_one =
-            request.events.as_ref().and_then(|t| t.cover.as_ref()) == Some(&cover("account", 1));
-        let outputs = match from_one {
-            true => vec![crate::angzarr_router::policy::fact(
-                cover("account", 2).root,
-                crate::toys::AccountFact::PaymentReceived(-1).to_any(),
-            )],
-            false => Vec::new(),
-        };
-        Ok(cpb::ReactResponse {
-            outputs: crate::angzarr_router::policy::caused_by(outputs, first_page(request)),
-        })
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
 
@@ -600,7 +633,34 @@ fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_
 /// A policy answering the account's opening with a fact for the ledger.
 struct FactToLedger;
 
-impl angzarr_router::router::PolicyComponent for FactToLedger {
+impl angzarr_router::cpb::PolicyService for FactToLedger {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let recorded = crate::pack(&crate::toys::ledger::Recorded {
+                source_sequence: 0,
+                cents: 1,
+            });
+            let fact = crate::outputs::output("ledger", ledger_root(), recorded, true);
+            Ok(cpb::ReactResponse {
+                outputs: crate::angzarr_router::policy::caused_by(vec![fact], first_page(request)),
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-translates-nothing", [])) })
+    }
+}
+
+impl crate::toys::Named for FactToLedger {
     fn name(&self) -> &str {
         "fact-to-ledger"
     }
@@ -610,24 +670,6 @@ impl angzarr_router::router::PolicyComponent for FactToLedger {
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::ledger::Recorded)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let recorded = crate::pack(&crate::toys::ledger::Recorded {
-            source_sequence: 0,
-            cents: 1,
-        });
-        let fact = crate::outputs::output("ledger", ledger_root(), recorded, true);
-        Ok(cpb::ReactResponse {
-            outputs: crate::angzarr_router::policy::caused_by(vec![fact], first_page(request)),
-        })
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
 
@@ -682,21 +724,21 @@ fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
 /// A ledger whose business process answers every command with `answer`.
 struct Answering(CodedError);
 
-impl angzarr_router::router::CommandHandler for Answering {
-    fn name(&self) -> &str {
-        "ledger"
+impl angzarr_router::cpb::CommandHandlerService for Answering {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move { Err(self.0.clone()) })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Err(self.0.clone())
-    }
-
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Err(self.0.clone())
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { Err(self.0.clone()) })
     }
 }
 

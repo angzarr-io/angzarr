@@ -29,7 +29,6 @@ pub mod error;
 pub mod policy;
 pub mod process_manager;
 pub mod projector;
-pub mod reactor;
 pub mod rebuild;
 pub mod router;
 pub mod send;
@@ -45,7 +44,11 @@ pub use angzarr_proto::v1 as pb;
 /// 14.118): angzarr-core's angzarr-proto-component, what each kind of
 /// business logic is handed and answers. `cpb::X` is
 /// `angzarr_proto_component::v1::X`. The services that carry them are
-/// generated beside them; the router serves none (its host does).
+/// generated beside them, each as one trait that names no transport
+/// (`cpb::CommandHandlerService`, `cpb::PolicyService`,
+/// `cpb::ProjectorService`, `cpb::ReactorService`, ...): what a component
+/// written by hand implements, this crate's dispatchers do, and a runtime
+/// calls. The router serves none over gRPC (its host does).
 pub use angzarr_proto_component::v1 as cpb;
 
 /// angzarr-core's wire-type crates, re-exported so a dependent names the
@@ -53,6 +56,10 @@ pub use angzarr_proto_component::v1 as cpb;
 /// `cpb`'s).
 pub use angzarr_proto;
 pub use angzarr_proto_component;
+
+/// How long a call of a component may take: what every service's trait
+/// takes beside its message.
+pub use angzarr_proto::Deadline;
 
 use angzarr_proto::Any;
 

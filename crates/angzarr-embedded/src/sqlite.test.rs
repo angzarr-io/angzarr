@@ -4,6 +4,8 @@
 //! store alone. A tally (every command adds to a count, and a negative is a
 //! bug that panics) and the toys' account, ledger and bookkeeping policy.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::testing::Ready;
 use crate::toys::Declares as _;
 use std::fmt;
@@ -652,17 +654,25 @@ async fn measure_a_commands_round_trips() {
 /// A projector that is handed books and answers nothing.
 struct Quiet;
 
-impl crate::angzarr_router::router::ProjectorHandler for Quiet {
+impl crate::angzarr_router::cpb::ProjectorService for Quiet {
+    fn project<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            crate::angzarr_router::cpb::ProjectResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
+    > {
+        Box::pin(async move { Ok(crate::angzarr_router::cpb::ProjectResponse::default()) })
+    }
+}
+
+impl crate::toys::Named for Quiet {
     fn name(&self) -> &str {
         "quiet"
-    }
-
-    async fn dispatch(
-        &self,
-        _: &crate::angzarr_router::cpb::ProjectRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, crate::angzarr_router::error::CodedError>
-    {
-        Ok(crate::angzarr_router::cpb::ProjectResponse::default())
     }
 }
 
@@ -688,7 +698,7 @@ async fn a_caught_up_catch_up_reads_each_stream_once() {
             .unwrap();
         }
         had = streams;
-        let mut catch_up = crate::CatchUp::new(&["tally"], Quiet).unwrap();
+        let mut catch_up = crate::CatchUp::new("quiet", &["tally"], Quiet).unwrap();
         let first = catch_up.step(&store, registry.catalog()).await.unwrap();
         assert_eq!(first.handed().len(), usize::from(streams));
         let before = store.round_trips();
@@ -869,7 +879,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
     );
     let mut bus = crate::Bus::new(host);
     let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::MIN);
-    let quiet: Box<dyn crate::angzarr_router::router::DynProjectorHandler> = Box::new(Quiet);
+    let quiet = crate::toys::held(Quiet);
     let scope = angzarr_bus::Scope::aggregate("account");
     let subscription = angzarr_bus::Subscription::projector(scope.clone(), credit, quiet);
     assert!(bus.subscribe(subscription).is_ok());

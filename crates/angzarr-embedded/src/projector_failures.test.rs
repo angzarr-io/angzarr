@@ -7,6 +7,8 @@
 //! a retryable failure is held in the runtime's memory, with no letter
 //! (decision 14.165).
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
@@ -66,31 +68,36 @@ impl Fails {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Fails {
+impl crate::angzarr_router::cpb::ProjectorService for Fails {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let stream = book.cover.clone().unwrap_or_default();
+            if self.failing.lock().unwrap().contains(&stream) {
+                return Err(match self.how {
+                    How::Bug => CodedError::bug("toy-view-down", []),
+                    How::Retryable => {
+                        CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-view-away", [])
+                    }
+                    How::Undecodable => CodedError::bug(crate::PayloadError::DECODE, []),
+                });
+            }
+            let mut seen = self.seen.lock().unwrap();
+            for page in &book.pages {
+                seen.push((stream.clone(), page.plain_sequence()));
+            }
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Fails {
     fn name(&self) -> &str {
         "summary"
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let stream = book.cover.clone().unwrap_or_default();
-        if self.failing.lock().unwrap().contains(&stream) {
-            return Err(match self.how {
-                How::Bug => CodedError::bug("toy-view-down", []),
-                How::Retryable => {
-                    CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-view-away", [])
-                }
-                How::Undecodable => CodedError::bug(crate::PayloadError::DECODE, []),
-            });
-        }
-        let mut seen = self.seen.lock().unwrap();
-        for page in &book.pages {
-            seen.push((stream.clone(), page.plain_sequence()));
-        }
-        Ok(cpb::ProjectResponse::default())
     }
 }
 

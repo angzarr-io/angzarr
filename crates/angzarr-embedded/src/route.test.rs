@@ -11,8 +11,9 @@ use coded_diagnostic::code;
 fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
     use crate::toys::{account, command, cover, registry, Ready};
     use angzarr_proto::v1::AngzarrReason;
+    use angzarr_router::cpb::CommandHandlerService;
     use angzarr_router::cpb::HandleRequest;
-    use angzarr_router::router::DynCommandHandler;
+    use angzarr_router::Deadline;
 
     let registry = registry();
     let stream = cover("account", 1);
@@ -37,7 +38,7 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
         ..HandleRequest::default()
     };
     let handler = registry.handler("account").expect("registered");
-    let error = DynCommandHandler::handle(handler, &request)
+    let error = CommandHandlerService::handle(handler, &request, Deadline::NONE)
         .ready()
         .expect_err("the persisted event does not fold");
     assert_eq!(error.key, AngzarrReason::FoldFailed.as_str_name());

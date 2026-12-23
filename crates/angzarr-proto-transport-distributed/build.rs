@@ -26,6 +26,8 @@ use std::path::PathBuf;
 mod descriptor;
 #[path = "../angzarr-proto/build_reasons.rs"]
 mod reasons;
+#[path = "../angzarr-proto/build_services.rs"]
+mod services;
 #[path = "../angzarr-proto/build_support.rs"]
 mod support;
 
@@ -62,17 +64,15 @@ fn main() {
         .enable_type_names()
         .file_descriptor_set_path(out.join("file_descriptor_set.bin"))
         .bytes(["."]);
-    tonic_prost_build::configure()
-        .build_client(true)
-        .build_server(true)
-        .build_transport(false)
+    services::write_services(&mut config, true);
+    config
         .extern_path(".io.angzarr.v1", "::angzarr_proto::v1")
         // angzarr-proto's `Any`, whose value is a `Bytes`.
         .extern_path(".google.protobuf.Any", "::angzarr_proto::Any")
         .extern_path(".sererr.v1", "crate::sererr::v1")
         .extern_path(".io.cloudevents.v1", "crate::cloudevents::v1")
-        .compile_with_config(config, &files, std::slice::from_ref(&root))
-        .expect("tonic: compile angzarr's io.angzarr.transport.distributed.v1 protos");
+        .compile_protos(&files, std::slice::from_ref(&root))
+        .expect("prost: compile angzarr's io.angzarr.transport.distributed.v1 protos");
 
     let set = std::fs::read(out.join("file_descriptor_set.bin")).expect("read the descriptor set");
     reasons::reason_keys(&root, &out, &set, PACKAGE, &["DistributedReason"]);

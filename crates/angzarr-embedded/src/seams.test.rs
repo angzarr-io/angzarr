@@ -5,6 +5,8 @@
 //! and sent at the head it was shaped from, shaped again when it loses
 //! the race.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use std::cell::Cell;
 
@@ -690,44 +692,52 @@ impl std::future::Future for YieldOnce {
 /// the stream it was handed.
 struct Suspending;
 
-impl crate::angzarr_router::router::CommandHandler for Suspending {
-    fn name(&self) -> &str {
-        "Till"
+impl crate::angzarr_router::cpb::CommandHandlerService for Suspending {
+    fn handle<'a>(
+        &'a self,
+        request: &'a crate::angzarr_router::cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            crate::angzarr_router::cpb::HandleResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
+    > {
+        Box::pin(async move {
+            use crate::angzarr_router::cpb::{handle_response, HandleResponse};
+            YieldOnce(false).await;
+            let root = request
+                .history
+                .as_ref()
+                .and_then(|e| e.cover.as_ref())
+                .and_then(|c| c.root.as_ref())
+                .map_or(0, |r| r.value[15]);
+            let refusal = crate::toys::toy_refusal(&Mark(root));
+            match crate::rejection(Mark(root), refusal) {
+                crate::angzarr_router::error::HandlerError::Refused(refusal) => {
+                    Ok(HandleResponse {
+                        answer: Some(handle_response::Answer::Refused(refusal.into_packed())),
+                        rules_version: "till-1".to_string(),
+                    })
+                }
+                other => panic!("a refusal: {other:?}"),
+            }
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.till.v1.Ring".to_string()]
-    }
-
-    async fn handle(
-        &self,
-        request: &crate::angzarr_router::cpb::HandleRequest,
-    ) -> Result<crate::angzarr_router::cpb::HandleResponse, crate::angzarr_router::error::CodedError>
-    {
-        use crate::angzarr_router::cpb::{handle_response, HandleResponse};
-        YieldOnce(false).await;
-        let root = request
-            .history
-            .as_ref()
-            .and_then(|e| e.cover.as_ref())
-            .and_then(|c| c.root.as_ref())
-            .map_or(0, |r| r.value[15]);
-        let refusal = crate::toys::toy_refusal(&Mark(root));
-        match crate::rejection(Mark(root), refusal) {
-            crate::angzarr_router::error::HandlerError::Refused(refusal) => Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Refused(refusal.into_packed())),
-                rules_version: "till-1".to_string(),
-            }),
-            other => panic!("a refusal: {other:?}"),
-        }
-    }
-
-    async fn record(
-        &self,
-        _request: &crate::angzarr_router::cpb::RecordRequest,
-    ) -> Result<crate::angzarr_router::cpb::RecordResponse, crate::angzarr_router::error::CodedError>
-    {
-        unreachable!("a till takes no facts")
+    fn record<'a>(
+        &'a self,
+        _request: &'a crate::angzarr_router::cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            crate::angzarr_router::cpb::RecordResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
+    > {
+        Box::pin(async move { unreachable!("a till takes no facts") })
     }
 }
 

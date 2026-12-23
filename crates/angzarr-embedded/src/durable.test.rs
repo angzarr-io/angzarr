@@ -6,6 +6,8 @@
 //! caller waits for is the caller's: its failure is answered, its line
 //! logged, and nothing kept.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
@@ -322,19 +324,22 @@ fn a_policys_refused_command_is_never_logged_as_a_fact_not_recorded() {
     assert!(facts.is_empty(), "no fact was sent: {facts:?}");
 }
 
-/// A projector (a `ProjectorHandler`) that fails with a bug.
+/// A projector (a `ProjectorService`) that fails with a bug.
 struct Broken;
 
-impl angzarr_router::router::ProjectorHandler for Broken {
+impl angzarr_router::cpb::ProjectorService for Broken {
+    fn project<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-view-broken", [])) })
+    }
+}
+
+impl crate::toys::Named for Broken {
     fn name(&self) -> &str {
         "broken-view"
-    }
-
-    async fn dispatch(
-        &self,
-        _: &crate::angzarr_router::cpb::ProjectRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, CodedError> {
-        Err(CodedError::bug("toy-view-broken", []))
     }
 }
 

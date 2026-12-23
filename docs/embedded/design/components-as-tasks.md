@@ -1,7 +1,7 @@
 # Embedded components as isolated tasks: design
 
-Status: **target design**, reached by the slices of §5. S0's interface
-tests are written; S1 and S2 are done; S3 to S7 remain, and parts of S4 are
+Status: **target design**, reached by the slices of §5. S0 to
+S3 are done; S4 to S7 remain, and parts of S4 are
 in place (§5, S4). Tracked as task `gloomy-widget`, with the rows it relates to
 (`hydrated-fiftieth`, `crested-wrongness`, `unsent-transfer`; §6).
 
@@ -11,11 +11,11 @@ Code is cited by symbol. A file is named only where a symbol needs one.
 
 Each component of an embedded application (an aggregate, a policy, a
 process manager, a projector) runs as its own tasks, behind the spec's
-generated gRPC service traits, and every other component reaches it only
+generated service traits, and every other component reaches it only
 through a client of that trait. In one process the client is local: the
 proto request moves over a bounded in-memory channel with a one-shot reply,
 with no serialisation, no network and no loopback transport. Across
-processes the client is tonic's. To a caller a local component, a child
+processes the client is gRPC's. To a caller a local component, a child
 process and a distributed one are the same trait.
 
 Why:
@@ -86,8 +86,8 @@ angzarr code starts its own runtime.
   - `Bus<'h, S, T>` wraps `angzarr_bus::Hub<'h, T, P, KernelDispatch>`, which
     borrows its positions (`&'h P`).
   - A bus serves the registry's policies and process managers
-    (`Bus::registered`); a bus projector is a boxed `DynProjectorHandler`
-    subscription.
+    (`Bus::registered`); a bus projector is a `Projector` (its name, its
+    `ProjectorService` and whether it keeps its own position).
   - The hub keeps per-(subscription, stream) marks in lanes:
     `Positions::marks` is read once per serve, and `CreditGate` admits by
     `OrderingKey` up to `Credit`, all inside ONE `serve` future (no spawn).
@@ -96,17 +96,17 @@ angzarr code starts its own runtime.
     them. Served or driven (§2.1), the handlers are the
     same.
   - **A policy step**, `Kernel::react_served` (`served.rs`), follows the
-    outbox design: `Run::orders` (`PolicyComponent::react` in-process
-    through angzarr-router's `DynPolicyComponent`, its outputs checked and
+    outbox design: `Run::orders` (`PolicyService::react`, its outputs checked and
     stamped), written to the outbox with the policy's position past the
     trigger in one write (`StorePort::write_managed`), then relayed
     through the one outbox path a process manager's outputs take
     (`Run::relay_entries`, `Run::send_owed`, `Run::sent`,
     `StorePort::clear_entry`):
     - a local target is decided in the same future (`coordinator::decide`
-      over the target's `DynCommandHandler`) and written through the
+      over the target's `CommandHandlerService`) and written through the
       `StorePort`;
-    - a remote target is reached through `forward` (`CoordinatorPort`).
+    - a remote target is reached through `forward`
+      (`CommandHandlerCoordinatorService`).
     - An output left owed holds only its target; it is sent again at the
       owner's next step (`Run::relay_owed_first`), when its subscription is
       next opened (`Kernel::relay_served`), and on the host's clock
@@ -175,7 +175,7 @@ angzarr code starts its own runtime.
     `MaybeSend` bounds, re-exported by angzarr-ports and angzarr-embedded.
   - A child is called through `RemoteCommandHandler`, `RemotePolicyHandler`,
     `RemoteProcessManagerHandler`, `RemoteProjectorHandler` and
-    `RemoteUpcaster`, which implement angzarr-router's traits by calling the
+    `RemoteUpcaster`, which implement the generated service traits by calling the
     generated tonic clients over the supervised `Link`'s channel,
     angzarr-proto-status mapping errors back.
   - The seam is tokio-specific; angzarr-embedded-host is native only, so that
@@ -198,11 +198,11 @@ angzarr code starts its own runtime.
 | # | What is shared | Between | Symbol |
 |---|---|---|---|
 | X1 | One future: an App given no bus drives every receiver on the caller's call | the called aggregate, every policy, process manager and projector its events reach, every target | `Bus::drive` (angzarr-embedded-host `driven.rs`) |
-| X2 | One `&Registry` read by all components, the targets' `DynCommandHandler` called directly | policy to target | `Run::attempt` through `coordinator::decide` |
+| X2 | One `&Registry` read by all components, the targets' `CommandHandlerService` called directly | policy to target | `Run::attempt` through `coordinator::decide` |
 | X3 | One store handle (`StorePort`) writing several components' rows in one step | the policy's outbox entries and position, then the target's events, then the entry cleared | `StorePort::write_managed`, `StorePort::write`, `StorePort::clear_entry` |
 | X4 | The caller's answer carries other components' outcomes | caller and downstream components | `Handled::books`, `Failure::Downstream`, `Failure::Projection` |
 | X5 | A SIMPLE call's named projector runs in the caller's future: its position is its own, but its run and its failure are the caller's | projector and command | `Kernel::project_waited`, `sync::Waited::project` |
-| X6 | Rust-only metadata beside Describe | registry and component | `PolicyEntry::declared`, `DescribedProjector`, `name()`/`sources()` on the router traits |
+| X6 | Rust-only metadata beside Describe | registry and component | `PolicyEntry`, `DescribedProjector` |
 | X7 | A source's upcaster called inside the policy's run | the source aggregate's upcaster and the policy | `Run::parts` through `Catalog::upcast_pages` |
 | X8 | `Arc<Mutex<..>>` lanes inside the hub, shared by every instance of a subscription | within one component | `Hub` internals |
 
@@ -225,42 +225,37 @@ remove.
     `ProcessManagerCoordinatorService.Execute` rpc, reusing as much of the
     policy path as it can. It is a spec change (§4 item 8); S5 needs it, S0 to
     S3 do not.
-- **D2. Send: generated `MaybeSend` service twins.**
-  - Per service, angzarr-build generates a twin of tonic's server trait: the
-    same rpcs and messages (`tonic::Request<M>` in,
-    `Result<tonic::Response<R>, tonic::Status>` out, `&self`), its futures
-    `MaybeSend`. It is named `<svc>_twin::<Svc>Twin`
-    (`projector_coordinator_service_twin::ProjectorCoordinatorServiceTwin`),
-    beside tonic's `<svc>_server` and `<svc>_client` modules. A twin is
-    needed because tonic's traits require `Send` futures and a wasm
-    component's are not.
-  - On native the twin bridges to tonic in two ways:
-    - `<svc>_twin::Served<T>`, a newtype serving a twin as tonic's server
-      trait;
-    - the twin implemented for tonic's `<Svc>Client<Channel>`, so the gRPC
-      client is a twin.
-  - Not two blanket impls (`impl<T: Svc> Twin for T` and
-    `impl<T: Twin> Svc for T`), because together they make each trait
-    unimplementable directly (E0119).
-  - `tonic::Request` carries the caller's deadline (`grpc-timeout`) into the
-    local client, which is what makes the two clients' deadlines the same.
+- **D2. One generated trait for each service, free of tonic.**
+  - The build of each proto crate writes, for every service whose calls are
+    all unary, a trait of the service's own name: each call takes the
+    spec's message and a `Deadline`, and answers the message or a
+    `CodedError`, its future boxed and `MaybeSend`. A call an implementation
+    leaves out answers UNIMPLEMENTED. A trait of its own is needed because
+    tonic's require `Send` futures, which a wasm component's are not, and
+    because the router links no tonic.
+  - With the crate's gRPC stubs (native), `<svc>_grpc` holds the other two
+    ends: `Client<T>`, the trait over a tonic channel, and `Server<T>`, an
+    implementation served as tonic's service. Both go through the one
+    status conversion (D3), and carry the deadline as `grpc-timeout`.
+  - A registration, a coordinator and a client all name the one trait:
+    there is no second one to adapt to.
   - `MaybeSend`, `MaybeSync` and `BoxFuture` are angzarr-proto's, so the
-    twins in the proto crates reach them; angzarr-ports and angzarr-router
+    traits in the proto crates reach them; angzarr-ports and angzarr-router
     re-export them, so their dependents name them as before. They are the
     one bound that differs by target: `Send` (or `Sync`) on every target but
     `wasm32`, and nothing there.
 - **D3. Errors.**
   - There is one coded error type, angzarr-proto's `CodedError` (`code`,
     `key`, `args` and the `errors` it lists): tonic-free, wasm-safe, and
-    every component's failure shape. It is the error inside the local
-    machinery (S2); the twin (S3) speaks `tonic::Status`.
+    every component's failure shape. It is what the service traits (D2) and
+    the local machinery (S2) answer.
   - `CodedError` to and from `Status` is written once, in
     angzarr-proto-status, above angzarr-proto and tonic (its codegen only):
-    for the generated local clients, angzarr-coordinator-grpc and
-    angzarr-embedded-host. Not in angzarr-proto or angzarr-router, because
+    for the generated gRPC clients and servers, angzarr-coordinator-grpc
+    and angzarr-embedded-host. Not in angzarr-proto or angzarr-router, because
     neither may link tonic (R10, `just router-no-grpc`).
-  - The S3 test compares the two clients' statuses byte for byte (code,
-    message, details).
+  - The S3 suite compares what the two clients answer: the message, or the
+    code, key and args.
 - **D4. Describe.** Each task answers `ComponentService.Describe` from its
   descriptor; registration builds the task from a `ComponentDescriptor`.
 - **D5. Handle answers its own stream only.** Handle answers once its own
@@ -355,13 +350,12 @@ Each is shown to the owner before it lands.
    - the bus is offered per store key, not over one store only, behind the
      same `bus_over` and `bus_from_store` API, and `start` returns once
      every subscription is subscribed;
-   - the `Remote*Handler` types become tonic clients of the twin traits.
+   - the `Remote*Handler` types become the generated gRPC clients of the service
+     traits.
 6. Proto crates and codegen:
-   - generated `MaybeSend` service twins with `Served<T>` and the tonic
-     client as a twin, in the proto crates;
-   - generated `local::services::Local<Svc>` clients in angzarr-embedded,
-     which then depends on angzarr-proto-transport-distributed (and
-     angzarr-proto-component `services`);
+   - one generated trait for each service with its gRPC client and server, in
+     the proto crates, and `angzarr_embedded::Local`, the two coordinator
+     services' client in process (S3, in place);
    - codegen goldens change, then `ANGZARR_EMBEDDED_REV` and
      `ANGZARR_BUILD_REV` move in a later commit;
    - new public module `angzarr_bus::component` (S2, in place), and
@@ -407,12 +401,12 @@ the next free decision, the key's the next free value of `AngzarrReason`):
 - The channels are executor-free and wasm-safe (`futures-channel`).
 - Deadlines and backoff use the `Time` the host supplies (Q7).
 - tonic's stubs compile for wasm32 (checked for angzarr-proto-component
-  `services`), but they need `Send`; hence D2's twins.
+  `services`), but they need `Send`; hence D2's traits.
 - On wasm there is one thread, so "N instances" interleave cooperatively.
   Stall isolation holds only for a business call that yields; a blocking
   call blocks everything.
-- angzarr-router stays tonic-free (`just router-no-grpc`, R10). The twins
-  live in the proto crates; `just wasm-router` is unaffected.
+- angzarr-router stays tonic-free (`just router-no-grpc`, R10). The traits
+  live in the proto crates, their gRPC ends behind a feature; `just wasm-router` is unaffected.
 
 ## 5. Slices, in dependency order
 
@@ -422,13 +416,12 @@ in `*.test.rs` beside the code and say why.
 
 ### S0. Design by test: the tests that fix S1 to S3's interfaces (written)
 
-The tests on branch `test/gloomy-s0-interfaces` fix the interfaces. S1's and
-S2's are in place and green, brought to what the design settled since: the
-local client's in angzarr-bus (S2 lists their form). S3's, the dual-client
-harness, waits for S3:
+The tests fix the interfaces, and are in place and green, brought to what
+the design settled since: the local client's in angzarr-bus (S2 lists their
+form), the dual-client harness in angzarr-embedded-serve:
 
 - angzarr-embedded-serve's dev-dependencies gain tonic's `server` and
-  `router`, tokio's `net` and tokio-stream, for the dual-client harness.
+  `router`, and tokio's `net`, for the dual-client harness.
 
 | Test | Fixes |
 |---|---|
@@ -443,7 +436,7 @@ harness, waits for S3:
 | `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
 | `component.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `instances` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
 | `local_pool.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract |
-| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite through `LocalProjectorCoordinatorService` and tonic's `ProjectorCoordinatorServiceClient` over loopback, against one twin implementation; answers, statuses (code, message, details byte for byte), the caller's deadline (`Request::set_timeout`) and HandleAsync's UNIMPLEMENTED must be equal. It does not compile until S3 gives it the symbols it names (`<svc>_twin::{Twin, Served}`, `angzarr_embedded::local::services::LocalProjectorCoordinatorService`; angzarr-embedded-host's `TokioSpawn` is S1's), because stubbing them is S3's design itself |
+| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite of `ProjectorCoordinatorService` through `Local` and through the generated gRPC client over loopback, against one implementation: answers, errors (code, key and args), the caller's deadline and an unimplemented call's UNIMPLEMENTED are equal |
 
 The shared fixture is angzarr-bus's `component_fixture.test.rs`: `Gated` (a
 `Step` whose requests wait on gates the test opens, recording started,
@@ -548,32 +541,24 @@ finished and dropped, and whose books come to what the test scripts),
   threads) and `component_wasm.test.rs` (a step that is not `Send`, a compile
   contract under `just wasm`).
 
-### S3. Generated local clients and the `MaybeSend` service twins, plus the dual-client harness (remains)
+### S3. Generated service traits, the local client, and the dual-client harness (done)
 
-- **angzarr-build and the proto crates:** per service, a `MaybeSend` twin
-  (`<svc>_twin::<Svc>Twin`, D2), with, on native, `<svc>_twin::Served<T>`
-  and the twin implemented for tonic's `<Svc>Client<Channel>`. Its bounds are
-  angzarr-proto's `MaybeSend` and `BoxFuture`.
-- **angzarr-build and angzarr-embedded:** per service,
-  `local::services::Local<Svc>`, the twin implemented over S2
-  (`Local<Svc>::dispatcher(name, Arc<impl Twin>)`, `Local<Svc>::new(client)`).
-  It is generated into angzarr-embedded, not the proto crates, because it
-  needs S2's machinery too, and angzarr-embedded depends on both. The request is an
-  enum of the service's rpcs, keyed by its book's cover.
-- **The status mapping crate** (D3), its licence row first.
-- **Harness:** a suite generic over the twin (`async fn suite(client: &impl
-  <Svc>Twin)`) runs against `Local<Svc>` and against the tonic client over
-  loopback, and the answers must be equal. S0's `dual_client.test.rs` in
-  angzarr-embedded-serve is the first. angzarr-coordinator-grpc's test UDS
-  helpers exist. The tonic side is dev-only.
-- **Acceptance tests (sketches):**
-  - `projector_service_suite_passes_over_the_local_and_the_grpc_client` (S0);
-  - `a_status_round_trips_its_code_reason_key_and_args_unchanged`;
-  - `generated_twin_is_implementable_by_a_non_send_component_on_wasm32` (a
-    wasm compile test);
-  - codegen goldens blessed; the `ANGZARR_*_REV` move comes in a later
-    commit.
-- **Size:** about 400 lines in codegen, plus goldens.
+- **The proto crates:** for each service, its trait, its gRPC client and its
+  gRPC server (D2), written by the build script beside the messages.
+- **angzarr-embedded:** `Local<..>` implements the two coordinator services
+  (`CommandHandlerCoordinatorService`, `ProjectorCoordinatorService`) over
+  angzarr-bus's `LocalClient` (S2): the request is an enum of the service's
+  calls, keyed by its book's cover. It is angzarr-embedded's because it
+  needs S2's machinery and the traits, and angzarr-embedded depends on both.
+- **Registrations take the generated traits:** the router's dispatchers, a
+  hand-written component, a child's remote client and a coordinator
+  elsewhere are all implementations of them.
+- **One upcaster port:** `UpcasterService`, asked and its answer checked in
+  one place, angzarr-coordinator-base.
+- **Harness:** a suite generic over the trait runs against `Local` and
+  against the gRPC client over loopback (`dual_client.test.rs`), and a
+  component that is not `Send` is held by its service's trait under wasm32
+  (angzarr-router's `tests/it/wasm.rs`).
 
 ### S4. Projectors on tasks; the bus owns their positions; sync calls move the mark (part in place)
 
@@ -603,14 +588,15 @@ Remains:
   - the registry's inline projector list becomes the registration of a
     projector task: `Registry::described_projector` takes any
     component-tier implementation (D1), and the child's
-    `RemoteProjectorHandler` becomes the tonic client of `ProjectorService`;
+    `RemoteProjectorHandler` becomes the generated gRPC client of
+    `ProjectorService`;
   - `CatchUp` is reimplemented over a hub subscription, its API unchanged
     (Q8).
 - **The kernel and the App:**
   - the kernel's in-call projector path (`Kernel::project_waited`,
     `project_named`, `project_book`) goes;
   - a sync call's named projectors are called through
-    `LocalProjectorCoordinatorService`;
+    `Local`, as a `ProjectorCoordinatorService`;
   - `Failure::Projection` goes;
   - an App that registers projectors and hosts no bus is refused when built
     (D5);
@@ -653,7 +639,7 @@ Remains:
   - Keyed by stream, so commands for one stream are serialised. Optimistic
     races remain the spec's model; the keying removes most re-runs.
   - `App::handle_in` and the other verbs call its local client;
-    angzarr-embedded-serve is the tonic server of the same trait.
+    angzarr-embedded-serve is the gRPC server of the same trait.
 - **Removed:**
   - the driven bus's run of policies and process managers on the
     caller's future (`Bus::drive`, angzarr-embedded-host `driven.rs`), and
@@ -733,15 +719,12 @@ crates, plus the conformance crates.
 
 **Order:**
 
-1. S2 (done): its dispatcher starts on S1's `Spawn` seam, and its tests drive
-   it with S0's `LocalPool`.
-2. S3.
-3. S4a, then S4b.
-4. S5.
-5. S6.
-6. unsent-transfer (4).
-7. S7's archlint rule, any time after S5. The dual-client suites grow with
-   S3 to S5.
+1. S4a, then S4b.
+2. S5.
+3. S6.
+4. unsent-transfer (4).
+5. S7's archlint rule, any time after S5. The dual-client suites grow with
+   S4 and S5.
 
 ## 7. How others do per-key isolation and inbox backpressure
 
@@ -772,12 +755,6 @@ What this means for angzarr:
 
 ## 8. Not confirmed
 
-- That the tonic stubs of angzarr-proto-transport-distributed build for
-  wasm32. Only angzarr-proto-component `services` was built. It matters once
-  angzarr-embedded links them for the generated `Local<Svc>` clients.
-- The twin's method shape (an `async fn` implementing a return-position
-  `impl Future + MaybeSend`), which is checked only once S3 generates it: the
-  dual-client harness stops compiling at its unresolved imports first.
 - Orleans' silo-side hard queue limit and its exception name, and Akka
   Cluster Sharding's and ask-timeout's details: from memory; the Orleans
   docs reached show only `GatewayTooBusyException`.

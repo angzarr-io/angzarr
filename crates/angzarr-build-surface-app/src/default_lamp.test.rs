@@ -320,24 +320,6 @@ mod upcast {
         );
     }
 
-    /// The lamp's upcaster as a sidecar serves it: a port the kernel
-    /// awaits, not an in-process [`Upcaster`] (angzarr-embedded-host's
-    /// upcaster child is one). It answers at once, so `block_on_ready`
-    /// runs the calls awaiting it.
-    struct Sidecar(Upcaster);
-
-    impl angzarr_embedded::UpcastPort for Sidecar {
-        fn upcast<'a>(
-            &'a self,
-            request: &'a angzarr_router::cpb::UpcastRequest,
-        ) -> angzarr_router::send::BoxFuture<
-            'a,
-            Result<angzarr_router::cpb::UpcastResponse, angzarr_embedded::UpcastError>,
-        > {
-            Box::pin(std::future::ready(self.0.dispatch(request)))
-        }
-    }
-
     /// The registry, its lamp upcast through [`upcaster`] as a sidecar,
     /// described with its rules as its coordinator describes it (decision
     /// 14.155).
@@ -345,7 +327,7 @@ mod upcast {
         let mut registry = registry();
         let component = registry.catalog().component_name("lamp").unwrap();
         let description = registry
-            .upcast_sidecar("lamp", "lamp-sidecar", Sidecar(upcaster()))
+            .upcast_sidecar("lamp", "lamp-sidecar", upcaster())
             .unwrap();
         description
             .replace(angzarr_embedded::v1::ComponentDescriptor {

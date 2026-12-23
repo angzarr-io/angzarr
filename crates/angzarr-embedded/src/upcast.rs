@@ -2,8 +2,9 @@
 //! angzarr-router's [`UpcasterDispatch`] (the component's router upcasts
 //! nothing). Every payload the kernel hands on is upcast first, through
 //! the aggregate's ONE upcaster, which every reader reads through: its
-//! [`UpcastPort`], a sidecar, or an in-process [`Upcaster`], called
-//! directly under the same contract.
+//! [`UpcasterService`], a sidecar, or an in-process [`Upcaster`], called
+//! directly under the same contract; angzarr-coordinator-base asks it and
+//! checks its answer ([`angzarr_coordinator_base::upcast_pages`]).
 //!
 //! **Described, and routed by its description** (decision 14.155;
 //! docs/design/upcasting.md §8). Each rule states the type it casts from
@@ -55,207 +56,61 @@
 //! checks every upcaster again against its aggregate's current types as
 //! they are then.
 
-use std::borrow::Cow;
-
-use angzarr_ports::tombstone;
-use angzarr_proto::v1::{EventPage, UpcasterDescriptor};
+use angzarr_coordinator_base::DiagnosticToWire as _;
+use angzarr_proto::v1::UpcasterDescriptor;
 use angzarr_proto::Any;
-use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
+use angzarr_router::cpb::{UpcastRequest, UpcastResponse, UpcasterService};
+use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::upcaster::{Rule, RuleFn, SplitBug, UpcasterDispatch};
+use angzarr_router::Deadline;
 use coded_diagnostic::Report;
 use prost::{Message, Name};
 
-use super::error::{PayloadError, UpcastError};
-use super::payload::{pack, type_name};
-use super::upcast_rules::Routes;
+use super::error::{KernelError, PayloadError, UpcastError};
+use super::payload::pack;
 
 /// Transforms one payload to its next schema version.
 pub type UpcastFn = RuleFn<UpcastError>;
 
-/// What the kernel upcasts an incoming payload through (decision 14.39):
-/// its component's upcaster sidecar, `UpcasterService.Upcast`'s body. An
-/// in-process [`Upcaster`] is one, called directly under the same
-/// contract, answering at once; angzarr-embedded-host's
-/// `kind = "upcaster"` child is another, whose answer the kernel awaits.
-/// Object-safe: the future is boxed ([`BoxFuture`]), `Send` on every target
-/// but `wasm32`, as the router's dispatch twins' are.
-pub trait UpcastPort: Send + Sync {
-    /// Every page of `request` through the chain, for `request.aggregate`.
+impl UpcasterService for Upcaster {
+    /// [`Upcaster::dispatch`], at once; a failure INTERNAL under its own
+    /// code, one to retry ([`UpcastError::Unavailable`]) UNAVAILABLE.
     fn upcast<'a>(
         &'a self,
         request: &'a UpcastRequest,
-    ) -> BoxFuture<'a, Result<UpcastResponse, UpcastError>>;
-}
-
-impl UpcastPort for Upcaster {
-    fn upcast<'a>(
-        &'a self,
-        request: &'a UpcastRequest,
-    ) -> BoxFuture<'a, Result<UpcastResponse, UpcastError>> {
-        Box::pin(std::future::ready(self.dispatch(request)))
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<UpcastResponse, CodedError>> {
+        let answer = self.dispatch(request).map_err(|error| {
+            let code = match error {
+                UpcastError::Unavailable { .. } => Code::Unavailable,
+                _ => Code::Internal,
+            };
+            CodedError::from_diagnostic(code, &error.to_wire())
+        });
+        Box::pin(std::future::ready(answer))
     }
 }
 
-/// `payload`, an incoming command's or fact's, upcast through `port` for
-/// `aggregate` (decision 14.39) when a rule of `routes` takes its type, else
-/// as sent, with no call (decision 14.155): sent alone, as a lone payload
-/// with no page and no sequence, and answered as one payload keyed
-/// `NoSequence` (C-0820; decision 14.97) of a type its chain ends in. Any
-/// other answer is the rule's bug ([`UpcastError::AnswerKeys`],
-/// [`UpcastError::AnswerType`]).
-pub(crate) async fn upcast_input(
-    port: &dyn UpcastPort,
-    routes: &Routes,
-    aggregate: &str,
-    payload: &Any,
-) -> Result<Any, UpcastError> {
-    let from = type_name(&payload.type_url);
-    if !routes.takes(from) {
-        return Ok(payload.clone());
-    }
-    let request = UpcastRequest {
-        aggregate: aggregate.to_string(),
-        input: Some(upcast_request::Input::LonePayload(payload.clone())),
-    };
-    let mut answered = port.upcast(&request).await?.pages.into_iter();
-    let payload = match (answered.next(), answered.next()) {
-        (
-            Some(cpb::Upcasted {
-                key: Some(upcasted::Key::NoSequence(_)),
-                payload: Some(payload),
-            }),
-            None,
-        ) => payload,
-        _ => return Err(UpcastError::AnswerKeys),
-    };
-    produced(routes, from, &payload)?;
-    Ok(payload)
-}
-
-/// `pages` of an `aggregate` stream, read from the store, upcast through
-/// `port` (decision 14.39): only the pages whose type a rule of `routes`
-/// takes are sent, as one request (decision 14.155), the answer keyed by
-/// sequence, never by position (C-0819; decision 14.96), held to the types
-/// the rules produce, and spliced in their places ([`spliced`]); every
-/// other page is kept, moved when owned, lent back when lent. No page to
-/// send, no request, and `pages` back as they came.
-pub(crate) async fn upcast_pages<'p>(
-    port: &dyn UpcastPort,
-    routes: &Routes,
-    aggregate: &str,
-    pages: Cow<'p, [EventPage]>,
-) -> Result<Cow<'p, [EventPage]>, UpcastError> {
-    let events: Vec<EventPage> = (pages.iter())
-        .filter(|page| routed(routes, page))
-        .cloned()
-        .collect();
-    if events.is_empty() {
-        return Ok(pages);
-    }
-    let request = UpcastRequest {
-        aggregate: aggregate.to_string(),
-        input: Some(upcast_request::Input::Pages(cpb::UpcastPages { events })),
-    };
-    let answer = port.upcast(&request).await?;
-    let Some(upcast_request::Input::Pages(sent)) = request.input else {
-        return Err(UpcastError::AnswerKeys);
-    };
-    let upcast = spliced(routes, &sent.events, answer)?;
-    let kept: Vec<Cow<'_, EventPage>> = match pages {
-        Cow::Borrowed(lent) => lent.iter().map(Cow::Borrowed).collect(),
-        Cow::Owned(owned) => owned.into_iter().map(Cow::Owned).collect(),
-    };
-    Ok(Cow::Owned(in_place(
-        kept,
-        |page| routed(routes, page),
-        upcast,
-    )))
-}
-
-/// Whether `page` is sent to be upcast: an event ([`sent`]) whose type a
-/// rule of `routes` takes.
-fn routed(routes: &Routes, page: &EventPage) -> bool {
-    sent(page)
-        && angzarr_router::page_event(page)
-            .is_some_and(|event| routes.takes(type_name(&event.type_url)))
-}
-
-/// Refused unless `answered`, the upcaster's answer to a payload of type
-/// `from`, is of a type `from`'s chain ends in (decision 14.155): any other
-/// (`from` unchanged among them) is the rule's bug.
-fn produced(routes: &Routes, from: &str, answered: &Any) -> Result<(), UpcastError> {
-    let answered = type_name(&answered.type_url);
-    match routes.ends(from).contains(answered) {
-        true => Ok(()),
-        false => Err(UpcastError::AnswerType {
-            from_type: from.to_string(),
-            answered: answered.to_string(),
-        }),
-    }
-}
-
-/// Whether `page` is sent to be upcast: an event, never a meta-event or a
-/// purge's tombstone.
-fn sent(page: &EventPage) -> bool {
-    angzarr_router::page_event(page).is_some() && !tombstone::is(page)
-}
-
-/// `answer` put in the place of `events`, the pages sent, through
-/// angzarr-proto's [`splice`](angzarr_proto::split::splice): each page
-/// keeps its sequence and its `EventMeta`, its event replaced by the
-/// payload its sequence is answered with, or by its split's parts, (n, 0)
-/// carrying the count, consecutive and in part order (decision 14.123). An
-/// answer whose keys are not exactly the sent pages' (each once, a split
-/// whole) is the rule's bug (C-0821, [`UpcastError::AnswerKeys`]), as is
-/// a payload of a type its page's chain does not end in
-/// ([`UpcastError::AnswerType`]).
-fn spliced(
-    routes: &Routes,
-    events: &[EventPage],
-    answer: UpcastResponse,
-) -> Result<Vec<EventPage>, UpcastError> {
-    let sent_type = |at: u64| {
-        (events.iter())
-            .find(|page| page.plain_sequence() == at)
-            .and_then(angzarr_router::page_event)
-            .map(|event| type_name(&event.type_url))
-    };
-    let keyed = (answer.pages.into_iter())
-        .map(|answer| match (answer.key, answer.payload) {
-            (Some(upcasted::Key::Sequence(at)), Some(payload)) => {
-                if let Some(from) = sent_type(at.sequence) {
-                    produced(routes, from, &payload)?;
-                }
-                Ok((at, payload))
-            }
-            _ => Err(UpcastError::AnswerKeys),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    angzarr_proto::split::splice(events, keyed).map_err(|_| UpcastError::AnswerKeys)
-}
-
-/// `pages` in order, each page `was_sent` replaced by `upcast`'s pages of
-/// its sequence (its parts, in order), every other page kept: moved when
-/// owned, copied only when borrowed.
-fn in_place<'p>(
-    pages: impl IntoIterator<Item = Cow<'p, EventPage>>,
-    was_sent: impl Fn(&EventPage) -> bool,
-    upcast: Vec<EventPage>,
-) -> Vec<EventPage> {
-    let mut parts = upcast.into_iter().peekable();
-    let mut out = Vec::new();
-    for page in pages {
-        if !was_sent(&page) {
-            out.push(page.into_owned());
-            continue;
-        }
-        let at = page.plain_sequence();
-        while let Some(part) = parts.next_if(|part| part.plain_sequence() == at) {
-            out.push(part);
+impl From<angzarr_coordinator_base::UpcastError> for UpcastError {
+    fn from(error: angzarr_coordinator_base::UpcastError) -> UpcastError {
+        use angzarr_coordinator_base::UpcastError as Asked;
+        match error {
+            Asked::Unavailable { cause } => UpcastError::Unavailable { cause },
+            Asked::Failed { source, error } => UpcastError::Rule {
+                source,
+                error: Report::of(&KernelError::Router(error)),
+            },
+            Asked::Keys { .. } => UpcastError::AnswerKeys,
+            Asked::Type {
+                from_type,
+                answered,
+            } => UpcastError::AnswerType {
+                from_type,
+                answered,
+            },
         }
     }
-    out
 }
 
 impl From<SplitBug> for UpcastError {

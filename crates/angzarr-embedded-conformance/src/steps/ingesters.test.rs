@@ -14,8 +14,10 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_bus::StopHandle;
 use angzarr_embedded::angzarr_ports::Processed as _;
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::IngesterService;
 use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
-use angzarr_embedded::angzarr_router::router::IngesterComponent;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::v1::{
     angzarr_dead_letter::Payload, component_descriptor, fact_page, ComponentDescriptor, Cover,
@@ -287,7 +289,6 @@ fn payment(aggregate: &str, record: &str) -> Cover {
 /// answers empty, as a feed with nothing new answers at its deadline.
 #[derive(Clone)]
 struct PaymentFeed {
-    name: String,
     feed: String,
     fact: String,
     aggregate: String,
@@ -299,72 +300,81 @@ fn closed() -> CodedError {
     CodedError::retryable_bug(RetryableStatus::Unavailable, "PAYMENTS_DB_CLOSED", [])
 }
 
-impl IngesterComponent for PaymentFeed {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn read(&self, req: &cpb::ReadRequest) -> Result<cpb::ReadResponse, CodedError> {
-        let from = past_of(req.from.as_ref());
-        let mut db = locked(&self.db);
-        db.calls.push(format!("read {from}"));
-        let left = (db.records.iter().zip(1_u64..)).skip(usize::try_from(from).expect("a count"));
-        let facts: Vec<cpb::IngestedFact> = left
-            .map(|(id, n)| cpb::IngestedFact {
-                cover: Some(angzarr_embedded::v1::Cover {
-                    root: (db.rootless.as_ref() != Some(id)).then(|| root(id)),
-                    ..Default::default()
-                }),
-                fact: Some(payload(&self.aggregate, &self.fact)),
-                external_id: id.clone(),
-                after: Some(cursor(n)),
-            })
-            .collect();
-        if facts.is_empty() {
-            if let Some(stop) = &db.stop {
-                stop.fire();
+impl IngesterService for PaymentFeed {
+    fn read<'a>(
+        &'a self,
+        req: &'a cpb::ReadRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReadResponse, CodedError>> {
+        Box::pin(async move {
+            let from = past_of(req.from.as_ref());
+            let mut db = locked(&self.db);
+            db.calls.push(format!("read {from}"));
+            let left =
+                (db.records.iter().zip(1_u64..)).skip(usize::try_from(from).expect("a count"));
+            let facts: Vec<cpb::IngestedFact> = left
+                .map(|(id, n)| cpb::IngestedFact {
+                    cover: Some(angzarr_embedded::v1::Cover {
+                        root: (db.rootless.as_ref() != Some(id)).then(|| root(id)),
+                        ..Default::default()
+                    }),
+                    fact: Some(payload(&self.aggregate, &self.fact)),
+                    external_id: id.clone(),
+                    after: Some(cursor(n)),
+                })
+                .collect();
+            if facts.is_empty() {
+                if let Some(stop) = &db.stop {
+                    stop.fire();
+                }
+                return Ok(cpb::ReadResponse::default());
             }
-            return Ok(cpb::ReadResponse::default());
-        }
-        let through = Some(cursor(db.records.len() as u64));
-        Ok(cpb::ReadResponse { facts, through })
+            let through = Some(cursor(db.records.len() as u64));
+            Ok(cpb::ReadResponse { facts, through })
+        })
     }
 
-    async fn positions(
-        &self,
-        _: &cpb::FeedPositionsRequest,
-    ) -> Result<cpb::FeedPositionsResponse, CodedError> {
-        let mut db = locked(&self.db);
-        db.calls.push("positions".to_string());
-        if db.closed {
-            // Asked again after its failure: the serve never took the
-            // first for "never read"; it is stopped there.
-            let asked = (db.calls.iter())
-                .filter(|call| *call == "positions")
-                .count();
-            if let (2.., Some(stop)) = (asked, &db.stop) {
-                stop.fire();
+    fn positions<'a>(
+        &'a self,
+        _: &'a cpb::FeedPositionsRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::FeedPositionsResponse, CodedError>> {
+        Box::pin(async move {
+            let mut db = locked(&self.db);
+            db.calls.push("positions".to_string());
+            if db.closed {
+                // Asked again after its failure: the serve never took the
+                // first for "never read"; it is stopped there.
+                let asked = (db.calls.iter())
+                    .filter(|call| *call == "positions")
+                    .count();
+                if let (2.., Some(stop)) = (asked, &db.stop) {
+                    stop.fire();
+                }
+                return Err(closed());
             }
-            return Err(closed());
-        }
-        let positions = vec![cpb::FeedPosition {
-            feed: self.feed.clone(),
-            cursor: db.held.map(cursor),
-        }];
-        Ok(cpb::FeedPositionsResponse { positions })
+            let positions = vec![cpb::FeedPosition {
+                feed: self.feed.clone(),
+                cursor: db.held.map(cursor),
+            }];
+            Ok(cpb::FeedPositionsResponse { positions })
+        })
     }
 
-    async fn advance(
-        &self,
-        req: &cpb::FeedAdvanceRequest,
-    ) -> Result<cpb::FeedAdvanceResponse, CodedError> {
-        let to = past_of(req.past.as_ref());
-        let mut db = locked(&self.db);
-        db.calls.push(format!("advance {to}"));
-        if db.held.unwrap_or(0) < to {
-            db.held = Some(to);
-        }
-        Ok(cpb::FeedAdvanceResponse {})
+    fn advance<'a>(
+        &'a self,
+        req: &'a cpb::FeedAdvanceRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::FeedAdvanceResponse, CodedError>> {
+        Box::pin(async move {
+            let to = past_of(req.past.as_ref());
+            let mut db = locked(&self.db);
+            db.calls.push(format!("advance {to}"));
+            if db.held.unwrap_or(0) < to {
+                db.held = Some(to);
+            }
+            Ok(cpb::FeedAdvanceResponse {})
+        })
     }
 }
 
@@ -518,7 +528,6 @@ async fn served(w: &mut Coordinator) {
 async fn serve(w: &Coordinator) -> Vec<Seen> {
     let feed = the_feed(w);
     let ingester = PaymentFeed {
-        name: feed.name.clone(),
         feed: feed.feed.clone(),
         fact: feed.fact.clone(),
         aggregate: feed.aggregate.clone(),
@@ -553,7 +562,6 @@ fn registered(w: &mut Coordinator) {
     let declaration = w.ingesters.declaration.clone().expect("a declaration");
     let mut registry = w.registry();
     let ingester = PaymentFeed {
-        name: declaration.name.clone(),
         feed: String::new(),
         fact: String::new(),
         aggregate: String::new(),

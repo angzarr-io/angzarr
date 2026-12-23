@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::memory::MemoryStore;
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorService};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{CommandHandler, ProjectorHandler};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
@@ -185,32 +187,34 @@ fn sampled() -> Sampled {
 /// An aggregate deciding [`MET`] for every command.
 struct Meeting;
 
-impl CommandHandler for Meeting {
-    fn name(&self) -> &str {
-        "meeting"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![Any {
-                    type_url: MET.to_string(),
-                    value: Default::default(),
-                }],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "1.0.0".to_string(),
+impl CommandHandlerService for Meeting {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![Any {
+                        type_url: MET.to_string(),
+                        value: Default::default(),
+                    }],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "1.0.0".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the meeting takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the meeting takes no facts") })
     }
 }
 
@@ -238,13 +242,19 @@ fn meeting_descriptor() -> ComponentDescriptor {
 /// A projector that never answers: what a remote one still working is.
 struct Silent;
 
-impl ProjectorHandler for Silent {
+impl ProjectorService for Silent {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { std::future::pending().await })
+    }
+}
+
+impl crate::described::Named for Silent {
     fn name(&self) -> &str {
         "silent"
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        std::future::pending().await
     }
 }
 

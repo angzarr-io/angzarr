@@ -25,7 +25,7 @@
 //!   ([`Reacting::judged`]) is the reactor's bug, INTERNAL
 //!   `ANGZARR_REASON_REACTOR_VERDICT_INVALID`, the effect not run.
 //! - **Who answers it** is configuration, chosen once at registration: the
-//!   reactor's own [`ReactorVerdict`], or, for a reactor declared
+//!   reactor's own `ReactorService.Verdict`, or, for a reactor declared
 //!   idempotent (`ReactorDescriptor.idempotent`), [`Delivers`], the local
 //!   stub answering DELIVER for every event, with no call. The delivery path does not ask
 //!   which.
@@ -39,10 +39,9 @@
 //! component's catch-up hands it nothing its position has passed, so only
 //! a new or redelivered trigger runs an effect.
 
-use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_ports::MaybeSend;
+use angzarr_ports::BoxFuture;
 use angzarr_proto::ids;
 use angzarr_proto::v1::{
     component_descriptor, ComponentDescriptor, ComponentKind, EventBook, EventPage, EventRef,
@@ -50,25 +49,24 @@ use angzarr_proto::v1::{
 };
 use angzarr_router::cpb;
 use angzarr_router::cpb::verdict_request::Cause;
+use angzarr_router::cpb::PolicyService;
 use angzarr_router::error::CodedError;
-use angzarr_router::reactor::{DynReactorComponent, DynReactorVerdict, ReactorVerdict};
-use angzarr_router::router::PolicyComponent;
+use angzarr_router::Deadline;
 
 use super::hatch::of_kind;
 use super::misconfigured::Misconfigured;
 use super::policy::{cause_not_in_book, page_of};
 
-/// A registered reactor, as a policy's step calls it: its name, sources
-/// and `sends` its descriptor's, its effects its own, and the verdict its
+/// A registered reactor, as a policy's step calls it, a [`PolicyService`]:
+/// its name its descriptor's, its effects its own, and the verdict its
 /// declaration chose.
 pub(crate) struct Reacting {
     name: String,
-    input_aggregates: Vec<String>,
-    sends: Vec<String>,
     /// Whether it declares a kept state (reactors.md §6).
     keeps_state: bool,
-    effects: Arc<dyn DynReactorComponent>,
-    verdict: Arc<dyn DynReactorVerdict>,
+    effects: Arc<dyn cpb::ReactorService>,
+    /// Who its verdict is asked of: `effects`, or [`Delivers`].
+    verdict: Arc<dyn cpb::ReactorService>,
 }
 
 /// The verdict of a reactor declared idempotent: DELIVER for every event,
@@ -76,20 +74,21 @@ pub(crate) struct Reacting {
 /// such a reactor tolerates running again, so every delivery runs it.
 pub(crate) struct Delivers;
 
-impl ReactorVerdict for Delivers {
-    fn verdict(
-        &self,
-        req: &cpb::VerdictRequest,
-    ) -> impl Future<Output = Result<cpb::VerdictResponse, CodedError>> + MaybeSend {
+impl cpb::ReactorService for Delivers {
+    fn verdict<'a>(
+        &'a self,
+        req: &'a cpb::VerdictRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
         let events = match &req.cause {
             Some(Cause::Trigger(trigger)) => trigger.trigger.as_ref().map_or(0, count),
             Some(Cause::Refusal(_)) | None => 1,
         };
-        std::future::ready(Ok(cpb::VerdictResponse {
+        Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
             verdicts: vec![cpb::ReactorVerdict::Deliver.into(); events],
             outputs: Vec::new(),
             state: None,
-        }))
+        })))
     }
 }
 
@@ -120,38 +119,34 @@ struct Judged {
 
 impl Reacting {
     /// `effects` as `descriptor`, a reactor's, declares it, and what it
-    /// declares; `verdict` is the reactor's own verdict, or none for one
-    /// declared idempotent. Its verdict is chosen here, once:
-    /// for one declared idempotent, [`Delivers`].
+    /// declares; `idempotent` is whether it is registered as one. Its
+    /// verdict is chosen here, once: its own, or for one declared
+    /// idempotent [`Delivers`].
     /// Refused for a descriptor that is not a reactor's
     /// ([`Misconfigured::DescriptorNoKind`]) or breaks the
-    /// coordinator's rules, and for a verdict that does not match the
-    /// declaration ([`Misconfigured::DescriptorNotItsComponent`]): a reactor
-    /// declared idempotent implements no verdict, and one not declared so
-    /// must.
+    /// coordinator's rules, and for a registration that does not match the
+    /// declaration ([`Misconfigured::DescriptorNotItsComponent`]).
     pub(crate) fn new(
         descriptor: ComponentDescriptor,
-        effects: Arc<dyn DynReactorComponent>,
-        verdict: Option<Arc<dyn DynReactorVerdict>>,
+        effects: Arc<dyn cpb::ReactorService>,
+        idempotent: bool,
     ) -> Result<(Reacting, ReactorDescriptor), Misconfigured> {
         of_kind(&descriptor, ComponentKind::Reactor)?;
         let Some(component_descriptor::Kind::Reactor(declared)) = descriptor.kind else {
             unreachable!("of_kind passed a reactor's descriptor");
         };
-        let verdict: Arc<dyn DynReactorVerdict> = match (declared.idempotent, verdict) {
-            (true, None) => Arc::new(Delivers),
-            (false, Some(verdict)) => verdict,
-            _ => {
-                return Err(Misconfigured::DescriptorNotItsComponent {
-                    component: descriptor.name,
-                    kind: ComponentKind::Reactor.as_str_name().to_string(),
-                })
-            }
+        if declared.idempotent != idempotent {
+            return Err(Misconfigured::DescriptorNotItsComponent {
+                component: descriptor.name,
+                kind: ComponentKind::Reactor.as_str_name().to_string(),
+            });
+        }
+        let verdict: Arc<dyn cpb::ReactorService> = match idempotent {
+            true => Arc::new(Delivers),
+            false => effects.clone(),
         };
         let reacting = Reacting {
             name: descriptor.name,
-            input_aggregates: declared.input_aggregates.clone(),
-            sends: declared.sends.clone(),
             keeps_state: declared.state.is_some(),
             effects,
             verdict,
@@ -174,7 +169,7 @@ impl Reacting {
     ) -> Result<Judged, CodedError> {
         use cpb::ReactorVerdict::{Deliver, Skip};
         let request = cpb::VerdictRequest { cause: Some(cause) };
-        let answer = self.verdict.verdict(&request).await?;
+        let answer = self.verdict.verdict(&request, Deadline::NONE).await?;
         let verdicts: Vec<cpb::ReactorVerdict> = (answer.verdicts.iter())
             .map(|value| cpb::ReactorVerdict::try_from(*value).unwrap_or_default())
             .collect();
@@ -205,24 +200,30 @@ impl Reacting {
     }
 }
 
-impl PolicyComponent for Reacting {
-    fn name(&self) -> &str {
-        &self.name
+impl PolicyService for Reacting {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(self.reacted(req))
     }
 
-    fn input_aggregates(&self) -> &[String] {
-        &self.input_aggregates
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(self.refused(req))
     }
+}
 
-    fn sends(&self) -> &[String] {
-        &self.sends
-    }
-
+impl Reacting {
     /// The verdict on the book `req` hands, then its effect
     /// (`ReactorService.React`) on the events it DELIVERs, handed as its
     /// book, each with its key; what the verdict carries for those it SKIPs
     /// and what the effect answers, together.
-    async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+    async fn reacted(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let mut book = req.events.clone().unwrap_or_default();
         let mut keys = trigger_keys(&book, &self.name);
         let events = keys.len();
@@ -241,7 +242,7 @@ impl PolicyComponent for Reacting {
                 trigger: Some(book),
                 state: None,
             };
-            outputs.extend(self.effects.react(&trigger).await?.outputs);
+            outputs.extend(self.effects.react(&trigger, Deadline::NONE).await?.outputs);
         }
         Ok(cpb::ReactResponse { outputs })
     }
@@ -249,7 +250,7 @@ impl PolicyComponent for Reacting {
     /// The verdict on the refusal `req`, then its effect
     /// (`ReactorService.HandleRefusal`) on DELIVER, or the verdict's
     /// outputs on SKIP.
-    async fn handle_refusal(
+    async fn refused(
         &self,
         req: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
@@ -262,7 +263,7 @@ impl PolicyComponent for Reacting {
         let cause = Cause::Refusal(refusal.clone());
         let judged = self.judged(cause, (&book, 1)).await?;
         match judged.skipped {
-            0 => self.effects.handle_refusal(&refusal).await,
+            0 => self.effects.handle_refusal(&refusal, Deadline::NONE).await,
             _ => Ok(cpb::HandleRefusalResponse {
                 outputs: judged.outputs,
                 state: None,

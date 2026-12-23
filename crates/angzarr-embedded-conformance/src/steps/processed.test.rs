@@ -5,6 +5,9 @@
 //! of its stream arrives; a policy is caught up by a catch-up the operator
 //! triggers (`Kernel::catch_up`), which passes a purged stream's tombstone.
 
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -37,10 +40,9 @@ pub(crate) struct Projected {
 }
 
 impl Projected {
-    /// The handler that records into it, under `name`.
-    pub(crate) fn recording(&self, name: &str) -> Recording {
+    /// The handler that records into it.
+    pub(crate) fn recording(&self) -> Recording {
         Recording {
-            name: name.to_string(),
             books: Arc::clone(&self.books),
             fails: Arc::clone(&self.fails),
             fails_on: self.fails_on.clone(),
@@ -51,49 +53,50 @@ impl Projected {
 
 /// The projector handler that records what it is handed.
 pub(crate) struct Recording {
-    name: String,
     books: Arc<Mutex<Vec<EventBook>>>,
     fails: Arc<Mutex<Option<CodedError>>>,
     fails_on: Option<String>,
     fails_at: Option<u64>,
 }
 
-impl angzarr_embedded::ProjectorHandler for Recording {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn dispatch(
-        &self,
-        request: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
-    ) -> Result<
-        angzarr_embedded::angzarr_router::cpb::ProjectResponse,
-        angzarr_embedded::angzarr_router::error::CodedError,
+impl ProjectorService for Recording {
+    fn project<'a>(
+        &'a self,
+        request: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            angzarr_embedded::angzarr_router::cpb::ProjectResponse,
+            angzarr_embedded::angzarr_router::error::CodedError,
+        >,
     > {
-        let book = request.events.clone().unwrap_or_default();
-        self.books.lock().unwrap().push(book.clone());
-        if let Some(error) = self.fails.lock().unwrap().take() {
-            return Err(error);
-        }
-        let holds = |name: &String| {
-            (book.pages.iter())
-                .filter_map(angzarr_embedded::angzarr_router::page_event)
-                .any(|event| crate::tests::policy::bare(event) == *name)
-        };
-        let at = |sequence: &u64| (book.pages.iter()).any(|p| p.plain_sequence() == *sequence);
-        if let Some(sequence) = self.fails_at.as_ref().filter(|s| at(s)) {
-            return Err(CodedError::bug(
-                "VIEW_CANNOT_PROJECT",
-                [("sequence".to_string(), sequence.to_string())],
-            ));
-        }
-        if let Some(name) = self.fails_on.as_ref().filter(|name| holds(name)) {
-            return Err(CodedError::bug(
-                "VIEW_CANNOT_PROJECT",
-                [("type".to_string(), name.clone())],
-            ));
-        }
-        Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            self.books.lock().unwrap().push(book.clone());
+            if let Some(error) = self.fails.lock().unwrap().take() {
+                return Err(error);
+            }
+            let holds = |name: &String| {
+                (book.pages.iter())
+                    .filter_map(angzarr_embedded::angzarr_router::page_event)
+                    .any(|event| crate::tests::policy::bare(event) == *name)
+            };
+            let at = |sequence: &u64| (book.pages.iter()).any(|p| p.plain_sequence() == *sequence);
+            if let Some(sequence) = self.fails_at.as_ref().filter(|s| at(s)) {
+                return Err(CodedError::bug(
+                    "VIEW_CANNOT_PROJECT",
+                    [("sequence".to_string(), sequence.to_string())],
+                ));
+            }
+            if let Some(name) = self.fails_on.as_ref().filter(|name| holds(name)) {
+                return Err(CodedError::bug(
+                    "VIEW_CANNOT_PROJECT",
+                    [("type".to_string(), name.clone())],
+                ));
+            }
+            Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
+        })
     }
 }
 
@@ -309,12 +312,12 @@ pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
 /// store: every stream of its sources, in the order it names them, handed
 /// what it is owed.
 async fn catch_up(w: &Coordinator, name: &str, projected: &Projected) {
-    let recording = projected.recording(name);
+    let recording = projected.recording();
     let registry = w.registry();
     let sources: Vec<&str> = projected.aggregates.iter().map(String::as_str).collect();
     let store = w.store.clone();
     let tracker = Arc::new(DurablePositions::owning(Arc::new(store.clone())));
-    let mut catch_up = CatchUp::tracked(&sources, recording, tracker).unwrap();
+    let mut catch_up = CatchUp::tracked(name, &sources, recording, tracker).unwrap();
     catch_up
         .step(&store, registry.catalog())
         .await

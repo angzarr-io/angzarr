@@ -6,17 +6,19 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use coded_diagnostic::Diagnostic as _;
 
-use super::{checked, Component, Routes};
+use super::{checked, Checked as _, Component, Routes};
 use crate::toys::ready;
 use crate::v1::{
     component_descriptor::Kind, AggregateDescriptor, ComponentDescriptor, EventDescriptor,
     EventPage, StateDescriptor, UpcastRule, UpcasterDescriptor,
 };
-use crate::{Misconfigured, Registry, UpcastError, UpcastPort, UpcasterReadiness};
+use crate::{Misconfigured, Registry, UpcastError, UpcasterReadiness};
 
 /// A rule from `from` to `to`.
 fn rule(from: &str, to: &[&str]) -> UpcastRule {
@@ -55,27 +57,6 @@ fn routes() -> Routes {
         ),
         rule("orders.v1.OrderPlacedV1", &["orders.v1.OrderPlaced"]),
     ])
-}
-
-/// What an answer is held to: the types no rule takes, reached from the
-/// type sent, through every part of a split; a type no rule takes has no
-/// chain, and is never sent.
-#[test]
-fn a_types_chain_ends_in_the_types_no_rule_takes() {
-    let routes = routes();
-    assert!(routes.takes("orders.v0.OrderPlaced"));
-    assert!(!routes.takes("orders.v1.OrderNoted"));
-    assert_eq!(
-        routes.ends("orders.v0.OrderPlaced"),
-        ["orders.v1.OrderNoted", "orders.v1.OrderPlaced"]
-            .map(String::from)
-            .into()
-    );
-    assert_eq!(
-        routes.ends("orders.v1.OrderPlacedV1"),
-        BTreeSet::from(["orders.v1.OrderPlaced".to_string()])
-    );
-    assert!(routes.ends("orders.v1.OrderNoted").is_empty());
 }
 
 /// C-1114: each fault a sidecar's description may have is refused under
@@ -282,27 +263,21 @@ fn order(events: &[&str]) -> ComponentDescriptor {
 /// what these tests read.
 struct Business;
 
-impl CommandHandler for Business {
-    fn name(&self) -> &str {
-        "order"
+impl CommandHandlerService for Business {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, angzarr_router::error::CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(
-        &self,
-        _: &cpb::HandleRequest,
-    ) -> Result<cpb::HandleResponse, angzarr_router::error::CodedError> {
-        Ok(Default::default())
-    }
-
-    async fn record(
-        &self,
-        _: &cpb::RecordRequest,
-    ) -> Result<cpb::RecordResponse, angzarr_router::error::CodedError> {
-        Ok(Default::default())
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, angzarr_router::error::CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
     }
 }
 
@@ -340,11 +315,15 @@ impl Recording {
     }
 }
 
-impl UpcastPort for Recording {
+impl crate::angzarr_router::cpb::UpcasterService for Recording {
     fn upcast<'a>(
         &'a self,
         request: &'a UpcastRequest,
-    ) -> angzarr_router::send::BoxFuture<'a, Result<UpcastResponse, UpcastError>> {
+        _deadline: crate::angzarr_router::Deadline,
+    ) -> angzarr_router::send::BoxFuture<
+        'a,
+        Result<UpcastResponse, crate::angzarr_router::error::CodedError>,
+    > {
         self.requests.lock().unwrap().push(request.clone());
         let pages = match &request.input {
             Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {

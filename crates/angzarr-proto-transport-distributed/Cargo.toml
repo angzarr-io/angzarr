@@ -13,6 +13,9 @@ angzarr-proto = { path = "../angzarr-proto" }
 # The component contract the distributed layer calls remote handlers by:
 # this transport imports component and core (decision 14.64).
 angzarr-proto-component = { path = "../angzarr-proto-component" }
+# The gRPC client and server of each service's trait: the one conversion of
+# its errors to a status, and a call's deadline.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 bytes = "1"
 # The error of a secret a bearer header cannot carry (`BearerNotText`) is a
 # coded diagnostic, under the spec's key.

@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use angzarr_bus::{Bus as _, Following};
 use angzarr_router::cpb;
+use angzarr_router::cpb::ReactorService;
 use angzarr_router::error::{CodedError, RetryableStatus};
-use angzarr_router::reactor::{ReactorComponent, ReactorVerdict};
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::Edit as _;
@@ -125,51 +127,64 @@ impl Booker {
     }
 }
 
-impl ReactorComponent for Booker {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
-        let book = req.trigger.clone().unwrap_or_default();
-        for (index, page) in book.pages.iter().enumerate() {
-            let at = page.sequence.unwrap_or_default().sequence;
-            let key = req.keys.get(index).cloned();
-            self.seen.lock().unwrap().push(Seen::Booked(at, key));
-        }
-        Ok(cpb::ReactorResponse {
-            state: None,
-            outputs: self.outputs(&book),
+impl ReactorService for Booker {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move {
+            let book = req.trigger.clone().unwrap_or_default();
+            for (index, page) in book.pages.iter().enumerate() {
+                let at = page.sequence.unwrap_or_default().sequence;
+                let key = req.keys.get(index).cloned();
+                self.seen.lock().unwrap().push(Seen::Booked(at, key));
+            }
+            Ok(cpb::ReactorResponse {
+                state: None,
+                outputs: self.outputs(&book),
+            })
         })
     }
 
-    async fn handle_refusal(
-        &self,
-        req: &cpb::ReactorRefusal,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        self.seen
-            .lock()
-            .unwrap()
-            .push(Seen::Compensated(req.key.clone()));
-        let refused = req.refusal.clone().unwrap_or_default();
-        self.refusals.lock().unwrap().push(refused);
-        Ok(cpb::HandleRefusalResponse::default())
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a cpb::ReactorRefusal,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(Seen::Compensated(req.key.clone()));
+            let refused = req.refusal.clone().unwrap_or_default();
+            self.refusals.lock().unwrap().push(refused);
+            Ok(cpb::HandleRefusalResponse::default())
+        })
     }
-}
 
-impl ReactorVerdict for Booker {
-    async fn verdict(&self, req: &cpb::VerdictRequest) -> Result<cpb::VerdictResponse, CodedError> {
-        use cpb::verdict_request::Cause;
-        let (at, key, outputs) = match &req.cause {
-            Some(Cause::Trigger(trigger)) => {
-                let book = trigger.trigger.clone().unwrap_or_default();
-                (
-                    sequence_of(&book),
-                    trigger.keys.first().cloned(),
-                    self.outputs(&book),
-                )
-            }
-            Some(Cause::Refusal(refusal)) => (None, refusal.key.clone(), Vec::new()),
-            None => (None, None, Vec::new()),
-        };
-        self.seen.lock().unwrap().push(Seen::Asked(at, key));
-        (self.verdicts)(outputs)
+    fn verdict<'a>(
+        &'a self,
+        req: &'a cpb::VerdictRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        Box::pin(async move {
+            use cpb::verdict_request::Cause;
+            let (at, key, outputs) = match &req.cause {
+                Some(Cause::Trigger(trigger)) => {
+                    let book = trigger.trigger.clone().unwrap_or_default();
+                    (
+                        sequence_of(&book),
+                        trigger.keys.first().cloned(),
+                        self.outputs(&book),
+                    )
+                }
+                Some(Cause::Refusal(refusal)) => (None, refusal.key.clone(), Vec::new()),
+                None => (None, None, Vec::new()),
+            };
+            self.seen.lock().unwrap().push(Seen::Asked(at, key));
+            (self.verdicts)(outputs)
+        })
     }
 }
 
@@ -201,21 +216,17 @@ fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
 /// A coordinator elsewhere that is never called.
 struct Elsewhere;
 
-impl crate::CoordinatorPort for Elsewhere {
-    fn handle(&self, _: crate::v1::CommandBook) -> crate::Coordinated<'_> {
-        unreachable!("never called")
-    }
-
-    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
-        unreachable!("never called")
-    }
-}
+impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Elsewhere {}
 
 struct Mailer(Booker);
 
-impl ReactorComponent for Mailer {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
-        self.0.react(req).await
+impl ReactorService for Mailer {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move { self.0.react(req, Deadline::NONE).await })
     }
 }
 
@@ -985,14 +996,13 @@ fn book(sequences: std::ops::Range<u64>) -> cpb::ReactRequest {
 /// `booker`, declaring a kept state, as a policy's step calls it.
 fn reacting(booker: &Booker) -> crate::reactor::Reacting {
     let effects = Arc::new(booker.clone());
-    let verdict = Some(effects.clone() as Arc<_>);
     let mut declared = descriptor(BOOKER, false);
     if let Some(crate::v1::component_descriptor::Kind::Reactor(reactor)) = &mut declared.kind {
         reactor.state = Some(crate::v1::StateDescriptor {
             type_name: "toy.ledger.v1.Recorded".to_string(),
         });
     }
-    let (reacting, _) = crate::reactor::Reacting::new(declared, effects, verdict).unwrap();
+    let (reacting, _) = crate::reactor::Reacting::new(declared, effects, false).unwrap();
     reacting
 }
 
@@ -1011,7 +1021,7 @@ fn causes(outputs: &[cpb::Output]) -> Vec<u64> {
 /// not applied left out.
 #[test]
 fn a_books_effect_runs_on_the_events_its_verdict_delivers() {
-    use angzarr_router::router::PolicyComponent as _;
+    use angzarr_router::cpb::PolicyService as _;
     use cpb::ReactorVerdict::{Deliver, Skip};
     let booker = Booker::new(|outputs| {
         Ok(cpb::VerdictResponse {
@@ -1020,7 +1030,10 @@ fn a_books_effect_runs_on_the_events_its_verdict_delivers() {
             state: None,
         })
     });
-    let answered = reacting(&booker).react(&book(3..6)).ready().unwrap();
+    let answered = reacting(&booker)
+        .react(&book(3..6), Deadline::NONE)
+        .ready()
+        .unwrap();
     assert_eq!(
         booker.seen(),
         [
@@ -1039,7 +1052,7 @@ fn a_books_effect_runs_on_the_events_its_verdict_delivers() {
 /// skipped. Guards an effect run, or an output sent, on a guess.
 #[test]
 fn a_verdict_a_book_may_not_have_is_the_reactors_bug() {
-    use angzarr_router::router::PolicyComponent as _;
+    use angzarr_router::cpb::PolicyService as _;
     use cpb::ReactorVerdict::{Deliver, Skip, Unspecified};
     let state = || Some(ledger::Recorded::default().to_any());
     type Case = (
@@ -1070,7 +1083,10 @@ fn a_verdict_a_book_may_not_have_is_the_reactors_bug() {
                 state: state.clone(),
             })
         });
-        let refused = reacting(&booker).react(&book(3..5)).ready().unwrap_err();
+        let refused = reacting(&booker)
+            .react(&book(3..5), Deadline::NONE)
+            .ready()
+            .unwrap_err();
         assert_eq!(
             refused.key, "ANGZARR_REASON_REACTOR_VERDICT_INVALID",
             "{named}"
@@ -1091,12 +1107,12 @@ fn a_verdict_a_book_may_not_have_is_the_reactors_bug() {
 /// which is the bug above.
 #[test]
 fn an_idempotent_reactors_effect_runs_on_its_whole_book() {
-    use angzarr_router::router::PolicyComponent as _;
+    use angzarr_router::cpb::PolicyService as _;
     let booker = Booker::new(|_| panic!("an idempotent reactor's verdict is never asked"));
     let effects = Arc::new(Mailer(booker.clone()));
     let (mailer, _) =
-        crate::reactor::Reacting::new(descriptor(BOOKER, true), effects, None).unwrap();
-    let answered = mailer.react(&book(3..5)).ready().unwrap();
+        crate::reactor::Reacting::new(descriptor(BOOKER, true), effects, true).unwrap();
+    let answered = mailer.react(&book(3..5), Deadline::NONE).ready().unwrap();
     assert_eq!(
         booker.seen(),
         [Seen::Booked(3, key(3)), Seen::Booked(4, key(4))]

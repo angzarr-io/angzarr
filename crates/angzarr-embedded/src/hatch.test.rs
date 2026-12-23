@@ -1,6 +1,6 @@
 //! The escape hatch: a component written by hand on the untyped kernel
 //! traits (an [`Aggregate`](crate::Aggregate) with its router handlers,
-//! angzarr-router's `PolicyComponent` and `ProjectorHandler`) is registered
+//! the generated `PolicyService` and `ProjectorService`) is registered
 //! by its proto component name, so what it declares (its kind, rules
 //! version, commands' `emits` and `refuses`, a policy's sources, output
 //! aggregate and `sends`, a projector's sources) is its generated
@@ -11,9 +11,11 @@
 //! looked up in a table of the shape of its `angzarr-descriptors.rs`.
 
 use angzarr_router::cpb;
+use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
-use angzarr_router::router::ProjectorHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use prost::Message;
 use prost::Name as _;
 
@@ -411,21 +413,26 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
 #[derive(Default)]
 struct Counting(std::sync::Mutex<Vec<String>>);
 
-impl ProjectorHandler for &'static Counting {
+impl ProjectorService for &'static Counting {
+    fn project<'a>(
+        &'a self,
+        req: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let aggregate = (req.events.as_ref())
+                .and_then(|book| book.cover.as_ref())
+                .map(|cover| cover.aggregate.clone())
+                .unwrap_or_default();
+            self.0.lock().unwrap().push(aggregate);
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for &'static Counting {
     fn name(&self) -> &str {
         "not-its-name"
-    }
-
-    async fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let aggregate = (req.events.as_ref())
-            .and_then(|book| book.cover.as_ref())
-            .map(|cover| cover.aggregate.clone())
-            .unwrap_or_default();
-        self.0.lock().unwrap().push(aggregate);
-        Ok(cpb::ProjectResponse::default())
     }
 }
 

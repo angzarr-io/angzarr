@@ -5,9 +5,10 @@
 mod common;
 
 use angzarr_router::cpb;
+use angzarr_router::cpb::{CommandHandlerService, PolicyService, ProjectorService};
 use angzarr_router::error::CodedError;
 use angzarr_router::pb;
-use angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
+use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
@@ -41,7 +42,10 @@ async fn tracking(_w: &mut ContextWorld) {}
 async fn fact_recorded(w: &mut ContextWorld, fact: String, prior: String) {
     let prior = prior.parse().unwrap_or(0);
     let ledger = conf::ledger_aggregate(w.covers.clone(), w.applied.clone());
-    w.fact = Some(CommandHandler::record(&ledger, &conf::ledger_fact(&fact, prior)).await);
+    w.fact = Some(
+        CommandHandlerService::record(&ledger, &conf::ledger_fact(&fact, prior), Deadline::NONE)
+            .await,
+    );
 }
 
 // The router folds the command's own event too, at the sequence it will be
@@ -56,7 +60,7 @@ async fn applied_at(w: &mut ContextWorld, first: u64, second: u64, emitted: u64)
 #[when(regex = r#"^an IncreaseBy command for ledger root "([^"]*)" is dispatched$"#)]
 async fn ledger_command(w: &mut ContextWorld, label: String) {
     let ledger = conf::ledger_aggregate(w.covers.clone(), w.applied.clone());
-    CommandHandler::handle(&ledger, &conf::ledger_command(&label))
+    CommandHandlerService::handle(&ledger, &conf::ledger_command(&label), Deadline::NONE)
         .await
         .expect("dispatch");
 }
@@ -66,9 +70,10 @@ async fn ledger_command(w: &mut ContextWorld, label: String) {
 )]
 async fn ledger_command_over(w: &mut ContextWorld, label: String, first: u64, second: u64) {
     let ledger = conf::ledger_aggregate(w.covers.clone(), w.applied.clone());
-    CommandHandler::handle(
+    CommandHandlerService::handle(
         &ledger,
         &conf::ledger_command_over(&label, &[first, second]),
+        Deadline::NONE,
     )
     .await
     .expect("dispatch");
@@ -79,9 +84,13 @@ async fn ledger_command_over(w: &mut ContextWorld, label: String, first: u64, se
 )]
 async fn projected(w: &mut ContextWorld, label: String, first: u64, second: u64) {
     let projector = conf::metadata_projector(w.pages.clone());
-    ProjectorHandler::dispatch(&projector, &conf::tracked_book(&label, &[first, second]))
-        .await
-        .expect("dispatch");
+    ProjectorService::project(
+        &projector,
+        &conf::tracked_book(&label, &[first, second]),
+        Deadline::NONE,
+    )
+    .await
+    .expect("dispatch");
 }
 
 /// The metadata a step names, `recorded by command "c" in correlation "r"
@@ -107,7 +116,7 @@ async fn policy_metadata(w: &mut ContextWorld, label: String, sequence: u64, met
     let trigger = cpb::ReactRequest {
         events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
     };
-    PolicyComponent::react(&policy, &trigger)
+    PolicyService::react(&policy, &trigger, Deadline::NONE)
         .await
         .expect("dispatch");
 }
@@ -121,7 +130,7 @@ async fn projector_metadata(w: &mut ContextWorld, label: String, sequence: u64, 
         events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
         resequenced: false,
     };
-    ProjectorHandler::dispatch(&projector, &run)
+    ProjectorService::project(&projector, &run, Deadline::NONE)
         .await
         .expect("dispatch");
 }

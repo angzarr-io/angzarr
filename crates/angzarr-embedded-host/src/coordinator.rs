@@ -1,32 +1,33 @@
-//! A coordinator elsewhere, reached over gRPC: angzarr-embedded's
-//! [`CoordinatorPort`] as a client of angzarr's
-//! `CommandHandlerCoordinatorService`, for an aggregate whose streams another
-//! process owns ([`Registry::remote`]). `handle` is `Handle`, answering
-//! the server's `CommandResult` as the kernel's [`Answered`] (accepted,
-//! its events under APPLIED or DUPLICATE, or refused with its typed
-//! refusal); `record` is `Record`, answering its `Accepted`.
+//! A coordinator elsewhere, reached over gRPC: angzarr's
+//! `CommandHandlerCoordinatorService`, its generated trait, as a client of
+//! one another process serves, for an aggregate whose streams that process
+//! owns ([`Registry::remote`]). It makes the two calls the kernel makes,
+//! `Handle` and `Record`; its others are unimplemented.
 //!
 //! The caller makes the channel (a Unix socket, TCP, TLS: the transport is
 //! the composition root's) and may give a tonic `Interceptor`, through
 //! which every call goes: the credential the server's gate identifies is
 //! its to add (angzarr-proto-transport-distributed's `BearerInterceptor`
-//! presents a bearer). The port knows nothing of credentials.
+//! presents a bearer). It knows nothing of credentials.
 //!
 //! A non-OK status is read as a remote component's is ([`crate::remote`]'s
 //! one mapping): its code kept, its `google.rpc.ErrorInfo` the error's code
 //! and args; a call that
-//! never reached the server, or whose answer never came back, is
+//! never reached the server, or whose answer never came back (in its
+//! deadline, when it has one), is
 //! `ANGZARR_REASON_HANDLER_UNAVAILABLE` for the book's aggregate, which
 //! [`is_retryable`](crate::is_retryable) says to retry.
 //!
 //! [`Registry::remote`]: angzarr_embedded::Registry::remote
-//! [`Answered`]: angzarr_embedded::Answered
 
-use angzarr_embedded::{Answered, Coordinated, CoordinatorPort};
 use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
-use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
+use angzarr_proto_transport_distributed::v1::{
+    Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
 use angzarr_router::error::CodedError;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use tonic::service::interceptor::InterceptedService;
 use tonic::service::Interceptor;
 use tonic::transport::Channel;
@@ -35,7 +36,7 @@ use tonic::{Request, Response, Status};
 use crate::remote;
 
 /// A coordinator elsewhere over `channel`, every call through the
-/// interceptor `I`: the port
+/// interceptor `I`: what
 /// [`Registry::remote`](angzarr_embedded::Registry::remote) is given.
 #[derive(Clone)]
 pub struct RemoteCoordinator<I = fn(Request<()>) -> Result<Request<()>, Status>> {
@@ -65,64 +66,49 @@ impl<I: Interceptor> RemoteCoordinator<I> {
 /// server's gate's to enforce (decision 14.121), so a process whose kernel
 /// steps a policy into a remote aggregate presents, through its
 /// interceptor, a credential its gate admits.
-impl<I: Interceptor + Clone + Send + Sync + 'static> CoordinatorPort for RemoteCoordinator<I> {
-    fn handle(&self, book: CommandBook) -> Coordinated<'_> {
-        let aggregate = aggregate_of(book.cover.as_ref());
-        let request = Request::new(book);
+impl<I: Interceptor + Clone + Send + Sync + 'static> CommandHandlerCoordinatorService
+    for RemoteCoordinator<I>
+{
+    fn handle<'a>(
+        &'a self,
+        book: &'a CommandBook,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
         let mut client = self.client.clone();
-        Box::pin(async move { answered(&aggregate, client.handle(request).await) })
+        let request = under(book, deadline);
+        Box::pin(async move { answered(book.cover.as_ref(), client.handle(request).await) })
     }
 
-    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
-        let aggregate = aggregate_of(book.cover.as_ref());
-        let request = Request::new(book);
+    fn record<'a>(
+        &'a self,
+        book: &'a ReferenceBook,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
         let mut client = self.client.clone();
-        Box::pin(async move { recorded(&aggregate, client.record(request).await) })
+        let request = under(book, deadline);
+        Box::pin(async move { answered(book.cover.as_ref(), client.record(request).await) })
     }
 }
 
-/// The aggregate a cover names; none is the empty aggregate.
-fn aggregate_of(cover: Option<&Cover>) -> String {
-    cover
-        .map(|cover| cover.aggregate.clone())
-        .unwrap_or_default()
-}
-
-/// The server's answer to `Handle` in the kernel's terms: accepted, its
-/// events and delivery, or refused, its typed refusal; or its status as
-/// the router's error for `aggregate`. An answer with neither arm is
-/// accepted with nothing, as an empty `Accepted` is.
-fn answered(
-    aggregate: &str,
-    result: Result<Response<CommandResult>, Status>,
-) -> Result<Answered, CodedError> {
-    let result = result
-        .map_err(|status| remote::answered(aggregate, &status))?
-        .into_inner();
-    Ok(match result.answer {
-        Some(command_result::Answer::Refused(refusal)) => Answered::Refused(refusal),
-        Some(command_result::Answer::Accepted(accepted)) => accepted_of(accepted),
-        None => accepted_of(Accepted::default()),
-    })
-}
-
-/// The server's answer to `Record` in the kernel's terms, as [`answered`].
-fn recorded(
-    aggregate: &str,
-    result: Result<Response<Accepted>, Status>,
-) -> Result<Answered, CodedError> {
-    let accepted = result
-        .map_err(|status| remote::answered(aggregate, &status))?
-        .into_inner();
-    Ok(accepted_of(accepted))
-}
-
-/// An `Accepted` as the kernel's accepted answer.
-fn accepted_of(accepted: Accepted) -> Answered {
-    Answered::Accepted {
-        delivery: accepted.delivery(),
-        events: accepted.events,
+/// `book` as its call sends it, under `deadline`.
+fn under<T: Clone>(book: &T, deadline: Deadline) -> Request<T> {
+    let mut request = Request::new(book.clone());
+    if let Some(span) = deadline.span() {
+        request.set_timeout(span);
     }
+    request
+}
+
+/// The server's answer about `cover`'s stream, or its status as the
+/// router's error for the aggregate `cover` names (none: the empty one).
+fn answered<T>(
+    cover: Option<&Cover>,
+    result: Result<Response<T>, Status>,
+) -> Result<T, CodedError> {
+    let aggregate = cover.map_or("", |cover| cover.aggregate.as_str());
+    result
+        .map(Response::into_inner)
+        .map_err(|status| remote::answered(aggregate, &status))
 }
 
 #[cfg(test)]

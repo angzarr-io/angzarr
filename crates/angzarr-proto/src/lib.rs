@@ -60,7 +60,8 @@
 //! args and the errors it lists (decision 14.37). It is here, in the leaf
 //! and without tonic, so a component's trait, its in-process client and its
 //! gRPC client answer the one type; angzarr-proto-status turns it into a
-//! gRPC status and back.
+//! gRPC status and back. [`Deadline`] is the one form of how long a call
+//! may take, which every service's trait takes beside its message.
 //!
 //! [`split`] splices an upcaster's answer into a stream's pages, a split
 //! event's parts in its place (decision 14.123), for every runtime that
@@ -156,6 +157,7 @@ impl ReasonSurface {
 }
 
 pub use coded_error::{CodedError, FoldAt, PayloadKind, RetryableStatus};
+pub use deadline::Deadline;
 pub use google::protobuf::Any;
 pub use io::angzarr::v1;
 pub use send::{BoxFuture, MaybeSend, MaybeSync, Spawn};
@@ -192,6 +194,7 @@ pub fn reason_key_args(key: &str) -> Option<&'static [&'static str]> {
 
 mod any;
 mod coded_error;
+mod deadline;
 mod diagnostic;
 pub mod ids;
 pub mod protos;

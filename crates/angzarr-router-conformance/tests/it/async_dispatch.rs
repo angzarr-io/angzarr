@@ -1,10 +1,9 @@
 //! Kernel-facing dispatch is async (owner ruling 2026-10-30); business code
 //! stays sync.
 //!
-//! The coordinator awaits [`CommandHandler::handle`] and
-//! [`CommandHandler::record`], [`PolicyComponent::react`] and
-//! [`PolicyComponent::handle_refusal`], [`ProcessManagerHandler::record`],
-//! and [`ProjectorHandler::dispatch`].
+//! The coordinator awaits [`CommandHandlerService::handle`] and
+//! [`CommandHandlerService::record`], [`PolicyService::react`] and
+//! [`PolicyService::handle_refusal`], and [`ProjectorService::project`].
 //! The router's own components ([`AggregateDispatch`], [`PolicyDispatch`],
 //! [`ProcessManagerDispatch`], [`ProjectorDispatch`]) wrap the
 //! business code's synchronous functions in a ready future: they answer on
@@ -23,14 +22,14 @@ use std::task::Poll;
 
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
+use angzarr_router::cpb::{CommandHandlerService, PolicyService, ProjectorService};
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
 use angzarr_router::process_manager::ProcessManagerDispatch;
 use angzarr_router::projector::ProjectorDispatch;
-use angzarr_router::router::{
-    CommandHandler, DynCommandHandler, DynPolicyComponent, DynProcessManagerHandler,
-    DynProjectorHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler, RouterBuilder,
-};
+use angzarr_router::router::RouterBuilder;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use futures::channel::oneshot;
 use futures::poll;
@@ -65,47 +64,43 @@ impl AwaitedAggregate {
     }
 }
 
-impl CommandHandler for AwaitedAggregate {
-    fn name(&self) -> &str {
-        "remote"
+impl CommandHandlerService for AwaitedAggregate {
+    fn handle<'a>(
+        &'a self,
+        _req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move { Ok(answer_of(&self.handled).await) })
     }
-    fn command_types(&self) -> Vec<String> {
-        vec!["test.counter.IncreaseBy".to_string()]
-    }
-    async fn handle(&self, _req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(answer_of(&self.handled).await)
-    }
-    async fn record(&self, _req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(answer_of(&self.recorded).await)
+    fn record<'a>(
+        &'a self,
+        _req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { Ok(answer_of(&self.recorded).await) })
     }
 }
 
 /// A policy behind I/O.
 struct AwaitedPolicy {
-    /// The aggregates it reads, as its remote descriptor would list them.
-    sources: Vec<String>,
     reactions: Pending<cpb::ReactResponse>,
     translation: Pending<cpb::HandleRefusalResponse>,
 }
 
-impl PolicyComponent for AwaitedPolicy {
-    fn name(&self) -> &str {
-        "remote-policy"
+impl PolicyService for AwaitedPolicy {
+    fn react<'a>(
+        &'a self,
+        _req: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move { Ok(answer_of(&self.reactions).await) })
     }
-    fn input_aggregates(&self) -> &[String] {
-        &self.sources
-    }
-    fn sends(&self) -> &[String] {
-        &[]
-    }
-    async fn react(&self, _req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        Ok(answer_of(&self.reactions).await)
-    }
-    async fn handle_refusal(
-        &self,
-        _req: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        Ok(answer_of(&self.translation).await)
+    fn handle_refusal<'a>(
+        &'a self,
+        _req: &'a angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Ok(answer_of(&self.translation).await) })
     }
 }
 
@@ -116,22 +111,25 @@ struct AwaitedProcessManager {
     translation: Pending<cpb::RecordResponse>,
 }
 
-impl ProcessManagerHandler for AwaitedProcessManager {
-    fn name(&self) -> &str {
-        "remote-pm"
-    }
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        let fact = (req.fact.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.as_ref())
-            .map_or("", |any| angzarr_router::type_name_from_url(&any.type_url));
-        let refusal = fact == <cpb::RecordRefusal as prost::Name>::full_name();
-        let pending = if refusal {
-            &self.translation
-        } else {
-            &self.reactions
-        };
-        Ok(answer_of(pending).await)
+impl CommandHandlerService for AwaitedProcessManager {
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            let fact = (req.fact.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref())
+                .map_or("", |any| angzarr_router::type_name_from_url(&any.type_url));
+            let refusal = fact == <cpb::RecordRefusal as prost::Name>::full_name();
+            let pending = if refusal {
+                &self.translation
+            } else {
+                &self.reactions
+            };
+            Ok(answer_of(pending).await)
+        })
     }
 }
 
@@ -152,15 +150,13 @@ fn wrapped_refusal() -> cpb::RecordRequest {
 /// A projector behind I/O.
 struct AwaitedProjector(Pending<cpb::ProjectResponse>);
 
-impl ProjectorHandler for AwaitedProjector {
-    fn name(&self) -> &str {
-        "remote-projector"
-    }
-    async fn dispatch(
-        &self,
-        _req: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        Ok(answer_of(&self.0).await)
+impl ProjectorService for AwaitedProjector {
+    fn project<'a>(
+        &'a self,
+        _req: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Ok(answer_of(&self.0).await) })
     }
 }
 
@@ -242,7 +238,7 @@ fn fact() -> cpb::RecordRequest {
 async fn a_router_awaits_an_aggregate_that_answers_later() {
     let (answer, pending) = waiting();
     let router = RouterBuilder::new()
-        .aggregate(AwaitedAggregate::handling(pending))
+        .aggregate("remote", AwaitedAggregate::handling(pending))
         .build()
         .expect("one aggregate");
     let req = conf::increase_command(1);
@@ -259,7 +255,7 @@ async fn a_router_awaits_an_aggregate_that_answers_later() {
 async fn a_router_awaits_a_projector_that_answers_later() {
     let (answer, pending) = waiting();
     let router = RouterBuilder::new()
-        .projector(AwaitedProjector(pending))
+        .projector("remote-projector", AwaitedProjector(pending))
         .build()
         .expect("one projector");
     let run = conf::delivery("counter", 1);
@@ -272,28 +268,25 @@ async fn a_router_awaits_a_projector_that_answers_later() {
     );
 }
 
-// A remote policy is held boxed, through its object-safe twin, as the
-// coordinator holds every hand-written component.
+// A remote policy is held by its service's trait alone, as the
+// coordinator holds every component.
 #[tokio::test]
 async fn a_boxed_policy_is_awaited_until_it_answers() {
     let (reactions, pending_reactions) = waiting();
     let (translation, pending_translation) = waiting();
-    let policy: Box<dyn DynPolicyComponent> = Box::new(AwaitedPolicy {
-        sources: vec!["order".to_string()],
+    let policy: Box<dyn PolicyService> = Box::new(AwaitedPolicy {
         reactions: pending_reactions,
         translation: pending_translation,
     });
-    assert_eq!(PolicyComponent::name(&policy), "remote-policy");
-    assert_eq!(PolicyComponent::input_aggregates(&policy), ["order"]);
 
     let req = trigger();
-    let mut handled = pin!(PolicyComponent::react(&policy, &req));
+    let mut handled = pin!(PolicyService::react(&policy, &req, Deadline::NONE));
     assert!(poll!(handled.as_mut()).is_pending());
     reactions.send(reacted()).unwrap();
     assert_eq!(poll!(handled.as_mut()), Poll::Ready(Ok(reacted())));
 
     let req = angzarr_router::pb::RefusedCommand::default();
-    let mut translated = pin!(PolicyComponent::handle_refusal(&policy, &req));
+    let mut translated = pin!(PolicyService::handle_refusal(&policy, &req, Deadline::NONE));
     assert!(poll!(translated.as_mut()).is_pending());
     let fact = cpb::HandleRefusalResponse {
         outputs: vec![angzarr_router::policy::fact(None, stock_unreserved())],
@@ -309,13 +302,12 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
 async fn a_boxed_process_manager_is_awaited_until_it_answers() {
     let (reactions, pending_reactions) = waiting();
     let (translation, pending_translation) = waiting();
-    let pm: Box<dyn DynProcessManagerHandler> = Box::new(AwaitedProcessManager {
+    let pm: Box<dyn CommandHandlerService> = Box::new(AwaitedProcessManager {
         reactions: pending_reactions,
         translation: pending_translation,
     });
-    assert_eq!(ProcessManagerHandler::name(&pm), "remote-pm");
     let router = RouterBuilder::new()
-        .process_manager(pm)
+        .process_manager("remote-pm", pm)
         .build()
         .expect("one process manager");
 
@@ -339,22 +331,17 @@ async fn a_boxed_process_manager_is_awaited_until_it_answers() {
 }
 
 #[tokio::test]
-async fn boxed_aggregates_and_projectors_dispatch_through_their_twins() {
+async fn boxed_aggregates_and_projectors_dispatch_as_themselves() {
     let (handled, pending_handled) = waiting();
     let (recorded, pending_recorded) = waiting();
-    let aggregate: Box<dyn DynCommandHandler> = Box::new(AwaitedAggregate {
+    let aggregate: Box<dyn CommandHandlerService> = Box::new(AwaitedAggregate {
         handled: pending_handled,
         recorded: pending_recorded,
     });
-    assert_eq!(CommandHandler::name(&aggregate), "remote");
-    assert_eq!(
-        CommandHandler::command_types(&aggregate),
-        ["test.counter.IncreaseBy"]
-    );
     handled.send(answered_with("boxed")).unwrap();
     recorded.send(recorded_with("boxed")).unwrap();
     let router = RouterBuilder::new()
-        .aggregate(aggregate)
+        .aggregate("remote", aggregate)
         .build()
         .expect("one boxed aggregate");
     assert_eq!(
@@ -367,11 +354,10 @@ async fn boxed_aggregates_and_projectors_dispatch_through_their_twins() {
     );
 
     let (answer, pending) = waiting();
-    let projector: Box<dyn DynProjectorHandler> = Box::new(AwaitedProjector(pending));
-    assert_eq!(ProjectorHandler::name(&projector), "remote-projector");
+    let projector: Box<dyn ProjectorService> = Box::new(AwaitedProjector(pending));
     answer.send(projected("boxed")).unwrap();
     assert_eq!(
-        ProjectorHandler::dispatch(&projector, &conf::delivery("counter", 1)).await,
+        ProjectorService::project(&projector, &conf::delivery("counter", 1), Deadline::NONE).await,
         Ok(projected("boxed"))
     );
 }
@@ -398,30 +384,50 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
     let counter: AggregateDispatch<_> = conf::counter_aggregate(Default::default());
     let req = conf::increase_command(2);
     assert_eq!(
-        first_poll(CommandHandler::handle(&counter, &req)).await,
+        first_poll(CommandHandlerService::handle(
+            &counter,
+            &req,
+            Deadline::NONE
+        ))
+        .await,
         counter.handle(&req)
     );
     let unknown = conf::unhandled_command();
     assert_eq!(
-        first_poll(CommandHandler::handle(&counter, &unknown)).await,
+        first_poll(CommandHandlerService::handle(
+            &counter,
+            &unknown,
+            Deadline::NONE
+        ))
+        .await,
         counter.handle(&unknown)
     );
     let unheard = fact();
     assert_eq!(
-        first_poll(CommandHandler::record(&counter, &unheard)).await,
+        first_poll(CommandHandlerService::record(
+            &counter,
+            &unheard,
+            Deadline::NONE
+        ))
+        .await,
         counter.record(&unheard)
     );
 
     let policy: PolicyDispatch = conf::order_policy(Default::default());
     let source = conf::policy_event_source("test.counter.Increased", 3);
     assert_eq!(
-        first_poll(PolicyComponent::react(&policy, &source)).await,
+        first_poll(PolicyService::react(&policy, &source, Deadline::NONE)).await,
         policy.react(&source)
     );
     let refusal = angzarr_router::pb::RefusedCommand::default();
     let translating = translating();
     assert_eq!(
-        first_poll(PolicyComponent::handle_refusal(&translating, &refusal)).await,
+        first_poll(PolicyService::handle_refusal(
+            &translating,
+            &refusal,
+            Deadline::NONE
+        ))
+        .await,
         translating.handle_refusal(&refusal)
     );
     assert_eq!(
@@ -437,19 +443,24 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
     let pm: ProcessManagerDispatch<_> = conf::fulfillment_pm("1.0.0", conf::Sends::ReserveStock);
     let delivery = conf::order_placed_delivery(&[3]);
     assert_eq!(
-        first_poll(ProcessManagerHandler::record(&pm, &delivery)).await,
+        first_poll(CommandHandlerService::record(
+            &pm,
+            &delivery,
+            Deadline::NONE
+        ))
+        .await,
         pm.record(&delivery)
     );
     let refused = wrapped_refusal();
     assert_eq!(
-        first_poll(ProcessManagerHandler::record(&pm, &refused)).await,
+        first_poll(CommandHandlerService::record(&pm, &refused, Deadline::NONE)).await,
         pm.record(&refused)
     );
 
     let projector: ProjectorDispatch<_> = conf::counter_projector(&["counter"]);
     let run = conf::delivery("counter", 2);
     assert_eq!(
-        first_poll(ProjectorHandler::dispatch(&projector, &run)).await,
+        first_poll(ProjectorService::project(&projector, &run, Deadline::NONE)).await,
         projector.dispatch(&run)
     );
 }
@@ -457,7 +468,7 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
 #[tokio::test]
 async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
     let router = RouterBuilder::new()
-        .aggregate(conf::counter_aggregate(Default::default()))
+        .aggregate("counter", conf::counter_aggregate(Default::default()))
         .build()
         .expect("one aggregate");
     let req = conf::increase_command(1);
@@ -489,7 +500,10 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
     );
 
     let router = RouterBuilder::new()
-        .process_manager(conf::fulfillment_pm("1.0.0", conf::Sends::Nothing))
+        .process_manager(
+            "fulfillment",
+            conf::fulfillment_pm("1.0.0", conf::Sends::Nothing),
+        )
         .build()
         .expect("one process manager");
     let delivery = conf::order_placed_delivery(&[2]);
@@ -499,7 +513,7 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
     );
 
     let router = RouterBuilder::new()
-        .projector(conf::counter_projector(&["counter"]))
+        .projector("counter-view", conf::counter_projector(&["counter"]))
         .build()
         .expect("one projector");
     let run = conf::delivery("counter", 1);
@@ -522,7 +536,7 @@ async fn dispatch_spawns_on_a_multi_threaded_runtime() {
     let (answer, pending) = waiting();
     let router = Arc::new(
         RouterBuilder::new()
-            .aggregate(AwaitedAggregate::handling(pending))
+            .aggregate("remote", AwaitedAggregate::handling(pending))
             .build()
             .expect("one aggregate"),
     );
@@ -532,10 +546,10 @@ async fn dispatch_spawns_on_a_multi_threaded_runtime() {
     answer.send(answered_with("spawned")).unwrap();
     assert_eq!(task.await.unwrap(), Ok(answered_with("spawned")));
 
-    let policy: Arc<dyn DynPolicyComponent> = Arc::new(conf::order_policy(Default::default()));
+    let policy: Arc<dyn PolicyService> = Arc::new(conf::order_policy(Default::default()));
     let task = tokio::spawn(async move {
         let source = conf::policy_event_source("test.counter.Increased", 1);
-        sent(PolicyComponent::react(&*policy, &source)).await
+        sent(PolicyService::react(&*policy, &source, Deadline::NONE)).await
     });
     assert!(task.await.unwrap().is_ok());
 }

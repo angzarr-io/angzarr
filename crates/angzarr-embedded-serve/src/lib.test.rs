@@ -92,7 +92,7 @@ async fn served(store: MemoryStore, allowlist: Allowlist) -> (Running, Channel) 
 
 /// `app`, on `store`, served on loopback as [`served`] serves the table
 /// app; a channel to it.
-async fn served_app_of(
+pub(crate) async fn served_app_of(
     app: Arc<TableApp>,
     store: MemoryStore,
     allowlist: Allowlist,
@@ -128,7 +128,7 @@ async fn served_app_of(
     (running, channel)
 }
 
-fn everything() -> Allowlist {
+pub(crate) fn everything() -> Allowlist {
     Allowlist::none()
         .send(BodyKind::Command, "type.googleapis.com/test.table.v1.Seat")
         .read(ReadOp::Events)

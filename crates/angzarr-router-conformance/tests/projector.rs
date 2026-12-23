@@ -7,8 +7,9 @@
 mod common;
 
 use angzarr_router::cpb;
+use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::CodedError;
-use angzarr_router::router::ProjectorHandler;
+use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
@@ -22,11 +23,11 @@ struct ProjectorWorld {
 }
 
 impl ProjectorWorld {
-    /// Projects through the kernel-facing [`ProjectorHandler`], awaiting
+    /// Projects through the kernel-facing [`ProjectorService`], awaiting
     /// its answer.
     async fn project(&mut self, req: cpb::ProjectRequest) {
         let projector = conf::counter_projector(&self.aggregates);
-        self.result = Some(ProjectorHandler::dispatch(&projector, &req).await);
+        self.result = Some(ProjectorService::project(&projector, &req, Deadline::NONE).await);
     }
 
     fn count(&self) -> u32 {

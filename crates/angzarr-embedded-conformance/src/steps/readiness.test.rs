@@ -24,9 +24,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::{DeadLetter, EventStore, OutboxEntry, Write};
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::ProjectorHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor,
     ComponentReadiness, Cover, EventRef, Produced, ProjectorDescriptor, ReadinessCondition,
@@ -166,30 +168,32 @@ pub(crate) fn event_names(book: &angzarr_embedded::v1::EventBook) -> Vec<String>
         .collect()
 }
 
-impl ProjectorHandler for Projecting {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        if self.gate.holds(book.cover.as_ref()) {
-            self.gate.passed().await;
-        }
-        *self.attempts.lock().unwrap() += 1;
-        if let Some(failure) = self.failure(&book) {
-            return Err(failure);
-        }
-        let stream = book.cover.clone().unwrap_or_default();
-        let mut projected = self.projected.lock().unwrap();
-        for event in event_names(&book) {
-            projected.push((stream.clone(), event));
-        }
-        let mut sequences = self.sequences.lock().unwrap();
-        for page in &book.pages {
-            sequences.push((stream.clone(), page.plain_sequence()));
-        }
-        Ok(ProjectResponse::default())
+impl ProjectorService for Projecting {
+    fn project<'a>(
+        &'a self,
+        request: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            if self.gate.holds(book.cover.as_ref()) {
+                self.gate.passed().await;
+            }
+            *self.attempts.lock().unwrap() += 1;
+            if let Some(failure) = self.failure(&book) {
+                return Err(failure);
+            }
+            let stream = book.cover.clone().unwrap_or_default();
+            let mut projected = self.projected.lock().unwrap();
+            for event in event_names(&book) {
+                projected.push((stream.clone(), event));
+            }
+            let mut sequences = self.sequences.lock().unwrap();
+            for page in &book.pages {
+                sequences.push((stream.clone(), page.plain_sequence()));
+            }
+            Ok(ProjectResponse::default())
+        })
     }
 }
 
@@ -848,7 +852,7 @@ async fn command_dead_lettered(w: &mut Coordinator, name: String, inventory: Str
 fn on_bus(w: &Coordinator) -> (angzarr_embedded::Registry, bool) {
     let mut registry = w.registry();
     for p in &w.readied.projectors {
-        crate::tests::store_lost::projected(&mut registry, p.clone(), &p.source);
+        crate::tests::store_lost::projected(&mut registry, &p.name, p.clone(), &p.source);
     }
     for name in &w.readied.bus_policies {
         let (descriptor, policy) = w.policy_parts(name);

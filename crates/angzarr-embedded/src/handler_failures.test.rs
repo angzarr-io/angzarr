@@ -1,5 +1,5 @@
 //! A handler's failures through the kernel, on untyped pieces: a ledger
-//! the kernel knows only as angzarr-router's `CommandHandler` (a remote
+//! the kernel knows only as the generated `CommandHandlerService` (a remote
 //! one, say), the account's own handlers on a hand-written table, and a
 //! refusal fact's source. What a failure's status makes of it (a refusal,
 //! a retryable bug, a fatal bug), whether it is run again under the
@@ -19,9 +19,11 @@ use super::retries_tests::Waits;
 use super::tests::FailsFacts;
 use crate::angzarr_router::aggregate::Emit;
 use crate::angzarr_router::cpb;
+use crate::angzarr_router::cpb::CommandHandlerService;
 use crate::angzarr_router::error::{Code, CodedError, HandlerError, RetryableStatus};
 use crate::angzarr_router::policy::PolicyDispatch;
-use crate::angzarr_router::router::CommandHandler;
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::prelude::*;
 use crate::toys::{
     at, command, command_id, correlation, cover, ledger, ledger_root, no_retries, Account,
@@ -36,7 +38,7 @@ use crate::{
 
 /// A handler boxed as `dyn`, as a registry takes one it knows only by
 /// angzarr-router's trait.
-type Boxed = Box<dyn crate::angzarr_router::router::DynCommandHandler>;
+type Boxed = Box<dyn crate::angzarr_router::cpb::CommandHandlerService>;
 
 /// The rules version every remote ledger here answers and registers by.
 const REMOTE_RULES: &str = "remote-1";
@@ -83,39 +85,41 @@ fn coded<R: fmt::Debug>(failure: &Failure<R>) -> &CodedError {
 
 // ---------------------------------------------------------------- a remote ledger
 
-/// A ledger the kernel knows only as angzarr-router's `CommandHandler` (a
+/// A ledger the kernel knows only as the generated `CommandHandlerService` (a
 /// remote one, say), written by hand, registered by its descriptor
 /// ([`remote_descriptor`]: its state and its rules version); it answers
 /// every command with one `Recorded` of the stream's head.
 struct Remote;
 
-impl CommandHandler for Remote {
-    fn name(&self) -> &str {
-        "ledger"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![record_type()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let next = req.history.as_ref().map_or(0, |b| b.head());
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![crate::pack(&ledger::Recorded {
-                    source_sequence: next,
-                    cents: 1,
-                })],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: REMOTE_RULES.to_string(),
+impl CommandHandlerService for Remote {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let next = req.history.as_ref().map_or(0, |b| b.head());
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![crate::pack(&ledger::Recorded {
+                        source_sequence: next,
+                        cents: 1,
+                    })],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: REMOTE_RULES.to_string(),
+            })
         })
     }
 
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        as_recorded(self.handle(&as_handle(req)).await)
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
     }
 }
 
@@ -151,7 +155,7 @@ fn remote_descriptor() -> crate::v1::ComponentDescriptor {
     crate::toys::descriptor_of::<Ledger>(REMOTE_RULES)
 }
 
-/// A hand-written `CommandHandler`, boxed as `dyn`, registers as an
+/// A hand-written `CommandHandlerService`, boxed as `dyn`, registers as an
 /// aggregate: the kernel dispatches its commands through it, stamps and
 /// writes what it answers, and deduplicates a retry.
 #[test]
@@ -207,22 +211,24 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
 /// it is handed.
 struct Clocked(Arc<Mutex<Vec<Option<crate::Timestamp>>>>);
 
-impl CommandHandler for Clocked {
-    fn name(&self) -> &str {
-        "ledger"
+impl CommandHandlerService for Clocked {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(req.recorded_at);
+            Remote.handle(req, Deadline::NONE).await
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Remote.command_types()
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        self.0.lock().unwrap().push(req.recorded_at);
-        Remote.handle(req).await
-    }
-
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        as_recorded(self.handle(&as_handle(req)).await)
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
     }
 }
 
@@ -279,24 +285,26 @@ struct Flaky {
     up: Arc<AtomicBool>,
 }
 
-impl CommandHandler for Flaky {
-    fn name(&self) -> &str {
-        "ledger"
+impl CommandHandlerService for Flaky {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            match self.up.load(SeqCst) {
+                true => Remote.handle(req, Deadline::NONE).await,
+                false => Err(unreachable_answer()),
+            }
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Remote.command_types()
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        match self.up.load(SeqCst) {
-            true => Remote.handle(req).await,
-            false => Err(unreachable_answer()),
-        }
-    }
-
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        as_recorded(self.handle(&as_handle(req)).await)
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
     }
 }
 
@@ -408,27 +416,29 @@ struct Recovering {
     calls: Arc<AtomicUsize>,
 }
 
-impl CommandHandler for Recovering {
-    fn name(&self) -> &str {
-        "ledger"
+impl CommandHandlerService for Recovering {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, SeqCst);
+            let down = self
+                .down_for
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            let up = Arc::new(AtomicBool::new(!down));
+            Flaky { up }.handle(req, Deadline::NONE).await
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Remote.command_types()
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        self.calls.fetch_add(1, SeqCst);
-        let down = self
-            .down_for
-            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-            .is_ok();
-        let up = Arc::new(AtomicBool::new(!down));
-        Flaky { up }.handle(req).await
-    }
-
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        as_recorded(self.handle(&as_handle(req)).await)
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
     }
 }
 
@@ -665,22 +675,24 @@ struct Counted {
     calls: Arc<AtomicUsize>,
 }
 
-impl CommandHandler for Counted {
-    fn name(&self) -> &str {
-        "ledger"
+impl CommandHandlerService for Counted {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, SeqCst);
+            Err(self.error.clone())
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Remote.command_types()
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        self.calls.fetch_add(1, SeqCst);
-        Err(self.error.clone())
-    }
-
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        as_recorded(self.handle(&as_handle(req)).await)
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
     }
 }
 

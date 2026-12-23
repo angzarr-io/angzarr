@@ -73,7 +73,6 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::Message;
 use angzarr_ports::{Codec, Opaque, Page, Time};
 use angzarr_proto::v1::{Cover, EventBook};
-use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
@@ -83,6 +82,7 @@ use super::driver::Driver;
 use super::error::KernelError;
 use super::handle::served::store_failed;
 use super::handle::{Kernel, Subscribed};
+use super::hatch::Projector;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
 use super::route::Handed;
@@ -257,7 +257,7 @@ impl<S> KernelDispatch<'_, S> {
 
 /// Subscriptions served from one store on a kernel, each by its own
 /// instances: angzarr core's [`angzarr_bus::Bus`], serving projector
-/// subscriptions (a `DynProjectorHandler`, boxed) and the registry's
+/// subscriptions (each a [`Projector`]) and the registry's
 /// policies and process managers ([`Bus::registered`]), delivered by `T`
 /// (the store's own transport unless
 /// [`Bus::over`] says). See the module.
@@ -433,7 +433,7 @@ where
     S: Store + Outbox + Processed,
     T: Transport<Error = StoreError>,
 {
-    type Projector = Box<dyn DynProjectorHandler>;
+    type Projector = Projector;
     type Policy = Subscribed;
     type Refused = Misconfigured;
     type Error = KernelError;
@@ -502,10 +502,11 @@ where
             };
             let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
             let scope = Scope::of(first, &rest);
-            let projector: Box<dyn DynProjectorHandler> = Box::new(Lent(entry.handler.clone()));
             let credit = angzarr_bus::Credit::new(one);
             self.subscribe(angzarr_bus::Subscription::projector(
-                scope, credit, projector,
+                scope,
+                credit,
+                entry.handler.clone(),
             ))?;
         }
         Ok(self
@@ -539,7 +540,7 @@ impl<S: Store + Outbox> KernelDispatch<'_, S> {
 }
 
 impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
-    type Projector = Box<dyn DynProjectorHandler>;
+    type Projector = Projector;
     type Policy = Subscribed;
     type Refused = Misconfigured;
     type Error = KernelError;
@@ -646,7 +647,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             .kernel
             .project_served(
                 self.store,
-                (name, &**projector),
+                (name, projector.service()),
                 (&book, handed),
                 (at, item.attempt, item.last),
                 (now, Driver::of(&item)),
@@ -752,29 +753,6 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             Err(StoreError::Lost { cause }) => Answer::Lost(cause.clone()),
             _ => Answer::Held(failure),
         }
-    }
-}
-
-/// A projector of the registry, as a bus's subscription holds it: the
-/// registry's own handler, shared.
-struct Lent(std::sync::Arc<dyn DynProjectorHandler>);
-
-impl angzarr_router::router::ProjectorHandler for Lent {
-    fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    async fn dispatch(
-        &self,
-        request: &angzarr_router::cpb::ProjectRequest,
-    ) -> Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError> {
-        self.0.dispatch(request).await
-    }
-
-    /// The registry's projector's own keeper (decision 14.172): a
-    /// self-positioned projector is its own tracker on the bus too.
-    fn keeper(&self) -> Option<&dyn angzarr_router::router::PositionKeeper> {
-        self.0.keeper()
     }
 }
 

@@ -131,7 +131,6 @@ use super::store::StreamRef;
 use super::store::{Advance, DeadLetter, Parking, Store, StoreError, StorePort};
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
-use super::target::Target;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
@@ -139,7 +138,8 @@ use angzarr_ports::metrics::Metrics;
 use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::time::Inert;
 use angzarr_ports::{Backoff, Editions, Time};
-use angzarr_router::router::DynProjectorHandler;
+use angzarr_router::cpb::ProjectorService;
+use angzarr_router::Deadline;
 use coded_diagnostic::Report;
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
@@ -1051,7 +1051,7 @@ impl<'k> Kernel<'k> {
 
     /// Handle one book for whatever registered aggregate's stream it names, as
     /// [`Kernel::handle`] does: for an aggregate registered as a bare
-    /// `CommandHandler` ([`Registry::command_handler`]), which has no
+    /// `CommandHandlerService` ([`Registry::command_handler`]), which has no
     /// typed [`Aggregate`].
     pub async fn handle_any<S: Store>(
         &self,
@@ -1654,13 +1654,13 @@ impl<'k> Kernel<'k> {
             (false, Via::Inline) => {
                 let book = (book, &typed, false);
                 let projected =
-                    (self.project_book(&entry.name, &*entry.handler, book, letters)).await;
+                    (self.project_book(&entry.name, entry.handler.service(), book, letters)).await;
                 projected.map(drop)
             }
             (false, Via::Named { waited, kept }) => {
                 let book = (book, typed);
                 waited
-                    .project(&entry.name, &*entry.handler, book, *kept)
+                    .project(&entry.name, entry.handler.service(), book, *kept)
                     .await
             }
         };
@@ -1714,7 +1714,7 @@ impl<'k> Kernel<'k> {
     async fn project_book(
         &self,
         name: &str,
-        handler: &dyn DynProjectorHandler,
+        handler: &dyn ProjectorService,
         (book, handed, resequenced): (&EventBook, &Handed, bool),
         letters: &CallLetters<'_>,
     ) -> Result<Option<angzarr_proto::Any>, Report> {
@@ -2095,7 +2095,7 @@ struct Tries {
 /// the failure and whether it may be run again.
 pub(crate) async fn project_once(
     name: &str,
-    handler: &dyn DynProjectorHandler,
+    handler: &dyn ProjectorService,
     request: &cpb::ProjectRequest,
     handed: &Handed,
 ) -> Result<Option<angzarr_proto::Any>, (angzarr_router::error::CodedError, bool)> {
@@ -2470,7 +2470,7 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         identified: Identified,
     ) -> Result<Origin, Failure<Rejected>> {
-        if let Some(Target::Remote(remote)) = self.registry.target(identified.aggregate()) {
+        if let Some(remote) = self.registry.remote_coordinator(identified.aggregate()) {
             let forwarded = forward(remote, &identified, self.letters).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
@@ -2676,7 +2676,7 @@ impl<'k> Run<'k> {
             events: Some(event.clone()),
         };
         let component = policy.component();
-        let react = move || policy.dispatch.react(request);
+        let react = move || policy.react(request);
         let reacted = self.reacted(port, react, (event, component), position);
         let catalog = self.registry.catalog();
         let orders = match checked_orders(policy, catalog, event, reacted.await?.outputs) {
@@ -3092,7 +3092,7 @@ impl<'k> Run<'k> {
     ) -> Result<Vec<Order>, StepError> {
         // A policy's: no process manager instance.
         let request = returned.request(event, delivered.to_command(), None);
-        let call = || policy.dispatch.handle_refusal(&request);
+        let call = || policy.handle_refusal(&request);
         let (answered, retries) = self.retrying(call).await;
         let error = match answered {
             Ok(answer) => match self.refusal_orders(policy, event, delivered, answer) {
@@ -3238,7 +3238,7 @@ impl<'k> Run<'k> {
     ) -> Result<Stepped, Failure<Rejected>> {
         let kernel = Failure::Kernel;
         let store = |e| kernel(KernelError::Store(e));
-        if let Some(Target::Remote(remote)) = self.registry.target(command.aggregate()) {
+        if let Some(remote) = self.registry.remote_coordinator(command.aggregate()) {
             let forwarded = forward(remote, &command, self.letters).await?;
             if !positions.is_empty() {
                 port.write_positions(positions).await.map_err(store)?;

@@ -15,7 +15,7 @@ rust-version = "1.96"
 # (tower, hyper-util), all of which tonic itself depends on;
 # grpc.health.v1, which an upcaster sidecar serves, comes from tonic-health
 # (its messages and client, at tonic's version).
-# The handlers it builds are angzarr-router's (CommandHandler, PolicyComponent, ProjectorHandler),
+# The handlers it builds are angzarr-router's generated service traits,
 # on the router's types, so angzarr-router and angzarr-proto are pinned at
 # the revs the router itself names: ONE angzarr-proto in the graph. The
 # gRPC client and server stubs are angzarr-proto-component's (the spec's

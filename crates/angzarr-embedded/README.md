@@ -39,7 +39,7 @@ projectors, policies and process managers from the store, over its own transport
   `EventPage`s with angzarr's `EventMeta`, which the kernel stamps.
 - A **policy** carries one aggregate's events into another's commands.
 - A **projector** builds a read model from committed events, one stream's
-  book at a time: ONE port (angzarr-router's `ProjectorHandler`), run
+  book at a time: ONE port (the generated `ProjectorService`), run
   inline on each commit or caught up from the store (`CatchUp`), its
   positions per stream, held in memory or stored.
 - angzarr-codegen's adapters implement the kernel traits for each

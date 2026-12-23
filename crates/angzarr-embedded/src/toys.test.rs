@@ -56,7 +56,7 @@ macro_rules! named {
     };
 }
 
-/// A hand-written `PolicyComponent`'s `sends`: the full names of the
+/// A hand-written policy's `sends` ([`Named`]): the full names of the
 /// given messages, built once.
 macro_rules! sends {
     ($($ty:ty),* $(,)?) => {{
@@ -68,7 +68,7 @@ macro_rules! sends {
 }
 pub(crate) use sends;
 
-/// A hand-written `PolicyComponent`'s `input_aggregates`, built once.
+/// A hand-written policy's `input_aggregates` ([`Named`]), built once.
 macro_rules! sources {
     ($($aggregate:literal),* $(,)?) => {{
         static SOURCES: ::std::sync::OnceLock<Vec<String>> = ::std::sync::OnceLock::new();
@@ -344,11 +344,56 @@ pub fn declared_policy<P: DeclaredPolicy>() -> crate::v1::ComponentDescriptor {
     policy_descriptor(P::NAME, &inputs, &sends)
 }
 
-/// The descriptor a policy built as angzarr-router's `PolicyComponent`
-/// stands in for.
-pub fn component_descriptor(
-    policy: &impl crate::angzarr_router::router::PolicyComponent,
-) -> crate::v1::ComponentDescriptor {
+/// What a hand-written test projector or policy is declared as: what its
+/// descriptor would say, were there a proto to generate it from. Its
+/// service says none of it.
+pub trait Named {
+    fn name(&self) -> &str;
+
+    fn input_aggregates(&self) -> &[String] {
+        &[]
+    }
+
+    fn sends(&self) -> &[String] {
+        &[]
+    }
+
+    /// Whether a projector keeps its own position (decision 14.172).
+    fn keeps_position(&self) -> bool {
+        false
+    }
+}
+
+/// `projector` as a bus's subscription holds it.
+pub fn held(
+    projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
+) -> crate::Projector {
+    let (name, keeps) = (projector.name().to_string(), projector.keeps_position());
+    crate::Projector::new(name, projector).keeping_position(keeps)
+}
+
+impl Named for crate::angzarr_router::policy::PolicyDispatch {
+    fn name(&self) -> &str {
+        self.name()
+    }
+
+    fn input_aggregates(&self) -> &[String] {
+        self.input_aggregates()
+    }
+
+    fn sends(&self) -> &[String] {
+        self.sends()
+    }
+}
+
+impl<P> Named for crate::angzarr_router::projector::ProjectorDispatch<P> {
+    fn name(&self) -> &str {
+        self.name()
+    }
+}
+
+/// The descriptor a hand-written policy stands in for.
+pub fn component_descriptor(policy: &impl Named) -> crate::v1::ComponentDescriptor {
     policy_descriptor(policy.name(), policy.input_aggregates(), policy.sends())
 }
 
@@ -360,10 +405,9 @@ pub fn serving<P: DeclaredPolicy>(policy: P) -> Registry {
     served
 }
 
-/// The toys' registry with `policy`, built as angzarr-router's
-/// `PolicyComponent`, registered.
+/// The toys' registry with `policy`, a hand-written one, registered.
 pub fn serving_component(
-    policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
+    policy: impl crate::angzarr_router::cpb::PolicyService + Named + 'static,
 ) -> Registry {
     let mut served = registry();
     (served.described_policy(component_descriptor(&policy), policy)).unwrap();
@@ -374,7 +418,7 @@ pub fn serving_component(
 /// `descriptor` declares it; refused as the registry refuses it.
 pub fn serving_manager(
     descriptor: crate::v1::ComponentDescriptor,
-    handler: impl crate::angzarr_router::router::ProcessManagerHandler + 'static,
+    handler: impl crate::angzarr_router::cpb::CommandHandlerService + 'static,
 ) -> Result<Registry, Misconfigured> {
     let mut served = registry();
     served.described_process_manager(descriptor, handler)?;
@@ -396,18 +440,17 @@ pub trait Declares {
         table: crate::angzarr_router::policy::PolicyDispatch,
     ) -> Result<&mut Registry, Misconfigured>;
 
-    /// A policy built as angzarr-router's `PolicyComponent`.
+    /// A hand-written policy.
     fn component_policy(
         &mut self,
-        policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
+        policy: impl crate::angzarr_router::cpb::PolicyService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured>;
 
-    /// A projector built as angzarr-router's `ProjectorHandler`, of
-    /// `sources`.
+    /// A hand-written projector, of `sources`.
     fn handler_projector(
         &mut self,
         sources: &[&str],
-        projector: impl crate::angzarr_router::router::ProjectorHandler + 'static,
+        projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured>;
 }
 
@@ -428,7 +471,7 @@ impl Declares for Registry {
 
     fn component_policy(
         &mut self,
-        policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
+        policy: impl crate::angzarr_router::cpb::PolicyService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured> {
         self.described_policy(component_descriptor(&policy), policy)
     }
@@ -436,9 +479,14 @@ impl Declares for Registry {
     fn handler_projector(
         &mut self,
         sources: &[&str],
-        projector: impl crate::angzarr_router::router::ProjectorHandler + 'static,
+        projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured> {
-        let descriptor = projector_descriptor(projector.name(), sources);
+        let mut descriptor = projector_descriptor(projector.name(), sources);
+        if let Some(crate::v1::component_descriptor::Kind::Projector(declared)) =
+            &mut descriptor.kind
+        {
+            declared.keeps_position = projector.keeps_position();
+        }
         self.described_projector(descriptor, projector)
     }
 }

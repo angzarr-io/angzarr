@@ -10,10 +10,12 @@ mod common;
 
 use angzarr_router::aggregate::{Emit, FactEmit, NotIdempotent};
 use angzarr_router::cpb;
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::error::{Code, CodedError, HandlerError, RetryableStatus};
 use angzarr_router::pb;
 use angzarr_router::policy::{self, PolicyDispatch};
-use angzarr_router::router::{CommandHandler, ProcessManagerHandler, RouterBuilder};
+use angzarr_router::router::RouterBuilder;
+use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
@@ -174,8 +176,12 @@ async fn answer_of(
     input: &Input,
 ) -> Result<Answer, CodedError> {
     match input {
-        Input::Command(req) => CommandHandler::handle(order, req).await.map(Answer::from),
-        Input::Fact(req) => CommandHandler::record(order, req).await.map(Answer::from),
+        Input::Command(req) => CommandHandlerService::handle(order, req, Deadline::NONE)
+            .await
+            .map(Answer::from),
+        Input::Fact(req) => CommandHandlerService::record(order, req, Deadline::NONE)
+            .await
+            .map(Answer::from),
     }
 }
 
@@ -190,7 +196,7 @@ impl HandlingWorld {
         )
     }
 
-    /// Dispatches through the kernel-facing [`CommandHandler`], awaiting
+    /// Dispatches through the kernel-facing [`CommandHandlerService`], awaiting
     /// its answer.
     async fn dispatch(&mut self, mut input: Input) {
         if self.recorded_at.is_some() {
@@ -334,8 +340,10 @@ async fn fulfillment(w: &mut HandlingWorld, version: String) {
 async fn pm_react(w: &mut HandlingWorld, sends: conf::Sends, sequences: &[u64]) {
     w.pm_sends = Some(sends);
     let pm = conf::fulfillment_pm(&w.pm_rules_version, sends);
-    w.pm_result =
-        Some(ProcessManagerHandler::record(&pm, &conf::order_placed_delivery(sequences)).await);
+    w.pm_result = Some(
+        CommandHandlerService::record(&pm, &conf::order_placed_delivery(sequences), Deadline::NONE)
+            .await,
+    );
 }
 
 #[when("the process manager handles an OrderPlaced event")]
@@ -457,7 +465,7 @@ async fn order_registered(w: &mut HandlingWorld) {
     };
     w.registered = Some(Registered(
         RouterBuilder::new()
-            .aggregate(w.order())
+            .aggregate("order", w.order())
             .descriptor(descriptor)
             .build()
             .expect("the order aggregate"),
@@ -471,25 +479,29 @@ async fn order_registered(w: &mut HandlingWorld) {
     regex = r#"^an? (aggregate|policy|process manager|projector) component "([^"]*)" is registered in the same business process$"#
 )]
 async fn second_registered(w: &mut HandlingWorld, kind: String, name: String) {
-    let builder = RouterBuilder::new().aggregate(w.order());
+    let builder = RouterBuilder::new().aggregate("order", w.order());
     let builder = match kind.as_str() {
-        "aggregate" => builder.aggregate(angzarr_router::aggregate::AggregateDispatch::new(
+        "aggregate" => builder.aggregate(
             name.clone(),
-            name,
-            angzarr_router::rebuild::Rebuilder::new(|| ()),
-        )),
+            angzarr_router::aggregate::AggregateDispatch::new(
+                name.clone(),
+                name,
+                angzarr_router::rebuild::Rebuilder::new(|| ()),
+            ),
+        ),
         "policy" => builder.policy(PolicyDispatch::new(name)),
         "process manager" => builder.process_manager(
+            name.clone(),
             angzarr_router::process_manager::ProcessManagerDispatch::new(
                 name.clone(),
                 name,
                 angzarr_router::rebuild::Rebuilder::new(|| ()),
             ),
         ),
-        _ => builder.projector(angzarr_router::projector::ProjectorDispatch::new(
-            name,
-            || (),
-        )),
+        _ => builder.projector(
+            name.clone(),
+            angzarr_router::projector::ProjectorDispatch::new(name, || ()),
+        ),
     };
     w.second_refusal = builder.build().err();
 }
@@ -1045,7 +1057,7 @@ async fn no_refusal_callback(w: &mut HandlingWorld) {
 #[when(r#"a policy is dispatched to the business process hosting the "order" aggregate"#)]
 async fn policy_to_aggregate(w: &mut HandlingWorld) {
     let router = RouterBuilder::new()
-        .aggregate(w.order())
+        .aggregate("order", w.order())
         .build()
         .expect("the order aggregate");
     let outcome = router
@@ -1060,12 +1072,15 @@ async fn policy_to_aggregate(w: &mut HandlingWorld) {
 #[when(r#"the router is built with the "order" aggregate and then a "payment" aggregate"#)]
 async fn two_components(w: &mut HandlingWorld) {
     let outcome = RouterBuilder::new()
-        .aggregate(w.order())
-        .aggregate(angzarr_router::aggregate::AggregateDispatch::new(
+        .aggregate("order", w.order())
+        .aggregate(
             "payment",
-            "payment",
-            angzarr_router::rebuild::Rebuilder::new(|| ()),
-        ))
+            angzarr_router::aggregate::AggregateDispatch::new(
+                "payment",
+                "payment",
+                angzarr_router::rebuild::Rebuilder::new(|| ()),
+            ),
+        )
         .build()
         .map(|_| ());
     condition(w, outcome);
@@ -1647,7 +1662,7 @@ async fn read_no_clock(w: &mut HandlingWorld) {
 /// The scenarios this harness does not run, each with why.
 const HELD_OUT: &[(&str, &str)] = &[(
     "C-1509",
-    "the router dispatches no reactor: a host implements `ReactorComponent` \
+    "the router dispatches no reactor: a host implements `ReactorService` \
      itself and is handed the request as it came. The router's own dispatch \
      of a moved target is a process manager's \
      (`angzarr_router::process_manager`'s tests)",

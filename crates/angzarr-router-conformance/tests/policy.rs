@@ -8,8 +8,9 @@
 mod common;
 
 use angzarr_router::cpb;
+use angzarr_router::cpb::PolicyService;
 use angzarr_router::error::CodedError;
-use angzarr_router::router::PolicyComponent;
+use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
@@ -23,11 +24,11 @@ struct PolicyWorld {
 }
 
 impl PolicyWorld {
-    /// Reacts through the kernel-facing [`PolicyComponent`], awaiting its
+    /// Reacts through the kernel-facing [`PolicyService`], awaiting its
     /// answer.
     async fn react(&mut self, req: cpb::ReactRequest) {
         let policy = conf::order_policy(self.seen.clone());
-        self.result = Some(PolicyComponent::react(&policy, &req).await);
+        self.result = Some(PolicyService::react(&policy, &req, Deadline::NONE).await);
     }
 
     fn outputs(&self) -> &[cpb::Output] {

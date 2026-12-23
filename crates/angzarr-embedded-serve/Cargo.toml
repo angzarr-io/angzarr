@@ -10,9 +10,7 @@ rust-version = "1.96"
 # Each dependency, with why:
 [dependencies]
 # The edge's halves and gate: Commands, Served, Reach, Gate, Coordinator,
-# NoCommands, CodedError (the failure every half answers), and the read
-# engine's Upcast port (angzarr-coordinator-base's), which AppUpcast
-# implements.
+# NoCommands, CodedError (the failure every half answers).
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 # The edge itself and its server (EditionAdminService, EventQueryService,
 # EventStreamService): `commands` for EndEdition, `reads` for GetEvents and
@@ -23,7 +21,7 @@ angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-featu
 angzarr-embedded = { path = "../angzarr-embedded" }
 # The application served: App (its handle, record and EndEdition, under its
 # own retries and wait), its exposure, which is the edge's reach, and its
-# registry's upcasters, which the read half's pages pass through.
+# upcasters, which the read half's pages pass through.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 # The read engine over the kernel's store, the read half's.
 angzarr-reads = { path = "../angzarr-reads" }
@@ -36,9 +34,13 @@ angzarr-reads = { path = "../angzarr-reads" }
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 # The services' clients the tests call the served edge through.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
-# The served edge's runtime, and a loopback client's channel.
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
+# `CodedError` and `Deadline`, what a service's trait answers and takes
+# (dual_client.test.rs).
+angzarr-proto = { path = "../angzarr-proto" }
+# The served edge's runtime, and a loopback client's channel; and a server
+# of one service on its own listener (dual_client.test.rs).
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "router", "server"] }
 
 [lints]
 workspace = true

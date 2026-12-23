@@ -19,7 +19,7 @@
 //! - An unknown edition is NOT_FOUND (`EditionKnown`), asked before any read.
 //! - [`Limits`]: GetEvents answers books of bounded size; GetEventBook is
 //!   one book, or RESOURCE_EXHAUSTED.
-//! - An optional [`Upcast`](angzarr_coordinator_base::Upcast) port: every
+//! - An optional [`UpcastPages`](angzarr_coordinator_base::UpcastPages): every
 //!   page answered is upcast first. No snapshots: this engine never
 //!   returns one, so every answer carries every page from the start of the
 //!   selection.
@@ -63,7 +63,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         .collect()
 }
 
-/// The base vocabulary (`CodedError`, `Refusal`, `Upcast`), as this crate uses it.
+/// The base vocabulary (`CodedError`, `Refusal`, `UpcastPages`), as this crate uses it.
 pub use angzarr_coordinator_base;
 /// The ports, as this crate uses them.
 pub use angzarr_ports;

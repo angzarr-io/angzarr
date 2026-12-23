@@ -6,9 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::{fact, PolicyDispatch};
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     component_descriptor, AggregateDescriptor, ComponentDescriptor, EventDescriptor,
     FactDescriptor, PolicyDescriptor, StateDescriptor,
@@ -37,26 +39,28 @@ fn any(type_name: &str) -> Any {
 /// (decision 14.120).
 struct Ledger;
 
-impl CommandHandler for Ledger {
-    fn name(&self) -> &str {
-        "Ledger"
+impl CommandHandlerService for Ledger {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move { unreachable!("it takes no commands") })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        unreachable!("it takes no commands")
-    }
-
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![any(BOOKED)],
-                ..cpb::Accepted::default()
-            }),
-            rules_version: "1".to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![any(BOOKED)],
+                    ..cpb::Accepted::default()
+                }),
+                rules_version: "1".to_string(),
+            })
         })
     }
 }

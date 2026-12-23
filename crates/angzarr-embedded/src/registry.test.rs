@@ -2,6 +2,8 @@
 //! descriptor (its kind, its state's type, its rules version), looked up
 //! by `cover.aggregate`. These run.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use crate::v1::Snapshot;
 use crate::{pack, Misconfigured, Registry, Upcaster};
@@ -138,27 +140,23 @@ fn no_snapshot_of_an_aggregate_declaring_no_state_is_usable() {
 /// descriptor's.
 struct Hello;
 
-impl angzarr_router::router::CommandHandler for Hello {
-    fn name(&self) -> &str {
-        "hello"
+impl angzarr_router::cpb::CommandHandlerService for Hello {
+    fn handle<'a>(
+        &'a self,
+        _: &'a angzarr_router::cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<angzarr_router::cpb::HandleResponse, angzarr_router::error::CodedError>>
+    {
+        Box::pin(async move { Ok(Default::default()) })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(
-        &self,
-        _: &angzarr_router::cpb::HandleRequest,
-    ) -> Result<angzarr_router::cpb::HandleResponse, angzarr_router::error::CodedError> {
-        Ok(Default::default())
-    }
-
-    async fn record(
-        &self,
-        _: &angzarr_router::cpb::RecordRequest,
-    ) -> Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError> {
-        Ok(Default::default())
+    fn record<'a>(
+        &'a self,
+        _: &'a angzarr_router::cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError>>
+    {
+        Box::pin(async move { Ok(Default::default()) })
     }
 }
 
@@ -458,37 +456,41 @@ fn a_component_is_known_by_its_kind_from_its_name() {
     assert_eq!(registry.kind_of("nowhere"), None);
 }
 
-/// A process manager, as the router's `ProcessManagerHandler`, that
+/// A process manager, as the generated `CommandHandlerService`, that
 /// answers nothing.
 struct Idle;
 
-impl angzarr_router::router::ProcessManagerHandler for Idle {
-    fn name(&self) -> &str {
-        "hello"
-    }
-
-    async fn record(
-        &self,
-        _: &angzarr_router::cpb::RecordRequest,
-    ) -> Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError> {
-        Ok(angzarr_router::cpb::RecordResponse::default())
+impl angzarr_router::cpb::CommandHandlerService for Idle {
+    fn record<'a>(
+        &'a self,
+        _: &'a angzarr_router::cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError>>
+    {
+        Box::pin(async move { Ok(angzarr_router::cpb::RecordResponse::default()) })
     }
 }
 
-/// A projector, as the router's `ProjectorHandler`, named `name`, that
+/// A projector, as the generated `ProjectorService`, named `name`, that
 /// projects nothing.
 struct Named(&'static str);
 
-impl angzarr_router::router::ProjectorHandler for Named {
+impl angzarr_router::cpb::ProjectorService for Named {
+    fn project<'a>(
+        &'a self,
+        _: &'a angzarr_router::cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError>,
+    > {
+        Box::pin(async move { Ok(angzarr_router::cpb::ProjectResponse::default()) })
+    }
+}
+
+impl crate::toys::Named for Named {
     fn name(&self) -> &str {
         self.0
-    }
-
-    async fn dispatch(
-        &self,
-        _: &angzarr_router::cpb::ProjectRequest,
-    ) -> Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError> {
-        Ok(angzarr_router::cpb::ProjectResponse::default())
     }
 }
 
@@ -722,15 +724,7 @@ fn readers_of_distinct_names_are_registered() {
 /// routes an aggregate to it.
 struct Elsewhere;
 
-impl crate::CoordinatorPort for Elsewhere {
-    fn handle(&self, _: crate::v1::CommandBook) -> crate::Coordinated<'_> {
-        unreachable!("registration calls no coordinator")
-    }
-
-    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
-        unreachable!("registration calls no coordinator")
-    }
-}
+impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Elsewhere {}
 
 /// Remote stays remote (owner ruling): a remote aggregate's events are its
 /// coordinator's and never land here, so a process manager here reading
@@ -760,7 +754,7 @@ fn routing_remote_an_aggregate_a_process_manager_reads_is_refused_in_either_orde
     let routed_after = manager_first.remote("account", Elsewhere).map(drop);
     assert_eq!(routed_after.err(), refused, "the routing after the manager");
     assert!(
-        manager_first.target("account").is_none(),
+        manager_first.remote_coordinator("account").is_none(),
         "not routed remote"
     );
     assert_eq!(
@@ -813,5 +807,59 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
     assert!(
         !registry.snapshot_usable("bank", &snapshot(hello, "h1")),
         "remote"
+    );
+}
+
+/// Why (decision 14.89): a policy of a service that implements React alone
+/// has no refusal callback, which is a bug under the spec's key, never an
+/// outage: UNIMPLEMENTED would be retried until the cap. A failure of its
+/// own passes as it is.
+#[test]
+fn a_policy_service_without_a_refusal_callback_is_answered_for() {
+    use crate::angzarr_router::cpb;
+    use crate::angzarr_router::error::{Code, CodedError};
+    use crate::toys::ready;
+
+    struct ReactsAlone;
+    impl cpb::PolicyService for ReactsAlone {}
+    struct Fails;
+    impl cpb::PolicyService for Fails {
+        fn handle_refusal<'a>(
+            &'a self,
+            _: &'a crate::v1::RefusedCommand,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+            let failed = CodedError::new(Code::Internal, "toy-refusal-broke", []);
+            Box::pin(std::future::ready(Err(failed)))
+        }
+    }
+
+    let descriptor = |name: &str| crate::v1::ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(crate::v1::component_descriptor::Kind::Policy(
+            crate::v1::PolicyDescriptor {
+                input_aggregates: vec!["account".to_string()],
+                ..Default::default()
+            },
+        )),
+    };
+    let mut registry = registry();
+    (registry.described_policy(descriptor("reacts-alone"), ReactsAlone)).unwrap();
+    (registry.described_policy(descriptor("fails"), Fails)).unwrap();
+    let refused = crate::v1::RefusedCommand::default();
+    let keys: Vec<(Code, String)> = (registry.all_policies())
+        .map(|policy| ready(policy.handle_refusal(&refused)).expect_err("refused"))
+        .map(|error| (error.code, error.key))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (
+                Code::Internal,
+                "ANGZARR_REASON_NO_REFUSAL_HANDLER".to_string()
+            ),
+            (Code::Internal, "toy-refusal-broke".to_string()),
+        ]
     );
 }

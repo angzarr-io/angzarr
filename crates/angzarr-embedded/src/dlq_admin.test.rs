@@ -3,6 +3,7 @@
 //! failing on account 1 under PARK (or HALT) is the letter that holds its
 //! handler.
 
+use crate::angzarr_router::send::BoxFuture;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
@@ -69,32 +70,37 @@ impl Fails {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Fails {
+impl crate::angzarr_router::cpb::ProjectorService for Fails {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let stream = book.cover.clone().unwrap_or_default();
+            if self.failing.lock().unwrap().contains(&stream) {
+                let code = self.code.lock().unwrap().unwrap_or("toy-view-down");
+                return Err(CodedError::bug(code, []));
+            }
+            let mut seen = self.seen.lock().unwrap();
+            for page in &book.pages {
+                seen.push((stream.clone(), page.plain_sequence()));
+                if request.resequenced {
+                    self.resequenced.lock().unwrap().push(page.plain_sequence());
+                }
+            }
+            Ok(cpb::ProjectResponse {
+                preview: self.preview.lock().unwrap().clone(),
+                ..cpb::ProjectResponse::default()
+            })
+        })
+    }
+}
+
+impl crate::toys::Named for Fails {
     fn name(&self) -> &str {
         "summary"
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let stream = book.cover.clone().unwrap_or_default();
-        if self.failing.lock().unwrap().contains(&stream) {
-            let code = self.code.lock().unwrap().unwrap_or("toy-view-down");
-            return Err(CodedError::bug(code, []));
-        }
-        let mut seen = self.seen.lock().unwrap();
-        for page in &book.pages {
-            seen.push((stream.clone(), page.plain_sequence()));
-            if request.resequenced {
-                self.resequenced.lock().unwrap().push(page.plain_sequence());
-            }
-        }
-        Ok(cpb::ProjectResponse {
-            preview: self.preview.lock().unwrap().clone(),
-            ..cpb::ProjectResponse::default()
-        })
     }
 }
 
@@ -1032,7 +1038,63 @@ struct Keeper {
 /// The source sequence of the `Record` keeper's refusal callback sends.
 const TRANSLATED: u64 = 99;
 
-impl crate::angzarr_router::router::PolicyComponent for Keeper {
+impl crate::angzarr_router::cpb::PolicyService for Keeper {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            self.reacts.fetch_add(1, SeqCst);
+            if self.failing.load(SeqCst) {
+                return Err(CodedError::bug("toy-keeper-down", []));
+            }
+            let book = request.events.clone().unwrap_or_default();
+            let deposited = (book.pages.first())
+                .and_then(crate::angzarr_router::page_event)
+                .and_then(|event| crate::toys::AccountEvent::from_any(event).ok());
+            let Some(crate::toys::AccountEvent::Deposited(cents)) = deposited else {
+                return Ok(cpb::ReactResponse::default());
+            };
+            let record = crate::pack(&crate::toys::ledger::Record {
+                source_sequence: first_page(&book).sequence,
+                cents,
+            });
+            let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
+            Ok(cpb::ReactResponse {
+                outputs: crate::angzarr_router::caused_by(vec![output], first_page(&book)),
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        refused: &'a crate::angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            self.translations.fetch_add(1, SeqCst);
+            if self.translating_fails.load(SeqCst) {
+                return Err(CodedError::bug("toy-keeper-translates-nothing", []));
+            }
+            if self.accepting.load(SeqCst) {
+                return Ok(cpb::HandleRefusalResponse::default());
+            }
+            let record = crate::pack(&crate::toys::ledger::Record {
+                source_sequence: TRANSLATED,
+                cents: 0,
+            });
+            let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
+            let trigger = refused.trigger.clone().unwrap_or_default();
+            Ok(cpb::HandleRefusalResponse {
+                state: None,
+                outputs: crate::angzarr_router::caused_by(vec![output], first_page(&trigger)),
+            })
+        })
+    }
+}
+
+impl crate::toys::Named for Keeper {
     fn name(&self) -> &str {
         "keeper"
     }
@@ -1043,51 +1105,6 @@ impl crate::angzarr_router::router::PolicyComponent for Keeper {
 
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::ledger::Record)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        self.reacts.fetch_add(1, SeqCst);
-        if self.failing.load(SeqCst) {
-            return Err(CodedError::bug("toy-keeper-down", []));
-        }
-        let book = request.events.clone().unwrap_or_default();
-        let deposited = (book.pages.first())
-            .and_then(crate::angzarr_router::page_event)
-            .and_then(|event| crate::toys::AccountEvent::from_any(event).ok());
-        let Some(crate::toys::AccountEvent::Deposited(cents)) = deposited else {
-            return Ok(cpb::ReactResponse::default());
-        };
-        let record = crate::pack(&crate::toys::ledger::Record {
-            source_sequence: first_page(&book).sequence,
-            cents,
-        });
-        let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
-        Ok(cpb::ReactResponse {
-            outputs: crate::angzarr_router::caused_by(vec![output], first_page(&book)),
-        })
-    }
-
-    async fn handle_refusal(
-        &self,
-        refused: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        self.translations.fetch_add(1, SeqCst);
-        if self.translating_fails.load(SeqCst) {
-            return Err(CodedError::bug("toy-keeper-translates-nothing", []));
-        }
-        if self.accepting.load(SeqCst) {
-            return Ok(cpb::HandleRefusalResponse::default());
-        }
-        let record = crate::pack(&crate::toys::ledger::Record {
-            source_sequence: TRANSLATED,
-            cents: 0,
-        });
-        let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
-        let trigger = refused.trigger.clone().unwrap_or_default();
-        Ok(cpb::HandleRefusalResponse {
-            state: None,
-            outputs: crate::angzarr_router::caused_by(vec![output], first_page(&trigger)),
-        })
     }
 }
 
@@ -1752,37 +1769,31 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
 #[derive(Clone, Default)]
 struct SelfPositioned(Fails);
 
-impl crate::angzarr_router::router::ProjectorHandler for SelfPositioned {
-    fn name(&self) -> &str {
-        "summary"
+impl crate::angzarr_router::cpb::ProjectorService for SelfPositioned {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            crate::angzarr_router::cpb::ProjectorService::project(&self.0, request, Deadline::NONE)
+                .await
+        })
     }
 
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        crate::angzarr_router::router::ProjectorHandler::dispatch(&self.0, request).await
-    }
-
-    fn keeper(&self) -> Option<&dyn crate::angzarr_router::router::PositionKeeper> {
-        Some(self)
-    }
-}
-
-impl crate::angzarr_router::router::PositionKeeper for SelfPositioned {
     fn positions<'a>(
         &'a self,
         _: &'a cpb::PositionsRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>>
-    {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::PositionsResponse::default())))
     }
 
     fn list_positions<'a>(
         &'a self,
         _: &'a cpb::ListPositionsRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>>
-    {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
         Box::pin(std::future::ready(
             Ok(cpb::ListPositionsResponse::default()),
         ))
@@ -1791,15 +1802,27 @@ impl crate::angzarr_router::router::PositionKeeper for SelfPositioned {
     fn clear<'a>(
         &'a self,
         _: &'a cpb::ClearRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
     }
 
     fn advance<'a>(
         &'a self,
         _: &'a cpb::AdvanceRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::AdvanceResponse {})))
+    }
+}
+
+impl crate::toys::Named for SelfPositioned {
+    fn name(&self) -> &str {
+        "summary"
+    }
+
+    fn keeps_position(&self) -> bool {
+        true
     }
 }
 

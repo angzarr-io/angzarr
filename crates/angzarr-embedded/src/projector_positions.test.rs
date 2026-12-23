@@ -7,6 +7,8 @@
 //! call's named projector is handed the call's events the same way, its
 //! mark moved past them.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
@@ -89,27 +91,32 @@ impl Sequences {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Sequences {
+impl crate::angzarr_router::cpb::ProjectorService for Sequences {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.clone().unwrap_or_default().pages;
+            let sequences: Vec<u64> = pages.iter().map(EventPage::plain_sequence).collect();
+            self.books.lock().unwrap().push(sequences.clone());
+            match (self.fails(&sequences), self.retryable) {
+                (false, _) => Ok(cpb::ProjectResponse::default()),
+                (true, false) => Err(CodedError::bug("toy-view-down", [])),
+                (true, true) => Err(CodedError::retryable_bug(
+                    RetryableStatus::Unavailable,
+                    "toy-view-down",
+                    [],
+                )),
+            }
+        })
+    }
+}
+
+impl crate::toys::Named for Sequences {
     fn name(&self) -> &str {
         SEEN
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let pages = request.events.clone().unwrap_or_default().pages;
-        let sequences: Vec<u64> = pages.iter().map(EventPage::plain_sequence).collect();
-        self.books.lock().unwrap().push(sequences.clone());
-        match (self.fails(&sequences), self.retryable) {
-            (false, _) => Ok(cpb::ProjectResponse::default()),
-            (true, false) => Err(CodedError::bug("toy-view-down", [])),
-            (true, true) => Err(CodedError::retryable_bug(
-                RetryableStatus::Unavailable,
-                "toy-view-down",
-                [],
-            )),
-        }
     }
 }
 
@@ -820,13 +827,19 @@ struct Down;
 
 const DOWN: &str = "projector-account-down";
 
-impl crate::angzarr_router::router::ProjectorHandler for Down {
+impl crate::angzarr_router::cpb::ProjectorService for Down {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-view-down", [])) })
+    }
+}
+
+impl crate::toys::Named for Down {
     fn name(&self) -> &str {
         DOWN
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        Err(CodedError::bug("toy-view-down", []))
     }
 }
 

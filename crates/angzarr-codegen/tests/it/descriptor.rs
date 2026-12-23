@@ -199,6 +199,16 @@ fn a_projector_descriptor_carries_whether_it_accepts_resequenced_events() {
     assert!(!projector(descriptor("projector-order-summary-view")).accepts_resequenced);
 }
 
+/// Decision 14.172: who keeps a projector's position is read from its
+/// descriptor alone, so the declaration's `keeps_position` is copied into
+/// it: dropped, the runtime would keep a second position for a projector
+/// that keeps its own, and never ask it.
+#[test]
+fn a_projector_descriptor_carries_whether_it_keeps_its_own_position() {
+    assert!(projector(shipped("projector-shipping-board")).keeps_position);
+    assert!(!projector(descriptor("projector-order-summary-view")).keeps_position);
+}
+
 #[test]
 fn only_the_files_asked_for_are_described() {
     let names: Vec<String> = shipping().into_iter().map(|d| d.name).collect();

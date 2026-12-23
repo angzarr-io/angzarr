@@ -68,17 +68,17 @@
 //!    AGGREGATE_HANDLES hands the handler the window to resolve;
 //!    COMMUTATIVE accepts only declared commuting event pairs. A window
 //!    ahead of the head or past [`Kernel::window_cap`] is the mismatch.
-//! 5. **Dispatch**: angzarr-router's `CommandHandler` for the aggregate gets
+//! 5. **Dispatch**: the aggregate's `CommandHandlerService` gets
 //!    the `HandleRequest` (the snapshot, the events, upcast, and the input)
 //!    and runs its handler: a command's, which may refuse with a typed
 //!    refusal ([`Rejected`]), or a fact's, which may not. The kernel awaits
 //!    it; business code stays synchronous. Business output is payloads
 //!    only: the kernel stamps every event's [`EventMeta`](v1::EventMeta).
 //!
-//! An aggregate whose streams another coordinator owns ([`Registry::remote`],
-//! [`Target::Remote`]) takes steps 1 and 2 only: its command, identified,
-//! is handed to that coordinator's [`CoordinatorPort`], and its answer is
-//! the step's.
+//! An aggregate whose streams another coordinator owns ([`Registry::remote`])
+//! takes steps 1 and 2 only: its command, identified, is handed to that
+//! coordinator's `CommandHandlerCoordinatorService`, and its answer is the
+//! step's.
 //!
 //! Each step's output type is the next step's only input, so the order
 //! cannot be skipped or reordered.
@@ -88,7 +88,7 @@
 //! positions. Every receiver of what it wrote is fed by the bus ([`Bus`],
 //! angzarr core's bus interface; decision 14.171), driven after the call
 //! when the host serves none, or served: every [`Policy`] for the source's
-//! aggregate, through angzarr-router's `PolicyComponent` (a
+//! aggregate, through its `PolicyService` (a
 //! `PolicyDispatch`, or a policy in another process), once per written
 //! event, each of its commands and facts a step of its own in its target,
 //! with the policy's position written with it; a step that fails keeps
@@ -124,6 +124,7 @@ mod handle;
 mod hatch;
 mod ingester;
 mod kept;
+pub mod local;
 pub mod log;
 mod managed;
 pub mod markup;
@@ -145,7 +146,6 @@ mod state_cache;
 mod store;
 mod stream;
 mod sync;
-mod target;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod upcast;
@@ -229,9 +229,6 @@ pub use angzarr_proto;
 pub use angzarr_proto_transport_distributed;
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
-/// The projector port, angzarr-router's: what [`Registry::described_projector`]
-/// registers and a [`CatchUp`] catches up.
-pub use angzarr_router::router::ProjectorHandler;
 /// Where a folded event sits, angzarr-router's: its stream's cover, its
 /// sequence and its metadata, what [`Aggregate::apply`] is given.
 pub use angzarr_router::PageContext;
@@ -269,7 +266,7 @@ pub use handle::{
     hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_METRICS,
     DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
-pub use hatch::GeneratedDescriptors;
+pub use hatch::{GeneratedDescriptors, Projector};
 pub use ingester::{Ingest, Ingested, Ingesting};
 pub use kept::KeptPositions;
 pub use managed::ProcessManager;
@@ -294,8 +291,7 @@ pub use store::{
 pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
 pub use sync::{DeadlinePassed, HandledSync, ProjectorPanicked, DEFAULT_SYNC_DEADLINE};
-pub use target::{Answered, Coordinated, CoordinatorPort, Target};
-pub use upcast::{UpcastFn, UpcastPort, Upcaster};
+pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wedge::{
     wedge_bound, WriteWatch, WriteWatches, WriterWedged, DEFAULT_WEDGED_WRITE_FACTOR,

@@ -1238,8 +1238,10 @@ mod upcasting {
     //! current type only.
     use std::sync::{Arc, Mutex};
 
+    use crate::angzarr_router::cpb::CommandHandlerService;
     use crate::angzarr_router::error::CodedError;
-    use crate::angzarr_router::router::CommandHandler;
+    use crate::angzarr_router::send::BoxFuture;
+    use crate::angzarr_router::Deadline;
     use crate::toys::prelude::*;
     use crate::toys::{
         account, account_upcaster, at, command, cover, handlers, payloads, Account, AccountCmd,
@@ -1250,41 +1252,41 @@ mod upcasting {
     /// The account's router table with no upcaster of its own, recording
     /// the type of every command it is handed.
     pub(crate) struct Seen {
-        inner: Box<dyn crate::angzarr_router::router::DynCommandHandler>,
+        inner: Box<dyn crate::angzarr_router::cpb::CommandHandlerService>,
         seen: Arc<Mutex<Vec<String>>>,
     }
 
-    impl CommandHandler for Seen {
-        fn name(&self) -> &str {
-            self.inner.name()
-        }
-        fn command_types(&self) -> Vec<String> {
-            self.inner.command_types()
-        }
-        async fn handle(
-            &self,
-            req: &crate::angzarr_router::cpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
-            let sent = (req.command.as_ref())
-                .and_then(|book| book.page.as_ref())
-                .and_then(|page| page.payload.as_ref())
-                .map(|payload| payload.type_url.clone())
-                .unwrap_or_default();
-            self.seen.lock().unwrap().push(sent);
-            self.inner.handle(req).await
+    impl CommandHandlerService for Seen {
+        fn handle<'a>(
+            &'a self,
+            req: &'a crate::angzarr_router::cpb::HandleRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleResponse, CodedError>> {
+            Box::pin(async move {
+                let sent = (req.command.as_ref())
+                    .and_then(|book| book.page.as_ref())
+                    .and_then(|page| page.payload.as_ref())
+                    .map(|payload| payload.type_url.clone())
+                    .unwrap_or_default();
+                self.seen.lock().unwrap().push(sent);
+                self.inner.handle(req, Deadline::NONE).await
+            })
         }
 
-        async fn record(
-            &self,
-            req: &crate::angzarr_router::cpb::RecordRequest,
-        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
-            let sent = (req.fact.as_ref())
-                .and_then(|book| book.page.as_ref())
-                .and_then(|page| page.payload.as_ref())
-                .map(|payload| payload.type_url.clone())
-                .unwrap_or_default();
-            self.seen.lock().unwrap().push(sent);
-            self.inner.record(req).await
+        fn record<'a>(
+            &'a self,
+            req: &'a crate::angzarr_router::cpb::RecordRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::RecordResponse, CodedError>> {
+            Box::pin(async move {
+                let sent = (req.fact.as_ref())
+                    .and_then(|book| book.page.as_ref())
+                    .and_then(|page| page.payload.as_ref())
+                    .map(|payload| payload.type_url.clone())
+                    .unwrap_or_default();
+                self.seen.lock().unwrap().push(sent);
+                self.inner.record(req, Deadline::NONE).await
+            })
         }
     }
 
@@ -1389,17 +1391,25 @@ mod upcasting {
     /// An upcaster sidecar that is down (decision 14.39, C-0681).
     struct Down;
 
-    impl crate::UpcastPort for Down {
+    impl crate::angzarr_router::cpb::UpcasterService for Down {
         fn upcast<'a>(
             &'a self,
             _: &'a crate::angzarr_router::cpb::UpcastRequest,
+            _deadline: crate::angzarr_router::Deadline,
         ) -> crate::angzarr_router::send::BoxFuture<
             'a,
-            Result<crate::angzarr_router::cpb::UpcastResponse, crate::UpcastError>,
+            Result<
+                crate::angzarr_router::cpb::UpcastResponse,
+                crate::angzarr_router::error::CodedError,
+            >,
         > {
-            Box::pin(std::future::ready(Err(crate::UpcastError::Unavailable {
-                cause: coded_diagnostic::Report::new("toy-sidecar-down"),
-            })))
+            Box::pin(std::future::ready(Err(
+                crate::angzarr_router::error::CodedError::new(
+                    crate::angzarr_router::error::Code::Unavailable,
+                    "toy-sidecar-down",
+                    [],
+                ),
+            )))
         }
     }
 
@@ -1511,31 +1521,31 @@ mod upcasting {
     /// The account's router table with no upcaster of its own, recording
     /// the type of every stored event it is handed.
     struct History {
-        inner: Box<dyn crate::angzarr_router::router::DynCommandHandler>,
+        inner: Box<dyn crate::angzarr_router::cpb::CommandHandlerService>,
         seen: Arc<Mutex<Vec<String>>>,
     }
 
-    impl CommandHandler for History {
-        fn name(&self) -> &str {
-            self.inner.name()
-        }
-        fn command_types(&self) -> Vec<String> {
-            self.inner.command_types()
-        }
-        async fn handle(
-            &self,
-            req: &crate::angzarr_router::cpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
-            self.saw(&req.history);
-            self.inner.handle(req).await
+    impl CommandHandlerService for History {
+        fn handle<'a>(
+            &'a self,
+            req: &'a crate::angzarr_router::cpb::HandleRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleResponse, CodedError>> {
+            Box::pin(async move {
+                self.saw(&req.history);
+                self.inner.handle(req, Deadline::NONE).await
+            })
         }
 
-        async fn record(
-            &self,
-            req: &crate::angzarr_router::cpb::RecordRequest,
-        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
-            self.saw(&req.history);
-            self.inner.record(req).await
+        fn record<'a>(
+            &'a self,
+            req: &'a crate::angzarr_router::cpb::RecordRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::RecordResponse, CodedError>> {
+            Box::pin(async move {
+                self.saw(&req.history);
+                self.inner.record(req, Deadline::NONE).await
+            })
         }
     }
 
@@ -1728,42 +1738,44 @@ mod rules_version {
         state: Option<&'static str>,
     }
 
-    impl crate::angzarr_router::router::CommandHandler for Reporting {
-        fn name(&self) -> &str {
-            "order"
-        }
-
-        fn command_types(&self) -> Vec<String> {
-            Vec::new()
-        }
-
-        async fn handle(
-            &self,
-            _: &crate::angzarr_router::cpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
-            use crate::angzarr_router::cpb;
-            Ok(cpb::HandleResponse {
-                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                    events: vec![crate::Any {
-                        type_url: "/orders.v1.ItemAdded".to_string(),
-                        value: Default::default(),
-                    }],
-                    state: self.state.map(|type_url| crate::Any {
-                        type_url: type_url.to_string(),
-                        value: Default::default(),
-                    }),
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
-                })),
-                rules_version: self.reported.to_string(),
+    impl crate::angzarr_router::cpb::CommandHandlerService for Reporting {
+        fn handle<'a>(
+            &'a self,
+            _: &'a crate::angzarr_router::cpb::HandleRequest,
+            _deadline: crate::angzarr_router::Deadline,
+        ) -> crate::angzarr_router::send::BoxFuture<
+            'a,
+            Result<crate::angzarr_router::cpb::HandleResponse, CodedError>,
+        > {
+            Box::pin(async move {
+                use crate::angzarr_router::cpb;
+                Ok(cpb::HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                        events: vec![crate::Any {
+                            type_url: "/orders.v1.ItemAdded".to_string(),
+                            value: Default::default(),
+                        }],
+                        state: self.state.map(|type_url| crate::Any {
+                            type_url: type_url.to_string(),
+                            value: Default::default(),
+                        }),
+                        outputs: Vec::new(),
+                        causes: Vec::new(),
+                    })),
+                    rules_version: self.reported.to_string(),
+                })
             })
         }
 
-        async fn record(
-            &self,
-            _: &crate::angzarr_router::cpb::RecordRequest,
-        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
-            Err(CodedError::bug("toy-order-records-no-fact", []))
+        fn record<'a>(
+            &'a self,
+            _: &'a crate::angzarr_router::cpb::RecordRequest,
+            _deadline: crate::angzarr_router::Deadline,
+        ) -> crate::angzarr_router::send::BoxFuture<
+            'a,
+            Result<crate::angzarr_router::cpb::RecordResponse, CodedError>,
+        > {
+            Box::pin(async move { Err(CodedError::bug("toy-order-records-no-fact", [])) })
         }
     }
 

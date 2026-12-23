@@ -6,6 +6,8 @@
 //! returns, and a reaction's failure is never the caller's: its work stays
 //! owed, handed again at its stream's next event or at the next start.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,23 +40,28 @@ impl Seen {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Seen {
+impl crate::angzarr_router::cpb::ProjectorService for Seen {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let aggregate = book.cover.clone().unwrap_or_default().aggregate;
+            let first = book.pages.first().map_or(0, |page| page.plain_sequence());
+            self.seen.lock().unwrap().push((aggregate, first));
+            match self.failing.load(Ordering::SeqCst) {
+                true => Err(CodedError::bug("toy-view-down", [])),
+                false => Ok(cpb::ProjectResponse::default()),
+            }
+        })
+    }
+}
+
+impl crate::toys::Named for Seen {
     fn name(&self) -> &str {
         "seen"
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let aggregate = book.cover.clone().unwrap_or_default().aggregate;
-        let first = book.pages.first().map_or(0, |page| page.plain_sequence());
-        self.seen.lock().unwrap().push((aggregate, first));
-        match self.failing.load(Ordering::SeqCst) {
-            true => Err(CodedError::bug("toy-view-down", [])),
-            false => Ok(cpb::ProjectResponse::default()),
-        }
     }
 }
 
@@ -304,14 +311,22 @@ async fn the_same_registration_runs_served() {
 /// reason `toy-view-away`.
 struct Away;
 
-impl crate::angzarr_router::router::ProjectorHandler for Away {
+impl crate::angzarr_router::cpb::ProjectorService for Away {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
+            Err(CodedError::retryable_bug(unavailable, "toy-view-away", []))
+        })
+    }
+}
+
+impl crate::toys::Named for Away {
     fn name(&self) -> &str {
         "away"
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
-        Err(CodedError::retryable_bug(unavailable, "toy-view-away", []))
     }
 }
 

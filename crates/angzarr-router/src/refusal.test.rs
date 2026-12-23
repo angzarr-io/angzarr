@@ -327,11 +327,10 @@ fn a_policy_router_translates_and_no_other_router_does() {
         .expect("one policy");
     assert!(now(router.dispatch_handle_refusal(&request())).is_ok());
     let router = RouterBuilder::new()
-        .aggregate(crate::aggregate::AggregateDispatch::new(
+        .aggregate(
             "wallet",
-            "wallet",
-            fresh_rebuilder(),
-        ))
+            crate::aggregate::AggregateDispatch::new("wallet", "wallet", fresh_rebuilder()),
+        )
         .build()
         .expect("one aggregate");
     let err = now(router.dispatch_handle_refusal(&request())).expect_err("no policy");

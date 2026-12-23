@@ -5,9 +5,11 @@
 
 use crate::described::Described as _;
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandPage, ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
@@ -92,34 +94,36 @@ fn events(pages: &[EventPage]) -> Vec<Option<Any>> {
 }
 
 /// An in-process Rust aggregate, `table`, hand-written as the router's
-/// `CommandHandler`: every command is answered with one `Seated` event.
+/// `CommandHandlerService`: every command is answered with one `Seated` event.
 struct Table;
 
 const SEATED: &str = "test.table.v1.Seated";
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["test.table.v1.Seat".to_string()]
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(&format!("/{SEATED}"))],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "table-1".to_string(),
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(&format!("/{SEATED}"))],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the table takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the table takes no facts") })
     }
 }
 
@@ -367,10 +371,13 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
         .map(|v| v.to_string())
         .expect("registered");
     let mut generations = handler.generations();
-    let died = block_on(handler.handle(&cpb::HandleRequest {
-        command: Some(send("player", 9, any("/test.player.v1.Die"))),
-        ..Default::default()
-    }));
+    let died = block_on(handler.handle(
+        &cpb::HandleRequest {
+            command: Some(send("player", 9, any("/test.player.v1.Die"))),
+            ..Default::default()
+        },
+        Deadline::NONE,
+    ));
     assert!(died.is_err(), "the child died mid-call: {died:?}");
     // The timeout is a safety net for a broken restart, never the way the
     // test passes.

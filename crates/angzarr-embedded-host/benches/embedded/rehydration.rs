@@ -9,9 +9,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use angzarr_embedded::angzarr_bus::DurablePositions;
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::ProjectorHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::{CatchUp, Kernel, Registry};
 use angzarr_store_sqlite::SqliteStore;
 use criterion::{BenchmarkId, Criterion, Throughput};
@@ -138,15 +140,17 @@ async fn load_once(
 #[derive(Clone, Default)]
 struct Counting(Arc<AtomicU64>);
 
-impl ProjectorHandler for Counting {
-    fn name(&self) -> &str {
-        "counting"
-    }
-
-    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let pages = request.events.as_ref().map_or(0, |book| book.pages.len());
-        self.0.fetch_add(pages as u64, Ordering::Relaxed);
-        Ok(ProjectResponse::default())
+impl ProjectorService for Counting {
+    fn project<'a>(
+        &'a self,
+        request: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.as_ref().map_or(0, |book| book.pages.len());
+            self.0.fetch_add(pages as u64, Ordering::Relaxed);
+            Ok(ProjectResponse::default())
+        })
     }
 }
 
@@ -163,11 +167,12 @@ async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Durat
     );
     let mut catch_up = match stored {
         true => CatchUp::tracked(
+            "counting",
             &[aggregate::AGGREGATE],
             counting.clone(),
             Arc::new(DurablePositions::owning(Arc::clone(&store))),
         ),
-        false => CatchUp::new(&[aggregate::AGGREGATE], counting.clone()),
+        false => CatchUp::new("counting", &[aggregate::AGGREGATE], counting.clone()),
     }
     .expect("a source is named");
     let caught = catch_up

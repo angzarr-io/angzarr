@@ -24,8 +24,10 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::angzarr_bus::Outcome;
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
@@ -179,30 +181,34 @@ fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
 /// `/test.table.v1.Seated<X>`; a fact is recorded as it arrives.
 struct Table;
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let sent = input(req);
+            let event = any(&sent.type_url.replacen("Seat", "Seated", 1));
+            Ok(one_event(event, "Table-1"))
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        vec!["test.table.v1.Seat".to_string()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let sent = input(req);
-        let event = any(&sent.type_url.replacen("Seat", "Seated", 1));
-        Ok(one_event(event, "Table-1"))
-    }
-
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![fact_input(req)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            }),
-            rules_version: "Table-1".to_string(),
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![fact_input(req)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                }),
+                rules_version: "Table-1".to_string(),
+            })
         })
     }
 }
@@ -215,27 +221,29 @@ struct Wallet;
 const HELD: &str = "/test.wallet.v1.Held";
 const INSUFFICIENT: &str = "/test.wallet.v1.Insufficient";
 
-impl CommandHandler for Wallet {
-    fn name(&self) -> &str {
-        "Wallet"
+impl CommandHandlerService for Wallet {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            if input(req).type_url == HOLD_TOO_MUCH {
+                return Ok(cpb::HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Refused(any(INSUFFICIENT))),
+                    rules_version: "Wallet-1".to_string(),
+                });
+            }
+            Ok(one_event(any(HELD), "Wallet-1"))
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        vec![HOLD[1..].to_string(), HOLD_TOO_MUCH[1..].to_string()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        if input(req).type_url == HOLD_TOO_MUCH {
-            return Ok(cpb::HandleResponse {
-                answer: Some(cpb::handle_response::Answer::Refused(any(INSUFFICIENT))),
-                rules_version: "Wallet-1".to_string(),
-            });
-        }
-        Ok(one_event(any(HELD), "Wallet-1"))
-    }
-
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the wallet takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the wallet takes no facts") })
     }
 }
 
@@ -309,10 +317,7 @@ fn a_process_manager_child_comes_up_as_a_process_manager() {
     let manager = host
         .process_manager("audit")
         .expect("handed back as a process manager");
-    assert_eq!(
-        angzarr_embedded::angzarr_router::router::ProcessManagerHandler::name(&manager),
-        "AuditProcess"
-    );
+    assert_eq!(manager.descriptor().name, "AuditProcess");
     assert_eq!(manager.configured(), "audit");
     assert!(format!("{manager:?}").contains("audit"), "{manager:?}");
     assert!(
@@ -394,10 +399,12 @@ fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
     let policy = host
         .policy("table-wallet")
         .expect("handed back as a policy");
-    assert_eq!(policy.name(), "TableWalletPolicy");
-    assert_eq!(policy.input_aggregates(), ["table"]);
+    let Some(component_descriptor::Kind::Policy(declared)) = policy.descriptor().kind else {
+        panic!("a policy's descriptor");
+    };
+    assert_eq!(declared.input_aggregates, ["table"]);
     assert_eq!(
-        policy.sends(),
+        declared.sends,
         [
             "test.wallet.v1.Hold",
             "test.wallet.v1.HoldTooMuch",
@@ -534,6 +541,42 @@ fn projected(log_path: &Path) -> (Host, Registry) {
     (host, registry)
 }
 
+/// Why (decision 14.172): a projector that keeps its own position is asked
+/// where it is over the same service: a remote one that left a call out
+/// would answer UNIMPLEMENTED and be held, its child never asked.
+#[test]
+fn a_remote_projector_answers_every_call_about_its_position() {
+    use angzarr_embedded::angzarr_router::cpb::ProjectorService as _;
+    let log = log_file("positions");
+    let (host, _registry) = projected(&log);
+    let projector = host.projector("table-view").expect("the child");
+    let stream = cover("table");
+    let (none, asked) = (Deadline::NONE, vec![stream.clone()]);
+    let request = cpb::PositionsRequest {
+        streams: asked,
+        store: None,
+    };
+    let positions = block_on(projector.positions(&request, none)).expect("answered");
+    let at = cpb::StreamPosition {
+        stream: Some(stream),
+        sequence: Some(angzarr_embedded::v1::Sequence::at(7)),
+    };
+    assert_eq!(positions.positions, [at]);
+    let request = cpb::ListPositionsRequest {
+        page_token: "next".to_string(),
+        ..Default::default()
+    };
+    let listed = block_on(projector.list_positions(&request, none)).expect("answered");
+    assert_eq!(listed.next_page_token, "next");
+    block_on(projector.clear(&Default::default(), none)).expect("answered");
+    block_on(projector.advance(&Default::default(), none)).expect("answered");
+    assert_eq!(
+        log_lines(&log),
+        ["positions", "list_positions", "clear", "advance"]
+    );
+    host.shutdown_blocking();
+}
+
 /// Retrying quickly, so the tests are.
 fn quick() -> OnRetryable {
     OnRetryable {
@@ -559,7 +602,7 @@ fn a_projector_child_comes_up_as_a_projector_not_an_aggregate() {
     let projector = host
         .projector("table-view")
         .expect("handed back as a projector");
-    assert_eq!(projector.name(), "TableView");
+    assert_eq!(projector.descriptor().name, "TableView");
     assert_eq!(projector.sources(), ["table"]);
     assert_eq!(projector.configured(), "table-view");
     assert!(

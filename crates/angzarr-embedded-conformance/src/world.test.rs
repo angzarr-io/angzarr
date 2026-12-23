@@ -11,6 +11,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
@@ -19,9 +25,9 @@ use angzarr_embedded::v1::{
     ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    Answer, Answered as PortAnswer, Any, Coordinated, CoordinatorPort, EventStore, Failure, Input,
-    Kernel, MemoryDeadLetters, OnRetryable, PositionKey, PositionStore, Recorded, Registry,
-    SnapshotStore, StreamRef, Time, Timestamp, Write, DEAD_LETTER_PREFIX,
+    Answer, Any, EventStore, Failure, Input, Kernel, MemoryDeadLetters, OnRetryable, PositionKey,
+    PositionStore, Recorded, Registry, SnapshotStore, StreamRef, Time, Timestamp, Write,
+    DEAD_LETTER_PREFIX,
 };
 
 use crate::tests::answer::Answered;
@@ -254,35 +260,46 @@ impl Remote {
 
     /// `input` kept, and accepted, or refused as of a type it does not
     /// take.
-    fn keep(&self, input: Input) -> Coordinated<'_> {
+    fn keep(&self, input: Input) -> Result<Accepted, CodedError> {
         let of = (input.payload()).map_or_else(String::new, |any| any.type_url.clone());
         self.handed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(input);
-        let answer = match self.takes_none {
+        match self.takes_none {
             true => Err(crate::tests::business::unknown_command_type(&of)),
             false => Ok(applied()),
-        };
-        Box::pin(std::future::ready(answer))
+        }
     }
 }
 
 /// A remote coordinator's answer: applied, its events not the scenario's.
-fn applied() -> PortAnswer {
-    PortAnswer::Accepted {
-        events: None,
-        delivery: angzarr_embedded::v1::DeliveryOutcome::Applied,
-    }
+fn applied() -> Accepted {
+    let mut accepted = Accepted::default();
+    accepted.set_delivery(angzarr_embedded::v1::DeliveryOutcome::Applied);
+    accepted
 }
 
-impl CoordinatorPort for Remote {
-    fn handle(&self, book: CommandBook) -> Coordinated<'_> {
-        self.keep(book.into())
+impl CommandHandlerCoordinatorService for Remote {
+    fn handle<'a>(
+        &'a self,
+        book: &'a CommandBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        let kept = self
+            .keep(book.clone().into())
+            .map(|accepted| CommandResult {
+                answer: Some(command_result::Answer::Accepted(accepted)),
+            });
+        Box::pin(std::future::ready(kept))
     }
 
-    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
-        self.keep(book.into())
+    fn record<'a>(
+        &'a self,
+        book: &'a ReferenceBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+        Box::pin(std::future::ready(self.keep(book.clone().into())))
     }
 }
 
@@ -823,15 +840,11 @@ impl Coordinator {
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: def.inputs.clone(),
-
-                sends: sends.clone(),
+                sends,
                 per_call: 0,
             })),
         };
         let policy = Policy {
-            name: def.name.clone(),
-            inputs: def.inputs.clone(),
-            sends,
             script: Arc::clone(&def.script),
         };
         (descriptor, policy)
@@ -1032,7 +1045,7 @@ impl Coordinator {
                 })),
             };
             registry
-                .described_projector(descriptor, projected.recording(name))
+                .described_projector(descriptor, projected.recording())
                 .unwrap_or_else(|e| panic!("{name} registers: {e}"));
         }
     }

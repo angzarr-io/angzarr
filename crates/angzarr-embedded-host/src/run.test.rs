@@ -1,3 +1,5 @@
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::{Answer, Registry};
 use test_dir::TestDir;
 
@@ -449,44 +451,46 @@ async fn a_store_that_cannot_open_fails_the_run() {
 /// A handler registering nothing useful: only its name is asked for.
 struct NoHandler;
 
-impl angzarr_embedded::angzarr_router::router::CommandHandler for NoHandler {
-    fn name(&self) -> &str {
-        "none"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(
-        &self,
-        _: &angzarr_embedded::angzarr_router::cpb::HandleRequest,
-    ) -> Result<
-        angzarr_embedded::angzarr_router::cpb::HandleResponse,
-        angzarr_embedded::angzarr_router::error::CodedError,
+impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for NoHandler {
+    fn handle<'a>(
+        &'a self,
+        _: &'a angzarr_embedded::angzarr_router::cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            angzarr_embedded::angzarr_router::cpb::HandleResponse,
+            angzarr_embedded::angzarr_router::error::CodedError,
+        >,
     > {
-        unreachable!("never registered")
+        Box::pin(async move { unreachable!("never registered") })
     }
 
-    async fn record(
-        &self,
-        _: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
-    ) -> Result<
-        angzarr_embedded::angzarr_router::cpb::RecordResponse,
-        angzarr_embedded::angzarr_router::error::CodedError,
+    fn record<'a>(
+        &'a self,
+        _: &'a angzarr_embedded::angzarr_router::cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            angzarr_embedded::angzarr_router::cpb::RecordResponse,
+            angzarr_embedded::angzarr_router::error::CodedError,
+        >,
     > {
-        unreachable!("never registered")
+        Box::pin(async move { unreachable!("never registered") })
     }
 }
 
 /// Who may reach a component from outside, as its config says.
 mod exposure {
     use angzarr_coordinator::Reach;
+    use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
     use angzarr_embedded::angzarr_router::cpb::{
         handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
     };
     use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::router::CommandHandler;
+    use angzarr_embedded::angzarr_router::send::BoxFuture;
+    use angzarr_embedded::angzarr_router::Deadline;
     use angzarr_embedded::v1::ComponentKind;
 
     use super::fixtures::*;
@@ -515,24 +519,26 @@ mod exposure {
     /// descriptor's.
     struct Quiet;
 
-    impl CommandHandler for Quiet {
-        fn name(&self) -> &str {
-            "Quiet"
-        }
-
-        fn command_types(&self) -> Vec<String> {
-            vec!["test.meet.v1.Meet".to_string()]
-        }
-
-        async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-            Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Accepted(Accepted::default())),
-                rules_version: VERSION.to_string(),
+    impl CommandHandlerService for Quiet {
+        fn handle<'a>(
+            &'a self,
+            _: &'a HandleRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+            Box::pin(async move {
+                Ok(HandleResponse {
+                    answer: Some(handle_response::Answer::Accepted(Accepted::default())),
+                    rules_version: VERSION.to_string(),
+                })
             })
         }
 
-        async fn record(&self, req: &RecordRequest) -> Result<RecordResponse, CodedError> {
-            no_facts(req)
+        fn record<'a>(
+            &'a self,
+            req: &'a RecordRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+            Box::pin(async move { no_facts(req) })
         }
     }
 
@@ -577,16 +583,14 @@ mod exposure {
     /// A process manager answering every event with nothing.
     struct QuietManager;
 
-    impl angzarr_embedded::angzarr_router::router::ProcessManagerHandler for QuietManager {
-        fn name(&self) -> &str {
-            "QuietManager"
-        }
-
-        async fn record(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError> {
-            Ok(Default::default())
+    impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for QuietManager {
+        fn record<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::RecordRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError>>
+        {
+            Box::pin(async move { Ok(Default::default()) })
         }
     }
 
@@ -660,10 +664,12 @@ mod exposure {
 /// listed nowhere; the children started are stopped.
 mod listing {
     use crate::described::Described as _;
+    use angzarr_embedded::angzarr_router::cpb::ProjectorService;
     use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-    use angzarr_embedded::angzarr_router::router::ProjectorHandler;
+    use angzarr_embedded::angzarr_router::send::BoxFuture;
+    use angzarr_embedded::angzarr_router::Deadline;
 
     use super::fixtures::*;
     use super::*;
@@ -696,13 +702,19 @@ mod listing {
     /// A projector that projects nothing.
     struct Still;
 
-    impl ProjectorHandler for Still {
+    impl ProjectorService for Still {
+        fn project<'a>(
+            &'a self,
+            _: &'a ProjectRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+            Box::pin(async move { Ok(ProjectResponse::default()) })
+        }
+    }
+
+    impl crate::described::Named for Still {
         fn name(&self) -> &str {
             "left-view"
-        }
-
-        async fn dispatch(&self, _: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-            Ok(ProjectResponse::default())
         }
     }
 

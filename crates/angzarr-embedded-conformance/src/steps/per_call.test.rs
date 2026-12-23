@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::ReactorService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::reactor::ReactorComponent;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, Cover, EventBook, ReactorDescriptor,
 };
@@ -89,10 +91,16 @@ struct Watcher {
     books: Arc<Mutex<Vec<EventBook>>>,
 }
 
-impl ReactorComponent for Watcher {
-    async fn react(&self, req: &cpb::ReactorTrigger) -> Result<cpb::ReactorResponse, CodedError> {
-        locked(&self.books).push(req.trigger.clone().unwrap_or_default());
-        Ok(cpb::ReactorResponse::default())
+impl ReactorService for Watcher {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move {
+            locked(&self.books).push(req.trigger.clone().unwrap_or_default());
+            Ok(cpb::ReactorResponse::default())
+        })
     }
 }
 

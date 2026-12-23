@@ -24,8 +24,10 @@ use angzarr_bus::Following;
 /// The bus tests' stores are wrapped to count or to fail: followed by a full scan.
 const FULL: Following<'static> = Following::FullScan;
 use angzarr_ports::memory::MemoryRead;
+use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::{CodedError, RetryableStatus};
-use angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::angzarr_ports::Uuid;
 use crate::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
@@ -117,54 +119,62 @@ impl Worker {
     }
 }
 
-impl ProjectorHandler for Worker {
+impl ProjectorService for Worker {
+    fn project<'a>(
+        &'a self,
+        request: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let cover = book.cover.clone().unwrap_or_default();
+            let sequences: Vec<u64> = book
+                .pages
+                .iter()
+                .map(|page| page.plain_sequence())
+                .collect();
+            let this = Some((
+                cover.clone(),
+                sequences.first().copied().unwrap_or(u64::MAX),
+            ));
+            let stream = format!("{cover:?}");
+            let (fails, yields, buggy) = {
+                let mut log = self.log();
+                log.handed.push((cover.clone(), sequences.clone()));
+                log.nexts.push(book.head());
+                *log.running.entry(stream.clone()).or_default() += 1;
+                let of_one = log.running[&stream];
+                log.most_of_one = log.most_of_one.max(of_one);
+                let all = log.running.values().sum();
+                log.most = log.most.max(all);
+                let failing = log.failing.iter().position(|f| Some(f) == this.as_ref());
+                let fails = failing.map(|at| log.failing.remove(at)).is_some();
+                (fails, log.yields, log.buggy)
+            };
+            for _ in 0..yields {
+                tokio::task::yield_now().await;
+            }
+            let mut log = self.log();
+            *log.running.get_mut(&stream).unwrap() -= 1;
+            if fails && buggy {
+                return Err(CodedError::bug("toy-worker-bug", []));
+            }
+            if fails {
+                return Err(CodedError::retryable_bug(
+                    RetryableStatus::Unavailable,
+                    "toy-worker-failed",
+                    [],
+                ));
+            }
+            log.done.push((cover, sequences));
+            Ok(ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Worker {
     fn name(&self) -> &str {
         self.name
-    }
-
-    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let cover = book.cover.clone().unwrap_or_default();
-        let sequences: Vec<u64> = book
-            .pages
-            .iter()
-            .map(|page| page.plain_sequence())
-            .collect();
-        let this = Some((
-            cover.clone(),
-            sequences.first().copied().unwrap_or(u64::MAX),
-        ));
-        let stream = format!("{cover:?}");
-        let (fails, yields, buggy) = {
-            let mut log = self.log();
-            log.handed.push((cover.clone(), sequences.clone()));
-            log.nexts.push(book.head());
-            *log.running.entry(stream.clone()).or_default() += 1;
-            let of_one = log.running[&stream];
-            log.most_of_one = log.most_of_one.max(of_one);
-            let all = log.running.values().sum();
-            log.most = log.most.max(all);
-            let failing = log.failing.iter().position(|f| Some(f) == this.as_ref());
-            let fails = failing.map(|at| log.failing.remove(at)).is_some();
-            (fails, log.yields, log.buggy)
-        };
-        for _ in 0..yields {
-            tokio::task::yield_now().await;
-        }
-        let mut log = self.log();
-        *log.running.get_mut(&stream).unwrap() -= 1;
-        if fails && buggy {
-            return Err(CodedError::bug("toy-worker-bug", []));
-        }
-        if fails {
-            return Err(CodedError::retryable_bug(
-                RetryableStatus::Unavailable,
-                "toy-worker-failed",
-                [],
-            ));
-        }
-        log.done.push((cover, sequences));
-        Ok(ProjectResponse::default())
     }
 }
 
@@ -250,11 +260,11 @@ fn bus_on<'h>(
 /// `worker` on `bus`, over the account aggregate, as `instances` at once,
 /// `per_stream` of a stream in flight.
 fn work(
-    bus: &mut impl angzarr_bus::Bus<Projector = Box<dyn DynProjectorHandler>, Refused = Misconfigured>,
+    bus: &mut impl angzarr_bus::Bus<Projector = crate::Projector, Refused = Misconfigured>,
     worker: &Worker,
     instances: usize,
 ) -> Result<(), Misconfigured> {
-    let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
+    let projector = crate::toys::held(worker.clone());
     let credit = angzarr_bus::Credit::new(n(instances));
     let scope = angzarr_bus::Scope::aggregate("account");
     bus.subscribe(angzarr_bus::Subscription::projector(
@@ -882,7 +892,7 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     });
     let policy = owned(&banking);
     assert_eq!(bus.subscribe(policy).err(), refused);
-    let projector: Box<dyn DynProjectorHandler> = Box::new(Worker::new("banking"));
+    let projector = crate::toys::held(Worker::new("banking"));
     let credit = angzarr_bus::Credit::new(n(1));
     let scope = angzarr_bus::Scope::of("account", &["bank"]);
     let projector = angzarr_bus::Subscription::projector(scope, credit, projector);
@@ -1131,7 +1141,41 @@ async fn a_pending_outbox_entry_is_relayed_first_at_the_policys_next_step() {
 /// of its own.
 struct Routed(fn(u64) -> Vec<u128>);
 
-impl angzarr_router::router::PolicyComponent for Routed {
+impl angzarr_router::cpb::PolicyService for Routed {
+    fn react<'a>(
+        &'a self,
+        request: &'a crate::angzarr_router::cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let source = request.events.clone().unwrap_or_default();
+            let first = source.pages.first().and_then(|page| page.sequence);
+            let at = first.unwrap_or_default().sequence;
+            let routes = match source.cover == Some(cover("account", 1)) {
+                true => (self.0)(at),
+                false => Vec::new(),
+            };
+            let fact = |n: u128| {
+                let payment = crate::toys::AccountFact::PaymentReceived(at as i64).to_any();
+                crate::angzarr_router::policy::fact(cover("account", n).root, payment)
+            };
+            let outputs = routes.into_iter().map(fact).collect();
+            let outputs =
+                crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
+            Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
+    }
+}
+
+impl crate::toys::Named for Routed {
     fn name(&self) -> &str {
         "routed"
     }
@@ -1141,33 +1185,6 @@ impl angzarr_router::router::PolicyComponent for Routed {
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
-    }
-
-    async fn react(
-        &self,
-        request: &crate::angzarr_router::cpb::ReactRequest,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
-        let source = request.events.clone().unwrap_or_default();
-        let first = source.pages.first().and_then(|page| page.sequence);
-        let at = first.unwrap_or_default().sequence;
-        let routes = match source.cover == Some(cover("account", 1)) {
-            true => (self.0)(at),
-            false => Vec::new(),
-        };
-        let fact = |n: u128| {
-            let payment = crate::toys::AccountFact::PaymentReceived(at as i64).to_any();
-            crate::angzarr_router::policy::fact(cover("account", n).root, payment)
-        };
-        let outputs = routes.into_iter().map(fact).collect();
-        let outputs = crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
-        Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
-        Ok(Default::default())
     }
 }
 
@@ -2244,12 +2261,34 @@ fn held_at(name: &str, held: u64) -> (MemoryStore, Registry) {
 }
 
 /// A policy of the account's events, built by hand on the router's
-/// `PolicyComponent`, so nothing but the kernel stands between it and the
+/// `PolicyService`, so nothing but the kernel stands between it and the
 /// pages it is handed: it keeps every page, answering none.
 #[derive(Clone, Default)]
 struct Watching(Arc<Mutex<Vec<EventPage>>>);
 
-impl angzarr_router::router::PolicyComponent for Watching {
+impl angzarr_router::cpb::PolicyService for Watching {
+    fn react<'a>(
+        &'a self,
+        request: &'a crate::angzarr_router::cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.clone().unwrap_or_default().pages;
+            self.0.lock().unwrap().extend(pages);
+            Ok(Default::default())
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
+    }
+}
+
+impl crate::toys::Named for Watching {
     fn name(&self) -> &str {
         "watching"
     }
@@ -2260,22 +2299,6 @@ impl angzarr_router::router::PolicyComponent for Watching {
 
     fn sends(&self) -> &[String] {
         &[]
-    }
-
-    async fn react(
-        &self,
-        request: &crate::angzarr_router::cpb::ReactRequest,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
-        let pages = request.events.clone().unwrap_or_default().pages;
-        self.0.lock().unwrap().extend(pages);
-        Ok(Default::default())
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
-        Ok(Default::default())
     }
 }
 
@@ -2397,20 +2420,30 @@ fn a_serve_is_send() {
 /// A coordinator that is never reached.
 struct Nowhere;
 
-impl crate::CoordinatorPort for Nowhere {
-    fn handle(&self, _: crate::v1::CommandBook) -> crate::Coordinated<'_> {
-        Box::pin(async { Err(CodedError::bug("toy-nowhere", [])) })
-    }
-
-    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
-        Box::pin(async { Err(CodedError::bug("toy-nowhere", [])) })
-    }
-}
+impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Nowhere {}
 
 /// A policy of the remote bank's events.
 struct Banking;
 
-impl angzarr_router::router::PolicyComponent for Banking {
+impl angzarr_router::cpb::PolicyService for Banking {
+    fn react<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactResponse, CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
+    }
+}
+
+impl crate::toys::Named for Banking {
     fn name(&self) -> &str {
         "banking"
     }
@@ -2420,20 +2453,6 @@ impl angzarr_router::router::PolicyComponent for Banking {
     }
     fn sends(&self) -> &[String] {
         &[]
-    }
-
-    async fn react(
-        &self,
-        _: &crate::angzarr_router::cpb::ReactRequest,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
-        Ok(Default::default())
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
-        Ok(Default::default())
     }
 }
 
@@ -3119,21 +3138,29 @@ struct Faulting {
     panics: bool,
 }
 
-impl ProjectorHandler for Faulting {
+impl ProjectorService for Faulting {
+    fn project<'a>(
+        &'a self,
+        _: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            if self.panics {
+                panic!("the view is corrupt");
+            }
+            Err(CodedError {
+                errors: Vec::new(),
+                key: "toy-view-aborted".to_string(),
+                args: Default::default(),
+                code: angzarr_router::error::Code::Aborted,
+            })
+        })
+    }
+}
+
+impl crate::toys::Named for Faulting {
     fn name(&self) -> &str {
         "faulting"
-    }
-
-    async fn dispatch(&self, _: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        if self.panics {
-            panic!("the view is corrupt");
-        }
-        Err(CodedError {
-            errors: Vec::new(),
-            key: "toy-view-aborted".to_string(),
-            args: Default::default(),
-            code: angzarr_router::error::Code::Aborted,
-        })
     }
 }
 
@@ -3170,7 +3197,7 @@ fn served_first_under(
         pages: pages(&store, &account)[..1].to_vec(),
         ..crate::v1::EventBook::default()
     };
-    let handler: &dyn DynProjectorHandler = &projector;
+    let handler: &dyn ProjectorService = &projector;
     let first = (Some((&account, 0)), 0, false);
     let book = (&book, crate::route::Handed::default());
     let served = kernel.project_served(
@@ -3249,7 +3276,7 @@ async fn under_park_a_served_projectors_parked_stream_is_not_run_again() {
     let log = crate::MemoryDeadLetters::new();
     let kernel = kernel(&registry).log_with(&log);
     let mut bus = bus_on(&store, &kernel, &Soon);
-    let projector: Box<dyn DynProjectorHandler> = Box::new(Faulting { panics: false });
+    let projector = crate::toys::held(Faulting { panics: false });
     let credit = angzarr_bus::Credit::new(n(1));
     let scope = angzarr_bus::Scope::aggregate("account");
     bus.subscribe(angzarr_bus::Subscription::projector(
@@ -3384,10 +3411,10 @@ async fn a_relayed_command_whose_handler_fails_retryably_stays_pending() {
 
 /// `worker` on `bus`, over the account aggregate, its positions in memory.
 fn work_ephemeral(
-    bus: &mut impl angzarr_bus::Bus<Projector = Box<dyn DynProjectorHandler>, Refused = Misconfigured>,
+    bus: &mut impl angzarr_bus::Bus<Projector = crate::Projector, Refused = Misconfigured>,
     worker: &Worker,
 ) -> Result<(), Misconfigured> {
-    let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
+    let projector = crate::toys::held(worker.clone());
     let scope = angzarr_bus::Scope::aggregate("account");
     let credit = angzarr_bus::Credit::new(n(1));
     bus.subscribe(angzarr_bus::Subscription::projector(scope, credit, projector).ephemeral())
@@ -3490,7 +3517,7 @@ async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
     opened(&store, &registry, 1, 5);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
-    let projector: Box<dyn DynProjectorHandler> = Box::new(
+    let projector = crate::toys::held(
         angzarr_router::projector::ProjectorDispatch::new("folder", Vec::new)
             .on_event(
                 &<angzarr_ports::tombstone::StreamClosed as prost::Name>::full_name(),
@@ -3524,7 +3551,40 @@ async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
 /// handler: the policy's bad output (C-1068, C-1076).
 struct BadFact;
 
-impl angzarr_router::router::PolicyComponent for BadFact {
+impl angzarr_router::cpb::PolicyService for BadFact {
+    fn react<'a>(
+        &'a self,
+        request: &'a crate::angzarr_router::cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let source = request.events.clone().unwrap_or_default();
+            let outputs = match source.cover == Some(cover("account", 1)) {
+                true => vec![crate::outputs::output(
+                    "account",
+                    crate::toys::root(2),
+                    crate::toys::AccountEvent::Opened.to_any(),
+                    true,
+                )],
+                false => Vec::new(),
+            };
+            let first = source.pages.first().and_then(|page| page.sequence);
+            let outputs =
+                crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
+            Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Ok(Default::default()) })
+    }
+}
+
+impl crate::toys::Named for BadFact {
     fn name(&self) -> &str {
         "bad-fact"
     }
@@ -3534,32 +3594,6 @@ impl angzarr_router::router::PolicyComponent for BadFact {
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::account::Opened)
-    }
-
-    async fn react(
-        &self,
-        request: &crate::angzarr_router::cpb::ReactRequest,
-    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
-        let source = request.events.clone().unwrap_or_default();
-        let outputs = match source.cover == Some(cover("account", 1)) {
-            true => vec![crate::outputs::output(
-                "account",
-                crate::toys::root(2),
-                crate::toys::AccountEvent::Opened.to_any(),
-                true,
-            )],
-            false => Vec::new(),
-        };
-        let first = source.pages.first().and_then(|page| page.sequence);
-        let outputs = crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
-        Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &crate::angzarr_router::pb::RefusedCommand,
-    ) -> Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError> {
-        Ok(Default::default())
     }
 }
 
@@ -3683,68 +3717,67 @@ fn cleared_by_another_relay(store: &MemoryStore, owner: &str) {
     crate::Outbox::clear(store, owner, &ids).ready().unwrap();
 }
 
-impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
-    fn name(&self) -> &str {
-        ONBOARDING
-    }
-
-    async fn record(
-        &self,
-        req: &crate::angzarr_router::cpb::RecordRequest,
-    ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
-        use crate::angzarr_router::cpb;
-        let fact = (req.fact.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.clone())
-            .unwrap_or_default();
-        if crate::type_name(&fact.type_url) == "io.angzarr.component.v1.RecordRefusal" {
-            let refusal = <cpb::RecordRefusal as prost::Message>::decode(fact.value);
-            let refused = refusal.expect("a refusal").refused.unwrap_or_default();
-            return self.on_refusal(refused.trigger.unwrap_or_default());
-        }
-        let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
-        let book = trigger.expect("a trigger").trigger.unwrap_or_default();
-        self.handed.lock().unwrap().push(book.clone());
-        if let Some(error) = &self.fails {
-            return Err(error.clone());
-        }
-        let mut accepted = cpb::Accepted::default();
-        for page in &book.pages {
-            let at = page.sequence.unwrap_or_default();
-            let recorded = crate::toys::ledger::Recorded {
-                source_sequence: at.sequence,
-                cents: 0,
-            };
-            accepted.events.push(crate::pack(&recorded));
-            accepted.causes.push(at);
-            let record = crate::toys::ledger::Record {
-                source_sequence: at.sequence,
-                cents: self.cents,
-            };
-            let body = match self.record_as_fact {
-                true => cpb::output::Body::Fact(crate::pack(&record)),
-                false => cpb::output::Body::Command(crate::pack(&record)),
-            };
-            let root = match (
-                self.ledger_per_account,
-                book.cover == Some(cover("account", 1)),
-            ) {
-                (false, _) => crate::toys::ledger_root(),
-                (true, first) => crate::toys::two_ledgers_root(u8::from(!first)),
-            };
-            accepted.outputs.push(cpb::Output {
-                cover: Some(crate::v1::Cover {
-                    root: Some(root),
-                    ..Default::default()
-                }),
-                body: Some(body),
-                cause: Some(at),
-                expected_sequence: None,
-            });
-        }
-        Ok(cpb::RecordResponse {
-            accepted: Some(accepted),
-            rules_version: "1.0.0".to_string(),
+impl crate::angzarr_router::cpb::CommandHandlerService for Onboarding {
+    fn record<'a>(
+        &'a self,
+        req: &'a crate::angzarr_router::cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            use crate::angzarr_router::cpb;
+            let fact = (req.fact.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.clone())
+                .unwrap_or_default();
+            if crate::type_name(&fact.type_url) == "io.angzarr.component.v1.RecordRefusal" {
+                let refusal = <cpb::RecordRefusal as prost::Message>::decode(fact.value);
+                let refused = refusal.expect("a refusal").refused.unwrap_or_default();
+                return self.on_refusal(refused.trigger.unwrap_or_default());
+            }
+            let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
+            let book = trigger.expect("a trigger").trigger.unwrap_or_default();
+            self.handed.lock().unwrap().push(book.clone());
+            if let Some(error) = &self.fails {
+                return Err(error.clone());
+            }
+            let mut accepted = cpb::Accepted::default();
+            for page in &book.pages {
+                let at = page.sequence.unwrap_or_default();
+                let recorded = crate::toys::ledger::Recorded {
+                    source_sequence: at.sequence,
+                    cents: 0,
+                };
+                accepted.events.push(crate::pack(&recorded));
+                accepted.causes.push(at);
+                let record = crate::toys::ledger::Record {
+                    source_sequence: at.sequence,
+                    cents: self.cents,
+                };
+                let body = match self.record_as_fact {
+                    true => cpb::output::Body::Fact(crate::pack(&record)),
+                    false => cpb::output::Body::Command(crate::pack(&record)),
+                };
+                let root = match (
+                    self.ledger_per_account,
+                    book.cover == Some(cover("account", 1)),
+                ) {
+                    (false, _) => crate::toys::ledger_root(),
+                    (true, first) => crate::toys::two_ledgers_root(u8::from(!first)),
+                };
+                accepted.outputs.push(cpb::Output {
+                    cover: Some(crate::v1::Cover {
+                        root: Some(root),
+                        ..Default::default()
+                    }),
+                    body: Some(body),
+                    cause: Some(at),
+                    expected_sequence: None,
+                });
+            }
+            Ok(cpb::RecordResponse {
+                accepted: Some(accepted),
+                rules_version: "1.0.0".to_string(),
+            })
         })
     }
 }
@@ -4356,13 +4389,17 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
 /// UPCASTER_UNAVAILABLE. Never called.
 struct Undescribed;
 
-impl crate::UpcastPort for Undescribed {
+impl crate::angzarr_router::cpb::UpcasterService for Undescribed {
     fn upcast<'a>(
         &'a self,
         _: &'a crate::angzarr_router::cpb::UpcastRequest,
+        _deadline: crate::angzarr_router::Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<
         'a,
-        Result<crate::angzarr_router::cpb::UpcastResponse, crate::UpcastError>,
+        Result<
+            crate::angzarr_router::cpb::UpcastResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
     > {
         unreachable!("an undescribed sidecar is never sent anything")
     }
@@ -4790,7 +4827,7 @@ fn entry_of(served: &Registry) -> &crate::registry::PolicyEntry {
 
 /// The one policy or process manager `served` registers, as a bus
 /// subscribes it.
-fn owned(served: &Registry) -> angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, Subscribed> {
+fn owned(served: &Registry) -> angzarr_bus::Subscription<crate::Projector, Subscribed> {
     let policy = served
         .all_policies()
         .next()
@@ -4824,7 +4861,7 @@ fn a_bus_refuses_a_subscription_named_as_a_registry_reader_of_another_kind() {
         })
     };
     let projector = |name: &'static str| {
-        let projector: Box<dyn DynProjectorHandler> = Box::new(Worker::new(name));
+        let projector = crate::toys::held(Worker::new(name));
         let credit = angzarr_bus::Credit::new(n(1));
         angzarr_bus::Subscription::projector(
             angzarr_bus::Scope::aggregate("account"),
@@ -5030,7 +5067,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         .await;
     assert_eq!(answer, Answer::Lost(cause()), "a tombstone's mark");
     let opening = carried(account_page(store.inner(), 0));
-    let faulting: Box<dyn DynProjectorHandler> = Box::new(Faulting { panics: false });
+    let faulting = crate::toys::held(Faulting { panics: false });
     lose(&store);
     let first = angzarr_bus::Item {
         sequence: 0,
@@ -5066,7 +5103,7 @@ async fn an_unwritable_runtime_hands_nothing_by_any_path_until_it_clears() {
         codec: &angzarr_ports::Opaque,
     };
     let worker = Worker::new("worker");
-    let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
+    let projector = crate::toys::held(worker.clone());
     let account = cover("account", 1);
     let page = angzarr_ports::Page::decoded(account_page(&store, 0), &angzarr_ports::Opaque);
     let item = angzarr_bus::Item {

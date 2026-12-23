@@ -13,6 +13,11 @@
 //! the wire has no place for: the status of each error it lists (each comes
 //! back under the status that carried it), and an error that lists one error
 //! of its own key, which is that one error.
+//!
+//! [`call`] is what the generated gRPC client and server of every service's
+//! trait (angzarr-proto's `build_services.rs`) do around that conversion.
+
+pub mod call;
 
 use std::collections::BTreeMap;
 

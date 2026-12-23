@@ -3,7 +3,9 @@
 //! carries, on angzarr-proto's core messages, which every envelope here
 //! wraps unchanged.
 //!
-//! - The coordinator services, as tonic client and server stubs:
+//! - The coordinator services, each a tonic-free trait where its calls are all
+//!   unary, with its gRPC client and server (`v1::<service>_grpc`) over
+//!   tonic's stubs:
 //!   `CommandHandlerCoordinatorService` (a command's Handle, HandleAsync and
 //!   HandleSync, answering `CommandResult` and `CommandSyncResult`, accepted
 //!   or refused; a fact's Record and RecordSync, answering `Accepted` and

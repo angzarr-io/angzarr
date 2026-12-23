@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use angzarr_router::router::ProjectorHandler as _;
+use angzarr_router::cpb::ProjectorService as _;
+use angzarr_router::Deadline;
 
 use super::{
     decode_message, pack_message, projecting, AsyncProjector, CommandContext, Failed,
@@ -65,7 +66,7 @@ fn gated() -> (Projected<Gated>, Arc<AtomicBool>, Arc<AtomicUsize>) {
         open: Arc::clone(&open),
         projected: Arc::clone(&projected),
     };
-    (Projected::new("gated", projector), open, projected)
+    (Projected::new(projector), open, projected)
 }
 
 /// One account event, as a dispatch hands it.
@@ -93,11 +94,11 @@ fn a_dispatch_dropped_mid_run_gives_the_instance_back() {
     let request = request();
     let noop = &mut Context::from_waker(Waker::noop());
     {
-        let first = pin!(handler.dispatch(&request));
+        let first = pin!(handler.project(&request, Deadline::NONE));
         assert!(first.poll(noop).is_pending(), "the gate is shut");
     }
     open.store(true, Ordering::SeqCst);
-    let second = pin!(handler.dispatch(&request));
+    let second = pin!(handler.project(&request, Deadline::NONE));
     let ran = second.poll(noop);
     assert!(
         matches!(ran, Poll::Ready(Ok(_))),
@@ -114,11 +115,11 @@ fn a_dispatch_waiting_for_the_instance_sleeps_until_it_is_back() {
     let (handler, open, projected) = gated();
     let request = request();
     let noop = &mut Context::from_waker(Waker::noop());
-    let mut first = pin!(handler.dispatch(&request));
+    let mut first = pin!(handler.project(&request, Deadline::NONE));
     assert!(first.as_mut().poll(noop).is_pending(), "the gate is shut");
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(Arc::clone(&wakes));
-    let mut second = pin!(handler.dispatch(&request));
+    let mut second = pin!(handler.project(&request, Deadline::NONE));
     assert!(second
         .as_mut()
         .poll(&mut Context::from_waker(&waker))
@@ -266,11 +267,11 @@ impl AsyncProjector for Witness {
 #[test]
 fn a_projector_is_handed_each_events_whole_metadata() {
     let seen = Arc::default();
-    let witness = Projected::new("witness", Witness(Arc::clone(&seen)));
+    let witness = Projected::new(Witness(Arc::clone(&seen)));
     let mut request = request();
     let book = request.events.as_mut().unwrap();
     book.pages[0].meta = Some(full_meta());
-    crate::testing::block_on_ready(witness.dispatch(&request)).unwrap();
+    crate::testing::block_on_ready(witness.project(&request, Deadline::NONE)).unwrap();
     assert_eq!(*seen.lock().unwrap(), [full_meta()]);
 }
 
@@ -297,8 +298,9 @@ impl AsyncProjector for Failing {
 
 /// `projector`'s answer to one event, on the port.
 fn failed_with(projector: Failing) -> angzarr_router::error::CodedError {
-    let port = Projected::new("failing", projector);
-    crate::testing::block_on_ready(port.dispatch(&request())).expect_err("the run fails")
+    let port = Projected::new(projector);
+    crate::testing::block_on_ready(port.project(&request(), Deadline::NONE))
+        .expect_err("the run fails")
 }
 
 /// Why: a projector's retryable bug must reach the kernel under its

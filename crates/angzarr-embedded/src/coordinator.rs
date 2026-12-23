@@ -6,7 +6,7 @@
 //! code. angzarr-embedded has no service and sends nothing: the chain does
 //! the same steps in process, through the store, business-blind (it sees
 //! `Cover`s, pages and the [`Registry`], never an aggregate's types), and hands
-//! the `HandleRequest` to the aggregate's router (its `CommandHandler`), which
+//! the `HandleRequest` to the aggregate's router (its `CommandHandlerService`), which
 //! owns the business rules (docs/design/pipeline.md §2):
 //!
 //! 3. [`deduplicate`]: **load the stream first** (the newest usable
@@ -50,11 +50,15 @@ use angzarr_proto::v1::{
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
+use angzarr_router::Deadline;
 
 use angzarr_coordinator_base::store;
 use angzarr_ports::Message;
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
+use angzarr_proto_transport_distributed::v1::{
+    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
 use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
@@ -69,7 +73,6 @@ use super::registry::Registry;
 use super::route::{self, Rejected};
 use super::store::{Store, StorePort};
 use super::stream::{Read, Stream};
-use super::target::{Answered, CoordinatorPort};
 
 /// What step 3 found.
 pub(crate) enum Deduplicated {
@@ -772,11 +775,11 @@ impl Request {
     /// refused.
     async fn dispatch(
         &self,
-        handler: &dyn angzarr_router::router::DynCommandHandler,
+        handler: &dyn cpb::CommandHandlerService,
     ) -> Result<Answer, CodedError> {
         match self {
             Request::Handle(request) => {
-                let response = handler.handle(request).await?;
+                let response = handler.handle(request, Deadline::NONE).await?;
                 Ok(match response.answer {
                     Some(cpb::handle_response::Answer::Refused(refusal)) => {
                         Answer::Refused(refusal, response.rules_version)
@@ -788,7 +791,7 @@ impl Request {
                 })
             }
             Request::Record(request) => {
-                let response = handler.record(request).await?;
+                let response = handler.record(request, Deadline::NONE).await?;
                 Ok(Answer::Accepted(
                     response.accepted.unwrap_or_default(),
                     response.rules_version,
@@ -971,24 +974,38 @@ pub(crate) enum Forwarded {
     Duplicate(EventBook),
 }
 
-/// `command`, identified here, handed to the coordinator `port` that owns
+/// `command`, identified here, handed to the coordinator `elsewhere` that owns
 /// its stream (a command by `Handle`, a fact by `Record`, either
 /// provenance), and its answer in the kernel's terms: its events, under
 /// their delivery; its refusal, as a local handler's; or its failure, a
 /// handler's bug dead-lettered by its code and args as a local one is. An
 /// answer naming no stream is for the command's.
 pub(crate) async fn forward(
-    port: &dyn CoordinatorPort,
+    elsewhere: &dyn CommandHandlerCoordinatorService,
     command: &Identified,
     dead_letters: &dyn DeadLetterLog,
 ) -> Result<Forwarded, Failure<Rejected>> {
     let answered = match command.to_remote_input() {
-        Input::Command(book) => port.handle(book).await,
-        Input::Fact(book) => port.record(book).await,
+        Input::Command(book) => elsewhere.handle(&book, Deadline::NONE).await,
+        Input::Fact(book) => {
+            let recorded = elsewhere.record(&book, Deadline::NONE).await;
+            recorded.map(|accepted| CommandResult {
+                answer: Some(command_result::Answer::Accepted(accepted)),
+            })
+        }
     };
-    match answered {
-        Ok(Answered::Accepted { events, delivery }) => {
-            let mut events = events.unwrap_or_default();
+    match answered.map(|result| result.answer) {
+        Ok(Some(command_result::Answer::Refused(refusal))) => {
+            Err(Failure::Rejected(Rejected::of(refusal)))
+        }
+        Ok(answer) => {
+            // An answer with neither arm is accepted with nothing.
+            let accepted = match answer {
+                Some(command_result::Answer::Accepted(accepted)) => accepted,
+                _ => Accepted::default(),
+            };
+            let delivery = accepted.delivery();
+            let mut events = accepted.events.unwrap_or_default();
             if events.cover.is_none() {
                 events.cover = Some(command.cover().clone());
             }
@@ -997,7 +1014,6 @@ pub(crate) async fn forward(
                 _ => Forwarded::Applied(events),
             })
         }
-        Ok(Answered::Refused(refusal)) => Err(Failure::Rejected(Rejected::of(refusal))),
         Err(error) => {
             let failure = router_failure(command, error);
             if let Failure::Kernel(error @ KernelError::Router(coded)) = &failure {
@@ -1023,6 +1039,11 @@ pub(crate) async fn forward(
 #[cfg(test)]
 #[path = "coordinator.test.rs"]
 mod tests;
+
+/// An aggregate whose coordinator is elsewhere ([`Registry::remote`]).
+#[cfg(test)]
+#[path = "elsewhere.test.rs"]
+mod elsewhere_tests;
 
 #[cfg(test)]
 #[path = "declarations.test.rs"]

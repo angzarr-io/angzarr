@@ -1,0 +1,138 @@
+//! One call's two ends, no transport between them: a deadline kept on the
+//! host's time, tonic's own cut read as the same deadline, and what the
+//! caller sent read back.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Waker};
+
+use super::*;
+
+/// A host's time a test moves itself: it reads one instant, and every sleep
+/// ends once it is told to.
+#[derive(Default)]
+struct Told {
+    ended: AtomicBool,
+}
+
+const NOW: UnixTime = UnixTime::from_since_epoch(Duration::from_secs(60));
+
+impl Time for Told {
+    fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::poll_fn(|_| {
+            match self.ended.load(Ordering::Relaxed) {
+                true => Poll::Ready(()),
+                false => Poll::Pending,
+            }
+        }))
+    }
+
+    fn now(&self) -> UnixTime {
+        NOW
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+fn poll<T>(future: &mut BoxFuture<'_, T>) -> Poll<T> {
+    future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+}
+
+const SPAN: Duration = Duration::from_secs(5);
+
+/// The refusal of a call given [`SPAN`] at [`NOW`].
+fn passed() -> CodedError {
+    CodedError::spec(
+        AngzarrReason::DeadlinePassed,
+        [("deadline".to_string(), "1970-01-01T00:01:05Z".to_string())],
+    )
+}
+
+/// Why: a server that never answers must not hold its caller past the time
+/// it gave, and the caller is told which instant that was, as a component
+/// of its own process tells it.
+#[test]
+fn a_call_not_answered_by_its_deadline_is_told_that_it_passed() {
+    let time = Told::default();
+    let deadline = Deadline::within(SPAN);
+    let mut asked = ask(&time, deadline, &(), |_: Request<()>| {
+        std::future::pending::<Result<Response<()>, Status>>()
+    });
+    assert!(poll(&mut asked).is_pending(), "the time has not passed");
+    time.ended.store(true, Ordering::Relaxed);
+    assert_eq!(poll(&mut asked), Poll::Ready(Err(passed())));
+}
+
+/// Why: tonic keeps the time it is sent too, at both ends, and may be the
+/// first to notice; it answers CANCELLED with no key, which would read as
+/// another failure than the deadline the caller set. Without a deadline of
+/// the caller's, CANCELLED is what the server said.
+#[test]
+fn tonics_own_cut_of_a_timed_call_is_the_deadline() {
+    let time = Told::default();
+    let cut = |deadline| {
+        let status = Status::cancelled("Timeout expired");
+        poll(&mut ask(&time, deadline, &(), |_: Request<()>| {
+            std::future::ready(Err::<Response<()>, _>(status))
+        }))
+    };
+    assert_eq!(cut(Deadline::within(SPAN)), Poll::Ready(Err(passed())));
+    let Poll::Ready(Err(said)) = cut(Deadline::NONE) else {
+        panic!("answered at once")
+    };
+    assert_eq!(said.code, Code::Cancelled);
+}
+
+/// Why: a server's own keyed CANCELLED answer to a timed call is its answer,
+/// not the deadline.
+#[test]
+fn a_keyed_cancellation_is_the_servers_answer() {
+    let time = Told::default();
+    let error = CodedError::new(Code::Cancelled, "ledger-closing", []);
+    let status = to_status(&error);
+    let mut asked = ask(&time, Deadline::within(SPAN), &(), |_: Request<()>| {
+        std::future::ready(Err::<Response<()>, _>(status))
+    });
+    assert_eq!(poll(&mut asked), Poll::Ready(Err(error)));
+}
+
+/// Why: a server that is not told how long its caller waits goes on working
+/// for nobody. The deadline a client sends is the one the service is given;
+/// a call with none is given none.
+#[test]
+fn a_service_is_given_its_callers_deadline() {
+    let time = Told::default();
+    for deadline in [Deadline::within(SPAN), Deadline::NONE] {
+        let mut asked = ask(&time, deadline, &(), |request: Request<()>| {
+            std::future::ready(Ok(Response::new(deadline_of(&request))))
+        });
+        assert_eq!(poll(&mut asked), Poll::Ready(Ok(deadline)));
+    }
+}
+
+/// Why: `grpc-timeout` is written by every language's client in its own
+/// unit; one misread is a deadline off by orders of magnitude, and one that
+/// cannot be read is none.
+#[test]
+fn a_grpc_timeout_is_read_in_its_unit() {
+    let read = [
+        ("2H", Some(Duration::from_secs(7200))),
+        ("2M", Some(Duration::from_secs(120))),
+        ("2S", Some(Duration::from_secs(2))),
+        ("2m", Some(Duration::from_millis(2))),
+        ("2u", Some(Duration::from_micros(2))),
+        ("2n", Some(Duration::from_nanos(2))),
+        ("99999999S", Some(Duration::from_secs(99_999_999))),
+        ("100000000S", None),
+        ("2", None),
+        ("S", None),
+        ("2x", None),
+        ("", None),
+    ];
+    for (text, expected) in read {
+        assert_eq!(timeout(text), expected, "{text}");
+    }
+}

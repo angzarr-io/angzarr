@@ -93,7 +93,7 @@ pub enum ReadError {
     Invalid(Invalid),
     /// The store failed, or names the edition unknown.
     Store(StoreError),
-    /// The upcaster failed, as [`angzarr_coordinator_base::upcast_pages`]
+    /// The upcaster failed, as [`angzarr_coordinator_base::UpcastPages`]
     /// answers it.
     Upcast(CodedError),
 }

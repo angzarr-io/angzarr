@@ -1,6 +1,6 @@
 //! Process managers handed events only (decision 14.136;
 //! `process_manager_delivery.feature`): each a scripted
-//! `ProcessManagerHandler` ([`crate::tests::manager`]), its instances
+//! `CommandHandlerService` ([`crate::tests::manager`]), its instances
 //! streams of its own aggregate rooted at the trigger's correlation. An
 //! instance's state is its stream: a scenario's "state awaiting payment"
 //! is an `AwaitingPayment` event on it.

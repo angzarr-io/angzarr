@@ -290,7 +290,7 @@ impl Run<'_> {
                 recorded_at: Some(recorded_at),
             };
             let request = &request;
-            let react = move || manager.handler.record(request);
+            let react = move || manager.handler.record(request, Deadline::NONE);
             let reacted = self.reacted(port, react, (&book, manager.component()), position);
             let managed = reacted.await.map_err(failed)?;
             let at = (&instance, head, recorded_at);
@@ -665,7 +665,7 @@ impl Run<'_> {
                 history: Some(instance_book(&instance, history, head)),
                 recorded_at: Some(recorded_at),
             };
-            let call = || manager.handler.record(&request);
+            let call = || manager.handler.record(&request, Deadline::NONE);
             let (answered, retries) = self.retrying(call).await;
             let answered = answered.map_err(KernelError::Router);
             let checked = answered.and_then(|response| {

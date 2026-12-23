@@ -9,27 +9,11 @@ use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend, Time, Touched, UnixTime};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
-use angzarr_proto::CodedError;
+use angzarr_proto::{CodedError, Deadline};
 use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
 
 use super::instance::Call;
-
-/// How long a call may take, from when it is made: no bound, or a span
-/// timed on the component's [`Time`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Deadline(Option<Duration>);
-
-impl Deadline {
-    /// The call waits for its answer.
-    pub const NONE: Deadline = Deadline(None);
-
-    /// A call not answered within `span` is answered
-    /// `ANGZARR_REASON_DEADLINE_PASSED`.
-    pub fn within(span: Duration) -> Deadline {
-        Deadline(Some(span))
-    }
-}
 
 /// What the dispatcher is sent.
 pub(super) enum Message<Req, Resp> {
@@ -199,7 +183,7 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> LocalClient<Req, Resp>
     ) -> BoxFuture<'static, Result<Resp, CodedError>> {
         let reach = Arc::clone(&self.reach);
         // Past the last instant a clock can name: no deadline at all.
-        let timed = deadline.0.and_then(|span| {
+        let timed = deadline.span().and_then(|span| {
             let fell = reach.time.now().checked_add(span)?;
             Some((fell, Timer::start(Arc::clone(&reach.time), span)))
         });

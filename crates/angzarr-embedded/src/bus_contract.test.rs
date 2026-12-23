@@ -15,8 +15,10 @@ use angzarr_bus::contract::{
 use angzarr_bus::{Pumped, RetryPolicy, StoreTransport};
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_router::cpb::{self, ProjectRequest, ProjectResponse};
+use angzarr_router::cpb::{PolicyService, ProjectorService};
 use angzarr_router::error::{CodedError, RetryableStatus};
-use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProjectorHandler};
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use coded_diagnostic::Diagnostic as _;
 
 use crate::toys::prelude::*;
@@ -33,30 +35,38 @@ struct Sinking {
     sink: Arc<dyn Sink>,
 }
 
-impl ProjectorHandler for Sinking {
+impl ProjectorService for Sinking {
+    fn project<'a>(
+        &'a self,
+        request: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let stream = book.cover.clone().unwrap_or_default();
+            let Some(page) = book.pages.first() else {
+                return Ok(ProjectResponse::default());
+            };
+            let delivery = Delivery::Event {
+                stream,
+                sequence: page.plain_sequence(),
+            };
+            match self.sink.handle(delivery).await {
+                Ok(()) => Ok(ProjectResponse::default()),
+                Err(Failing::Bug(report)) => Err(CodedError::bug(report.code(), [])),
+                Err(Failing::Retryable(report)) => Err(CodedError::retryable_bug(
+                    RetryableStatus::Unavailable,
+                    report.code(),
+                    [],
+                )),
+            }
+        })
+    }
+}
+
+impl crate::toys::Named for Sinking {
     fn name(&self) -> &str {
         &self.name
-    }
-
-    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let stream = book.cover.clone().unwrap_or_default();
-        let Some(page) = book.pages.first() else {
-            return Ok(ProjectResponse::default());
-        };
-        let delivery = Delivery::Event {
-            stream,
-            sequence: page.plain_sequence(),
-        };
-        match self.sink.handle(delivery).await {
-            Ok(()) => Ok(ProjectResponse::default()),
-            Err(Failing::Bug(report)) => Err(CodedError::bug(report.code(), [])),
-            Err(Failing::Retryable(report)) => Err(CodedError::retryable_bug(
-                RetryableStatus::Unavailable,
-                report.code(),
-                [],
-            )),
-        }
     }
 }
 
@@ -68,7 +78,50 @@ struct Reacting {
     react: Arc<dyn React>,
 }
 
-impl PolicyComponent for Reacting {
+impl PolicyService for Reacting {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let cause = book.pages.first().and_then(|page| page.sequence);
+            let trigger = EventRef {
+                stream: book.cover.clone(),
+                sequence: cause,
+            };
+            let roots = (self.react.react(&trigger).await)
+                .map_err(|report| CodedError::bug(report.code(), []))?;
+            let record = pack(&ledger::Record {
+                source_sequence: cause.as_ref().map_or(0, |s| s.sequence),
+                cents: 0,
+            });
+            let outputs = roots.into_iter().map(|root| cpb::Output {
+                cover: Some(crate::v1::Cover {
+                    root: Some(root),
+                    ..Default::default()
+                }),
+                body: Some(cpb::output::Body::Command(record.clone())),
+                cause,
+                expected_sequence: None,
+            });
+            Ok(cpb::ReactResponse {
+                outputs: outputs.collect(),
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a angzarr_router::pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Err(CodedError::bug("toy-relay-translates-nothing", [])) })
+    }
+}
+
+impl crate::toys::Named for Reacting {
     fn name(&self) -> &str {
         &self.name
     }
@@ -78,40 +131,6 @@ impl PolicyComponent for Reacting {
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::ledger::Record)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let cause = book.pages.first().and_then(|page| page.sequence);
-        let trigger = EventRef {
-            stream: book.cover.clone(),
-            sequence: cause,
-        };
-        let roots = (self.react.react(&trigger).await)
-            .map_err(|report| CodedError::bug(report.code(), []))?;
-        let record = pack(&ledger::Record {
-            source_sequence: cause.as_ref().map_or(0, |s| s.sequence),
-            cents: 0,
-        });
-        let outputs = roots.into_iter().map(|root| cpb::Output {
-            cover: Some(crate::v1::Cover {
-                root: Some(root),
-                ..Default::default()
-            }),
-            body: Some(cpb::output::Body::Command(record.clone())),
-            cause,
-            expected_sequence: None,
-        });
-        Ok(cpb::ReactResponse {
-            outputs: outputs.collect(),
-        })
-    }
-
-    async fn handle_refusal(
-        &self,
-        _: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        Err(CodedError::bug("toy-relay-translates-nothing", []))
     }
 }
 
@@ -215,7 +234,7 @@ impl Embedded {
 }
 
 impl Harness for Embedded {
-    type Projector = Box<dyn DynProjectorHandler>;
+    type Projector = crate::Projector;
     type Policy = crate::handle::Subscribed;
     type Bus<'h> =
         crate::Bus<'h, FaultyStore<MemoryStore>, Brokerish<StoreFed<'h, FaultyStore<MemoryStore>>>>;
@@ -267,7 +286,7 @@ impl Harness for Embedded {
     }
 
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector {
-        Box::new(Sinking {
+        crate::toys::held(Sinking {
             name: name.to_string(),
             sink,
         })

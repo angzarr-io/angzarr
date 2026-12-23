@@ -13,8 +13,10 @@ use angzarr_coordinator::{
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     component_descriptor, AggregateDescriptor, CommandDescriptor, ComponentDescriptor, Cover,
     EventPage, FactDescriptor, StateDescriptor, Uuid,
@@ -24,7 +26,6 @@ use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
 /// library, not the copy under test, whose `App` is another type.
 use angzarr_embedded_serve::angzarr_embedded_host as served_host;
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::BoxFuture;
 use tonic::transport::{Channel, Endpoint};
 
 /// The one aggregate served.
@@ -59,48 +60,52 @@ pub fn table_full() -> Any {
     }
 }
 
-/// The table, hand-written as the router's `CommandHandler`.
+/// The table, hand-written as the generated `CommandHandlerService`.
 struct Table;
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![SEAT.to_string(), OVERFILL.to_string(), ARRIVE.to_string()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let payload = (req.command.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.as_ref());
-        let input =
-            payload.map(|any| angzarr_embedded::angzarr_router::type_name_from_url(&any.type_url));
-        let answer = match input {
-            Some(SEAT) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(SEATED)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            }),
-            _ => cpb::handle_response::Answer::Refused(table_full()),
-        };
-        Ok(cpb::HandleResponse {
-            answer: Some(answer),
-            rules_version: "table-1".to_string(),
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let payload = (req.command.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref());
+            let input = payload
+                .map(|any| angzarr_embedded::angzarr_router::type_name_from_url(&any.type_url));
+            let answer = match input {
+                Some(SEAT) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(SEATED)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                }),
+                _ => cpb::handle_response::Answer::Refused(table_full()),
+            };
+            Ok(cpb::HandleResponse {
+                answer: Some(answer),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![any(ARRIVED)],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            }),
-            rules_version: "table-1".to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![any(ARRIVED)],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                }),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 }

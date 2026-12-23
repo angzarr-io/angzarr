@@ -20,11 +20,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
 use angzarr_router::error::{Code, CodedError};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, command, command_id, cover, mismatch_of, Edit};
@@ -83,34 +85,36 @@ impl Racing {
     }
 }
 
-impl CommandHandler for &'static Racing {
-    fn name(&self) -> &str {
-        "Till"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.till.v1.Ring".to_string()]
-    }
-
-    async fn handle(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        if self.dispatched.fetch_add(1, Ordering::SeqCst) < RACERS {
-            self.barrier.wait();
-        }
-        let seen = request.history.as_ref().map_or(0, |e| e.pages.len());
-        self.saw.lock().unwrap().push(seen);
-        Ok(HandleResponse {
-            answer: Some(handle_response::Answer::Accepted(Accepted {
-                events: vec![any("/toy.till.v1.Rung")],
-                state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
-            })),
-            rules_version: "till-1".to_string(),
+impl CommandHandlerService for &'static Racing {
+    fn handle<'a>(
+        &'a self,
+        request: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            if self.dispatched.fetch_add(1, Ordering::SeqCst) < RACERS {
+                self.barrier.wait();
+            }
+            let seen = request.history.as_ref().map_or(0, |e| e.pages.len());
+            self.saw.lock().unwrap().push(seen);
+            Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Accepted(Accepted {
+                    events: vec![any("/toy.till.v1.Rung")],
+                    state: None,
+                    outputs: Vec::new(),
+                    causes: Vec::new(),
+                })),
+                rules_version: "till-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _request: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        unreachable!("the till takes no facts")
+    fn record<'a>(
+        &'a self,
+        _request: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the till takes no facts") })
     }
 }
 

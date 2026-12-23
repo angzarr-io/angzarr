@@ -292,7 +292,7 @@ impl<'k> Kernel<'k> {
     pub(crate) async fn project_served<S: Store>(
         &self,
         store: &S,
-        (name, handler): (&str, &dyn DynProjectorHandler),
+        (name, handler): (&str, &dyn ProjectorService),
         (book, handed): (&EventBook, Handed),
         (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
         (now, driver): (prost_types::Timestamp, Driver),

@@ -11,8 +11,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use angzarr_embedded::Driven;
+use angzarr_embedded::Projector;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
-use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::Projected;
 use angzarr_embedded::testing::block_on_ready;
@@ -122,7 +122,7 @@ fn a_generated_projector_is_caught_up_from_the_store() {
         port: port.clone(),
         written: 0,
     });
-    let mut catch_up = CatchUp::new(&sources, Projected::new(descriptor.name, projector)).unwrap();
+    let mut catch_up = CatchUp::new(descriptor.name, &sources, Projected::new(projector)).unwrap();
     let caught = block_on_ready(catch_up.step(&store, registry.catalog())).unwrap();
     assert!(caught.failures().is_empty(), "{:?}", caught.failures());
     assert_eq!(caught.handed().len(), 2, "{:?}", caught.handed());
@@ -279,8 +279,7 @@ fn served_retrying(
     );
     let mut bus = Bus::new(host);
     let projector = adapters::Balances(DefaultBalances::writing_to(port));
-    let projector: Box<dyn DynProjectorHandler> =
-        Box::new(Projected::new("projector-balances", projector));
+    let projector = Projector::new("projector-balances", Projected::new(projector));
     let scope = angzarr_bus::Scope::aggregate("wallet");
     let credit = angzarr_bus::Credit::new(NonZeroUsize::MIN);
     bus.subscribe(angzarr_bus::Subscription::projector(

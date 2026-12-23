@@ -22,8 +22,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use angzarr_coordinator_base::Routes;
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::Any;
+use angzarr_router::cpb::UpcasterService;
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
@@ -33,8 +35,8 @@ use angzarr_proto::v1::{
 use super::error::UpcastError;
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
 use super::payload::type_name;
-use super::upcast::{UpcastPort, Upcaster};
-use super::upcast_rules::{self, Held, Routes, UpcasterDescription, UpcasterReadiness};
+use super::upcast::Upcaster;
+use super::upcast_rules::{self, Checked as _, Held, UpcasterDescription, UpcasterReadiness};
 
 /// What an aggregate's descriptor tells the kernel: replaced whole, under
 /// its lock, when the aggregate is described again ([`Description::replace`]).
@@ -78,7 +80,7 @@ struct Listed {
     shared: ListedShared,
     /// What its payloads are upcast through (decision 14.39): an in-process
     /// [`Upcaster`], or a sidecar. `None`: nothing is upcast.
-    upcast: Option<Arc<dyn UpcastPort>>,
+    upcast: Option<Arc<dyn UpcasterService>>,
 }
 
 impl Listed {
@@ -442,7 +444,7 @@ fn sent_and_taken(
 }
 
 /// An aggregate's upcaster, and the rules its payloads are routed by.
-type Routed<'c> = (&'c dyn UpcastPort, Arc<Routes>);
+type Routed<'c> = (&'c dyn UpcasterService, Arc<Routes>);
 
 impl Catalog {
     /// List the aggregate `descriptor` names by its descriptor, its current
@@ -451,7 +453,7 @@ impl Catalog {
     /// `upcaster`, if any. Refused when the aggregate is taken (here or
     /// remote), as [`validate_descriptor`] refuses the descriptor, and for
     /// the first problem decision 14.155 finds in the upcaster's rules
-    /// ([`Routes::refusal`]); refused, nothing is listed.
+    /// ([`Checked::refusal`](upcast_rules::Checked::refusal)); refused, nothing is listed.
     pub(crate) fn list_aggregate(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -491,7 +493,7 @@ impl Catalog {
     /// Upcast `aggregate`'s payloads through `upcaster`, in process, routed
     /// by its rules as registered (decision 14.155); refused for an
     /// aggregate not listed here, and for the first problem 14.155 finds in
-    /// the rules ([`Routes::refusal`]), the upcaster it had kept.
+    /// the rules ([`Checked::refusal`](upcast_rules::Checked::refusal)), the upcaster it had kept.
     pub(crate) fn upcast_with(
         &mut self,
         aggregate: &str,
@@ -508,7 +510,7 @@ impl Catalog {
         &mut self,
         aggregate: &str,
         name: &str,
-        port: Arc<dyn UpcastPort>,
+        port: Arc<dyn UpcasterService>,
     ) -> Result<UpcasterDescription, Misconfigured> {
         let listed = self.listed_mut(aggregate)?;
         listed.upcast = Some(port);
@@ -782,7 +784,7 @@ impl Catalog {
         match self.routed(aggregate)? {
             None => Ok(pages),
             Some((port, routes)) => {
-                super::upcast::upcast_pages(port, &routes, aggregate, pages).await
+                Ok(angzarr_coordinator_base::upcast_pages(port, &routes, aggregate, pages).await?)
             }
         }
     }
@@ -797,9 +799,10 @@ impl Catalog {
     ) -> Result<Any, UpcastError> {
         match self.routed(aggregate)? {
             None => Ok(payload.clone()),
-            Some((port, routes)) => {
-                super::upcast::upcast_input(port, &routes, aggregate, payload).await
-            }
+            Some((port, routes)) => Ok(angzarr_coordinator_base::upcast_input(
+                port, &routes, aggregate, payload,
+            )
+            .await?),
         }
     }
 
@@ -923,7 +926,7 @@ impl Catalog {
 
 /// `upcaster` as `listed`'s, in process: described by its rules as
 /// registered, checked against its current types (decision 14.155).
-/// Refused for the first problem in them ([`Routes::refusal`]), `listed`
+/// Refused for the first problem in them ([`Checked::refusal`](upcast_rules::Checked::refusal)), `listed`
 /// left as it was: an upcaster installed with a rule taking a current type,
 /// or a chain not ending in one, would fail every read of the type.
 fn in_process(listed: &mut Listed, upcaster: Upcaster) -> Result<(), Misconfigured> {

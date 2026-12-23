@@ -20,7 +20,7 @@
 
 use std::fmt;
 
-use angzarr_coordinator_base::{by_recovery, flat_args, Refusal as _};
+use angzarr_coordinator_base::{by_recovery, flat_args, DiagnosticToWire as _, Refusal as _};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{Cover, EventBook, EventRef, Uuid};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
@@ -389,6 +389,10 @@ impl Diagnostic for UpcasterUndescribed {
 /// that does not replay, an event the store cannot read back.
 pub use angzarr_ports::Recovery;
 
+/// What a status means for a retry (decisions 14.37, 14.42): the
+/// coordinators' one classification.
+pub use angzarr_coordinator_base::{class, Class};
+
 impl<R> Failure<R> {
     /// The dead letters the call wrote before it failed, whole and keyed
     /// as the store keeps them (owner ruling Q5): what its steps with no
@@ -424,6 +428,28 @@ impl StepError {
     }
 }
 
+impl UpcastError {
+    /// This failure for `aggregate`, as a coordinator answers it: an
+    /// upcaster that cannot be reached
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate`, and its failure
+    /// as `cause` and `cause.<arg>`), any other the upcaster's bug, INTERNAL
+    /// under its own code.
+    pub fn coded(&self, aggregate: &str) -> angzarr_router::error::CodedError {
+        use angzarr_proto::v1::{reason_args, AngzarrReason};
+        match self {
+            UpcastError::Unavailable { .. } => super::route::spec_coded(
+                AngzarrReason::UpcasterUnavailable,
+                std::iter::once((reason_args::AGGREGATE.to_string(), aggregate.to_string()))
+                    .chain(flat_args(self)),
+            ),
+            bug => angzarr_router::error::CodedError::from_diagnostic(
+                angzarr_router::error::Code::Internal,
+                &bug.to_wire(),
+            ),
+        }
+    }
+}
+
 impl KernelError {
     /// This error as the coordinator answers it on the wire: its key, its
     /// args and its status; `None` for an error that is not one of the
@@ -453,17 +479,12 @@ impl KernelError {
     /// angzarr-ports' and the kernel's, a level below the condition the
     /// coordinator reports.
     fn forwarded(&self) -> Option<angzarr_router::error::CodedError> {
-        use angzarr_proto::v1::{reason_args, AngzarrReason};
         match self {
             KernelError::Store(error) => Some(error.coded()),
             KernelError::Upcast {
                 stream,
                 error: error @ UpcastError::Unavailable { .. },
-            } => Some(super::route::spec_coded(
-                AngzarrReason::UpcasterUnavailable,
-                std::iter::once((reason_args::AGGREGATE.to_string(), stream.aggregate.clone()))
-                    .chain(flat_args(error)),
-            )),
+            } => Some(error.coded(&stream.aggregate)),
             _ => None,
         }
     }
@@ -814,39 +835,6 @@ enum CodedAs<'a> {
     Own(&'static str),
     /// The code of the error the variant wraps.
     Wrapped(&'a str),
-}
-
-/// The four classes of error (decision 14.37), decided by gRPC status
-/// alone, and by the kernel itself (decision 14.42): the router answers a
-/// status and a key and never classifies.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Class {
-    /// FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS,
-    /// OUT_OF_RANGE, PERMISSION_DENIED: a condition the input or the
-    /// framework fails, final, never retried: answered to a waiting
-    /// caller; an event handler's output refused so is never handed to its
-    /// refusal callback. Never a typed refusal, which is an OK answer and
-    /// no status at all (decision 14.124).
-    BusinessFatal,
-    /// ABORTED: re-read and re-decide. Returned at once to an outside
-    /// caller; a policy step, whose caller is the kernel, is run again.
-    BusinessImmediate,
-    /// INTERNAL, UNKNOWN, DATA_LOSS: dead-lettered and alerted at once.
-    BugFatal,
-    /// Every other status (UNAVAILABLE, DEADLINE_EXCEEDED,
-    /// RESOURCE_EXHAUSTED, UNIMPLEMENTED, CANCELLED, ...): retried under the
-    /// capped backoff, then dead-lettered.
-    BugRetryable,
-}
-
-/// The class of the gRPC status `code`, by its wire number.
-pub fn class(code: i32) -> Class {
-    match code {
-        3 | 5 | 6 | 7 | 9 | 11 => Class::BusinessFatal,
-        10 => Class::BusinessImmediate,
-        2 | 13 | 15 => Class::BugFatal,
-        _ => Class::BugRetryable,
-    }
 }
 
 /// What to do about the router's error: its status decides its class

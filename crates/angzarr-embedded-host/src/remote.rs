@@ -1,10 +1,9 @@
-//! A remote component as angzarr-router sees one: an aggregate as a
-//! [`CommandHandler`] over `CommandHandlerService`, a process manager as a
-//! [`ProcessManagerHandler`] over the same `CommandHandlerService`, called
-//! on `Record` only with each event wrapped as a fact (decision 14.168), a
-//! policy as a [`PolicyComponent`] over
-//! `PolicyService`, a projector as a [`ProjectorHandler`] over
-//! `ProjectorService`, each on its child's socket, its descriptor the one
+//! A remote component as the kernel sees one: its service's generated trait,
+//! as a component in this process is, over gRPC. An aggregate is a
+//! [`CommandHandlerService`]; a process manager one too, called
+//! on `Record` only with each event wrapped as a fact (decision 14.168); a
+//! policy a [`PolicyService`]; a projector a [`ProjectorService`]. Each is
+//! on its child's socket, its descriptor the one
 //! its current child's `ComponentService.Describe` gave.
 //!
 //! What comes back is in the router's terms:
@@ -33,21 +32,20 @@ use std::time::Duration;
 
 use angzarr_proto::v1 as pb;
 use angzarr_proto_status::{from_status, unreached};
-use angzarr_router::cpb;
-use angzarr_router::error::{AngzarrReason, Code, CodedError};
-use angzarr_router::router::{
-    CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
+use angzarr_router::cpb::{
+    self, CommandHandlerService, PolicyService, ProjectorService, UpcasterService,
 };
+use angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use tonic::transport::Channel;
 
-use angzarr_embedded::{Description, KernelError, UpcastError, UpcastPort, UpcasterDescription};
+use angzarr_embedded::{Description, UpcasterDescription};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
 use angzarr_proto_component::v1::projector_service_client::ProjectorServiceClient;
 use angzarr_proto_component::v1::upcaster_service_client::UpcasterServiceClient;
-use coded_diagnostic::Report;
 
 /// The values of a remote handler's `cause` when it could not be reached
 /// (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, whose `aggregate` names the
@@ -62,7 +60,8 @@ pub mod causes {
     /// The call did not reach the child, or its answer did not come back.
     pub const TRANSPORT: &str = "transport";
     /// The child did not answer within the call timeout
-    /// (`Supervision::call_timeout_ms`).
+    /// (`Supervision::call_timeout_ms`), or the call's own deadline when
+    /// that is shorter.
     pub const TIMEOUT: &str = "timeout";
 }
 
@@ -142,10 +141,11 @@ impl Remote {
     }
 
     /// `rpc` on the current child's channel, awaited on the caller's
-    /// runtime until it answers or the call timeout passes (retryable). No
+    /// runtime until it answers, or the call timeout or `deadline`, whichever
+    /// is the shorter, passes (retryable, [`causes::TIMEOUT`]). No
     /// thread is blocked: the caller's task yields while the call is out.
     /// The caller is on a tokio runtime with its timer enabled.
-    async fn call<T, F, Fut>(&self, rpc: F) -> Result<T, CodedError>
+    async fn call<T, F, Fut>(&self, deadline: Deadline, rpc: F) -> Result<T, CodedError>
     where
         F: FnOnce(Channel) -> Fut,
         Fut: std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
@@ -158,28 +158,11 @@ impl Remote {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let channel = channel.map_err(|cause| unavailable(name, cause))?;
-        match tokio::time::timeout(self.call_timeout, rpc(channel)).await {
+        let bound = (deadline.span()).map_or(self.call_timeout, |span| span.min(self.call_timeout));
+        match tokio::time::timeout(bound, rpc(channel)).await {
             Ok(Ok(response)) => Ok(response.into_inner()),
             Ok(Err(status)) => Err(answered(name, &status)),
             Err(_elapsed) => Err(unavailable(name, causes::TIMEOUT)),
-        }
-    }
-
-    /// The aggregates its descriptor names as its inputs: a policy's
-    /// sources. Empty for any other kind.
-    fn inputs(&self) -> &[String] {
-        match &self.descriptor.kind {
-            Some(pb::component_descriptor::Kind::Policy(policy)) => &policy.input_aggregates,
-            _ => &[],
-        }
-    }
-
-    /// What its descriptor says it sends: a policy's `sends`. Empty for
-    /// any other kind.
-    fn sends(&self) -> &[String] {
-        match &self.descriptor.kind {
-            Some(pb::component_descriptor::Kind::Policy(policy)) => &policy.sends,
-            _ => &[],
         }
     }
 }
@@ -241,46 +224,35 @@ impl std::fmt::Debug for RemoteCommandHandler {
     }
 }
 
-impl CommandHandler for RemoteCommandHandler {
-    /// The component's name, as its descriptor gives it (an aggregate's
-    /// component is named for itself, not for the aggregate:
-    /// `PlayerAggregate` for `player`).
-    fn name(&self) -> &str {
-        &self.inner.descriptor.name
-    }
-
-    /// None: the wire descriptor carries no command types, and the router
-    /// hosts one component, which every command reaches.
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
+impl CommandHandlerService for RemoteCommandHandler {
     /// `CommandHandlerService.Handle` on the child, awaited until it
     /// answers or the call timeout passes (retryable).
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         let req = req.clone();
-        self.inner
-            .call(move |channel| async move {
-                CommandHandlerServiceClient::new(channel).handle(req).await
-            })
-            .await
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            CommandHandlerServiceClient::new(channel).handle(req).await
+        }))
     }
 
-    /// `CommandHandlerService.Record` on the child, as
-    /// [`RemoteCommandHandler::handle`].
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+    /// `CommandHandlerService.Record` on the child, as `handle`.
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         let req = req.clone();
-        self.inner
-            .call(move |channel| async move {
-                CommandHandlerServiceClient::new(channel).record(req).await
-            })
-            .await
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            CommandHandlerServiceClient::new(channel).record(req).await
+        }))
     }
 }
 
 /// A remote policy's handler: its child serves `PolicyService`, and the
-/// kernel runs it as any policy of its sources
-/// ([`PolicyComponent::input_aggregates`], its descriptor's inputs).
+/// kernel runs it as any policy of its sources, its descriptor's inputs.
 /// Cloning it is cheap.
 #[derive(Clone)]
 pub struct RemotePolicyHandler {
@@ -318,45 +290,32 @@ impl std::fmt::Debug for RemotePolicyHandler {
     }
 }
 
-impl PolicyComponent for RemotePolicyHandler {
-    /// The component's name, as its descriptor gives it.
-    fn name(&self) -> &str {
-        &self.inner.descriptor.name
-    }
-
-    /// The aggregates whose events it handles: its descriptor's inputs.
-    fn input_aggregates(&self) -> &[String] {
-        self.inner.inputs()
-    }
-
-    /// What it sends: its descriptor's `sends`, which the kernel holds
-    /// every output to.
-    fn sends(&self) -> &[String] {
-        self.inner.sends()
-    }
-
+impl PolicyService for RemotePolicyHandler {
     /// `PolicyService.React` on the child: its outputs for the one
     /// trigger event, which the kernel addresses and checks.
-    async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         let req = req.clone();
-        self.inner
-            .call(move |channel| async move { PolicyServiceClient::new(channel).react(req).await })
-            .await
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            PolicyServiceClient::new(channel).react(req).await
+        }))
     }
 
     /// `PolicyService.HandleRefusal` on the child: the refused command, its
     /// trigger and the typed refusal in, a fact's payload out, which the
     /// kernel addresses and identifies (decisions 14.42 and 14.89).
-    async fn handle_refusal(
-        &self,
-        req: &angzarr_router::pb::RefusedCommand,
-    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a pb::RefusedCommand,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
         let req = req.clone();
-        self.inner
-            .call(move |channel| async move {
-                PolicyServiceClient::new(channel).handle_refusal(req).await
-            })
-            .await
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            PolicyServiceClient::new(channel).handle_refusal(req).await
+        }))
     }
 }
 
@@ -416,30 +375,27 @@ impl std::fmt::Debug for RemoteProcessManagerHandler {
     }
 }
 
-impl ProcessManagerHandler for RemoteProcessManagerHandler {
-    /// The component's name, as its descriptor gives it.
-    fn name(&self) -> &str {
-        &self.inner.descriptor.name
-    }
-
+impl CommandHandlerService for RemoteProcessManagerHandler {
     /// `CommandHandlerService.Record` on the child: the wrapped trigger or
     /// refusal, with its instance's history, answered accepted, its own
     /// events and its outputs, which the kernel checks, stamps and writes
     /// in one write.
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         let req = req.clone();
-        self.inner
-            .call(move |channel| async move {
-                CommandHandlerServiceClient::new(channel).record(req).await
-            })
-            .await
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            CommandHandlerServiceClient::new(channel).record(req).await
+        }))
     }
 }
 
 /// A remote upcaster sidecar (decision 14.39): its child serves
 /// `ComponentService`, `UpcasterService` and gRPC health, for
 /// [`Self::upcasts`], and the kernel upcasts that aggregate's inputs through
-/// it, as its `UpcastPort`, while its health reports SERVING and it is
+/// it, as its `UpcasterService`, while its health reports SERVING and it is
 /// described: only the payloads its description's rules take are sent to
 /// it (decision 14.155). Cloning it is cheap.
 #[derive(Clone)]
@@ -492,57 +448,34 @@ impl std::fmt::Debug for RemoteUpcaster {
     }
 }
 
-impl UpcastPort for RemoteUpcaster {
-    /// `UpcasterService.Upcast` on the child. A child that cannot be
-    /// reached ([`is_retryable`]) is not serving: [`UpcastError::Unavailable`],
-    /// retried. Any other status is the failure of the rule it ran on the
-    /// request's first payload, a bug ([`UpcastError::Rule`]), carrying the
-    /// child's reason.
+impl UpcasterService for RemoteUpcaster {
+    /// `Upcast` on the child. A child that cannot be reached is
+    /// [`is_retryable`], naming the aggregate it upcasts.
     fn upcast<'a>(
         &'a self,
         request: &'a cpb::UpcastRequest,
-    ) -> BoxFuture<'a, Result<cpb::UpcastResponse, UpcastError>> {
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::UpcastResponse, CodedError>> {
         Box::pin(async move {
             let sent = request.clone();
             self.inner
-                .call(move |channel| async move {
+                .call(deadline, move |channel| async move {
                     UpcasterServiceClient::new(channel).upcast(sent).await
                 })
                 .await
-                .map_err(|error| self.refused(request, error))
+                .map_err(|error| self.naming_its_aggregate(error))
         })
     }
 }
 
 impl RemoteUpcaster {
-    /// The sidecar's failed `Upcast` of `request`, in the kernel's terms
-    /// (see [`UpcastPort::upcast`]).
-    fn refused(&self, request: &cpb::UpcastRequest, error: CodedError) -> UpcastError {
+    /// `error`, one of a child that cannot be reached naming the aggregate.
+    fn naming_its_aggregate(&self, mut error: CodedError) -> CodedError {
         if is_retryable(&error) {
-            let cause = error.args.get("cause").cloned().unwrap_or_default();
-            return UpcastError::Unavailable {
-                cause: Report::of(&KernelError::HandlerUnavailable {
-                    stream: Box::new(pb::Cover {
-                        aggregate: self.upcasts.clone(),
-                        ..Default::default()
-                    }),
-                    cause,
-                }),
-            };
+            let aggregate = args::AGGREGATE.to_string();
+            error.args.insert(aggregate, self.upcasts.clone());
         }
-        let source = match &request.input {
-            Some(cpb::upcast_request::Input::LonePayload(payload)) => Some(payload),
-            Some(cpb::upcast_request::Input::Pages(pages)) => {
-                pages.events.first().and_then(angzarr_router::page_event)
-            }
-            None => None,
-        }
-        .map(|payload| angzarr_embedded::type_name(&payload.type_url).to_string())
-        .unwrap_or_default();
-        UpcastError::Rule {
-            source,
-            error: Report::of(&KernelError::Router(error)),
-        }
+        error
     }
 }
 
@@ -604,23 +537,65 @@ impl std::fmt::Debug for RemoteProjectorHandler {
     }
 }
 
-impl ProjectorHandler for RemoteProjectorHandler {
-    /// The component's name, as its descriptor gives it.
-    fn name(&self) -> &str {
-        &self.inner.descriptor.name
+/// Every call of its service, on the child: `Project`, and the four about
+/// the position a projector declaring `keeps_position` keeps itself
+/// (decision 14.172), asked of no other.
+impl ProjectorService for RemoteProjectorHandler {
+    fn project<'a>(
+        &'a self,
+        req: &'a cpb::ProjectRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        let req = req.clone();
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            ProjectorServiceClient::new(channel).project(req).await
+        }))
     }
 
-    /// `ProjectorService.Project` on the child.
-    async fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
+    fn positions<'a>(
+        &'a self,
+        req: &'a cpb::PositionsRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
         let req = req.clone();
-        self.inner
-            .call(move |channel| async move {
-                ProjectorServiceClient::new(channel).project(req).await
-            })
-            .await
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            ProjectorServiceClient::new(channel).positions(req).await
+        }))
+    }
+
+    fn list_positions<'a>(
+        &'a self,
+        req: &'a cpb::ListPositionsRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
+        let req = req.clone();
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            ProjectorServiceClient::new(channel)
+                .list_positions(req)
+                .await
+        }))
+    }
+
+    fn clear<'a>(
+        &'a self,
+        req: &'a cpb::ClearRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
+        let req = req.clone();
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            ProjectorServiceClient::new(channel).clear(req).await
+        }))
+    }
+
+    fn advance<'a>(
+        &'a self,
+        req: &'a cpb::AdvanceRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        let req = req.clone();
+        Box::pin(self.inner.call(deadline, move |channel| async move {
+            ProjectorServiceClient::new(channel).advance(req).await
+        }))
     }
 }
 
