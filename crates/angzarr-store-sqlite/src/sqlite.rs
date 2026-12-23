@@ -2499,3 +2499,7 @@ mod runtime_state_tests;
 #[cfg(test)]
 #[path = "feed_cursors.test.rs"]
 mod feed_cursors_tests;
+
+#[cfg(all(test, feature = "purge"))]
+#[path = "purged_bytes.test.rs"]
+mod purged_bytes_tests;

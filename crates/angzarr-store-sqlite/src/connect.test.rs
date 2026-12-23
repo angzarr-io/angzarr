@@ -7,9 +7,12 @@ use std::time::Duration;
 
 use sqlx::sqlite::SqlitePool;
 
+use angzarr_ports::contract::{append, main_stream, page, put_snapshot, snapshot};
+use angzarr_ports::{EventStore, Write};
+
 use super::{to_write, Journal, Settings, BUSY_TIMEOUT, CONNECTIONS, READERS, WAL_ATTEMPTS};
-use crate::test_database::database;
-use crate::SqliteConnections;
+use crate::test_database::{database, holding, open};
+use crate::{SqliteConnections, SqliteStore};
 
 /// `sql`'s one integer answer, on a connection of `pool`.
 async fn answer(pool: &SqlitePool, sql: &str) -> i64 {
@@ -46,6 +49,88 @@ async fn the_hosts_settings_size_the_pools_and_make_each_connection() {
         assert_eq!(answer(pool, "PRAGMA cache_size").await, -1234);
     }
     held.close().await;
+}
+
+/// `PRAGMA secure_delete` as each connection a store made with `settings`
+/// writes on answers it, all of them taken at once so none answers twice: 1
+/// is on, 0 off, 2 `FAST`.
+async fn secure_delete(settings: &Settings) -> Vec<i64> {
+    let path = database();
+    let held = to_write(&path, settings).await.unwrap();
+    let store = SqliteStore::over(held.clone());
+    let (mut taken, mut answers) = (Vec::new(), Vec::new());
+    for _ in 0..settings.connections {
+        let mut conn = store.connection().await.unwrap();
+        let answer = sqlx::query_scalar("PRAGMA secure_delete")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        answers.push(answer);
+        taken.push(conn);
+    }
+    drop(taken);
+    held.close().await;
+    answers
+}
+
+/// Why: SQLite keeps `secure_delete` per connection, and a write runs on
+/// whichever of the pool's is free. Set on one alone, what the others
+/// delete, replace or move stays in the file, now and then, by chance.
+#[tokio::test]
+async fn every_connection_a_store_writes_on_overwrites_what_it_deletes() {
+    let settings = Settings::default();
+    let every = vec![1; usize::try_from(settings.connections).unwrap()];
+    assert_eq!(secure_delete(&settings).await, every);
+}
+
+/// Why: the owner ruled overwriting on for every store that can purge or
+/// shred (ruling 49), so it is not a host's to turn off by the pragmas it
+/// gives, nor to weaken to `FAST`, which leaves deleted bytes in the pages
+/// SQLite frees.
+#[tokio::test]
+async fn the_hosts_options_cannot_turn_secure_delete_off() {
+    for asked in ["OFF", "FAST"] {
+        let settings = Settings {
+            connections: 2,
+            options: Settings::default().options.pragma("secure_delete", asked),
+            ..Settings::default()
+        };
+        assert_eq!(secure_delete(&settings).await, [1, 1], "asked {asked}");
+    }
+}
+
+/// Why: a snapshot and a reactor's state are replaced at almost every step,
+/// in every build, and hold what the events said. What a replacement drops
+/// is a delete as a purge's is: left in the file, it is out of reach of any
+/// purge after it, which finds only the row that is there. Closed, the
+/// store has no log, so the file alone tells. Each marker ends a row longer
+/// than a page: in an overflow page, which the shorter row after it frees.
+#[tokio::test]
+async fn a_replaced_snapshot_and_reactors_state_are_not_in_the_closed_file() {
+    const OLD: [&str; 2] = ["replaced-snapshot-bytes", "replaced-state-bytes"];
+    let path = database();
+    let store = open(&path).await.unwrap();
+    let s = main_stream("tasks", 1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    let long = "x".repeat(10_000);
+    for (before, [kept, state]) in [(&*long, OLD), ("", ["new-snapshot", "new-state"])] {
+        let rules = |marker: &str| format!("{before}{marker}");
+        put_snapshot(&store, s, &snapshot(0, &rules(kept)))
+            .await
+            .unwrap();
+        let landed = [kept, state];
+        let state = snapshot(0, &rules(state));
+        let step = Write {
+            reactor_state: Some((s, &state)),
+            ..Write::by("mailer")
+        };
+        store.write(step).await.unwrap();
+        let written = landed.map(|marker| holding(&path, marker).len());
+        assert!(!written.contains(&0), "written: {written:?}");
+    }
+    store.close().await.unwrap();
+    let nowhere: [Vec<String>; 2] = Default::default();
+    assert_eq!(OLD.map(|marker| holding(&path, marker)), nowhere);
 }
 
 /// Why: WAL is the store's default because a reader then waits on no
