@@ -4,33 +4,47 @@ Lines marked `[inferred]` are not yet confirmed by the owner.
 
 ## Problem
 
-An application that records what happened, rather than only its latest state, gets history, audit and independent readers. It also needs plumbing: storing events, delivering them in order, retrying, detecting repeats, and recovering. Written again in each application, that plumbing is large, subtly wrong, and mixed into the business rules. `[inferred]`
+Software reacts and responds. Something happens, other parts must act on it, and what they do makes more things happen. Most systems keep only the latest state, so what happened is gone before anything can react to it, and each reaction is wired by hand into the code that caused it.
+
+Recording what happened puts reacting first. Any part can respond to an event without the part that recorded it knowing, new reactions can be added later, and the history and as many views as readers need come with it.
+
+Few teams work this way, because the plumbing is hard: getting every event to everything that responds to it, in order, retrying, spotting repeats, recovering, and keeping it all. It is harder still outside the few languages that have a framework for it.
 
 ## Approach
 
-angzarr is a CQRS and event-sourcing framework, supplied as a library. The application writes small pieces of business code; angzarr stores their events, routes messages between them, and delivers each root's events in order.
+angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
+
+It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The interfaces are the same gRPC services in both.
+
+The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader touches the write side, and no command writes a read model.
-
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
 - **Components pass messages.** Handlers are told of events and react with commands and facts. Direct calls, through the coordinator, are the exception.
 - **Business logic sits behind gRPC.** angzarr drives all of it by calling gRPC services, so it can be written in any language and run in angzarr's process or its own.
-- **The system is eventually consistent.** A handler that missed something catches up on one root when that root's next event arrives, or when a person asks for it.
+- **The system is eventually consistent.** A handler that missed something catches up on one stream when that stream's next event arrives, or when a person asks for it.
 
 ## Target Users
 
-- **Application authors**, who write business code and choose how it is hosted. Today: ctxloom and taskloom, both in one process.
+- **Teams building applications** in any language, who write business logic and choose how it is hosted. The first users are ctxloom, taskloom and cherenkov, which prove angzarr embedded in one process.
 - **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not. `[inferred]`
 
 ## Goals
 
-- Business code stays minimal: accept or refuse, and what to send.
-- Moving an application between one process and several changes one builder call and no business code.
-- One root's events are never handled out of order by a handler.
-- Once an aggregate has recorded an event, it is handled, or a person can see that it is not.
-- Starting, connecting and reading never cost more as history grows.
-- One person can hold the whole design in their head: this document and one short design for each part.
+What angzarr promises those who build on it:
+
+1. **You write only business logic**: accept or refuse, what happened, and what to send. In any language.
+2. **What is recorded is never lost or changed.\*** A mistake is corrected by a later event.
+3. **Order holds.** No handler is given one stream's events out of order.
+4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The one exception: after a crash, an event may wait unannounced until its stream's next event or a backfill.
+5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
+6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day. Loading one thing into a cache costs as much as that one stream is long.
+
+\* Unless someone deliberately erases it:
+
+- **Personal data** can always be erased, in every build: it is shredded, by destroying the key it was encrypted with. In a purge build, the unreadable remains are then deleted too.
+- **A whole aggregate root** can be wiped, with every fork of it, in a purge build only.
 
 ## Non-Goals
 
@@ -38,59 +52,112 @@ angzarr is a CQRS and event-sourcing framework, supplied as a library. The appli
 - Finding by itself, after a crash, what was never handled.
 - Resolving bugs or long outages. angzarr retries and alerts; monitoring and people do the rest.
 - Guaranteeing that only one copy of a component runs. The host does.
+- A second implementation of angzarr in another language.
 - Storing encryption keys.
 - A web interface for operators, for now.
 
 ## Tenets
 
-- **Less mechanism over more coverage.** A rare loss that is documented and that a person can repair is better than another moving part.
-- **Order over progress.** A root waits rather than skip an event.
+- **Small enough to hold in one head.** One person can know the whole design: this document and one short design for each part.
+- **Cover the uncommon, not the far-fetched.** What will happen now and then in real use gets machinery. What takes a freak chain of events is documented and left for a person to repair, rather than given another moving part.
+- **Order over progress.** A stream waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
-- **Standards over our own.** `[inferred]`
+- **Standards over our own.** An existing standard is used before anything is invented.
 
 ## System Design
 
+### The words
+
+A **stream** is the events of one thing, such as one order, in order.
+
+A **page** is one command, event or fact. A **book** is just a group of pages, which can be regrouped into different books at any time without changing what they mean. A book keeps metadata together with its pages: the **cover**, which says which stream they belong to, and other related data, such as a snapshot to start from. The cover names the aggregate, the **root** (which order), and the **edition**, when it is a fork of the main history.
+
+| Message | Means | Can it be refused? |
+|---|---|---|
+| **Command** | a request to an aggregate to do something | yes |
+| **Fact** | something that already happened elsewhere, given to an aggregate to record | no |
+| **Event** | what an aggregate recorded; never changed | no |
+
+| Component | Its business logic | The outside world |
+|---|---|---|
+| **Aggregate** | decides on commands, records events | may read it, never changes it |
+| **Projector** | builds a read model from events | only writes its read model |
+| **Policy** | turns an event into commands or facts; remembers nothing | none |
+| **Process manager** | the same, for a flow with several steps; remembers where it is. Elsewhere often called a saga | none |
+| **Reactor** | does something outside, then reports what it found | its purpose |
+| **Ingester** | turns an outside feed into facts | only reads it |
+
+An **upcaster** is a helper, not a component. It is business logic that turns an old event into its current form, and a coordinator calls it when it reads one. It has no coordinator of its own and receives no messages.
+
+### Components and coordinators
+
+Every component has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service. Components pass messages to each other through their coordinators and the **bus**, never directly.
+
 ```mermaid
 flowchart LR
-  subgraph write[Write side]
-    agg[Aggregates]
-    store[(Event store)]
+  caller[Caller] -->|command| ac
+  subgraph A[Aggregate]
+    ac[Coordinator] <-->|gRPC service| al[Business logic]
   end
-  subgraph read[Read side]
-    proj[Projectors]
-    model[(Read models)]
+  ac <--> store[(Event store)]
+  ac -->|events| bus((Bus))
+  subgraph H[Policy, reactor, process manager]
+    hc[Coordinator] <-->|gRPC service| hl[Business logic]
   end
-  caller[Caller] -->|command| agg
-  agg -->|events| store
-  store -->|what was committed| bus[Bus]
-  bus --> proj
-  bus --> react[Policies, reactors, process managers]
-  react -->|commands, facts| agg
-  proj --> model
+  subgraph P[Projector]
+    pc[Coordinator] <-->|gRPC service| pl[Business logic]
+  end
+  bus --> hc
+  bus --> pc
+  hc -->|commands, facts| bus
+  bus -->|commands, facts| ac
+  pl --> model[(Read model)]
   reader[Reader] --> model
-  person[Operator] --> manage[Management]
-  manage --> store
-  manage --> bus
 ```
+
+### Where it runs
+
+The host makes two separate choices, and the business logic knows neither:
+
+- **The bus**: in process, or a broker.
+- **The store**: SQLite, or Postgres.
+
+| | Embedded | Distributed |
+|---|---|---|
+| Coordinators | all in the application's process | one process beside each component |
+| Calls to business logic | the gRPC service, without the network | the gRPC service, over the network |
+| Usual bus | in process | a broker |
+| Usual store | SQLite | Postgres |
+
+Every bus passes one shared set of tests, and so does every store.
+
+### The parts
 
 | Part | Responsible for | Not responsible for |
 |---|---|---|
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors, process managers) | Business reactions; choosing where their messages go | Delivery, order, retry |
-| **Bus** | Who wants an event, order for each root, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
+| **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
 | **Transports** (in process, gRPC, NATS) | Moving events, and answering "done" or "again later" | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
 | **Management** | What a person does: look, replay, delete, backfill, purge | Anything automatic |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
-| **Sealing** | Personal data that can be erased by destroying a key | Holding the keys |
+| **Sealing** | Encrypting personal data, so that destroying its key erases it | Holding the keys |
 
 ## Key Design Decisions
 
 ### Nothing sweeps the store
-No start, connection or read lists or replays the store. The alternative, comparing every root at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet root waits for its next event or for a person.
+No start, connection or read lists or replays the store. The alternative, comparing every stream at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet stream waits for its next event or for a person.
 
 ### A reader reads what is there
-A reader never asks for a read model to be brought up to date. A read model that lists many roots is kept in files or a database, so it is whole after a restart. One used to look up a single root may be a bounded cache in memory: when an event arrives, that root alone catches up. A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
+A reader never asks for a read model to be brought up to date. There are two kinds of read model:
+
+- **Kept**, in files or a database. It is whole after a restart, and can list and search.
+- **Cached**, in memory, for looking up one thing by its cover. It is a projection known to be transient. A lookup that misses loads that one stream from the event store through the projector, and answers as if the data had always been there. A thing does not exist only when the event store has no stream for it.
+
+The reader itself never reads the event store; the projection does.
+
+A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
@@ -98,8 +165,11 @@ No component decides from a read model something that would be wrong if the mode
 ### One bus, with transports beneath it
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
-### A stuck root waits, and says so
-When a handler cannot handle an event, that root alone waits for that handler. It is saved with its cause and target, retried without limit unless the host sets one, and shown in readiness. Skipping is not offered, because later events would then be handled out of order.
+### Failures are transients or bugs
+A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person to fix, replay or delete. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender.
+
+### A stuck stream waits, and says so
+While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message, however long it is stuck, until a person deletes it. No failure stops a whole handler; only a person may suspend one.
 
 ### Components communicate by passing messages
 Commands, facts and events, carried by the bus, are the way components communicate. Two things are direct gRPC calls to the coordinator instead, because someone is waiting for the answer: a synchronous call, and an exception callback, such as the one that tells a sender its command was refused. Components never call each other. Using calls throughout was the alternative; it ties a component to others being up at the same moment.
@@ -111,14 +181,13 @@ Within angzarr, routing, addressing and storage are never left to business code.
 angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, upcaster), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
 
 ## Success Metrics
 
 - No start, connection or read gets slower as the store grows.
 - Every moving part in the code traces to a rule, and every rule to these documents. One that does not is removed.
 - The code gets dramatically smaller. It now has about 360,000 lines of Rust, some 225,000 of them tests, in about 40 crates.
-- ctxloom and taskloom each move to it once, and run on nothing it is about to remove.
 
 ## References
 
