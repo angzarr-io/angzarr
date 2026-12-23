@@ -72,7 +72,7 @@ A **stream** is the events of one thing, such as one order, in order. Its **root
 | **Aggregate** | decides on commands, records events | may read it, never changes it |
 | **Projector** | builds a read model from events | only writes its read model |
 | **Policy** | turns an event into commands or facts; remembers nothing | none |
-| **Process manager** | the same, for a flow with several steps; remembers where it is | none |
+| **Process manager** | the same, for a flow with several steps; remembers where it is. Elsewhere often called a saga | none |
 | **Reactor** | does something outside, then reports what it found | its purpose |
 | **Ingester** | turns an outside feed into facts | only reads it |
 | **Upcaster** | turns an old event into its current form | none |
