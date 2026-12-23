@@ -31,7 +31,9 @@ use angzarr_router::router::{
 use coded_diagnostic::Report;
 use file_system::Fs;
 
-use crate::config::{ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision};
+use crate::config::{
+    placement, ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision,
+};
 use crate::error::HostError;
 use crate::host::{socket_dir, unobserved, ChildExit, Supervisor, Up};
 use crate::output::ChildOutput;
@@ -309,15 +311,7 @@ fn supervisor(
     output: Arc<dyn ChildOutput>,
     (fs, spawn, time): (Arc<dyn Fs>, Arc<dyn Spawn>, Arc<dyn Time>),
 ) -> Result<Supervisor, HostError> {
-    let language =
-        languages
-            .get(&component.language)
-            .ok_or_else(|| HostError::UnknownLanguage {
-                component: component.name.clone(),
-                language: component.language.clone(),
-                loaded: languages.names().collect::<Vec<_>>().join(","),
-            })?;
-    let Placement::Remote(launch) = language.placement(component)? else {
+    let Placement::Remote(launch) = placement(languages, component)? else {
         return Err(HostError::NoLaunch {
             aggregate: component.name.clone(),
             language: component.language.clone(),
