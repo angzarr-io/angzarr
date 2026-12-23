@@ -6,14 +6,9 @@ Lines marked `[inferred]` are not yet confirmed by the owner.
 
 Recording what happened, rather than only the latest state, gives a system its history, its audit trail, and as many views as its readers need. Keeping changes apart from reads lets each be simple. Few teams work this way, because the plumbing is hard: storing events, delivering them in order, retrying, spotting repeats, recovering. It is harder still outside the few languages that have a framework for it. `[inferred]`
 
-Our own applications (ctxloom, taskloom, cherenkov) need the same plumbing, and none of them should write it for itself.
-
 ## Approach
 
-angzarr is two things at once:
-
-- **A CQRS and event-sourcing framework for any language.** The gRPC contract between angzarr and business logic is the product. The Rust runtime is one implementation of it.
-- **The foundation of our own applications**, which use it in earnest and show whether it works.
+angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. The gRPC contract between angzarr and business logic is the product; the Rust runtime is one implementation of it.
 
 The application writes small pieces of business logic. angzarr stores their events, routes messages between them, and delivers each root's events in order.
 
@@ -26,8 +21,7 @@ The application writes small pieces of business logic. angzarr stores their even
 
 ## Target Users
 
-- **Our own applications**: ctxloom, taskloom and cherenkov, each running in one process.
-- **Teams building event-sourced systems**, in any language, who write business logic and choose how it is hosted.
+- **Teams building applications** in any language, who write business logic and choose how it is hosted. ctxloom, taskloom and cherenkov are three such applications.
 - **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not. `[inferred]`
 
 ## Goals
@@ -125,7 +119,6 @@ All of an application's business logic, in any language and of every kind (aggre
 - No start, connection or read gets slower as the store grows.
 - Every moving part in the code traces to a rule, and every rule to these documents. One that does not is removed.
 - The code gets dramatically smaller. It now has about 360,000 lines of Rust, some 225,000 of them tests, in about 40 crates.
-- ctxloom and taskloom each move to it once, and run on nothing it is about to remove.
 
 ## References
 
