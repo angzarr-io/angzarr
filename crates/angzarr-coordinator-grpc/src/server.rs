@@ -10,7 +10,7 @@ use std::time::Duration;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{Spawn, Time};
 use angzarr_proto::v1::RuntimeCondition;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
 use tokio_stream::wrappers::TcpListenerStream;
 #[cfg(unix)]
@@ -534,7 +534,7 @@ impl Server {
                     let addr = bound
                         .local_addr()
                         .map_err(ListenError::io("local-addr", addr))?;
-                    let incoming = TcpListenerStream::new(bound);
+                    let incoming = TcpListenerStream::new(bound).map(undelayed);
                     running.serve((addr.to_string(), service), incoming, tls, &listener.limits)?;
                     running
                         .bound
@@ -557,6 +557,16 @@ impl Server {
         }
         Ok(running)
     }
+}
+
+/// `accepted`, each write to it sent at once. An answer is several small
+/// writes; held back until the peer acknowledges the one before (Nagle), each
+/// call would wait out the peer's delayed acknowledgement, 40 ms on Linux.
+/// One that cannot be set so is one that is gone, which its first read says.
+fn undelayed(accepted: std::io::Result<TcpStream>) -> std::io::Result<TcpStream> {
+    accepted.inspect(|connection| {
+        let _ = connection.set_nodelay(true);
+    })
 }
 
 /// What a `grpc.health.v1` status says: the service answers, or it does not.
