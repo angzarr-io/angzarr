@@ -80,6 +80,12 @@ pub(crate) fn sampled(n: u8) -> Sampled {
     }
 }
 
+/// A kernel of `app`'s settings, as a host builds one: what the settings an
+/// App was given come to.
+pub(crate) fn kernel<R: crate::Stores>(app: &App<R>) -> angzarr_embedded::Kernel {
+    angzarr_embedded::Kernel::new(Arc::clone(&app.opening.settings))
+}
+
 pub(crate) fn nothing(_: &mut Registry) -> Result<(), Misconfigured> {
     Ok(())
 }
@@ -1880,8 +1886,8 @@ mod hosted {
         ));
         assert_eq!(*published.0.lock().unwrap(), [player()]);
         assert_eq!(metrics.depths("player"), [0]);
-        assert_eq!(app.kernel().sync_deadline(), Some(Duration::from_secs(7)));
-        assert_eq!(app.kernel().window_capped_at(), 3, "the window cap");
+        assert_eq!(kernel(&app).sync_deadline(), Some(Duration::from_secs(7)));
+        assert_eq!(kernel(&app).window_capped_at(), 3, "the window cap");
         app.shutdown(std::time::Duration::ZERO).await;
     }
 

@@ -193,11 +193,9 @@ async fn resent(inner: &MemoryStore) {
 }
 
 /// Why: a host that has shut its App down may move, back up or delete the
-/// store's file, and a kernel it took from the App and kept must not hold
-/// the file open under it: a kernel is given its store at each call, and
-/// keeps none.
+/// store's file, and nothing the App ran may hold the file open under it.
 #[tokio::test]
-async fn a_kernel_kept_after_shutdown_keeps_no_store() {
+async fn an_app_shut_down_lets_its_store_go() {
     let store = Arc::new(MemoryStore::new());
     let held = Arc::downgrade(&store);
     let app = App::builder(store, booked())
@@ -208,8 +206,6 @@ async fn a_kernel_kept_after_shutdown_keeps_no_store() {
     let at = sampled(1);
     let seat = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     seat.await.expect("the store is open and used");
-    let kernel = app.kernel();
     app.shutdown(Duration::ZERO).await;
     assert_eq!(held.strong_count(), 0, "the store is let go");
-    drop(kernel);
 }

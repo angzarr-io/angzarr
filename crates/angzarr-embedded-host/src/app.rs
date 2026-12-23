@@ -17,7 +17,7 @@
 //!     let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
 //!     let app = angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, register).await?;
 //!     // app.handle(book, &sampled).await from any task, concurrently;
-//!     // app.events(&cover).await, app.kernel(), ...
+//!     // app.events(&cover).await, app.load::<D>(&cover).await, ...
 //!     // Ten seconds for what its handlers have pending.
 //!     app.shutdown(Duration::from_secs(10)).await; // the App, then the store run opened
 //!     Ok(())
@@ -151,14 +151,6 @@ impl<R: Stores> App<R> {
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
             at_start: None,
         }
-    }
-
-    /// The kernel over this application's registry, for the store of
-    /// `key`, with its settings, every port it was given ([`AppBuilder`])
-    /// and the runtime's memory of that store's handlers' failures
-    /// (decision 14.165).
-    pub fn kernel_in(&self, key: &R::Key) -> Kernel {
-        self.slot(key).kernel.clone()
     }
 
     /// The state cache its kernels keep the streams' latest states in, when
@@ -633,7 +625,7 @@ async fn all<T: Send>(running: Vec<BoxFuture<'_, T>>) -> Vec<T> {
 }
 
 /// A store that could not be opened, as a call answers it.
-fn unopened(failure: StoreError) -> Failure<Infallible> {
+pub(crate) fn unopened(failure: StoreError) -> Failure<Infallible> {
     Failure::Kernel(KernelError::Store(failure))
 }
 
@@ -674,11 +666,6 @@ impl<R: Stores> UpcastPages for App<R> {
 
 /// An application of one store: every call is the store's, by key `()`.
 impl<R: Stores<Key = ()>> App<R> {
-    /// [`App::kernel_in`] the one store.
-    pub fn kernel(&self) -> Kernel {
-        self.kernel_in(&())
-    }
-
     /// [`App::handle_in`] the one store.
     pub async fn handle(
         &self,

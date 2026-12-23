@@ -225,10 +225,14 @@ pub use angzarr_ports::jitter::hasher_draw;
 #[path = "handle_wasm.test.rs"]
 mod wasm_contract;
 
+/// The runtime's own, not an application's way in: that is the App
+/// (angzarr-embedded-host), which runs one over each of its stores.
+///
 /// What handles an application's commands, and its receivers' steps, over
 /// one store: the application's [`Settings`], shared, and what this runtime
 /// remembers of that store. It owns what it uses, so it is cloned into a
 /// task; every clone shares the settings and the memory.
+#[doc(hidden)]
 #[derive(Clone)]
 pub struct Kernel {
     pub(crate) settings: Arc<Settings>,

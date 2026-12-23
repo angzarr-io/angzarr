@@ -83,6 +83,7 @@ pub mod app;
 mod builder;
 pub mod config;
 pub mod coordinator;
+mod dead_letters;
 pub mod error;
 pub mod host;
 mod open;
@@ -95,6 +96,7 @@ pub mod report;
 pub mod rpc;
 pub mod run;
 pub mod spawn;
+mod states;
 pub mod stores;
 pub mod time;
 pub(crate) mod vitals;
@@ -182,6 +184,11 @@ mod forwarding;
 #[cfg(test)]
 #[path = "seating.test.rs"]
 pub(crate) mod seating;
+
+/// The benchmarks' aggregate, typed: what the state calls' tests count with.
+#[cfg(test)]
+#[path = "../benches/embedded/aggregate.rs"]
+pub(crate) mod tally;
 
 #[cfg(test)]
 #[path = "described.test.rs"]

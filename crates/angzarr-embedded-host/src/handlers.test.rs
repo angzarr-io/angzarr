@@ -540,10 +540,8 @@ async fn a_halt_lifts_in_readiness_once_the_parked_streams_are_within_the_bound(
     let kept = store.kept_letters(None, 10).await.unwrap();
     let players = |kept: &&KeptLetter| kept.letter.stream.aggregate == "player";
     let player = kept.iter().find(players).expect("the player's").id;
-    let kernel = app.kernel();
-    let now = sampled(3);
-    let deleted = kernel.delete_dead_letter(&store, player, &now);
-    deleted.await.expect("deleted");
+    let deleted = app.delete_dead_letter(player, &sampled(3)).await;
+    deleted.expect("deleted");
     app.quiet().await;
     let ready = app.readiness(BROKEN).await.unwrap().expect("a component");
     let conditions: Vec<_> = ready.conditions().collect();

@@ -88,7 +88,7 @@
 //!
 //! [`write_digest`] writes the other half of the crossing's check (the
 //! plan's section 5.3.2): each build folds every stream of its own store
-//! (the runtime's to do: angzarr-embedded's `Kernel::fold_digest`), and
+//! (the runtime's to do: angzarr-embedded-host's `App::fold_digest`), and
 //! writes a header, `{"header": {"format": "angzarr-fold-digest",
 //! "schema_version": N}}`, then one line per stream, `{"cover": Cover,
 //! "head": "h", "state": Any}` ([`record::DigestLine`]), in the same JSON

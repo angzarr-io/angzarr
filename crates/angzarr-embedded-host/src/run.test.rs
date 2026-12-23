@@ -5,7 +5,7 @@ use test_dir::TestDir;
 
 use super::*;
 use crate::app::tests::{
-    fixtures, nothing, player, player_config, run_config, sampled, sit_down, written,
+    fixtures, kernel, nothing, player, player_config, run_config, sampled, sit_down, written,
 };
 use crate::fake_child::{mode, noted, SOCKETS};
 
@@ -126,7 +126,7 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
     }
 }
 
-/// The kernel the app hands out does with an event handler's failure what
+/// A kernel of the app's settings does with an event handler's failure what
 /// the config's `handlers` mapping says (decision 14.163), its defaults
 /// (PARK, a bound of 100) when it is left out: a host's config is where
 /// an operator chooses the setting.
@@ -144,7 +144,7 @@ async fn the_kernel_follows_the_configs_failure_setting() {
     )
     .await
     .unwrap();
-    let setting = app.kernel().failure_setting("any");
+    let setting = kernel(&app).failure_setting("any");
     assert_eq!(setting.mode, OnHandlerFailure::Park);
     assert_eq!(setting.park_bound.get(), 100);
     drop(app);
@@ -160,13 +160,13 @@ async fn the_kernel_follows_the_configs_failure_setting() {
     )
     .await
     .unwrap();
-    let setting = app.kernel().failure_setting("any");
+    let setting = kernel(&app).failure_setting("any");
     assert_eq!(setting.mode, OnHandlerFailure::Halt);
     assert_eq!(setting.park_bound.get(), 3);
     drop(app);
 }
 
-/// The kernel the app hands out retries a step's retryable failure as the
+/// A kernel of the app's settings retries a step's retryable failure as the
 /// config's `retry` says, its defaults (the kernel's) when it is left
 /// out: retrying is on with no config.
 #[tokio::test(flavor = "multi_thread")]
@@ -184,7 +184,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
     )
     .await
     .unwrap();
-    assert_eq!(app.kernel().retryable(), OnRetryable::default());
+    assert_eq!(kernel(&app).retryable(), OnRetryable::default());
     drop(app);
     let path = written(
         &dir,
@@ -201,7 +201,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
     .await
     .unwrap();
     assert_eq!(
-        app.kernel().retryable(),
+        kernel(&app).retryable(),
         OnRetryable {
             max_retries: 5,
             max_race_runs: std::num::NonZeroU32::new(4).unwrap(),
@@ -216,7 +216,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
     drop(app);
 }
 
-/// The kernel the app hands out stores snapshots as the config's
+/// A kernel of the app's settings stores snapshots as the config's
 /// `store.snapshots` says: one at every write when it is left out.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kernel_follows_the_configs_snapshot_setting() {
@@ -233,7 +233,7 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
     )
     .await
     .unwrap();
-    assert_eq!(app.kernel().snapshots(), &SnapshotPolicy::default());
+    assert_eq!(kernel(&app).snapshots(), &SnapshotPolicy::default());
     drop(app);
     let path = written(
         &dir,
@@ -251,7 +251,7 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
     .unwrap();
     let n = |events: u64| NonZeroU64::new(events).unwrap();
     assert_eq!(
-        app.kernel().snapshots(),
+        kernel(&app).snapshots(),
         &SnapshotPolicy::every(n(3)).aggregate("table", n(7))
     );
     drop(app);
@@ -344,10 +344,10 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     .await
     .unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
-    let mode = |app: &App<_>| app.kernel().failure_setting("any").mode;
+    let mode = |app: &App<_>| kernel(app).failure_setting("any").mode;
     assert_eq!(mode(&in_hand), OnHandlerFailure::Halt);
     assert_eq!(mode(&in_hand), mode(&from_file));
-    assert_eq!(in_hand.kernel().retryable(), from_file.kernel().retryable());
+    assert_eq!(kernel(&in_hand).retryable(), kernel(&from_file).retryable());
 }
 
 /// A component in a language the application did not load is refused
@@ -980,7 +980,7 @@ mod hosted {
             .start()
             .await
             .expect("the app starts");
-        assert_eq!(app.kernel().retryable().max_retries, 5);
+        assert_eq!(kernel(&app).retryable().max_retries, 5);
     }
 
     /// Decision 14.164 (the owner's ruling of 2026-12-16): readiness names

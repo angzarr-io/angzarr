@@ -61,13 +61,13 @@
 //!
 //! ```ignore
 //! let config = config::parse(include_str!("angzarr.yaml"), "angzarr.yaml")?;
-//! let host = Host::launcher(config, socket_dir, fs).start().await?;
-//! let mut registry = Registry::new();
-//! register(&mut registry)?; // the generated in-process components
-//! host.register(&mut registry)?; // every remote component, by its kind
-//! let kernel = Kernel::new(Settings::new(registry));
-//! // ... kernel.handle_any(&store, book, &sampled) for any aggregate;
-//! host.shutdown().await; // or drop it: the children are told to stop
+//! let host = Host::launcher(config.clone(), socket_dir, fs).start().await?;
+//! // `register`: the generated in-process components; the App registers
+//! // every remote one with them, by its kind.
+//! let app = App::from_config(&config, &languages, host, register).await?;
+//! let app = app.stores(store).spawn_on(spawn).start().await?;
+//! // ... app.handle(book, &sampled) for any aggregate;
+//! app.shutdown(within).await; // or drop it: the children are told to stop
 //! ```
 //!
 //! The host has no runtime and no thread of its own: [`Launcher::start`]

@@ -25,8 +25,9 @@ repository's crates it uses (angzarr-embedded, angzarr-embedded-host and
 angzarr-proto, and angzarr-build for its build script). angzarr-embedded re-exports, at its root, the crates the
 kernel is built on, `angzarr_embedded::angzarr_proto`, `angzarr_ports`,
 `coded_diagnostic`, `angzarr_router` and `angzarr_bus`, and, with its `sqlite` feature
-(off by default: it brings sqlx and SQLite), `angzarr_store_sqlite`. The
-kernel is the crate root (`angzarr_embedded::Kernel`).
+(off by default: it brings sqlx and SQLite), `angzarr_store_sqlite`. An
+application calls its `App` (angzarr-embedded-host); the kernel the App runs is
+the runtime's own.
 
 The registry's event handlers run on tasks of their own (`EventHandlers`), each
 on a hub of angzarr core's (`angzarr-bus`), told of a stream by the store's
