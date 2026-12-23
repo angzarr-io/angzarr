@@ -25,9 +25,6 @@ pub struct Edge<C, R, G: Gate> {
     /// How a subscription follows its streams.
     #[cfg(feature = "subscribe")]
     pub(crate) follow: crate::Follow,
-    /// What its subscriptions share, its clones' included.
-    #[cfg(feature = "subscribe")]
-    pub(crate) desk: crate::desk::Shared,
 }
 
 impl<C, R, G: Gate> Edge<C, R, G> {
@@ -50,8 +47,6 @@ impl<C, R, G: Gate> Edge<C, R, G> {
             time,
             #[cfg(feature = "subscribe")]
             follow: crate::Follow::DEFAULT,
-            #[cfg(feature = "subscribe")]
-            desk: crate::desk::Shared::default(),
         }
     }
 
@@ -112,8 +107,6 @@ impl<C, R, G: Gate> Clone for Edge<C, R, G> {
             time: Arc::clone(&self.time),
             #[cfg(feature = "subscribe")]
             follow: self.follow,
-            #[cfg(feature = "subscribe")]
-            desk: self.desk.clone(),
         }
     }
 }

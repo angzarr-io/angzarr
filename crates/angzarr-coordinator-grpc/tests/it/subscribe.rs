@@ -870,30 +870,6 @@ async fn one_commit_reads_only_the_streams_it_wrote() {
     assert_eq!(asked.lists(), 1, "at the start alone");
 }
 
-/// Why: a daemon has a subscriber for each session and each browser. What
-/// one commit costs the store must not grow with them: its events are read
-/// once, and sent to each subscriber that is where the others are.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn one_commit_is_read_once_however_many_subscribers() {
-    const COMMITS: u64 = 20;
-    let (served, asked) = serve_recorded("sub-one-read").await;
-    served.write(1, 1, "before").await;
-    let mut subscribers = Vec::new();
-    for _ in 0..8 {
-        let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
-        assert_eq!(sequences(&mut books, 1).await, vec![0]);
-        subscribers.push(books);
-    }
-    asked.take();
-    for commit in 1..=COMMITS {
-        served.write(1, 1, &format!("live-{commit}")).await;
-        for books in &mut subscribers {
-            assert_eq!(sequences(books, 1).await, vec![commit]);
-        }
-    }
-    assert_eq!(asked.take(), vec![cover(1); 20], "one read a commit");
-}
-
 /// Why: a handler that comes back sends its position on every stream it
 /// knows, thousands for a session of any age. Only those with something past
 /// it are read.

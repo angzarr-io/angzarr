@@ -16,7 +16,7 @@ use angzarr_coordinator::{
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{Edge, Follow, ServedReads};
-use angzarr_embedded::angzarr_ports::BoxFuture;
+use angzarr_embedded::angzarr_ports::{BoxFuture, Time, UnixTime};
 use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{Cover, EventBook, Uuid};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
@@ -121,6 +121,33 @@ impl Call {
     }
 }
 
+/// How long a subscription goes without asking whether its caller is good.
+const ASKED: Duration = Duration::from_millis(1);
+
+/// The host's time, by which the caller is revoked as the first such span of a
+/// subscription ends, and not before the subscription has waited once: by then
+/// it has caught up, for it waits for nothing until it has.
+struct Revokes(Arc<AtomicBool>, TokioTime);
+
+impl Time for Revokes {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.1.sleep(after).await;
+            if after == ASKED {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        })
+    }
+
+    fn now(&self) -> UnixTime {
+        self.1.now()
+    }
+
+    fn draw(&self) -> f64 {
+        self.1.draw()
+    }
+}
+
 /// A gate of one principal, allowed `allowlist`, owning the streams whose
 /// root starts below 100; no longer good once `revoked`.
 struct Scoped {
@@ -197,10 +224,10 @@ async fn subject(allowlist: Allowlist) -> Subject {
         reads,
         gate,
         Arc::new(TokioSpawn::current()),
-        Arc::new(TokioTime::new()),
+        Arc::new(Revokes(Arc::clone(&revoked), TokioTime::new())),
     )
     .with_follow(Follow {
-        revalidate: Duration::from_millis(1),
+        revalidate: ASKED,
         ..Follow::DEFAULT
     });
     Subject {
@@ -358,8 +385,8 @@ impl Subject {
     }
 
     /// What a subscription to `target` is sent until its caller is
-    /// revoked, which ends it: the subscription catches up before it first
-    /// asks whether the caller is still good, so what it is sent is whole.
+    /// revoked, which ends it, once it has caught up ([`Revokes`]): so what
+    /// it is sent is whole.
     async fn followed(
         &self,
         target: subscribe_request::Target,
@@ -369,7 +396,6 @@ impl Subject {
             target: Some(target),
         };
         let subscribed = self.edge.subscribe(arrived(request, arrival)).await?;
-        self.revoked.store(true, Ordering::SeqCst);
         let mut sent = Vec::new();
         let mut books = subscribed.into_inner();
         let ended = loop {

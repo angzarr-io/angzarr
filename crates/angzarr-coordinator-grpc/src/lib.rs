@@ -46,11 +46,10 @@
 //!   subscriber's cursors. Live, it is told by the store which streams each
 //!   commit wrote (`angzarr_ports::CommitNotify::follow`, begun before the
 //!   list), a stream that starts later, or is forked later into an edition
-//!   it reads, among them, and reads those alone; the subscriptions of one
-//!   edge share that read, so a commit costs the store one however many
-//!   follow it. A commit of another process is not told of: the store is
+//!   it reads, among them, and reads those alone, each subscription for
+//!   itself. A commit of another process is not told of: the store is
 //!   served by the process that writes it. The gate's `still_valid`
-//!   is asked again before anything a commit wrote is sent, and besides every
+//!   is asked again before each book is sent, and besides every
 //!   [`Follow::revalidate`], whatever the subscription waits for, and a
 //!   revoked caller's stream ends UNAUTHENTICATED. A subscription the caller may
 //!   not have (the operation, or a stream it names) is refused
@@ -58,9 +57,15 @@
 //!   an absent one that never grows (the call accepted, nothing of it
 //!   delivered, the stream open until the caller leaves or is revoked); an
 //!   aggregate subscription is sent only the streams the caller may follow,
-//!   asked at each commit to one, and one to a stream the caller may follow
-//!   no longer ends PERMISSION_DENIED. Each subscriber's server-side
-//!   buffer holds at most [`Follow::buffer`] books; when it is full the
+//!   asked again before each book, and one to a stream the caller may follow
+//!   no longer ends PERMISSION_DENIED. What was committed while it might not
+//!   have a stream given back to it is sent with that stream's next event, or
+//!   when it subscribes again. A cursor past its stream's head (a store
+//!   restored from a backup) is not remarked on: nothing is sent until the
+//!   stream passes it. Each subscriber's server-side
+//!   buffer holds at most [`Follow::buffer`] books, bounded in number and not
+//!   in size (one is up to 3 MiB, or a single larger event), beside one read
+//!   of up to 1000 events; when it is full the
 //!   subscription reads no further until the subscriber takes one
 //!   (backpressure; what the store tells meanwhile is one entry for each
 //!   stream written, however many commits). A buffer that
@@ -148,8 +153,6 @@ mod arrival;
 mod bearer;
 mod cursor;
 mod deadline;
-#[cfg(feature = "subscribe")]
-mod desk;
 mod edge;
 mod error;
 mod limits;

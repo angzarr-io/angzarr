@@ -11,7 +11,7 @@
 //! reads, is told of and is read from its start. `CorrelationFrom` is
 //! UNIMPLEMENTED. The crate's header has the behaviour.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -22,7 +22,7 @@ use std::time::Duration;
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
 use angzarr_ports::{CommitNotify, Follower, MaybeSend, MaybeSync, Time, Touched};
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EventBook, Sequence};
+use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, DistributedReason, StreamCursor, StreamFrom, SubscribeRequest,
@@ -34,7 +34,6 @@ use tonic::{Request, Response, Status};
 use angzarr_coordinator_base::{CodedError, Refusal};
 
 use crate::cursor::BadCursor;
-use crate::desk::Desk;
 use crate::edge::{unimplemented, Presented};
 use crate::{status_of, Edge, Queries, ServedReads};
 
@@ -60,8 +59,8 @@ where
 pub struct Follow {
     /// How long a subscription goes at most without asking the gate whether
     /// its caller is still good (`Gate::still_valid`), though nothing is
-    /// committed and though its subscriber takes nothing. A commit told of
-    /// is a question of its own.
+    /// committed and though its subscriber takes nothing. It is asked besides
+    /// before each book is sent.
     pub revalidate: Duration,
     /// How many books the server holds for one subscriber; when they are
     /// all unsent, the subscription reads no further until one is taken.
@@ -93,6 +92,9 @@ type Books =
     Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<EventBook, Status>> + Send>>;
 
 type Sender = mpsc::Sender<Result<EventBook, Status>>;
+
+/// Room for one book in a subscriber's buffer.
+type Room<'a> = mpsc::Permit<'a, Result<EventBook, Status>>;
 
 /// A `StreamFrom`'s cover, validated as the reads engine validates a
 /// stream's (before any store call): an aggregate, a root of 16 bytes, an
@@ -186,7 +188,7 @@ pub(crate) fn head(books: &[EventBook]) -> u64 {
 }
 
 /// Whether the read of the window from `from` reached the head it found.
-pub(crate) fn reached(from: u64, head: u64) -> bool {
+fn reached(from: u64, head: u64) -> bool {
     from.checked_add(WINDOW).is_none_or(|end| end >= head)
 }
 
@@ -413,41 +415,27 @@ impl Watched {
     }
 }
 
-/// A stream its subscriber is owed something of.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Due {
-    /// The highest head told of.
-    head: u64,
-    /// Whether a commit told of it, and not only the opening of the
-    /// subscription, at which the caller was just judged.
-    live: bool,
-}
-
 /// The streams a subscription owes its subscriber something of, in the order
 /// first told of: one entry for each, however many commits it is behind.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 struct Owed {
     order: VecDeque<Cover>,
-    due: HashMap<Cover, Due>,
+    among: HashSet<Cover>,
 }
 
 impl Owed {
-    /// `stream` is written to `head`.
-    fn add(&mut self, stream: Cover, head: u64, live: bool) {
-        if let Some(due) = self.due.get_mut(&stream) {
-            due.head = due.head.max(head);
-            due.live |= live;
-            return;
+    /// `stream` holds something the subscriber has not been sent.
+    fn add(&mut self, stream: Cover) {
+        if self.among.insert(stream.clone()) {
+            self.order.push_back(stream);
         }
-        self.order.push_back(stream.clone());
-        self.due.insert(stream, Due { head, live });
     }
 
     /// The first, no longer owed.
-    fn take(&mut self) -> Option<(Cover, Due)> {
+    fn take(&mut self) -> Option<Cover> {
         let stream = self.order.pop_front()?;
-        let due = self.due.remove(&stream)?;
-        Some((stream, due))
+        self.among.remove(&stream);
+        Some(stream)
     }
 }
 
@@ -457,24 +445,18 @@ struct Followed {
     watched: Watched,
     owed: Owed,
     commits: Follower,
-    desk: Arc<Desk>,
 }
 
 impl Followed {
     /// `watched`, owed what is past its positions. The store is followed
     /// before the aggregate is listed: a commit after that is told of, and
     /// one before it is in the list, a new stream's first included.
-    async fn open<R: Follows>(
-        reads: &R,
-        watched: Watched,
-        desk: Arc<Desk>,
-    ) -> Result<Followed, ReadError> {
+    async fn open<R: Follows>(reads: &R, watched: Watched) -> Result<Followed, ReadError> {
         let commits = reads.follow();
         let mut followed = Followed {
             watched,
             owed: Owed::default(),
             commits,
-            desk,
         };
         if let Target::Aggregate { aggregate, .. } = &followed.watched.target {
             let listed = reads.streams(Some(aggregate)).await?;
@@ -485,7 +467,7 @@ impl Followed {
         for (stream, position) in &followed.watched.positions {
             let named = followed.watched.target == Target::Stream;
             if named || (!position.own && followed.watched.unforked_is_read(stream)) {
-                followed.owed.add(stream.clone(), UNKNOWN, false);
+                followed.owed.add(stream.clone());
             }
         }
         Ok(followed)
@@ -500,32 +482,28 @@ impl Followed {
                 if timeline.holds(&stream));
             self.watched.has_its_own(&stream);
             if on && self.watched.short_of(&stream, head) {
-                self.owed.add(stream, head, false);
+                self.owed.add(stream);
             }
         }
     }
 
-    /// The streams of `told` the subscriber is short of, owed: whether there
-    /// is any.
-    fn told(&mut self, told: Vec<Touched>) -> bool {
-        let mut any = false;
+    /// The streams of `told` the subscriber is short of, owed.
+    fn told(&mut self, told: Vec<Touched>) {
         for touched in told {
             self.watched.has_its_own(&touched.stream);
             let Some(Touched { stream, head }) = self.watched.written(touched) else {
                 continue;
             };
             if self.watched.short_of(&stream, head) {
-                self.owed.add(stream, head, true);
-                any = true;
+                self.owed.add(stream);
             }
         }
-        any
     }
 
     /// The next stream owed something, waited for when there is none. What
-    /// the store has told meanwhile is taken in first, so a commit is known
-    /// for one before anything of it is read.
-    async fn next(&mut self) -> (Cover, Due) {
+    /// the store has told meanwhile is taken in first, so a stream written
+    /// again before its turn is read once for both.
+    async fn next(&mut self) -> Cover {
         loop {
             let told = tokio::select! {
                 biased;
@@ -567,17 +545,6 @@ impl Refusal for TooSlow {
     }
 }
 
-/// How a send to the subscriber went.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Sent {
-    /// Every book is in its buffer.
-    Taken,
-    /// The subscriber left.
-    Gone,
-    /// Its buffer stayed full for the follow's patience.
-    TooSlow,
-}
-
 /// The channel to one subscriber: its books, up to the follow's buffer,
 /// and one slot held back for the stream's last item (a revocation, a
 /// failed read, the drop), so that item never waits on the subscriber.
@@ -610,20 +577,14 @@ impl Subscriber {
         (subscriber, rx)
     }
 
-    /// Send `books`, in order, each waiting at most the patience (on the
-    /// host's time) for room.
-    pub(crate) async fn send(&self, books: Vec<EventBook>) -> Sent {
-        for book in books {
-            let sent = tokio::select! {
-                biased;
-                sent = self.tx.send(Ok(book)) => sent,
-                () = self.time.sleep(self.patience) => return Sent::TooSlow,
-            };
-            if sent.is_err() {
-                return Sent::Gone;
-            }
+    /// Room for one book, waited for at most the patience (on the host's
+    /// time).
+    async fn room(&self) -> Result<Room<'_>, Ending> {
+        tokio::select! {
+            biased;
+            room = self.tx.reserve() => room.map_err(|_| Ending::Gone),
+            () = self.time.sleep(self.patience) => Err(Ending::told(&TooSlow)),
         }
-        Sent::Taken
     }
 
     /// End the stream with `status`, its last item, in the slot held back.
@@ -646,8 +607,8 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     /// stream, a read that failed.
     async fn follow(&self, mut followed: Followed) -> Ending {
         loop {
-            let (stream, due) = followed.next().await;
-            if let Err(ending) = self.deliver(&mut followed, stream, due).await {
+            let stream = followed.next().await;
+            if let Err(ending) = self.deliver(&mut followed, stream).await {
                 return ending;
             }
         }
@@ -659,15 +620,13 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     /// at one read. An edition stream sent its own pages only
     /// ([`Watched::own_only`]) is read from its own fork, found first.
     ///
-    /// What is live was committed at any moment up to its read, so the
-    /// caller is judged after the read and before it is sent.
-    async fn deliver(
-        &self,
-        followed: &mut Followed,
-        stream: Cover,
-        due: Due,
-    ) -> Result<(), Ending> {
-        if !self.may_have(&followed.watched.target, &stream, due)? {
+    /// A read shows what was committed at any moment up to it, and a book read
+    /// can wait long for room. So the caller is judged again before each is
+    /// sent, once there is room for it. A stream it may not have then is left
+    /// where its subscriber is on it.
+    async fn deliver(&self, followed: &mut Followed, stream: Cover) -> Result<(), Ending> {
+        let target = &followed.watched.target;
+        if !self.may_have(target, &stream)? {
             return Ok(());
         }
         let own_only = followed.watched.own_only(&stream);
@@ -685,14 +644,14 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
         }
         let mut from = position.next;
         loop {
-            let read = self.read(&followed.desk, position, from, due).await;
+            let read = self.reads.events(&position.window(from)).await;
             let books = read.map_err(|failure| Ending::told(&failure))?;
-            if due.live {
-                self.still_valid().await?;
-            }
             let head = head(&books);
-            let fresh = books.into_iter().filter_map(|book| position.fresh(book));
-            self.send(fresh.collect()).await?;
+            for book in books {
+                if !self.send(target, position, book).await? {
+                    return Ok(());
+                }
+            }
             if reached(from, head) {
                 return Ok(());
             }
@@ -700,40 +659,39 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
         }
     }
 
-    /// One window of `position`'s stream from `from`: another subscription's
-    /// read, for a commit both are told of.
-    async fn read(
+    /// `book`, what the subscriber has of it aside, sent if the caller may
+    /// have it now; whether it may. One it has whole asks for no room.
+    async fn send(
         &self,
-        desk: &Desk,
-        position: &Position,
-        from: u64,
-        due: Due,
-    ) -> Result<Vec<EventBook>, ReadError> {
-        if due.live && from == position.next && Desk::serves(from, due.head) {
-            return desk.read(self.reads, position, due.head).await;
+        target: &Target,
+        position: &mut Position,
+        book: EventBook,
+    ) -> Result<bool, Ending> {
+        let past = |page: &EventPage| page.plain_sequence() >= position.next;
+        if !book.pages.last().is_some_and(past) {
+            return Ok(true);
         }
-        self.reads.events(&position.window(from)).await
+        let room = self.subscriber.room().await?;
+        self.still_valid().await?;
+        if !self.may_have(target, &position.cover)? {
+            return Ok(false);
+        }
+        if let Some(book) = position.fresh(book) {
+            room.send(Ok(book));
+        }
+        Ok(true)
     }
 
     /// Whether the caller may be sent `stream` now. An aggregate's streams
-    /// are a filter, asked at each of them each time; the one stream a caller
-    /// named, asked at the call, is refused it once it may not have it.
-    fn may_have(&self, target: &Target, stream: &Cover, due: Due) -> Result<bool, Ending> {
+    /// are a filter; the one stream a caller named it is refused, once it may
+    /// not have it.
+    fn may_have(&self, target: &Target, stream: &Cover) -> Result<bool, Ending> {
         match target {
             Target::Aggregate { .. } => Ok(self.session.may_see(ReadOp::Subscribe, stream)),
-            Target::Stream if due.live => {
+            Target::Stream => {
                 let may = self.session.may_read(ReadOp::Subscribe, from_ref(stream));
                 may.map_err(|refused| Ending::told(&refused))
             }
-            Target::Stream => Ok(true),
-        }
-    }
-
-    async fn send(&self, books: Vec<EventBook>) -> Result<(), Ending> {
-        match self.subscriber.send(books).await {
-            Sent::Taken => Ok(()),
-            Sent::Gone => Err(Ending::Gone),
-            Sent::TooSlow => Err(Ending::told(&TooSlow)),
         }
     }
 
@@ -934,7 +892,7 @@ where
                         known_edition(reads, asked).await?;
                     }
                 }
-                let opened = Followed::open(reads, watched, self.desk.desk()).await;
+                let opened = Followed::open(reads, watched).await;
                 Some(opened.map_err(|failure| status_of(&failure))?)
             }
             None => None,
@@ -955,4 +913,4 @@ where
 
 #[cfg(test)]
 #[path = "subscribe.test.rs"]
-pub(crate) mod tests;
+mod tests;
