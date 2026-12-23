@@ -21,10 +21,12 @@
 //!   and [`Coordinator`], the commands, the reads and the gate composed,
 //!   whose [`Session`] runs every request in one order: identify, operation
 //!   allowed, reach, owns every stream named, stamp, a provenance arm,
-//!   handle. A refusal after identify is answered as the endpoint answers an
-//!   aggregate it does not serve, its real reason going to the [`AuditSink`];
-//!   only a bad credential and a malformed input ([`NoProvenance`]) are
-//!   shown.
+//!   handle; a read stops at the streams it names, and is then read. A
+//!   caller not allowed its request is PERMISSION_DENIED, by the operation
+//!   alone; an aggregate beyond the arrival's reach is answered as one that
+//!   is not there; the real reason of each goes to the [`AuditSink`]
+//!   ([`Denied::answered`]). A bad credential and a malformed input
+//!   ([`NoProvenance`]) are shown.
 //!
 //! A read-only container builds with `default-features = false, features =
 //! ["reads"]` and links no command code.
