@@ -64,6 +64,27 @@ pub(crate) fn read(path: &Path) -> Vec<u8> {
         .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
+/// Which of the database at `path`'s files hold `marker` in their raw bytes:
+/// the file itself, its write-ahead log and its rollback journal, each by
+/// name. Not its `-shm`, which holds page numbers and no row, and which
+/// SQLite's locks are on: closing any descriptor of it lets them go.
+pub(crate) fn holding(path: &Path, marker: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for suffix in ["", "-wal", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = PathBuf::from(file);
+        let held = exists(&file)
+            && read(&file)
+                .windows(marker.len())
+                .any(|bytes| bytes == marker.as_bytes());
+        if held {
+            files.push(file.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    files
+}
+
 /// Whether anything is at `path`, on [`real`].
 pub(crate) fn exists(path: &Path) -> bool {
     real()

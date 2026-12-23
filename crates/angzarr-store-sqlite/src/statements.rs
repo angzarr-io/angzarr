@@ -1,7 +1,8 @@
 //! Every statement the store runs, built with sea-query from the schema's
 //! identifiers (`schema`), a pragma SQLite reads as a table among them
 //! (`data_version`, `integrity_check`), but for these, run as written
-//! where they are used: the pragmas `journal_mode` (a setting) and
+//! where they are used: the pragmas `journal_mode`, `secure_delete` and
+//! `busy_timeout` (settings), `wal_checkpoint` (an action) and
 //! `schema_version` (read for the file's header alone, see
 //! `connect::opened`), the transaction's `BEGIN` verb, the backup's
 //! `VACUUM INTO` and the migrations' DDL, whose text sqlx's ledger

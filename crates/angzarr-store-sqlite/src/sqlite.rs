@@ -150,7 +150,17 @@ impl Conn {
         hook: Option<&dyn WriteLockHook>,
         body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let mut conn = self.acquire().await?;
+        self.written_on(&mut *self.acquire().await?, hook, body)
+            .await
+    }
+
+    /// [`Conn::written_hooked`] on `conn`, one of the calls' pool.
+    async fn written_on<T>(
+        &self,
+        conn: &mut SqliteConnection,
+        hook: Option<&dyn WriteLockHook>,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn
             .begin_with("BEGIN IMMEDIATE")
@@ -158,11 +168,51 @@ impl Conn {
             .map_err(unavailable)?;
         let held = LockHeld::taken(hook);
         let done = self.committed(tx, body).await;
-        let done = self.ended(&mut conn, done).await;
+        let done = self.ended(conn, done).await;
         drop(held);
         let done = done?;
         self.held.held().signal.notify();
         Ok(done)
+    }
+
+    /// [`Conn::written`], and no byte of what it deleted left in the
+    /// database's files: deleted with `secure_delete` on, whoever made the
+    /// connection, then the write-ahead log, which holds the frames that
+    /// first wrote it, moved into the file and cut to nothing.
+    ///
+    /// The log is emptied without waiting. A reader, a writer or another
+    /// checkpoint stops it, and SQLite would hold every writer off for the
+    /// busy timeout meanwhile, so it is tried once, on a connection waiting
+    /// on no lock. Stopped, or failed, it is left to the next such write,
+    /// one that deletes nothing included, or to the close: the write has
+    /// landed and no read sees what it deleted, so that is its answer.
+    #[cfg(feature = "purge")]
+    async fn erased<T>(
+        &self,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut conn = self.acquire().await?;
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        sqlx::query("PRAGMA secure_delete = ON")
+            .execute(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+        let done = self.written_on(&mut conn, None, body).await?;
+        let _ = self.log_emptied(&mut conn).await;
+        Ok(done)
+    }
+
+    /// The write-ahead log emptied on `conn`, once and waiting on nothing
+    /// ([`Conn::erased`]); without a log (a rollback journal, a database in
+    /// memory) SQLite does nothing.
+    #[cfg(feature = "purge")]
+    async fn log_emptied(&self, conn: &mut Taken) -> Result<(), sqlx::Error> {
+        // Three here, and the timeout given back on the way back.
+        self.sent.fetch_add(4, Ordering::Relaxed);
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(conn.waiting_on_no_lock().await?)
+            .await
+            .map(drop)
     }
 
     /// `done`, a transaction's outcome on `conn`; when it failed, the
@@ -1570,9 +1620,15 @@ impl angzarr_ports::Purge for SqliteStore {
     /// is checked against `expected` inside it, under the write lock
     /// (14.43), so a write landing between the caller's read and the purge
     /// is caught; a refusal rolls back, deleting nothing.
+    ///
+    /// Then no byte of what it removed is in the database file or its log
+    /// ([`Conn::erased`]), unless something else reading or writing the
+    /// file at that instant keeps the log from being emptied: the purge
+    /// answers all the same, and the next one of any stream, one with
+    /// nothing to remove included, or the store's close, finishes it.
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
         self.conn
-            .written(async |ex| {
+            .erased(async |ex| {
                 let last = ex.last(stream).await?;
                 let actual = head_after(last.as_ref()).next_sequence;
                 if actual != expected {
@@ -2532,3 +2588,7 @@ mod runtime_state_tests;
 #[cfg(test)]
 #[path = "feed_cursors.test.rs"]
 mod feed_cursors_tests;
+
+#[cfg(all(test, feature = "purge"))]
+#[path = "purged_bytes.test.rs"]
+mod purged_bytes_tests;

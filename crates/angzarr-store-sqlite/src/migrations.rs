@@ -214,13 +214,17 @@ pub(crate) fn reading_options(path: &Path, settings: &Settings) -> SqliteConnect
 }
 
 /// How a connection to write the database at `path` is made, from
-/// `settings`, the file made if `create` and absent.
+/// `settings`, the file made if `create` and absent. `secure_delete` is on
+/// over the host's own options: what a write deletes, replaces or moves is
+/// overwritten where it was. Not `FAST`, which leaves it in the pages
+/// SQLite frees.
 fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConnectOptions {
     settings
         .options
         .clone()
         .filename(path)
         .busy_timeout(settings.busy_timeout)
+        .pragma("secure_delete", "ON")
         .create_if_missing(create)
 }
 
