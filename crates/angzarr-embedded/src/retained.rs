@@ -37,8 +37,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::{
     Append, Backoff, DeadLetter, EventStore, Head, LetterId, ListStreams, Mark, OutboxEntry, Park,
-    PositionKey, PositionStore, Processed, Slice, SnapshotStore, StoreError, StreamRef, Time,
-    Unavailability, Uuid, Write, WriteLockHook, Written,
+    Position, PositionKey, PositionStore, Processed, Slice, SnapshotStore, StoreError, StreamRef,
+    Time, Unavailability, Uuid, Waiting, Write, WriteLockHook, Written,
 };
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
@@ -48,7 +48,7 @@ use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 pub struct KeptWrite {
     owner: String,
     events: Option<KeptAppend>,
-    marks: Vec<(Cover, u64, u64)>,
+    marks: Vec<(Cover, u64, u64, Option<Waiting>)>,
     outbox: Vec<OutboxEntry>,
     cleared: Vec<Uuid>,
     claimed: Vec<Uuid>,
@@ -97,7 +97,14 @@ impl KeptWrite {
                 snapshot: append.snapshot.cloned(),
             }),
             marks: (write.marks.iter())
-                .map(|mark| (mark.stream.to_cover(), mark.expected, mark.next))
+                .map(|mark| {
+                    (
+                        mark.stream.to_cover(),
+                        mark.expected,
+                        mark.next,
+                        mark.waiting.clone(),
+                    )
+                })
                 .collect(),
             outbox: write.outbox.to_vec(),
             cleared: write.cleared.to_vec(),
@@ -146,11 +153,12 @@ impl KeptWrite {
         hook: Option<&dyn WriteLockHook>,
     ) -> Result<Written, StoreError> {
         let marks: Vec<Mark<'_>> = (self.marks.iter())
-            .map(|(stream, expected, next)| {
+            .map(|(stream, expected, next, waiting)| {
                 Ok(Mark {
                     stream: StreamRef::try_from(stream)?,
                     expected: *expected,
                     next: *next,
+                    waiting: waiting.clone(),
                 })
             })
             .collect::<Result<_, StoreError>>()?;
@@ -448,8 +456,15 @@ impl<S: SnapshotStore> SnapshotStore for Retained<'_, S> {
 }
 
 impl<S: PositionStore> PositionStore for Retained<'_, S> {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.store.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<crate::LetterId>)>, StoreError> {
+        self.store.waiting(handler).await
     }
 }
 

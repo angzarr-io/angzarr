@@ -457,7 +457,7 @@ async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
         handler: "bookkeeping",
         stream: StreamRef::try_from(&account).unwrap(),
     };
-    assert_eq!(store.position(key).await, Ok(2));
+    assert_eq!(store.position(key).await.map(|at| at.next), Ok(2));
 }
 
 /// On a file: a policy step its target refuses, which its policy does not
@@ -811,7 +811,7 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
             handler: "bookkeeping",
             stream: StreamRef::try_from(stream).unwrap(),
         };
-        assert_eq!(store.position(key).await, Ok(2));
+        assert_eq!(store.position(key).await.map(|at| at.next), Ok(2));
     }
 }
 
@@ -890,7 +890,11 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
         handler: "quiet",
         stream,
     };
-    assert_eq!(store.position(key).await, Ok(3), "past the tombstone");
+    assert_eq!(
+        store.position(key).await.map(|at| at.next),
+        Ok(3),
+        "past the tombstone"
+    );
 }
 
 /// A store over connections the store crate's `connect` made to the file

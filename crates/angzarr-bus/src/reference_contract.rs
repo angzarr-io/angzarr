@@ -270,6 +270,7 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
                     stream: StreamRef::try_from(*stream)?,
                     expected: *expected,
                     next: *next,
+                    waiting: None,
                 })
             })
             .collect::<Result<_, StoreError>>()?;
@@ -631,7 +632,7 @@ impl<L: Live> Harness for ReferenceRun<L> {
             handler: name,
             stream,
         };
-        self.memory().position(at).await.unwrap()
+        self.memory().position(at).await.unwrap().next
     }
 
     async fn rewind(&self, name: &str, stream: &Cover, to: u64) {
@@ -687,8 +688,9 @@ pub async fn record<S: angzarr_ports::Store>(store: &S, name: &str, stream: &Cov
     };
     let marks = [Mark {
         stream: sref,
-        expected: store.position(key).await.unwrap(),
+        expected: store.position(key).await.unwrap().next,
         next: mark,
+        waiting: None,
     }];
     store.write(Write::marks(name, &marks)).await.unwrap();
 }

@@ -2518,8 +2518,15 @@ impl SnapshotStore for Counted {
 }
 
 impl PositionStore for Counted {
-    async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: crate::PositionKey<'_>) -> Result<crate::Position, StoreError> {
         self.inner.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, crate::Position, Vec<crate::LetterId>)>, StoreError> {
+        self.inner.waiting(handler).await
     }
 }
 

@@ -473,6 +473,163 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
     assert_eq!(kept[1].id, LetterId(3), "the next id");
 }
 
+/// The levels of the stores that consumers' builds, and the branches they
+/// may pin, have made: the oldest before a letter could park a stream
+/// (migration 0016), the newest the last before a position says what its
+/// handler waits on.
+const UNMARKED_LEVELS: [u64; 4] = [12, 16, 18, 19];
+
+/// The handler the stores [`seeded`] makes are of, and one that parks
+/// nothing.
+const LEDGER: &str = "order-ledger";
+const WALLET: &str = "order-wallet";
+
+/// `aggregate`'s main stream `root`.
+fn root(aggregate: &'static str, root: u8) -> angzarr_ports::StreamRef<'static> {
+    angzarr_ports::contract::main_stream(aggregate, root)
+}
+
+/// `conn`'s `sql`, its `?`s the stream `s` (aggregate, edition, root), then
+/// `n` and `bytes`, landed.
+async fn put_row(
+    conn: &mut sqlx::SqliteConnection,
+    sql: &'static str,
+    s: angzarr_ports::StreamRef<'_>,
+    n: i64,
+    bytes: Vec<u8>,
+) {
+    sqlx::query(sql)
+        .bind(s.aggregate.to_string())
+        .bind(s.edition.unwrap_or_default().to_string())
+        .bind(s.root.as_bytes().to_vec())
+        .bind(n)
+        .bind(bytes)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+/// A store at `path` as a build of `level` left it: stream 1's two events,
+/// both handlers' positions on it, and, from migration 0016 on, the letters
+/// the ledger keeps: two that park stream 1, one that parks stream 2, where
+/// it has no position, and one about stream 3 that parks nothing.
+async fn seeded(path: &std::path::Path, level: u64) {
+    use angzarr_ports::contract::{dead_letter, page};
+    use angzarr_ports::DeadLetterAt;
+    use prost::Message;
+    use sqlx::Connection;
+    let mut conn = shipped_to(path, level).await;
+    let first = root("order", 1);
+    for n in [0, 1] {
+        let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+                   VALUES (?, ?, ?, ?, ?, 1)";
+        let event = page(n, 1).encode_to_vec();
+        put_row(&mut conn, sql, first, n as i64, event).await;
+    }
+    for (handler, next) in [(LEDGER, 1), (WALLET, 2)] {
+        let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
+                   VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
+        put_row(&mut conn, sql, first, next, handler.into()).await;
+    }
+    let letters = [(1, 1, true), (2, 1, true), (3, 2, true), (4, 3, false)];
+    for (id, about, parks) in letters.into_iter().filter(|_| level >= 16) {
+        let s = root("order", about);
+        let letter = dead_letter(s, DeadLetterAt::Sequence(id), LEDGER, 1);
+        let sql = "INSERT INTO dead_letters \
+                   (domain, edition, root, id, letter, at_kind, at, component) \
+                   VALUES (?1, ?2, ?3, ?4, ?5, 0, unhex(printf('%016x', ?4)), 'order-ledger')";
+        put_row(&mut conn, sql, s, id as i64, letter.letter.encode_to_vec()).await;
+        if parks {
+            let sql = "INSERT INTO park_marks (domain, edition, root, letter, component) \
+                       VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
+            put_row(&mut conn, sql, s, id as i64, LEDGER.into()).await;
+        }
+    }
+    conn.close().await.unwrap();
+}
+
+/// Why: a stream parked before positions said what their handlers wait on
+/// has only its letters to say so, and once the last is gone nothing does:
+/// an upgraded store that did not mark it would lose it at that moment.
+/// Each stream a letter parks is marked, once, one with no position
+/// included; a letter that parks nothing marks nothing; and from there the
+/// letters' leaving works as on a new store: the mark stands while one is
+/// left, and the stream is unfinished when none is.
+#[tokio::test]
+async fn a_store_with_parks_is_upgraded_with_its_marks() {
+    use angzarr_ports::{DeadLetterStore, LetterId, Position, PositionStore, Waiting};
+    let waits = |next, waiting| Position {
+        next,
+        waiting: Some(waiting),
+    };
+    let parked = Waiting::Failed("dead-lettered".to_string());
+    for level in UNMARKED_LEVELS.into_iter().filter(|level| *level >= 16) {
+        let path = database();
+        seeded(&path, level).await;
+        let store = crate::test_database::open(&path).await.unwrap();
+        let (first, second) = (root("order", 1), root("order", 2));
+        let (cover, ids) = (first.to_cover(), vec![LetterId(1), LetterId(2)]);
+        assert_eq!(
+            store.waiting(LEDGER).await,
+            Ok(vec![
+                (cover.clone(), waits(1, parked.clone()), ids),
+                (
+                    second.to_cover(),
+                    waits(0, parked.clone()),
+                    vec![LetterId(3)]
+                ),
+            ]),
+            "from {level}"
+        );
+        assert_eq!(store.waiting(WALLET).await, Ok(vec![]), "from {level}");
+        let letters = store.dead_letters(first).await.unwrap();
+        for (letter, left, waiting) in [
+            (&letters[0], vec![LetterId(2)], parked.clone()),
+            (&letters[1], vec![], Waiting::Unfinished),
+        ] {
+            let removed = [letter.key().unwrap()];
+            store.remove_dead_letters(&removed).await.unwrap();
+            let listed = store.waiting(LEDGER).await.unwrap();
+            assert_eq!(listed[0], (cover.clone(), waits(1, waiting), left));
+        }
+        store.drain_dead_letters(second).await.unwrap();
+        let listed = store.waiting(LEDGER).await.unwrap();
+        let drained = (second.to_cover(), waits(0, Waiting::Unfinished), vec![]);
+        assert_eq!(listed[1], drained, "from {level}");
+    }
+}
+
+/// Why: a consumer's store is its history, and a schema change that lost or
+/// moved any of it could not be taken back. From each level a consumer's
+/// build made, the events, both handlers' positions and every letter read
+/// back as they were, the ledger is this build's, and a store no letter
+/// parks waits on nothing.
+#[tokio::test]
+async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
+    use angzarr_ports::contract::page;
+    use angzarr_ports::{DeadLetterStore, EventStore, PositionKey, PositionStore};
+    for level in UNMARKED_LEVELS {
+        let path = database();
+        seeded(&path, level).await;
+        let store = crate::test_database::open(&path).await.unwrap();
+        let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
+        let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
+        assert_eq!(levels, (1..=20).collect::<Vec<_>>(), "from {level}");
+        let stream = root("order", 1);
+        let events = store.read(stream, 0, None).await.unwrap();
+        assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
+        for (handler, next) in [(LEDGER, 1), (WALLET, 2)] {
+            let at = store.position(PositionKey { handler, stream }).await;
+            assert_eq!(at.unwrap().next, next, "{handler} from {level}");
+        }
+        let kept = store.kept_letters(None, 10).await.unwrap().len();
+        assert_eq!(kept, if level < 16 { 0 } else { 4 }, "from {level}");
+        if level < 16 {
+            assert_eq!(store.waiting(LEDGER).await, Ok(vec![]), "from {level}");
+        }
+    }
+}
+
 /// The pinned checksum of `name`, which must be pinned.
 fn pinned(name: &str) -> &'static str {
     let found = PINNED.iter().find(|(pinned, _)| *pinned == name);

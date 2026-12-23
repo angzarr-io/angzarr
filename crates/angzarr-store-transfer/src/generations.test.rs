@@ -52,7 +52,7 @@ fn the_registry_runs_from_one_to_the_current_version_in_contiguous_steps() {
     let registry = registry();
     assert_eq!(registry.oldest(), 1);
     assert_eq!(registry.current(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
 }
 
 /// WHY: the files written before `schema_version` say their version by
@@ -102,10 +102,10 @@ fn a_schema_version_is_an_integer_and_a_newer_one_is_refused() {
         );
     }
     assert_eq!(
-        registry().readable(8),
+        registry().readable(9),
         Err(MigrateError::TooNew {
-            found: 8,
-            current: 7
+            found: 9,
+            current: 8
         })
     );
 }
@@ -121,7 +121,7 @@ fn a_page_and_snapshot_at_zero_get_a_present_sequence() {
         json!({"snapshot": {"cover": v1_cover(), "snapshot": {"state": {"@type": "/app.S"}}}}),
     ]);
     let migrated = current(file);
-    assert_eq!(migrated.applied, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(migrated.applied, [1, 2, 3, 4, 5, 6, 7]);
     let records = json_of(&migrated.object);
     assert_eq!(records[0]["page"]["page"]["sequence"], json!({}));
     assert_eq!(
@@ -377,7 +377,7 @@ fn version_3_steps_to_the_current_version_unchanged() {
     let migrated = registry()
         .migrate_from(v3_file(&given), 3)
         .expect("version 3 migrates");
-    assert_eq!(migrated.applied, [3, 4, 5, 6]);
+    assert_eq!(migrated.applied, [3, 4, 5, 6, 7]);
     let mut expected = given.to_vec();
     expected[2]["end"]["streams"][0]["reactorStates"] = json!("0");
     assert_eq!(json_of(&migrated.object), expected);
@@ -441,7 +441,7 @@ fn version_4_steps_to_5_giving_each_letter_an_id_in_file_order() {
     let migrated = registry()
         .migrate_from(v4_file(&given), 4)
         .expect("version 4 migrates");
-    assert_eq!(migrated.applied, [4, 5, 6]);
+    assert_eq!(migrated.applied, [4, 5, 6, 7]);
     let mut expected = given.to_vec();
     for (index, id) in [(1, "1"), (2, "2"), (4, "3")] {
         expected[index]["deadLetter"]["id"] = json!(id);
@@ -518,7 +518,7 @@ fn version_5_steps_to_6_with_every_record_and_replay_as_it_was() {
     let migrated = registry()
         .migrate_from(v5_file(&given), 5)
         .expect("version 5 migrates");
-    assert_eq!(migrated.applied, [5, 6]);
+    assert_eq!(migrated.applied, [5, 6, 7]);
     assert_eq!(json_of(&migrated.object), given);
 }
 
@@ -583,7 +583,7 @@ fn version_6_steps_to_7_with_every_record_as_it_was_and_no_reactors_state() {
     let migrated = registry()
         .migrate_from(v6_file(&given), 6)
         .expect("version 6 migrates");
-    assert_eq!(migrated.applied, [6]);
+    assert_eq!(migrated.applied, [6, 7]);
     let mut expected = given.to_vec();
     expected[5]["end"]["streams"][0]["reactorStates"] = json!("0");
     assert_eq!(json_of(&migrated.object), expected);

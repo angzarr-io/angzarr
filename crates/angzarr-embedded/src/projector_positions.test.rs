@@ -22,8 +22,8 @@ use crate::toys::{
 };
 use crate::v1::{CommandBook, EventPage};
 use crate::{
-    DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Payload as _, PositionKey,
-    Registry, Slice, Store, StoreError, StreamRef, Written,
+    DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Payload as _, Position,
+    PositionKey, Registry, Slice, Store, StoreError, StreamRef, Written,
 };
 
 /// The projector's name: its position's handler.
@@ -387,7 +387,7 @@ impl SnapshotStore for Faulted {
 }
 
 impl PositionStore for Faulted {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         let due = match key.handler == SEEN {
             true => self.at_seen.lock().unwrap().take(),
             false => None,
@@ -409,6 +409,13 @@ impl PositionStore for Faulted {
             }
             None => self.inner.position(key).await,
         }
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<crate::LetterId>)>, StoreError> {
+        self.inner.waiting(handler).await
     }
 }
 

@@ -1005,7 +1005,7 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         handler: name,
         stream: angzarr_ports::StreamRef::try_from(&table).expect("a stream"),
     };
-    until(|| futures_ready(store.position(at)).unwrap() == 1).await;
+    until(|| futures_ready(store.position(at)).unwrap().next == 1).await;
     let stream =
         angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Stream(cover("table"));
     let at = sampled(2);

@@ -38,7 +38,7 @@ use angzarr_ports::{
     edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
     EventStore, Export, ExportRow, FeedCursors, FeedParkMark, Head, Import, ImportRow, Imported,
-    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
+    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
     PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation, ReadStore, ReadUnit,
     ReadUntilTime, Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StateWrite,
     StoreError, StreamChange, StreamRef, Suspension, Unlanded, Uuid, Watch, WireStamp, Write,
@@ -1025,7 +1025,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// state there with it, and the state the write carries lands after.
     async fn put_marks(&mut self, write: &Write<'_>) -> Result<(), StoreError> {
         for mark in write.marks {
-            self.put_position(write.owner, *mark).await?;
+            self.put_position(write.owner, mark).await?;
         }
         if let Some(kept) = write.reactor_state {
             self.check_reactor_state(write.owner, kept).await?;
@@ -1068,7 +1068,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// `owner`'s `mark`, landed only over the position it expects:
     /// refused [`StoreError::PositionMoved`] otherwise, with the position
     /// found.
-    async fn put_position(&mut self, owner: &str, mark: Mark<'_>) -> Result<(), StoreError> {
+    async fn put_position(&mut self, owner: &str, mark: &Mark<'_>) -> Result<(), StoreError> {
         if self.execute(statements::put_position(owner, mark)?).await? == 1 {
             return Ok(());
         }
@@ -1076,7 +1076,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             handler: owner,
             stream: mark.stream,
         };
-        let actual = self.position(key).await?;
+        let actual = self.position(key).await?.next;
         Err(StoreError::position_moved(
             owner,
             mark.stream,
@@ -1117,13 +1117,16 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(cleared)
     }
 
-    async fn position(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&mut self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         let rows = self.rows(statements::position(key)).await?;
         let next: i64 = match rows.first() {
             Some(row) => row.try_get(0).map_err(unavailable)?,
             None => 0,
         };
-        Ok(next.unsigned_abs())
+        Ok(Position {
+            next: next.unsigned_abs(),
+            waiting: None,
+        })
     }
 
     /// Keep `entry`, the `place`th of its write, under `at`: the stream it
@@ -1558,8 +1561,15 @@ impl SnapshotStore for SqliteStore {
 }
 
 impl PositionStore for SqliteStore {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.conn.exec().await?.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        _handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<angzarr_ports::LetterId>)>, StoreError> {
+        Ok(Vec::new())
     }
 }
 
@@ -2378,10 +2388,10 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(statements::upsert_snapshot::<ReactorStates>(key, state)?)
                 .await?;
         }
-        for (stream, handler, next) in &plan.positions {
-            let position =
-                statements::import_position(StreamRef::try_from(stream)?, handler, *next)?;
-            self.execute(position).await?;
+        for (stream, handler, position) in &plan.positions {
+            let row =
+                statements::import_position(StreamRef::try_from(stream)?, handler, position.next)?;
+            self.execute(row).await?;
         }
         for kept in &plan.dead_letters {
             self.execute(statements::import_dead_letter(kept)?).await?;
@@ -2458,7 +2468,10 @@ impl Export for SqliteStore {
                     Ok(ExportRow::Position {
                         stream,
                         handler: row.try_get(3).map_err(unavailable)?,
-                        next: next.unsigned_abs(),
+                        position: Position {
+                            next: next.unsigned_abs(),
+                            waiting: None,
+                        },
                     })
                 })?;
                 let states = moment

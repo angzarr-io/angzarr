@@ -126,6 +126,7 @@ async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
         stream: stream(),
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     let reacted = Write {
         reactor_state: Some(angzarr_ports::StateWrite {
@@ -144,7 +145,11 @@ async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
         stream: stream(),
     };
     let held = store.inner();
-    assert_eq!(held.position(key).await, Ok(1), "its position landed");
+    assert_eq!(
+        held.position(key).await.map(|at| at.next),
+        Ok(1),
+        "its position landed"
+    );
     let kept = held.read_snapshot(stream()).await;
     assert_eq!(kept, Ok(Some(snapshot.clone())), "its snapshot with them");
     let kept = held.read_reactor_state(key).await.unwrap();

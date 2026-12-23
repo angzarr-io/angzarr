@@ -634,6 +634,7 @@ impl Coordinator {
             .position(key)
             .ready()
             .expect("the in-memory store reads")
+            .next
     }
 
     /// Every stream of `aggregate` the store holds.

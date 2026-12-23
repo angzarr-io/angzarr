@@ -263,11 +263,11 @@ impl<'p> Writer<'p> {
             ExportRow::Position {
                 stream,
                 handler,
-                next,
+                position,
             } => Record::Position(PositionRecord {
                 cover: self.cover(stream, &at)?,
                 handler: handler.clone(),
-                next: Count(*next),
+                next: Count(position.next),
             }),
             ExportRow::ReactorState {
                 stream,

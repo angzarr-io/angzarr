@@ -48,9 +48,9 @@ use std::sync::Arc;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, FeedCursors,
-    Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore,
-    ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write,
-    Written,
+    Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
+    ReadStore, ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch,
+    Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -263,8 +263,15 @@ impl<S: SnapshotStore> SnapshotStore for Observed<S> {
 }
 
 impl<S: PositionStore> PositionStore for Observed<S> {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.answered(self.store.position(key).await)
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<crate::LetterId>)>, StoreError> {
+        self.store.waiting(handler).await
     }
 }
 

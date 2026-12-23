@@ -480,5 +480,5 @@ async fn stored_mark<P: PositionStore>(
         handler: name,
         stream: StreamRef::try_from(stream)?,
     };
-    store.position(key).await
+    store.position(key).await.map(|at| at.next)
 }

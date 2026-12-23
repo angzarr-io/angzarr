@@ -3101,8 +3101,8 @@ mod wedge {
 
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_ports::{
-        BoxFuture, Head, ListStreams, LockHeld, PositionKey, PositionStore, Processed, Slice,
-        SnapshotStore, Uuid, Write, WriteLockHook, Written,
+        BoxFuture, Head, ListStreams, LockHeld, Position, PositionKey, PositionStore, Processed,
+        Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
     };
     use angzarr_embedded::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
     use angzarr_embedded::Registry;
@@ -3190,8 +3190,15 @@ mod wedge {
     }
 
     impl PositionStore for Locked {
-        async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
             self.store.position(key).await
+        }
+
+        async fn waiting(
+            &self,
+            handler: &str,
+        ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
+            self.store.waiting(handler).await
         }
     }
 

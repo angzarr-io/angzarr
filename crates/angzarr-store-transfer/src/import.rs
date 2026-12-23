@@ -16,7 +16,7 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::{
     DeadLetter, DeadLetterAt, ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId,
-    Migrations, Replay, ReplayOutcome, ReplayWarning, Suspension,
+    Migrations, Position, Replay, ReplayOutcome, ReplayWarning, Suspension,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -170,11 +170,11 @@ fn export_row(row: &ImportRow) -> ExportRow {
         ImportRow::Position {
             stream,
             handler,
-            next,
+            position,
         } => ExportRow::Position {
             stream: stream.clone(),
             handler: handler.clone(),
-            next: *next,
+            position: position.clone(),
         },
         ImportRow::ReactorState {
             stream,
@@ -499,7 +499,10 @@ impl<'p> Decoder<'p> {
             v7::Record::Position(p) => ImportRow::Position {
                 stream: self.message(&self.cover, &p.cover, line)?,
                 handler: p.handler.clone(),
-                next: p.next.0,
+                position: Position {
+                    next: p.next.0,
+                    waiting: None,
+                },
             },
             v7::Record::ReactorState(r) => ImportRow::ReactorState {
                 stream: self.message(&self.cover, &r.cover, line)?,

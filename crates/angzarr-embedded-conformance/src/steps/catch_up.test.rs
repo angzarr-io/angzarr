@@ -35,9 +35,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use angzarr_embedded::angzarr_ports::{
     ChangeCursor, ChangeToken, Changed, Changes, DynLetterReads, DynOutbox, DynRuntimeStore,
-    EventStore, FeedCursors, Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore,
-    Processed, ReactorState, ReadStore, ReadUnit, Slice, SnapshotStore, Uuid, Watch, Write,
-    WriteLockHook, Written,
+    EventStore, FeedCursors, Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey,
+    PositionStore, Processed, ReactorState, ReadStore, ReadUnit, Slice, SnapshotStore, Uuid, Watch,
+    Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -731,9 +731,16 @@ impl SnapshotStore for Counted {
 }
 
 impl PositionStore for Counted {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.turn().await;
         self.store.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
+        self.store.waiting(handler).await
     }
 }
 

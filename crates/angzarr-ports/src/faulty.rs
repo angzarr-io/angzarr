@@ -52,9 +52,9 @@ use coded_diagnostic::code;
 
 use crate::notify::{CommitNotify, CommitWait};
 use crate::store::{
-    ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams,
-    Outbox, OutboxEntry, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, Watch,
-    Write, Written,
+    ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, LetterId,
+    ListStreams, Outbox, OutboxEntry, Position, PositionStore, Processed, ReadStore, ReadUnit,
+    SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{Cause, ChangeCursor, Changed, Changes, FeedCursors, StoreError, Uuid};
@@ -165,7 +165,8 @@ impl WriteRecord {
 pub enum PositionTouch {
     /// Its position on `stream` read ([`PositionStore::position`]).
     Read { handler: String, stream: Cover },
-    /// Every position it holds listed ([`Processed::processed`]).
+    /// Every position it holds listed ([`Processed::processed`]), or every
+    /// stream it waits on ([`PositionStore::waiting`]).
     Listed { handler: String },
     /// A write of its marks on `streams` made, landed or not
     /// ([`EventStore::write`]).
@@ -733,13 +734,23 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
 }
 
 impl<S: PositionStore> PositionStore for FaultyStore<S> {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         self.interleave(At::Position);
         self.touched(key.handler, || PositionTouch::Read {
             handler: key.handler.to_string(),
             stream: key.stream.to_cover(),
         });
         self.inner.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
+        self.touched(handler, || PositionTouch::Listed {
+            handler: handler.to_string(),
+        });
+        self.inner.waiting(handler).await
     }
 }
 

@@ -907,8 +907,18 @@ impl angzarr_ports::PositionStore for Unkept {
     async fn position(
         &self,
         key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<u64, angzarr_ports::StoreError> {
+    ) -> Result<angzarr_ports::Position, angzarr_ports::StoreError> {
         self.0.position(key).await
+    }
+
+    async fn waiting(
+        &self,
+        handler: &str,
+    ) -> Result<
+        Vec<(Cover, angzarr_ports::Position, Vec<crate::LetterId>)>,
+        angzarr_ports::StoreError,
+    > {
+        self.0.waiting(handler).await
     }
 }
 

@@ -51,8 +51,8 @@ use crate::store::{
     edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
     DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import,
     ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, SnapshotStore, Watch, Write, Written,
+    Position, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
+    Replay, ReplayOutcome, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -569,7 +569,10 @@ impl Data {
                 .map(|((_, handler), next)| ExportRow::Position {
                     stream: stream.clone(),
                     handler: handler.clone(),
-                    next: *next,
+                    position: Position {
+                        next: *next,
+                        waiting: None,
+                    },
                 }),
         );
         rows.extend(
@@ -1188,14 +1191,24 @@ impl SnapshotStore for MemoryStore {
 }
 
 impl PositionStore for MemoryStore {
-    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         Ok(self
             .lock()
             .data
             .positions
             .get(&place(key))
-            .copied()
-            .unwrap_or(0))
+            .map(|next| Position {
+                next: *next,
+                waiting: None,
+            })
+            .unwrap_or_default())
+    }
+
+    async fn waiting(
+        &self,
+        _handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
+        Ok(Vec::new())
     }
 }
 
@@ -1791,8 +1804,9 @@ impl Import for MemoryStore {
             snapshots.insert(key(StreamRef::try_from(stream)?), snapshot.clone());
         }
         let positions = Arc::make_mut(&mut data.positions);
-        for (stream, handler, next) in &plan.positions {
-            positions.insert((key(StreamRef::try_from(stream)?), handler.clone()), *next);
+        for (stream, handler, position) in &plan.positions {
+            let at = (key(StreamRef::try_from(stream)?), handler.clone());
+            positions.insert(at, position.next);
         }
         let states = Arc::make_mut(&mut data.reactor_states);
         for (stream, reactor, state) in &plan.reactor_states {

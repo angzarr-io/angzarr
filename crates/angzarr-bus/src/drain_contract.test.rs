@@ -42,8 +42,9 @@ async fn record(store: &MemoryStore, name: &str, stream: &Cover, mark: u64) {
     };
     let at = [Mark {
         stream: sref,
-        expected: store.position(key).await.unwrap(),
+        expected: store.position(key).await.unwrap().next,
         next: mark,
+        waiting: None,
     }];
     store.write(Write::marks(name, &at)).await.unwrap();
 }

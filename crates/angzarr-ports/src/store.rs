@@ -228,12 +228,32 @@ pub struct Append<'a> {
 /// ([`StoreError::PositionMoved`] otherwise). `next` 0 forgets it, and with
 /// it the owner's state on the stream ([`Write::reactor_state`]), which is
 /// of what it did below that position; one the same write carries lands
-/// after.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// after. A mark that keeps the owner at 0, waiting, moves nothing and
+/// forgets nothing ([`Mark::forgets`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Mark<'a> {
     pub stream: StreamRef<'a>,
     pub expected: u64,
     pub next: u64,
+    /// What the position says of the owner's wait once this lands, whatever
+    /// it said before: `None` once the owner has handled the stream to its
+    /// end, and nothing is owed. One write for every feed and every cause: a
+    /// failed attempt is `next` as `expected`, with the failure's code, so
+    /// it lands only on a stream no other instance has moved. A step that
+    /// moved without reaching the end, a reset and a person moving past an
+    /// event leave [`Waiting::Unfinished`]; a write that parks the stream
+    /// ([`Write::parks`]) says why. It is the last word of its write: a
+    /// letter the same write removes changes nothing of it.
+    pub waiting: Option<Waiting>,
+}
+
+impl Mark<'_> {
+    /// Whether it forgets the position, and with it the owner's state on
+    /// the stream: it puts the owner back at the start. A failure at a
+    /// stream's first event leaves the owner at 0 and forgets nothing.
+    pub fn forgets(&self) -> bool {
+        self.next == 0 && (self.expected > 0 || self.waiting.is_none())
+    }
 }
 
 impl<'a> Write<'a> {
@@ -547,14 +567,72 @@ pub trait SnapshotStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<crate::ReactorState, StoreError>> + MaybeSend;
 }
 
-/// Where each handler is on each stream: the next sequence it has yet to
-/// handle, 0 until written. Positions are written only in a [`Write`] of
-/// their handler's, each conditional on the mark it replaces ([`Mark`]).
+/// Where a handler is on a stream: the next sequence it has yet to handle,
+/// 0 until written, and whether it waits there. What was never written is
+/// the default.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Position {
+    pub next: u64,
+    /// `None` while the handler is not known to owe the stream anything.
+    pub waiting: Option<Waiting>,
+}
+
+/// Why a handler is not moving on a stream, saved beside its position so
+/// that a start finds it, whatever feeds the handler.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Waiting {
+    /// Work is owed on the stream, and nothing of its own is wrong.
+    Unfinished,
+    /// The stable code of the failure that stopped the handler there, and
+    /// no more: a message or an argument can quote an event's content, and
+    /// a purge must not leave that behind. No failure has an empty code: a
+    /// store keeps one as [`Waiting::Unfinished`].
+    Failed(String),
+}
+
+impl Waiting {
+    /// How a store or a file spells it: a failure's code, and an unfinished
+    /// stream's empty one.
+    pub fn code(&self) -> &str {
+        match self {
+            Waiting::Unfinished => "",
+            Waiting::Failed(code) => code,
+        }
+    }
+
+    /// What `code` spells ([`Waiting::code`]).
+    pub fn of_code(code: &str) -> Waiting {
+        match code {
+            "" => Waiting::Unfinished,
+            code => Waiting::Failed(code.to_string()),
+        }
+    }
+}
+
+/// Where each handler is on each stream, and where it waits. Positions are
+/// written only in a [`Write`] of their handler's, each conditional on the
+/// mark it replaces ([`Mark`]), but for one change a store makes itself:
+/// when the last letter that parks a stream for a handler leaves its park
+/// mark ([`DeadLetterStore::park_mark`]), by a landed replay, a removal, a
+/// drain or a purge, the handler's position there is left
+/// [`Waiting::Unfinished`] in the same commit, whatever it said and whether
+/// or not one was written, so a crash before the stream is handled again
+/// loses nothing. A letter that leaves others behind changes nothing of it.
 pub trait PositionStore: MaybeSend + MaybeSync {
     fn position(
         &self,
         key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
+    ) -> impl Future<Output = Result<Position, StoreError>> + MaybeSend;
+
+    /// Every stream `handler` waits on, in [`StreamRef`]'s order: its
+    /// position there, and the letters that park it, by id, ascending (none
+    /// for one no person is awaited on, and from a store that keeps no
+    /// letters). What a start carries on with, and what readiness names:
+    /// its cost is the streams waiting, never the streams handled.
+    fn waiting(
+        &self,
+        handler: &str,
+    ) -> impl Future<Output = Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError>> + MaybeSend;
 }
 
 /// Every base port at once.
@@ -1284,12 +1362,12 @@ pub enum ExportRow {
     },
     /// The stream's snapshot: an encoded `Snapshot`.
     Snapshot { stream: Cover, stored: Vec<u8> },
-    /// A handler's position on the stream, above 0 (0 is no position:
-    /// [`Processed`]).
+    /// A handler's position on the stream, above 0 or waiting (at 0 and
+    /// waiting on nothing is no position: [`Processed`]).
     Position {
         stream: Cover,
         handler: String,
-        next: u64,
+        position: Position,
     },
     /// A reactor's state on the stream ([`Write::reactor_state`]): an
     /// encoded `Snapshot`.
@@ -1331,8 +1409,8 @@ pub enum ExportRow {
 ///
 /// **The order.** One stream at a time, in [`StreamRef`]'s order (by
 /// aggregate, then main first, then each edition by name, then root), every
-/// stream holding any row: events, a snapshot, a position above 0, a
-/// reactor's state or a dead letter. Within a stream: its own pages by
+/// stream holding any row: events, a snapshot, a position above 0 or
+/// waiting, a reactor's state or a dead letter. Within a stream: its own pages by
 /// sequence, then its snapshot, then the positions on it by handler, then
 /// the reactors' states on it by reactor, then the dead letters about it in key order ([`DeadLetterKey`]). Then the suspensions in
 /// place, in their order ([`Suspension`]), from a store that keeps them
@@ -1364,11 +1442,12 @@ pub enum ImportRow {
     /// The stream's snapshot.
     Snapshot { stream: Cover, snapshot: Snapshot },
     /// A handler's position on the stream: no owner and no [`Mark`], as it
-    /// was; a later write moves it from there. 0 is none.
+    /// was; a later write moves it from there. At 0 and waiting on nothing
+    /// is none.
     Position {
         stream: Cover,
         handler: String,
-        next: u64,
+        position: Position,
     },
     /// A reactor's state on the stream, as it was.
     ReactorState {
@@ -1516,8 +1595,16 @@ impl<T: PositionStore + ?Sized> PositionStore for Arc<T> {
     fn position(
         &self,
         key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
+    ) -> impl Future<Output = Result<Position, StoreError>> + MaybeSend {
         (**self).position(key)
+    }
+
+    fn waiting(
+        &self,
+        handler: &str,
+    ) -> impl Future<Output = Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError>> + MaybeSend
+    {
+        (**self).waiting(handler)
     }
 }
 

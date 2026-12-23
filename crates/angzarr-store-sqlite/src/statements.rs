@@ -529,7 +529,7 @@ pub(crate) fn handler_positions(handler: &str) -> SelectStatement {
 /// stands at `mark.expected` (no row standing at 0): one row changed when
 /// it moved, none when the position is elsewhere (another instance moved
 /// it).
-pub(crate) fn put_position(owner: &str, mark: Mark<'_>) -> Result<InsertStatement, StoreError> {
+pub(crate) fn put_position(owner: &str, mark: &Mark<'_>) -> Result<InsertStatement, StoreError> {
     let (aggregate, edition, root) = stream_key(mark.stream);
     let key = PositionKey {
         handler: owner,

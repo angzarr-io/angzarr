@@ -366,6 +366,7 @@ async fn every_write_is_recorded_as_it_was_made() {
         stream: other(),
         expected: 0,
         next: 4,
+        waiting: None,
     }];
     let letters = [dead_letter(
         other(),
@@ -464,6 +465,7 @@ async fn every_other_port_is_the_inner_stores() {
         stream: key.stream,
         expected: 0,
         next: 4,
+        waiting: None,
     }];
     let token = store.change_token().await.unwrap();
     store
@@ -494,7 +496,7 @@ async fn every_other_port_is_the_inner_stores() {
         store.read_snapshot(stream()).await.unwrap(),
         Some(snapshot(0, "1.0.0"))
     );
-    assert_eq!(store.position(key).await.unwrap(), 4);
+    assert_eq!(store.position(key).await.unwrap().next, 4);
     assert_eq!(
         store.processed("balances").await.unwrap(),
         vec![(stream().to_cover(), 4)]
@@ -564,6 +566,7 @@ async fn the_outbox_passes_through() {
         stream: stream(),
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     let write = Write {
         marks: &positions,
@@ -836,6 +839,7 @@ async fn a_forbidden_handlers_every_position_call_is_recorded_and_no_others() {
         stream: stream(),
         expected: 0,
         next: 1,
+        waiting: None,
     }];
     store.write(Write::marks("kept", &marks)).await.unwrap();
     store.write(Write::marks("tracked", &marks)).await.unwrap();
@@ -844,12 +848,13 @@ async fn a_forbidden_handlers_every_position_call_is_recorded_and_no_others() {
         stream: stream(),
     };
     assert_eq!(
-        store.position(key("kept")).await.unwrap(),
+        store.position(key("kept")).await.unwrap().next,
         1,
         "passed through"
     );
     store.position(key("tracked")).await.unwrap();
     store.processed("kept").await.unwrap();
+    store.waiting("kept").await.unwrap();
     store.processed("tracked").await.unwrap();
     let cover = stream().to_cover();
     let handler = || "kept".to_string();
@@ -864,6 +869,7 @@ async fn a_forbidden_handlers_every_position_call_is_recorded_and_no_others() {
                 handler: handler(),
                 stream: cover
             },
+            PositionTouch::Listed { handler: handler() },
             PositionTouch::Listed { handler: handler() },
         ]
     );
