@@ -5,7 +5,7 @@ use std::future::Future;
 
 use angzarr_embedded::angzarr_bus::Standing;
 use angzarr_embedded::angzarr_ports::{
-    held_at_failure, Changes, FeedCursors, HeldCovers, Holds, LetterCount,
+    held_at_failure, Changes, FeedCursors, Holds, LetterCount, Waiting,
 };
 use angzarr_embedded::v1::{ComponentKind, ComponentReadiness, Cover};
 use angzarr_embedded::{
@@ -39,19 +39,10 @@ where
         // and a receiver of a driven one, as the store and memory say.
         let receiver = kind != ComponentKind::Aggregate;
         let Some(standing) = self.standing.get().filter(|_| receiver) else {
-            let (letters, parked, halted) = self.halts(component).await?;
-            let mut held = parked.clone();
-            for stream in self.kernel.held_in_memory(component) {
-                if !held.contains(&stream) {
-                    held.push(stream);
-                }
-            }
-            let holds = Holds {
-                streams: held,
-                halted,
-            };
-            let ready = letters.readiness(component, kind, holds);
-            return Ok(Some(marking_parked(ready, &parked)));
+            let marks = self.marks(component).await?;
+            let mut held = marks.parked.clone();
+            join(&mut held, self.kernel.held_in_memory(component));
+            return Ok(Some(marks.readiness(component, kind, held)));
         };
         loop {
             // The bus holds a stream only once the park mark its failure
@@ -59,25 +50,32 @@ where
             // in the store's answer. A hold or release landing between
             // the two reads is read again, never answered beside marks
             // read before it (a held stream not yet halted).
-            let before = standing.held(component);
-            let (letters, parked, halted) = self.halts(component).await?;
-            let ready = standing.readiness(component, kind, letters, halted);
-            if ready.held_covers() == before {
-                return Ok(Some(marking_parked(ready, &parked)));
+            let held = standing.held(component);
+            let marks = self.marks(component).await?;
+            if standing.held(component) == held {
+                return Ok(Some(marks.readiness(component, kind, held)));
             }
         }
     }
 
-    /// Component `component`'s letters counted in the store, the streams
-    /// its letters hold (a parked stream among them), and so whether its
-    /// failure setting halts it (decision 14.163).
-    async fn halts(&self, component: &str) -> Result<(LetterCount, Vec<Cover>, bool), StoreError> {
+    /// What the store holds of component `component`'s failures.
+    async fn marks(&self, component: &str) -> Result<Marks, StoreError> {
         let store = self.store.inner();
         let letters = store.letter_counts().await?.of(component);
         let aggregates = self.kernel.registry().catalog().aggregates();
-        let held = held_at_failure(store, component, aggregates).await?;
-        let halted = self.kernel.halted(component, held.len());
-        Ok((letters, held, halted))
+        let parked = held_at_failure(store, component, aggregates).await?;
+        let waiting = store.waiting(component).await?;
+        Ok(Marks {
+            letters,
+            halted: self.kernel.halted(component, parked.len()),
+            parked,
+            failed: (waiting.into_iter())
+                .filter_map(|(stream, position, _)| match position.waiting? {
+                    Waiting::Failed(code) => Some((stream, code)),
+                    Waiting::Unfinished => None,
+                })
+                .collect(),
+        })
     }
 
     /// Component `component`'s readiness once it differs from `last`
@@ -201,11 +199,55 @@ where
     }
 }
 
-/// `ready`, each held stream among `parked` said to be: letters park it, so
-/// it waits for a person.
-fn marking_parked(mut ready: ComponentReadiness, parked: &[Cover]) -> ComponentReadiness {
-    for held in &mut ready.held {
-        held.parked = (held.stream.as_ref()).is_some_and(|stream| parked.contains(stream));
+/// What a store holds of one component's failures: what a start finds
+/// again, whatever ran before it.
+struct Marks {
+    /// The component's letters.
+    letters: LetterCount,
+    /// The streams its letters park: a person is awaited on each.
+    parked: Vec<Cover>,
+    /// Whether its failure setting halts it on those (decision 14.163).
+    halted: bool,
+    /// The streams a failure stopped it on, each with the failure's code. A
+    /// stream it only has work left on is not among them.
+    failed: Vec<(Cover, String)>,
+}
+
+impl Marks {
+    /// The readiness of `component`, of `kind`: `held`, the streams its
+    /// runtime holds, and those the marks name besides; each with the code
+    /// its mark has, and whether letters park it.
+    fn readiness(
+        &self,
+        component: &str,
+        kind: ComponentKind,
+        mut held: Vec<Cover>,
+    ) -> ComponentReadiness {
+        join(
+            &mut held,
+            self.failed.iter().map(|(stream, _)| stream.clone()),
+        );
+        let holds = Holds {
+            streams: held,
+            halted: self.halted,
+        };
+        let mut ready = self.letters.readiness(component, kind, holds);
+        for held in &mut ready.held {
+            let Some(stream) = &held.stream else { continue };
+            held.parked = self.parked.contains(stream);
+            if let Some((_, code)) = self.failed.iter().find(|(failed, _)| failed == stream) {
+                held.code.clone_from(code);
+            }
+        }
+        ready
     }
-    ready
+}
+
+/// `held` and each of `more` not in it, after it.
+fn join(held: &mut Vec<Cover>, more: impl IntoIterator<Item = Cover>) {
+    for stream in more {
+        if !held.contains(&stream) {
+            held.push(stream);
+        }
+    }
 }
