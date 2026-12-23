@@ -91,7 +91,7 @@ fn held(stream: Cover, code: &str, parked: bool) -> HeldStream {
 /// Why: what one store's readiness says is that store's alone, so a fault
 /// in it must show with nothing else built: no start, bus or stores by key.
 /// A handler that failed on two streams, one parked by its letter and one
-/// to be tried again, must report both, each with the code that stopped it
+/// to be tried again, its target being away, must report both, each with the code that stopped it
 /// and whether a person is awaited, or an operator reads "ready" from a
 /// handler that is stuck. A stream it only has work left on is no failure
 /// and is not named, nor is one of an aggregate the application has no
@@ -105,9 +105,10 @@ async fn an_open_store_reports_its_readiness_without_an_app() {
         main_stream("table", 3),
     );
     let failed = |code: &str| Waiting::Failed(code.to_string());
+    let target = || Waiting::of("toy-target-away", Some("kitchen"));
     let letter = [dead_letter(parked, DeadLetterAt::Sequence(0), HANDLER, 1)];
     (waits(&store, parked, failed("toy-broken"), &letter).await).unwrap();
-    (waits(&store, away, failed("toy-target-away"), &[]).await).unwrap();
+    (waits(&store, away, target(), &[]).await).unwrap();
     (waits(&store, behind, Waiting::Unfinished, &[]).await).unwrap();
     // Its aggregate is no longer the application's: nobody can hand it on.
     let gone = main_stream("chair", 1);

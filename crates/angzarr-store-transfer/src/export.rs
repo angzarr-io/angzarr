@@ -263,6 +263,9 @@ impl<'p> Writer<'p> {
                 handler: handler.clone(),
                 next: Count(position.next),
                 waiting: (position.waiting.as_ref()).map(|waiting| waiting.code().to_string()),
+                target: (position.waiting.as_ref())
+                    .and_then(|waiting| waiting.target())
+                    .map(str::to_string),
             }),
             ExportRow::ReactorState {
                 stream,

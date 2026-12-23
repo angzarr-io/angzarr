@@ -496,6 +496,7 @@ fn a_call_is_told_its_deadline_and_what_holds_its_stream() {
     let hold = Hold {
         failures: 1,
         error: unreachable_target(),
+        target: None,
     };
     assert_eq!(rig.gated.last_asked(), (Some(hold), None));
 }

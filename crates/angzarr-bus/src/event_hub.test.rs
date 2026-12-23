@@ -1272,7 +1272,8 @@ fn a_stream_held_before_the_stop_is_named_with_its_failure() {
 
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].saved, Saved::Before);
-    assert_eq!(left[0].held, Some(failure("target-away")));
+    let held = left[0].held.as_ref().map(|hold| &hold.error);
+    assert_eq!(held, Some(&failure("target-away")));
     assert_eq!(world.disk.faulty.attempts(), writes);
     assert_eq!(world.disk.position(1), failed(0, "target-away"));
 }
@@ -1292,6 +1293,56 @@ fn a_held_stream_with_no_mark_is_given_its_failures_at_the_stop() {
     let left = world.finish(stopping.mark());
     assert_eq!(left[0].saved, Saved::Now);
     assert_eq!(world.disk.position(1), failed(0, "target-away"));
+}
+
+/// The mark of a stream that waits at `next` for the aggregate `kitchen`.
+fn awaits_kitchen(next: u64) -> Position {
+    Position {
+        next,
+        waiting: Some(Waiting::Target {
+            code: "target-away".to_string(),
+            target: "kitchen".to_string(),
+        }),
+    }
+}
+
+/// Why (ruling 89): an operator who reads that a stream is held has to be
+/// told where the fault is. A handler that says whose failure it met has it
+/// in the mark, and still once it has failed again: that mark stands, and
+/// writing it at each attempt would cost a write for as long as the target
+/// is away.
+#[test]
+fn a_stream_held_by_its_targets_failure_names_the_target() {
+    let mut world = World::new();
+    world.ledger.next_on(1, Does::FailsAt("kitchen"));
+    let hub = world.start(1);
+    world.disk.commit(1, 1);
+    let turned = world.pool.spawn_watched(hub.tell(&key(1), 1));
+    world.run();
+    assert_eq!(turned.take(), Some(Turned::Held(failure("target-away"))));
+    assert_eq!(world.disk.position(1), awaits_kitchen(0));
+    world.ledger.next_on(1, Does::FailsAt("kitchen"));
+    let writes = world.disk.faulty.attempts();
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books_of(1).len(), 2, "tried again");
+    assert_eq!(world.disk.faulty.attempts(), writes);
+    assert_eq!(world.disk.position(1), awaits_kitchen(0));
+}
+
+/// Why: a mark no attempt could save is the stop's to save, and it is read
+/// after the restart by the same operator: the target is named there too.
+#[test]
+fn a_stop_names_the_target_of_a_hold_it_saves() {
+    let mut world = World::new();
+    world.ledger.next_on(1, Does::FailsAt("kitchen"));
+    let hub = world.start(1);
+    world.disk.faulty.fail([Fault::Unavailable]);
+    world.disk.commit(1, 1);
+    world.run();
+    let stopping = world.finish(hub.stop());
+    let left = world.finish(stopping.mark());
+    assert_eq!(left[0].saved, Saved::Now);
+    assert_eq!(world.disk.position(1), awaits_kitchen(0));
 }
 
 /// Why: the host's warning has to be true. What a stop could not save is lost

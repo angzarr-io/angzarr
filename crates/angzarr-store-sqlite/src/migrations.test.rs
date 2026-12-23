@@ -253,7 +253,7 @@ const PINNED: [(&str, &str); 20] = [
     ),
     (
         "0020_waiting_positions.sql",
-        "f4af228c7aeb78dfc6694cfdc16a60caae27d3e03e72f5499fd7d4e37f800a38580c4b0ea6adbefd209f4994e04ff511",
+        "41c3a0701d3802c9ddf3f9d20e75f0ed416961e18319db930dd9a1c12cde5031ea4449eb8d18d16df3a129b0c40c57c7",
     ),
 ];
 
@@ -478,10 +478,10 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
 }
 
 /// The levels of the stores that consumers' builds, and the branches they
-/// may pin, have made: three from before a letter could park a stream
-/// (migration 0016), the newest the last before a position says what its
-/// handler waits on.
-const UNMARKED_LEVELS: [u64; 6] = [12, 14, 15, 16, 18, 19];
+/// may pin, may have made: the first four from before a letter could park a
+/// stream (migration 0016), the newest the last before a position says what
+/// its handler waits on.
+const UNMARKED_LEVELS: [u64; 8] = [12, 13, 14, 15, 16, 17, 18, 19];
 
 /// The handler the stores [`seeded`] makes are of, and one that parks
 /// nothing.
@@ -513,6 +513,33 @@ async fn put_row(
         .unwrap();
 }
 
+/// `handler`'s letter about `s`'s event at `at`, kept in `conn` as every
+/// level keeps one.
+async fn put_letter(
+    conn: &mut sqlx::SqliteConnection,
+    handler: &str,
+    s: angzarr_ports::StreamRef<'_>,
+    at: u64,
+) {
+    use angzarr_ports::contract::dead_letter;
+    use angzarr_ports::DeadLetterAt;
+    use prost::Message;
+    let letter = dead_letter(s, DeadLetterAt::Sequence(at), handler, 1);
+    sqlx::query(
+        "INSERT INTO dead_letters (domain, edition, root, at_kind, at, component, letter) \
+         VALUES (?, ?, ?, 0, ?, ?, ?)",
+    )
+    .bind(s.aggregate.to_string())
+    .bind(s.edition.unwrap_or_default().to_string())
+    .bind(s.root.as_bytes().to_vec())
+    .bind(at.to_be_bytes().to_vec())
+    .bind(handler.to_string())
+    .bind(letter.letter.encode_to_vec())
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
 /// A store at `path` as a build of `level` left it: stream 1's two events,
 /// both handlers' positions on it, and the letters the ledger keeps, of ids
 /// 1 to 4: two about stream 1, the first at its position there, which is
@@ -520,8 +547,7 @@ async fn put_row(
 /// has no position; and one about stream 3. From 0016 on the first three
 /// park their streams.
 async fn seeded(path: &std::path::Path, level: u64) {
-    use angzarr_ports::contract::{dead_letter, page};
-    use angzarr_ports::DeadLetterAt;
+    use angzarr_ports::contract::page;
     use prost::Message;
     use sqlx::Connection;
     let mut conn = shipped_to(path, level).await;
@@ -540,11 +566,7 @@ async fn seeded(path: &std::path::Path, level: u64) {
     let letters = [(1, 1, true), (2, 1, true), (3, 2, true), (4, 3, false)];
     for (id, about, parks) in letters {
         let s = root("order", about);
-        let letter = dead_letter(s, DeadLetterAt::Sequence(id), LEDGER, 1);
-        let sql = "INSERT INTO dead_letters \
-                   (domain, edition, root, letter, at_kind, at, component) \
-                   VALUES (?1, ?2, ?3, ?5, 0, unhex(printf('%016x', ?4)), 'order-ledger')";
-        put_row(&mut conn, sql, s, id as i64, letter.letter.encode_to_vec()).await;
+        put_letter(&mut conn, LEDGER, s, id).await;
         if parks && level >= 16 {
             let sql = "INSERT INTO park_marks (domain, edition, root, letter, component) \
                        VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
@@ -637,29 +659,105 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
     }
 }
 
-/// Why: this is OPEN, not a rule. A build before migration 0016 recorded no
-/// park: it held a stream whose handler's position is at a letter. The
-/// upgrade gives such a stream neither a park nor a mark, so nothing that
-/// reads what a handler waits on finds it. Whether it is to be tried again
-/// or parked is the owner's to decide; this states what is so until then,
-/// and changes with the decision.
+/// `conn`, of a build of `level`, given what its builds leave of the ledger
+/// and the wallet on their streams, each a way
+/// to be held, or not.
+async fn seed_held(conn: &mut sqlx::SqliteConnection, level: u64) {
+    use angzarr_ports::contract::page;
+    use angzarr_ports::StreamRef;
+    use prost::Message;
+    let stream = |n| root("order", n);
+    let edition = StreamRef::in_edition("order", "what-if", stream(1).root);
+    for (handler, s, next, letter) in [
+        // Held, on main, and past what one byte counts in an edition.
+        (LEDGER, stream(1), 1, Some(1)),
+        (LEDGER, edition, 300, Some(300)),
+        // Moved past its letter, and a letter ahead of the position.
+        (LEDGER, stream(3), 5, Some(4)),
+        (LEDGER, stream(4), 1, Some(2)),
+        // Held by the wallet's letter, not by the ledger's.
+        (LEDGER, stream(5), 1, None),
+        (WALLET, stream(5), 1, Some(1)),
+        // Purged: the position stays, the letters are gone.
+        (LEDGER, stream(6), 2, Some(2)),
+        (LEDGER, stream(7), 1, Some(1)),
+    ] {
+        let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
+                   VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
+        put_row(conn, sql, s, next, handler.into()).await;
+        if let Some(at) = letter {
+            put_letter(conn, handler, s, at).await;
+        }
+    }
+    // Held at its first event, the position's row not yet written.
+    put_letter(conn, LEDGER, stream(2), 0).await;
+    let tombstone = angzarr_ports::tombstone::page(2);
+    for (n, event) in [page(0, 1), page(1, 1), tombstone].into_iter().enumerate() {
+        let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+                   VALUES (?, ?, ?, ?, ?, 1)";
+        put_row(conn, sql, stream(6), n as i64, event.encode_to_vec()).await;
+    }
+    let mut purges = vec![
+        "DELETE FROM events WHERE root = ? AND sequence < 2",
+        "DELETE FROM dead_letters WHERE root = ?",
+    ];
+    if level >= 16 {
+        // Parked, by the letter at its position.
+        purges.push(
+            "INSERT INTO park_marks (component, domain, edition, root, letter) \
+             SELECT component, domain, edition, root, id FROM dead_letters WHERE root = ?",
+        );
+    }
+    for (sql, s) in purges.into_iter().zip([stream(6), stream(6), stream(7)]) {
+        let run = sqlx::query(sql).bind(s.root.as_bytes().to_vec());
+        run.execute(&mut *conn).await.unwrap();
+    }
+}
+
+/// Why (ruling 86): a build before migration 0016 recorded no park: it held
+/// a stream by a letter at the very sequence its handler's position is at,
+/// 0 where it has none. A start finds what waits by the marks alone, so an
+/// upgrade that marked none would leave such a stream held for ever, with
+/// nobody told. It is left unfinished, main's or an edition's, at the
+/// position it is at: the start tries it once more, and a failure parks it
+/// then. A letter the handler moved past, or has not come to, holds nothing,
+/// nor does another handler's; a purge took its stream's letters; and a
+/// stream already parked stays parked.
 #[tokio::test]
-async fn a_stream_held_before_parks_were_recorded_has_no_mark_yet() {
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, PositionKey, PositionStore};
-    for level in UNMARKED_LEVELS.into_iter().filter(|level| *level < 16) {
+async fn a_stream_held_before_parks_were_recorded_is_left_unfinished() {
+    use angzarr_ports::{Position, PositionStore, StreamRef, Waiting};
+    use sqlx::Connection;
+    let first = root("order", 1);
+    let edition = StreamRef::in_edition("order", "what-if", first.root);
+    for level in UNMARKED_LEVELS {
         let path = database();
-        seeded(&path, level).await;
+        let mut conn = shipped_to(&path, level).await;
+        seed_held(&mut conn, level).await;
+        conn.close().await.unwrap();
         let store = crate::test_database::open(&path).await.unwrap();
-        let stream = root("order", 1);
-        let of = PositionKey {
-            handler: LEDGER,
-            stream,
+        let listed = async |handler| {
+            let waiting = store.waiting(handler).await.unwrap();
+            let listed = waiting.into_iter().map(|(stream, at, _)| (stream, at));
+            listed.collect::<Vec<_>>()
         };
-        let at = store.position(of).await.unwrap().next;
-        let letters = store.dead_letters(stream).await.unwrap();
-        assert_eq!(letters[0].at, DeadLetterAt::Sequence(at), "held there");
-        assert_eq!(store.park_mark(LEDGER, stream).await, Ok(vec![]));
-        assert_eq!(store.waiting(LEDGER).await, Ok(vec![]), "from {level}");
+        let waits = |s: StreamRef<'_>, next, waiting: &Waiting| {
+            let waiting = Some(waiting.clone());
+            (s.to_cover(), Position { next, waiting })
+        };
+        let unfinished = Waiting::Unfinished;
+        let last = match level < 16 {
+            true => unfinished.clone(),
+            false => Waiting::Failed("dead-lettered".to_string()),
+        };
+        let want = [
+            waits(first, 1, &unfinished),
+            waits(root("order", 2), 0, &unfinished),
+            waits(root("order", 7), 1, &last),
+            waits(edition, 300, &unfinished),
+        ];
+        assert_eq!(listed(LEDGER).await, want, "from {level}");
+        let want = [waits(root("order", 5), 1, &unfinished)];
+        assert_eq!(listed(WALLET).await, want, "from {level}");
     }
 }
 

@@ -174,6 +174,9 @@ pub enum Handled<A = ()> {
     /// A failure that may pass. Nothing landed. The hub marks the stream,
     /// holds it and tries again.
     Failed(CodedError),
+    /// [`Handled::Failed`], for a failure of the aggregate `target`, which
+    /// the step needs: the mark names it.
+    TargetFailed { target: String, error: CodedError },
     /// A failure that was given up on: its letter, what the letter parks and
     /// [`Book::parked`] have landed in one write. The stream waits for its
     /// release.

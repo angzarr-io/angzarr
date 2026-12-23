@@ -8,6 +8,12 @@
 -- handler stopped at the stream's first event.
 ALTER TABLE positions ADD COLUMN waiting TEXT;
 
+-- The aggregate whose failure `waiting` is, where the handler waits for that
+-- target; NULL for a failure of its own and for one nobody named, and only
+-- ever beside a failure.
+ALTER TABLE positions ADD COLUMN target TEXT
+CHECK (target IS NULL OR (target <> '' AND ifnull(waiting, '') <> ''));
+
 -- What a start reads: one handler's streams that wait, in stream order,
 -- whatever the number of streams it has handled.
 CREATE INDEX positions_waiting ON positions (handler, domain, edition, root)
@@ -20,6 +26,20 @@ INSERT INTO positions (handler, domain, edition, root, next, waiting)
 SELECT DISTINCT component, domain, edition, root, 0, 'dead-lettered'
 FROM park_marks
 WHERE true
+ON CONFLICT (domain, edition, root, handler) DO UPDATE SET waiting = excluded.waiting;
+
+-- A build before 0016 recorded no park: it held a stream by its handler's
+-- letter about the very event the handler's position is at, 0 where it has
+-- none. Each such stream is left unfinished, so that the first start tries
+-- it once more, and a failure parks it then. A letter the handler moved past
+-- holds nothing, and a stream marked above keeps its mark.
+INSERT INTO positions (handler, domain, edition, root, next, waiting)
+SELECT l.component, l.domain, l.edition, l.root, 0, ''
+FROM dead_letters AS l
+LEFT JOIN positions AS p ON p.domain = l.domain AND p.edition = l.edition
+    AND p.root = l.root AND p.handler = l.component
+WHERE l.at_kind = 0 AND l.at = unhex(printf('%016x', ifnull(p.next, 0)))
+    AND p.waiting IS NULL
 ON CONFLICT (domain, edition, root, handler) DO UPDATE SET waiting = excluded.waiting;
 
 -- The last letter parking a stream leaves (its replay landed, or it was
@@ -36,7 +56,7 @@ WHEN NOT EXISTS (
 BEGIN
     INSERT INTO positions (handler, domain, edition, root, next, waiting)
     VALUES (OLD.component, OLD.domain, OLD.edition, OLD.root, 0, '')
-    ON CONFLICT (domain, edition, root, handler) DO UPDATE SET waiting = '';
+    ON CONFLICT (domain, edition, root, handler) DO UPDATE SET waiting = '', target = NULL;
 END;
 
 -- A suspension holds one stream, in its edition alone, or a whole aggregate

@@ -262,6 +262,7 @@ fn an_attempt_is_told_of_the_failures_in_a_row_before_it() {
     let first = Hold {
         failures: 1,
         error: unreachable_target(),
+        target: None,
     };
     assert_eq!(next_hold(&mut lanes), Some(first));
     lanes.finished(&ledger(1), held(seconds(1)));

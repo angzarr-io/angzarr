@@ -106,7 +106,8 @@ struct Task {
 enum Stuck {
     /// Another copy of the handler moved the position.
     Moved,
-    Failed(CodedError),
+    /// The failure, and the aggregate whose it is if not the handler's own.
+    Failed(CodedError, Option<String>),
 }
 
 /// How a turn ended: in the store, and for what runs next.
@@ -129,17 +130,20 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let position = match self.positions.position(stream).await {
             Ok(position) => position,
             Err(error) => {
-                let (_, held) = self.held(task, self.handler.coded(&error), false);
+                let (_, held) = self.held(task, (self.handler.coded(&error), None), false);
                 return ((Left::AsItWas, held), None);
             }
         };
         let step = Box::pin(self.step(stream, &position, task.clone(), page));
         let ended = unless_panicked(step).await;
-        let ended = ended.unwrap_or_else(|| Err(Stuck::Failed(CodedError::panicked())));
+        let ended = ended.unwrap_or_else(|| Err(Stuck::Failed(CodedError::panicked(), None)));
         match ended {
             Ok(ended) => ended,
             Err(Stuck::Moved) => (moved(&position), None),
-            Err(Stuck::Failed(error)) => (self.failed(stream, &position, task, error).await, None),
+            Err(Stuck::Failed(error, target)) => {
+                let why = (error, target);
+                (self.failed(stream, &position, task, why).await, None)
+            }
         }
     }
 
@@ -183,7 +187,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             }
         };
         match read {
-            Read::Missing(sequence) => Err(Stuck::Failed(missing(sequence))),
+            Read::Missing(sequence) => Err(Stuck::Failed(missing(sequence), None)),
             Read::End => {
                 if marked {
                     self.save(&task, stream, (next, next), None).await?;
@@ -223,9 +227,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                     (next, Some(answer))
                 }
                 // It names no event of its book, or one past it.
-                Handled::To { .. } => return Err(Stuck::Failed(CodedError::unhandled())),
+                Handled::To { .. } => return Err(Stuck::Failed(CodedError::unhandled(), None)),
                 Handled::Moved => return Err(Stuck::Moved),
-                Handled::Failed(error) => return Err(Stuck::Failed(error)),
+                Handled::Failed(error) => return Err(Stuck::Failed(error, None)),
+                Handled::TargetFailed { target, error } => {
+                    return Err(Stuck::Failed(error, Some(target)))
+                }
                 Handled::Parked => return Ok((PAUSED, None)),
             }
         } else {
@@ -241,7 +248,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         Ok(((left, Outcome::At { next, more }), answer))
     }
 
-    /// The stream is held for `error`, and marked if it is not yet. A mark
+    /// The stream is held for `why`, and marked if it is not yet. A mark
     /// that stands is left: it says why, unless it said only that work is
     /// owed.
     async fn failed(
@@ -249,28 +256,40 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         stream: &StreamKey,
         position: &Position,
         task: &Task,
-        error: CodedError,
+        why: (CodedError, Option<String>),
     ) -> Ended {
-        if matches!(position.waiting, Some(Waiting::Failed(_))) {
-            return self.held(task, error, true);
+        if matches!(&position.waiting, Some(waiting) if *waiting != Waiting::Unfinished) {
+            return self.held(task, why, true);
         }
-        let failed = Some(Waiting::Failed(error.key.clone()));
+        let failed = Some(Waiting::of(&why.0.key, why.1.as_deref()));
         let saved = self.save(task, stream, (position.next, position.next), failed);
         match saved.await {
-            Ok(()) => self.held(task, error, true),
+            Ok(()) => self.held(task, why, true),
             Err(Stuck::Moved) => moved(position),
-            Err(Stuck::Failed(_)) => self.held(task, error, position.waiting.is_some()),
+            Err(Stuck::Failed(..)) => self.held(task, why, position.waiting.is_some()),
         }
     }
 
-    fn held(&self, task: &Task, error: CodedError, marked: bool) -> Ended {
+    fn held(
+        &self,
+        task: &Task,
+        (error, target): (CodedError, Option<String>),
+        marked: bool,
+    ) -> Ended {
         let failures = task.hold.as_ref().map_or(0, |hold| hold.failures);
         let after = self.retry.after(failures, self.time.draw());
         let left = match marked {
             true => Left::Marked { more: true },
             false => Left::Unsaved(after),
         };
-        (left, Outcome::Held { after, error })
+        (
+            left,
+            Outcome::Held {
+                after,
+                error,
+                target,
+            },
+        )
     }
 
     async fn is_paused(&self, stream: &StreamKey) -> Result<bool, Stuck> {
@@ -301,7 +320,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     fn stuck(&self, error: &StoreError) -> Stuck {
         match error.first() {
             StoreError::PositionMoved { .. } => Stuck::Moved,
-            _ => Stuck::Failed(self.handler.coded(error)),
+            _ => Stuck::Failed(self.handler.coded(error), None),
         }
     }
 

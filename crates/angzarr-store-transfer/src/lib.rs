@@ -20,7 +20,7 @@
 //! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 8, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
-//! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N", "waiting": "..."}}`, `waiting` absent while it waits on nothing | position above 0 or waiting |
+//! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N", "waiting": "...", "target": "..."}}`, `waiting` absent while it waits on nothing, `target` where no aggregate's failure is named | position above 0 or waiting |
 //! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
 //! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay], "parks": Cover}}`, `replays` absent with none, `parks` absent while it parks none | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "..."}}`, `root` absent for the whole aggregate, `edition` for main, `component` for every event handler | suspension in place |
@@ -52,7 +52,9 @@
 //!   is.
 //! - **What a handler waits on crosses with its position**: `waiting` is the
 //!   stable code of the failure that stopped it on the stream, or `""` for
-//!   work it has not finished, and holds nothing of an event or a message.
+//!   work it has not finished, and holds nothing of an event or a message;
+//!   `target` is the aggregate whose failure it is, where it is not the
+//!   handler's own, and beside no failure it is refused.
 //!   A handler stopped at a stream's first event is a position at `"0"`.
 //! - **A park mark crosses with its letters** (decision 14.168): a letter
 //!   in its receiver's park mark says the stream it parks (`parks`), and

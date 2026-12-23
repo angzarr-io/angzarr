@@ -54,6 +54,7 @@ pub(crate) enum Positions {
     Handler,
     Next,
     Waiting,
+    Target,
 }
 
 #[derive(Iden, Clone, Copy)]

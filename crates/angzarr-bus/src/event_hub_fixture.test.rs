@@ -302,6 +302,8 @@ pub(crate) fn unreadable() -> StoreError {
 pub(crate) enum Does {
     /// It fails under this code.
     Fails(&'static str),
+    /// The aggregate of this name fails it, under the code `target-away`.
+    FailsAt(&'static str),
     /// It gives up: its letter and the park land, under this code.
     Parks(&'static str),
     Panics,
@@ -488,6 +490,10 @@ impl Handler for Ledger {
                 Some(Does::StopsAt(next)) => self.handled(&book, next).await,
                 Some(Does::Claims(next)) => Handled::To { next, answer: next },
                 Some(Does::Fails(code)) => Handled::Failed(failure(code)),
+                Some(Does::FailsAt(target)) => Handled::TargetFailed {
+                    target: target.to_string(),
+                    error: failure("target-away"),
+                },
                 Some(Does::Parks(code)) => self.parked(&book, code).await,
                 Some(Does::Panics) => panic!("the test's own: business code that panics"),
                 Some(Does::Waits(gate)) => {

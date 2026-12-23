@@ -508,7 +508,7 @@ impl<'p> Decoder<'p> {
                 handler: p.handler.clone(),
                 position: Position {
                     next: p.next.0,
-                    waiting: p.waiting.as_deref().map(Waiting::of_code),
+                    waiting: waiting(p, line)?,
                 },
             },
             v8::Record::ReactorState(r) => ImportRow::ReactorState {
@@ -660,6 +660,20 @@ impl<'p> Decoder<'p> {
             Value::Array(items) => items.iter().try_for_each(|v| self.resolved(v, line)),
             _ => Ok(()),
         }
+    }
+}
+
+/// What `position`, read at `line`, says of the wait: a target it names is
+/// a failure's, or the line is refused.
+fn waiting(position: &v8::PositionRecord, line: u64) -> Result<Option<Waiting>, ImportError> {
+    let target = position.target.as_deref();
+    let waiting = (position.waiting.as_deref()).map(|code| Waiting::of(code, target));
+    match waiting.as_ref().and_then(Waiting::target) == target {
+        true => Ok(waiting),
+        false => Err(ImportError::Unparsable {
+            line,
+            ext_err_txt: "`target` beside no failure".to_string(),
+        }),
     }
 }
 

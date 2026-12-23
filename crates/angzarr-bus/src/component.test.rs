@@ -150,6 +150,7 @@ fn a_held_stream_is_tried_again_once_its_delay_has_passed() {
     let hold = Hold {
         failures: 1,
         error: unreachable_target(),
+        target: None,
     };
     let again = Behind {
         stream: ledger(1),
@@ -236,6 +237,7 @@ fn a_book_whose_step_panics_holds_its_stream_with_the_panic() {
     let hold = Hold {
         failures: 1,
         error: CodedError::panicked(),
+        target: None,
     };
     assert_eq!(rig.gated.last_handed().hold, Some(hold));
 }

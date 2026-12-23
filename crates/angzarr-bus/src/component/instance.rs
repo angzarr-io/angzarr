@@ -113,6 +113,7 @@ impl<S: Step> Instance<S> {
             Outcome::Held {
                 after: RetryPolicy::default().after(failures, self.time.draw()),
                 error: CodedError::panicked(),
+                target: None,
             }
         });
         self.free(Some(how));

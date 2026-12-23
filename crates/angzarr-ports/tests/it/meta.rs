@@ -91,6 +91,8 @@ enum Bug {
     MarkUnconditional,
     /// A mark lands without what it says of the wait.
     WaitingDropped,
+    /// A mark keeps a wait for a target as the handler's own failure.
+    TargetDropped,
     /// A step that moves its position clears the wait, whatever its mark says.
     MoveClearsTheWait,
     /// The streams waited on are every handler's.
@@ -503,6 +505,8 @@ enum Bug {
     ExportKeepsZeroPositions,
     /// It exports a position without what it says of the wait.
     ExportDropsWaiting,
+    /// It exports a wait for a target as the handler's own failure.
+    ExportDropsTarget,
     /// The export gives dead letters only about streams holding events.
     ExportLettersOfEventStreamsOnly,
     /// The export gives a stream's letters by component first.
@@ -545,6 +549,8 @@ enum Bug {
     ImportDropsPositions,
     /// It lands a position without what it says of the wait.
     ImportDropsWaiting,
+    /// It lands a wait for a target as the handler's own failure.
+    ImportDropsTarget,
     /// An import drops the snapshots.
     ImportDropsSnapshots,
     /// An import drops the dead letters.
@@ -1026,6 +1032,7 @@ impl Broken {
             let waiting = match self.bug {
                 Bug::WaitingDropped => None,
                 Bug::MoveClearsTheWait if next != expected => None,
+                Bug::TargetDropped => target_dropped(&mark.waiting),
                 _ => mark.waiting.clone(),
             };
             positions.push(Mark {
@@ -2954,6 +2961,13 @@ impl Broken {
                     }
                 }
             }
+            Bug::ExportDropsTarget => {
+                for row in group {
+                    if let ExportRow::Position { position, .. } = row {
+                        position.waiting = target_dropped(&position.waiting);
+                    }
+                }
+            }
             Bug::ExportKeepsZeroPositions => self.zero_positions(group, &stream).await?,
             _ => {}
         }
@@ -3077,12 +3091,9 @@ fn records_in_editions_held(rows: &[ImportRow]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// `row` waiting on nothing, if it is a position: what ImportDropsWaiting
-/// lands.
-fn wait_dropped(row: &mut ImportRow) {
-    if let ImportRow::Position { position, .. } = row {
-        position.waiting = None;
-    }
+/// `waiting` without the target it names.
+fn target_dropped(waiting: &Option<Waiting>) -> Option<Waiting> {
+    (waiting.as_ref()).map(|waiting| Waiting::of(waiting.code(), None))
 }
 
 /// `row` with no replay, if it is a letter: what ImportDropsReplays lands.
@@ -3093,6 +3104,18 @@ fn replays_dropped(row: &mut ImportRow) {
 }
 
 impl Broken {
+    /// Each position of `rows` waiting on nothing, or on no target.
+    fn bend_waits(&self, rows: &mut [ImportRow]) {
+        for row in rows {
+            if let ImportRow::Position { position, .. } = row {
+                position.waiting = match self.bug {
+                    Bug::ImportDropsTarget => target_dropped(&position.waiting),
+                    _ => None,
+                };
+            }
+        }
+    }
+
     /// The rows as the import bug bends them, or the bug's own refusal.
     fn bent_import(&self, rows: &[ImportRow]) -> Result<Vec<ImportRow>, StoreError> {
         let mut rows = rows.to_vec();
@@ -3185,7 +3208,7 @@ impl Broken {
                 });
             }
             Bug::ImportDropsPositions => rows.retain(|r| !matches!(r, ImportRow::Position { .. })),
-            Bug::ImportDropsWaiting => rows.iter_mut().for_each(wait_dropped),
+            Bug::ImportDropsWaiting | Bug::ImportDropsTarget => self.bend_waits(&mut rows),
             Bug::ImportDropsSnapshots => rows.retain(|r| !matches!(r, ImportRow::Snapshot { .. })),
             Bug::ImportDropsLetters => rows.retain(|r| !matches!(r, ImportRow::DeadLetter(_))),
             Bug::ImportDropsReactorStates => {
@@ -3505,6 +3528,7 @@ fn the_waiting_checks_catch_a_wait_lost_misplaced_or_unlisted() {
         a_mark_says_its_root_waits_beside_its_position,
         broken,
         WaitingDropped,
+        TargetDropped,
         PositionIgnoresHandler,
     );
     catches!(
@@ -3590,6 +3614,7 @@ fn the_carried_wait_checks_catch_a_wait_left_behind() {
         export_gives_what_a_handler_waits_on_with_its_position,
         broken,
         ExportDropsWaiting,
+        ExportDropsTarget,
         ExportPositionsOfEventStreamsOnly,
     );
     catches!(
@@ -3601,6 +3626,7 @@ fn the_carried_wait_checks_catch_a_wait_left_behind() {
         an_imported_position_waits_as_it_did,
         broken,
         ImportDropsWaiting,
+        ImportDropsTarget,
         ImportDropsPositions,
     );
     catches!(

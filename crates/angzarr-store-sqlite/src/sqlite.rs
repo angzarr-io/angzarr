@@ -2414,13 +2414,15 @@ fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
     Ok(((aggregate, edition, root), cover))
 }
 
-/// The position in `row`'s columns `(next, waiting)` from `first` on.
+/// The position in `row`'s columns `(next, waiting, target)` from `first` on.
 fn stored_position(row: &SqliteRow, first: usize) -> Result<Position, StoreError> {
     let next: i64 = row.try_get(first).map_err(unavailable)?;
     let waiting: Option<String> = row.try_get(first + 1).map_err(unavailable)?;
+    let target: Option<String> = row.try_get(first + 2).map_err(unavailable)?;
+    let waiting = waiting.as_deref();
     Ok(Position {
         next: next.unsigned_abs(),
-        waiting: waiting.as_deref().map(Waiting::of_code),
+        waiting: waiting.map(|code| Waiting::of(code, target.as_deref())),
     })
 }
 

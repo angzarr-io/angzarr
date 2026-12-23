@@ -64,7 +64,8 @@ pub struct SnapshotRecord {
 
 /// A handler's next sequence on a stream, and what it waits on there: a
 /// failure's stable code, or `""` for work it has not finished; absent
-/// while it waits on nothing.
+/// while it waits on nothing. `target` is the aggregate whose failure it is,
+/// absent where that is not named.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PositionRecord {
@@ -73,6 +74,8 @@ pub struct PositionRecord {
     pub next: Count,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// A reactor's state on a stream it reacts to (`Cover`, `Snapshot`).
