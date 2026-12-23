@@ -48,6 +48,22 @@
 //! session, and a message held back in the feed would be counted for a
 //! redelivery its handler never saw. The bus counts them.
 //!
+//! # What a handler can miss
+//!
+//! The stream keeps a message for [`Settings::max_age`], an hour by default,
+//! whether or not every consumer has had it. One that goes first is never told
+//! of, and nothing says so: no error, no mark, no log. Its event is in the
+//! store, and its handler is given it with the next event of its stream; a
+//! stream that never has another stays behind. So the retention is
+//! - **how long a handler may be away.** One that returns later is brought what
+//!   the stream still holds, whether its consumer was kept or made again;
+//! - **how far behind an attached handler may be.** While its window is full
+//!   ([`Settings::window`]) the server brings it nothing more, and what waits
+//!   there grows old. A slow handler misses events though it was never away.
+//!
+//! A host sets it above the longest absence and the longest delay it expects,
+//! and [`Settings::max_bytes`] to hold as much.
+//!
 //! # Dependencies
 //!
 //! - `async-nats`, NATS's official Rust client (owner ruling 2026-12-09:
@@ -75,6 +91,7 @@ use std::sync::Arc;
 
 use angzarr_bus::{Codec, DecodeOnce, Opening, Page, Publish, PullTransport, Scope, Start};
 use angzarr_proto::v1::Cover;
+use async_nats::connection::State;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
 pub use async_nats::jetstream::stream::StorageType;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
@@ -143,15 +160,32 @@ pub struct Settings {
     /// refused.
     pub max_messages: i64,
     /// How long a message is kept, zero for ever: older ones are removed,
-    /// and reached by catch-up from the store. An hour by default: the
-    /// stream is the live feed, not the log.
+    /// read by a consumer or not, and nothing says so ([what a handler can
+    /// miss](crate#what-a-handler-can-miss)). An hour by default: the stream is
+    /// the live feed, not the log.
     pub max_age: Duration,
-    /// How many servers of a cluster keep each message (at most 5).
+    /// How many servers of a cluster keep each message (at most 5). 1 by
+    /// default, with which an event the server said it stored can be gone: it
+    /// answers before the message is on the disk, which it [syncs every two
+    /// minutes][sync], so a machine that loses its power loses what came since;
+    /// and with [`StorageType::Memory`] a restart loses all. The publisher's
+    /// position is past those events, and does not send them again. More
+    /// replicas, on machines that do not fail together, or `sync_interval:
+    /// always` on the server, close this.
+    ///
+    /// [sync]: https://docs.nats.io/running-a-nats-service/configuration
     pub replicas: usize,
     /// Where the server keeps the stream: files, or memory.
     pub storage: StorageType,
-    /// How long a publish's message id is remembered to drop a repeat;
-    /// zero for the server's default.
+    /// How long a publish's message id is remembered to [drop a repeat][ids];
+    /// zero for the server's default, two minutes. The id is the event's stream
+    /// and sequence, not its content. An event store put back from a backup
+    /// writes other events at sequences it had used: one published within this
+    /// time of the old one is answered as stored, and the server keeps the old
+    /// one. A host that puts a store back lets this time pass before it
+    /// publishes.
+    ///
+    /// [ids]: https://docs.nats.io/learn/jetstream/publishing
     pub duplicate_window: Duration,
 }
 
@@ -266,7 +300,8 @@ impl NatsTransport {
     /// message dropped at a limit the consumer had, or one of an aggregate that
     /// is new in `scope`.
     ///
-    /// Once this returns, what is published is delivered.
+    /// Once this returns, what is published is delivered, if the handler comes to
+    /// it while the stream [still holds it](crate#what-a-handler-can-miss).
     ///
     /// # Errors
     ///
@@ -302,7 +337,9 @@ impl NatsTransport {
     ///
     /// # Errors
     ///
-    /// [`NatsError::Close`].
+    /// [`NatsError::Close`]: the server refused, or did not answer. It may have
+    /// removed the consumer, or do so yet: a client that is not connected sends
+    /// the request when it is again.
     pub async fn remove_consumer(&self, consumer: &str) -> Result<(), NatsError> {
         let stream = &self.settings.stream;
         let removed = (self.context)
@@ -433,6 +470,12 @@ impl Publish for NatsTransport {
     /// stored after its successors at the next attempt ([the order
     /// trap](https://docs.nats.io/learn/jetstream/advanced-publishing)).
     /// A page the codec cannot encode is refused before anything is sent.
+    ///
+    /// While the client is not connected it fails at once. The client would
+    /// keep the message to send later, and the caller would wait out the
+    /// context's timeout to learn what is known already, with every other
+    /// stream waiting for its turn. A server that is connected and does not
+    /// answer costs that timeout.
     async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [Page]) -> Result<(), NatsError> {
         let subject = subject::of(&self.settings.prefix, stream);
         let failed = |sequence: u64, error: &dyn std::fmt::Display| NatsError::Publish {
@@ -453,6 +496,10 @@ impl Publish for NatsTransport {
             .collect::<Result<Vec<_>, _>>()?;
         for page in encoded {
             let sequence = page.plain_sequence();
+            let connection = self.context.client().connection_state();
+            if connection != State::Connected {
+                return Err(failed(sequence, &connection));
+            }
             let outgoing = PublishMessage::build()
                 .payload(page.encode_to_vec().into())
                 .message_id(subject::message_id(&subject, sequence));
