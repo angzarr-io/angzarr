@@ -119,6 +119,7 @@ mod digest;
 mod driven_kernel;
 mod driver;
 mod error;
+mod event_handler;
 mod failures;
 mod fixture;
 mod halts;
@@ -259,6 +260,7 @@ pub use error::{
     class, Class, Downstream, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
     StepError, UpcastError, UpcasterUndescribed,
 };
+pub use event_handler::{Answered, EventHandler};
 pub use failures::{
     FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
 };

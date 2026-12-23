@@ -34,7 +34,7 @@ pub(crate) struct Db {
     positions: BTreeMap<Vec<u8>, (Cover, u64)>,
     /// A book whose events hold this sequence fails before it commits,
     /// once: a crash between being handed it and committing it.
-    crash_before_commit: Option<u64>,
+    pub(crate) crash_before_commit: Option<u64>,
     /// Its database cannot be opened: every position query fails.
     closed: bool,
     /// Its business code is broken: every book fails, a bug, until mended.
