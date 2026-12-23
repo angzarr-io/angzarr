@@ -1,8 +1,8 @@
 //! angzarr's component contract, `io.angzarr.component.v1` (decisions
 //! 14.64 and 14.78): what each kind of business logic takes and answers
 //! (docs/design/handler-contract.md), and the services a business process
-//! serves for its one component, as tonic client and server stubs, and
-//! nothing tied to how they are reached.
+//! serves for its one component, each a trait, and nothing tied to how they
+//! are reached.
 //!
 //! - **Command handler** (an aggregate's): `Handle` takes a command
 //!   (`HandleRequest`, with the `window` of an AGGREGATE_HANDLES command)
@@ -22,10 +22,13 @@
 //! - **Projector**: `Project`. **Upcaster**: `Upcast`. **Component**:
 //!   `Describe`, answering core's `ComponentDescriptor`.
 //!
-//! With feature `services`: `v1::command_handler_service_server::{CommandHandlerService,
-//! CommandHandlerServiceServer}` and its client, and so on for every
-//! service. Without it, the messages alone, as angzarr-router, the
-//! business-side dispatcher, takes them. Every message carries core's books read-only
+//! `v1::CommandHandlerService`, and so on for every service, is the trait
+//! generated from it: its message and a `Deadline` in, the message or a
+//! `CodedError` out, tonic-free. With feature `services`, the tonic stubs and,
+//! over them, `v1::command_handler_service_grpc::{Client, Server}`: the trait
+//! reached over gRPC, and an implementation of it served. Without it, the
+//! messages and the traits alone, as angzarr-router, the business-side
+//! dispatcher, takes them. Every message carries core's books read-only
 //! (`angzarr_proto::v1`, re-exported as [`angzarr_proto`]). So one set of
 //! types serves the kernel in process and a child or a coordinator over
 //! gRPC. angzarr-embedded's host

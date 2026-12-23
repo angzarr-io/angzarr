@@ -88,7 +88,7 @@ flowchart TB
   second home is a place for the two to disagree.
 - **The kernel is one crate.** Beside the pipeline it holds the `Payload`
   trait, `pack`, `type_name` and `Decoder`; the `Upcaster` (the in-process
-  `UpcastPort`), for events and commands; the `Catalog`, the mirror of the
+  `UpcasterService`), for events and commands; the `Catalog`, the mirror of the
   `ComponentDescriptor`s registered, beside the `Registry`'s handlers; and
   the golden replay fixtures. The store port is opaque. The id helpers are
   angzarr-proto's own (`angzarr_proto::ids`, re-exported as
@@ -457,11 +457,10 @@ impl Registry {
     pub fn register<D: Aggregate>(&mut self, descriptor: ComponentDescriptor, upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>)
         -> Result<&mut Self, Misconfigured>;  // written by hand
-    pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
+    pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandlerService + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
-    pub fn remote(&mut self, aggregate: &str, coordinator: impl CoordinatorPort + 'static)
+    pub fn remote(&mut self, aggregate: &str, coordinator: impl CommandHandlerCoordinatorService + 'static)
         -> Result<&mut Self, Misconfigured>;
-    pub fn target(&self, aggregate: &str) -> Option<Target<'_>>;  // Local(&dyn DynCommandHandler) | Remote(&dyn CoordinatorPort)
     pub fn catalog(&self) -> &Catalog;                         // what is registered, read-only
 }
 ```
@@ -474,9 +473,11 @@ manager's starting types, a policy's input aggregates, a
 projector's input aggregates), with what its payloads are upcast through; the
 business-blind steps (`check`, the coordinator's snapshot choice and start
 rule) and a `CatchUp` read only it. The `Registry` holds the catalog and
-the handler behind each entry: an aggregate's `CommandHandler` (and a typed
-aggregate's factory and upcaster), a policy's `PolicyComponent`, a projector's
-`ProjectorHandler`, a remote aggregate's `CoordinatorPort`. Every registration
+the handler behind each entry: an aggregate's `CommandHandlerService` (and a typed
+aggregate's factory and upcaster), a policy's `PolicyService`, a projector's
+`ProjectorService`, a remote aggregate's `CommandHandlerCoordinatorService`,
+each the trait generated from its service in the spec, one interface
+whether it answers in process or over gRPC. Every registration
 answers `Result<_, Misconfigured>`, the same way for every kind; a refused
 one lists and keeps nothing, and none panics. One validator decides it
 (decision 14.65): `validate_descriptor` holds every descriptor, a Rust
@@ -493,22 +494,21 @@ another registry's kernel and another process are not seen. Each
 refusal is a spec key, verbatim (the descriptor rules' `ANGZARR_REASON_*`
 readiness keys, `ANGZARR_REASON_DUPLICATE_COMPONENT`).
 
-The kernel awaits each dispatch (angzarr-router's `CommandHandler`,
-`PolicyComponent` and `ProjectorHandler` return futures; it holds them as
-their boxed twins, `DynCommandHandler` and the rest). Business code stays
+The kernel awaits each dispatch (the generated service traits
+answer futures, each call with a `Deadline`; the kernel sets none). Business code stays
 synchronous: an in-process handler answers at once, a remote child's call
 is awaited.
 
-**The routing seam** (the `target` module). The registry resolves an aggregate name
-to a `Target`: `Local`, the pipeline above over the kernel's store,
-through its handler (in this process or a child's); or `Remote`, a
-`CoordinatorPort`, a coordinator elsewhere that owns the aggregate's streams:
+**The routing seam.** An aggregate is handled here, by the pipeline above
+over the kernel's store, through its handler (in this process or a
+child's); or it is remote, a
+`CommandHandlerCoordinatorService`, a coordinator elsewhere that owns the aggregate's streams:
 a command goes to its `handle` and a fact to its `record`, a client's or
 a reaction's alike, each with its provenance. An aggregate is one or the other, never both
 (`Misconfigured::DuplicateComponent`). An input for a remote aggregate, the
 application's or a policy's step, is checked and identified here, its
 command id fixed before it leaves so a retry is deduplicated there, then
-handed to the port; nothing of its stream is loaded or written here.
+handed to that coordinator; nothing of its stream is loaded or written here.
 **Remote stays remote** (owner rulings, 2026-10-30): a correlation its
 sender left unset is forwarded unset, so the remote coordinator applies its
 own defaults (a process manager's root, decision 14.31); and a policy,
@@ -567,7 +567,8 @@ every fact the descriptor has.
 decides anything by its type (a process manager's start rule) and before
 dispatch, through the aggregate's one upcaster: an in-process `Upcaster`
 (`Registry::upcast_with`, or the one a typed aggregate is registered with),
-or an upcaster sidecar's `UpcastPort` (`Registry::upcast_sidecar`). An
+or an upcaster sidecar (`Registry::upcast_sidecar`), both the generated
+`UpcasterService`, asked and its answer checked by angzarr-coordinator-base. An
 upcaster describes its rules (decision 14.155): an in-process one by the
 rules registered with it, a sidecar by its answer to `Describe`, which its
 coordinator gives it on every connection
@@ -587,7 +588,8 @@ exactly once, or split into parts (n, 0), (n, 1), ... with the count on
 event's place in one book with its meta (a meta-event page is kept as it
 is and never sent): any other keys are the rule's bug
 (`UpcastError::AnswerKeys`), and a split of a lone payload too
-(`UpcastError::LoneSplit`). A policy is handed a split's parts in one
+(`UpcastError::LoneSplit`, the upcaster's own failure, which reaches the
+kernel in `UpcastError::Rule`). A policy is handed a split's parts in one
 book, each output's trigger the part it names, and a position passes the
 stored event once, after all its parts. The router is handed
 the current type only. A payload whose upcast fails is
@@ -976,7 +978,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 
 ### Projectors
 
-A projector is ONE port, angzarr-router's `ProjectorHandler`: handed a
+A projector is ONE port, the generated `ProjectorService`: handed a
 book of one stream's events (`ProjectRequest`), it answers a
 `Projection`. A hand-written one, a generated one (through
 `markup::Projected`, its one instance handed each page it marks) and a
@@ -1048,7 +1050,7 @@ default at a tombstone before what follows folds. A projector that keeps
 state outside its projection (an external store) is handed the tombstone
 itself, by registering a handler for `StreamClosed`'s type name, to clear
 it; one with no handler skips it silently. A projector the framework does
-not hold the state of (a hand-written `ProjectorHandler`, or an
+not hold the state of (a hand-written `ProjectorService`, or an
 `AsyncProjector`'s one instance across streams) resets its own, per stream.
 An aggregate's `had_prior_events` therefore means
 events (or a starting state) SINCE the latest tombstone, as the kernel's
@@ -1075,7 +1077,8 @@ slots and marks only, never an event: each is read from the store when it
 is handed, and a delivery past its stream's mark waits while one fill
 reads the predecessors from the store and hands them first.
 
-- **Subscribe** a projector (angzarr-router's `ProjectorHandler`, boxed,
+- **Subscribe** a projector (a `Projector`: its name, its `ProjectorService` and
+  whether it keeps its own position,
   over a `Scope` of aggregates, at a `Credit` of instances)
   or the registry's policies and process managers (`Bus::registered`, each
   over its input aggregates, one event of a stream at a time); several subscriptions share one `Bus`,
@@ -1628,9 +1631,11 @@ impl<D: Aggregate> Stream<D> {
     pub fn decode_book(book: &EventBook, registry: &Registry) -> Result<Vec<Envelope<D::Event>>, KernelError>;
 }
 // a projector caught up from the store
-impl<P: ProjectorHandler> CatchUp<P> {
-    pub fn new(sources: &[&str], projector: P) -> Result<CatchUp<P>, Misconfigured>;    // held in memory
-    pub fn stored(sources: &[&str], projector: P) -> Result<CatchUp<P>, Misconfigured>; // in the store
+impl<P: ProjectorService> CatchUp<P> {
+    pub fn new(name: impl Into<String>, sources: &[&str], projector: P)
+        -> Result<CatchUp<P>, Misconfigured>;    // positions held in memory
+    pub fn tracked(name: impl Into<String>, sources: &[&str], projector: P, tracker: ..)
+        -> Result<CatchUp<P>, Misconfigured>;    // positions where the tracker keeps them
     pub async fn step<S: ReadStore + Store + Processed>(&mut self, store: &S, catalog: &Catalog)
         -> Result<Caught, KernelError>;
     pub async fn step_if_changed<S: ReadStore + Store + Changes>(&mut self, store: &S,
@@ -1650,7 +1655,7 @@ impl<'h, S> Bus<'h, S> {
     pub fn new(host: Host<'h, S>) -> Bus<'h, S>;
 }
 impl<S: ReadStore + Store + Processed + Watch> angzarr_bus::Bus for Bus<'_, S> {
-    type Projector = Box<dyn DynProjectorHandler>;
+    type Projector = Projector;
     type Policy = Subscribed;   // a registered policy or process manager: Bus::registered
     type Refused = Misconfigured;
     type Error = KernelError;
@@ -1661,14 +1666,14 @@ impl Registry {
         factory: impl Fn() -> D + Send + Sync + 'static) -> Result<&mut Self, Misconfigured>;
     pub fn register<D: Aggregate>(&mut self, descriptor: ComponentDescriptor, upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>) -> Result<&mut Self, Misconfigured>;
-    pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
+    pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandlerService + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
     pub fn policy<P: Policy>(&mut self, descriptor: ComponentDescriptor, policy: P) -> Result<&mut Self, Misconfigured>;  // one list, run in registration order
     pub fn described_policy(&mut self, descriptor: ComponentDescriptor,
-        policy: impl PolicyComponent + 'static) -> Result<&mut Self, Misconfigured>;
+        policy: impl PolicyService + 'static) -> Result<&mut Self, Misconfigured>;
     pub fn projector<P: AsyncProjector>(&mut self, descriptor: ComponentDescriptor, projector: P) -> Result<&mut Self, Misconfigured>;
     pub fn described_projector(&mut self, descriptor: ComponentDescriptor,
-        projector: impl ProjectorHandler + 'static) -> Result<&mut Self, Misconfigured>;
+        projector: impl ProjectorService + 'static) -> Result<&mut Self, Misconfigured>;
     pub fn catalog(&self) -> &Catalog;
 }
 // what is registered, read-only
@@ -1778,7 +1783,7 @@ re-runs deduplicate in both, with no switch.
    `Kernel::handle`, so the pipeline is assembled once.
 8. **The upcaster is the kernel's.** The component's router upcasts
    nothing (decision 14.39); the kernel's `Upcaster`, angzarr-router's
-   `UpcasterDispatch` with typed rules, is the in-process `UpcastPort`.
+   `UpcasterDispatch` with typed rules, is the in-process `UpcasterService`.
 9. **Old `annals.log.v1` logs.** I recommend leaving them: hatpick stores
    none.
 

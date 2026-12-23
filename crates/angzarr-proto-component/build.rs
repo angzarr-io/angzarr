@@ -3,8 +3,9 @@
 //! angzarr-project's `proto/` (the `angzarr-project` cargo package), found by
 //! walking the directory. One tonic-prost-build pass writes the package's
 //! own messages (what each kind of business logic takes and answers,
-//! beside the services that carry them; decision 14.78) and, with feature
-//! `services`, every service's client and server modules, with core's
+//! beside the services that carry them; decision 14.78), a tonic-free trait
+//! for each service and, with feature `services`, its gRPC client and server
+//! and tonic's modules, with core's
 //! messages extern-pathed onto angzarr-proto (`::angzarr_proto::v1`), so
 //! none is generated twice.
 //! No `connect` is generated (`build_transport(false)`): the caller picks

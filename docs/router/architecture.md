@@ -79,20 +79,17 @@ fully-qualified type name.
 - `RouterBuilder`/`Router`: one component per router (owner ruling: one
   coordinator, one component, one business process), and the descriptor
   it answers `Describe` with (`RouterBuilder::descriptor`,
-  `Router::component_descriptor`). The traits `CommandHandler`,
-  `ProcessManagerHandler`, `PolicyComponent` and `ProjectorHandler` let a
-  runtime hold a component
-  of its own (one in another process, say). They are kernel-facing and
-  async (owner ruling 2026-10-30): their dispatch returns a future, `Send`
-  on every target but wasm32 (`send::MaybeSend`, angzarr-proto's,
-  re-exported through angzarr-ports), and so do the `Router`'s `dispatch_*`. The router's own
-  components answer at once, a ready future
-  around the business code's synchronous functions; business code is never
-  async. Each trait has an object-safe twin (`DynCommandHandler`,
-  `DynProcessManagerHandler`, `DynPolicyComponent`, `DynProjectorHandler`,
-  boxed futures) that every
-  implementor is, and whose `dyn` is the trait again: components are held
-  and registered boxed as `Box<dyn Dyn…>`.
+  `Router::component_descriptor`). It holds its component as the
+  trait generated from the component's service in the spec
+  (angzarr-proto-component's `CommandHandlerService`, `PolicyService`,
+  `ProjectorService`; no gRPC with them), so it
+  takes one of a runtime's own (one in another process, say) as it takes the
+  dispatchers here, which implement them. Each call takes the message and a
+  `Deadline` and returns a boxed future, `Send` on every target but wasm32
+  (`send::MaybeSend`, angzarr-proto's, re-exported through angzarr-ports),
+  as do the `Router`'s `dispatch_*`. The router's own components answer at
+  once, a ready future around the business code's synchronous functions;
+  business code is never async.
 - `Refusal` (a typed refusal object, `Refusal::of(&message)`),
   `HandlerError`, `CodedError` and the reason keys (`error::AngzarrReason`),
   both re-exported from angzarr-proto, and the wire types re-exported as `pb`
