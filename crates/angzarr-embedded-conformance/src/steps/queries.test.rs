@@ -118,12 +118,6 @@ fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
     w.queried.answered = Some(answered);
 }
 
-/// Every page of `cover` as a client's query of it is answered.
-pub(crate) fn query_pages(w: &mut World, cover: Cover) -> Vec<EventPage> {
-    query_of(w, cover, None);
-    pages(w)
-}
-
 /// The last query's books.
 fn books(w: &World) -> &[EventBook] {
     match w.queried.answered.as_ref().expect("a query") {

@@ -1359,3 +1359,24 @@ async fn an_event_that_cannot_be_upcast_is_not_told_of_to_one_that_may_not_have_
     let told = next.expect("in time").expect("no error").expect("open");
     assert_eq!(told.cover, Some(cover(2)), "the next it may have");
 }
+
+/// Why: main's later events are none of a stream forked into an edition, so
+/// one of them that cannot be upcast is not either: told of it, the edition's
+/// subscriber would hold a stream that has nothing wrong with it.
+#[tokio::test]
+async fn mains_event_that_cannot_be_upcast_is_not_told_of_to_a_forked_streams_subscriber() {
+    let served = serve_wrapped("sub-untranslatable-main", pushed(), Untranslatable).await;
+    served.append(1).await;
+    fork_with_own(&served.store, 1, None, "what-if", 1, 1).await;
+    let request = to_cover(Some(Cover {
+        edition: Some("what-if".to_string()),
+        ..cover(1)
+    }));
+    let mut books = served.subscribe(WRITER, request).await.unwrap();
+    served.append(1).await;
+    let own = angzarr_ports::contract::page(3, 0xB0);
+    angzarr_ports::contract::append(&*served.store, stream_in(1, Some("what-if")), 3, &[own])
+        .await
+        .unwrap();
+    assert_eq!(sequences(&mut books, 1).await, [3], "its own alone");
+}
