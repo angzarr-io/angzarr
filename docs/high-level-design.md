@@ -4,7 +4,11 @@ Lines marked `[inferred]` are not yet confirmed by the owner.
 
 ## Problem
 
-Recording what happened, rather than only the latest state, gives a system its history, its audit trail, and as many views as its readers need. Keeping changes apart from reads lets each be simple. Few teams work this way, because the plumbing is hard: storing events, delivering them in order, retrying, spotting repeats, recovering. It is harder still outside the few languages that have a framework for it. `[inferred]`
+Software reacts and responds. Something happens, other parts must act on it, and what they do makes more things happen. Most systems keep only the latest state, so what happened is gone before anything can react to it, and each reaction is wired by hand into the code that caused it.
+
+Recording what happened puts reacting first. Any part can respond to an event without the part that recorded it knowing, new reactions can be added later, and the history and as many views as readers need come with it.
+
+Few teams work this way, because the plumbing is hard: storing events, delivering them in order, retrying, spotting repeats, recovering. It is harder still outside the few languages that have a framework for it.
 
 ## Approach
 
