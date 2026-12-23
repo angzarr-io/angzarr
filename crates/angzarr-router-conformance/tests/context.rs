@@ -176,8 +176,8 @@ async fn fact_refused(w: &mut ContextWorld, code: String) {
         .expect("a fact was recorded")
         .as_ref()
         .expect_err("the fact is refused");
-    assert_eq!(err.code, code);
-    assert_eq!(err.grpc, angzarr_router::error::GrpcCode::Internal);
+    assert_eq!(err.key, code);
+    assert_eq!(err.code, angzarr_router::error::Code::Internal);
 }
 
 fn single_root(sink: &conf::CoverSink) -> Vec<u8> {

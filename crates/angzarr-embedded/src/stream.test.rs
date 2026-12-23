@@ -10,7 +10,7 @@ use crate::{
 };
 use angzarr_ports::Cause;
 use angzarr_proto::v1::AngzarrReason;
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{code, Report};
 
 use crate::toys::{
@@ -599,45 +599,39 @@ fn a_handlers_code_says_how_to_recover_by_its_status() {
         // A handler's own code: under a business status the caller's to
         // fix, under a bug's status a bug (the owner's ruling, 2026-10-29).
         // Every status of the business set arrives as itself
-        // (angzarr-router's GrpcCode has each).
+        // (angzarr-router's Code has each).
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::InvalidArgument)),
+            KernelError::Router(own(Code::InvalidArgument)),
         ),
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::FailedPrecondition)),
+            KernelError::Router(own(Code::FailedPrecondition)),
+        ),
+        (Recovery::Business, KernelError::Router(own(Code::NotFound))),
+        (
+            Recovery::Business,
+            KernelError::Router(own(Code::AlreadyExists)),
         ),
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::NotFound)),
+            KernelError::Router(own(Code::OutOfRange)),
         ),
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::AlreadyExists)),
+            KernelError::Router(own(Code::PermissionDenied)),
         ),
-        (
-            Recovery::Business,
-            KernelError::Router(own(GrpcCode::OutOfRange)),
-        ),
-        (
-            Recovery::Business,
-            KernelError::Router(own(GrpcCode::PermissionDenied)),
-        ),
-        (Recovery::Bug, KernelError::Router(own(GrpcCode::Internal))),
-        (Recovery::Bug, KernelError::Router(own(GrpcCode::Unknown))),
-        (Recovery::Bug, KernelError::Router(own(GrpcCode::DataLoss))),
+        (Recovery::Bug, KernelError::Router(own(Code::Internal))),
+        (Recovery::Bug, KernelError::Router(own(Code::Unknown))),
+        (Recovery::Bug, KernelError::Router(own(Code::DataLoss))),
         // Under a retryable status, neither a refusal nor a bug: retried
         // (the owner's ruling, 2026-10-29).
         (
             Recovery::Retry,
-            KernelError::Router(own(GrpcCode::Unimplemented)),
+            KernelError::Router(own(Code::Unimplemented)),
         ),
-        (
-            Recovery::Retry,
-            KernelError::Router(own(GrpcCode::Unavailable)),
-        ),
-        (Recovery::Retry, KernelError::Router(own(GrpcCode::Aborted))),
+        (Recovery::Retry, KernelError::Router(own(Code::Unavailable))),
+        (Recovery::Retry, KernelError::Router(own(Code::Aborted))),
     ]);
 }
 
@@ -1031,12 +1025,12 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
 
 /// A failure under a code of the handler's own (`PLAYER_BROKE`, one the
 /// router does not know), with status `grpc`.
-fn own(grpc: GrpcCode) -> CodedError {
+fn own(grpc: Code) -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: "PLAYER_BROKE".to_string(),
-        extras: Default::default(),
-        grpc,
+        key: "PLAYER_BROKE".to_string(),
+        args: Default::default(),
+        code: grpc,
     }
 }
 
@@ -1045,8 +1039,8 @@ fn own(grpc: GrpcCode) -> CodedError {
 fn router_own(code: &str) -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: code.to_string(),
-        extras: Default::default(),
-        grpc: GrpcCode::Internal,
+        key: code.to_string(),
+        args: Default::default(),
+        code: Code::Internal,
     }
 }

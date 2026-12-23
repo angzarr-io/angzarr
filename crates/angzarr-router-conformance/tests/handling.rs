@@ -9,9 +9,8 @@
 mod common;
 
 use angzarr_router::aggregate::{Emit, FactEmit, NotIdempotent};
-use angzarr_router::angzarr_proto::google::rpc::Code;
 use angzarr_router::cpb;
-use angzarr_router::error::{CodedError, GrpcCode, HandlerError, RetryableStatus};
+use angzarr_router::error::{Code, CodedError, HandlerError, RetryableStatus};
 use angzarr_router::pb;
 use angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_router::router::{CommandHandler, ProcessManagerHandler, RouterBuilder};
@@ -297,7 +296,7 @@ fn order_payload(any: &angzarr_router::angzarr_proto::Any) -> (String, String) {
 }
 
 /// The spec's name of `code` (`FAILED_PRECONDITION`): `google.rpc.Code`'s.
-fn grpc_name(code: GrpcCode) -> &'static str {
+fn grpc_name(code: Code) -> &'static str {
     Code::try_from(code as i32)
         .expect("every router status is a google.rpc.Code")
         .as_str_name()
@@ -498,8 +497,8 @@ async fn second_registered(w: &mut HandlingWorld, kind: String, name: String) {
 #[then(regex = r"^the registration is refused INTERNAL with reason (\w+)$")]
 async fn registration_refused(w: &mut HandlingWorld, reason: String) {
     let err = w.second_refusal.as_ref().expect("refused");
-    assert_eq!(err.code, reason);
-    assert_eq!(err.grpc, GrpcCode::Internal);
+    assert_eq!(err.key, reason);
+    assert_eq!(err.code, Code::Internal);
 }
 
 async fn registered_and_refused(w: &mut HandlingWorld, registered: String, refused: String) {
@@ -507,8 +506,8 @@ async fn registered_and_refused(w: &mut HandlingWorld, registered: String, refus
         Some(err) => err,
         None => w.the_error(),
     };
-    assert_eq!(err.extras.get("registered"), Some(&registered));
-    assert_eq!(err.extras.get("refused"), Some(&refused));
+    assert_eq!(err.args.get("registered"), Some(&registered));
+    assert_eq!(err.args.get("refused"), Some(&refused));
 }
 
 #[then(r#"the business process describes only the "order" aggregate"#)]
@@ -696,8 +695,8 @@ async fn fact_fails_through_from_error(w: &mut HandlingWorld, item: String, on_h
 #[then(regex = r"^the call fails with status (\w+) and reason (\w+)$")]
 async fn call_fails(w: &mut HandlingWorld, status: String, reason: String) {
     let err = w.the_error();
-    assert_eq!(err.code, reason, "the reason key ({err:?})");
-    assert_eq!(grpc_name(err.grpc), status, "the gRPC status");
+    assert_eq!(err.key, reason, "the reason key ({err:?})");
+    assert_eq!(grpc_name(err.code), status, "the gRPC status");
 }
 
 #[then("neither an accepted nor a refused answer is given")]
@@ -771,7 +770,7 @@ async fn no_refusal_parts(w: &mut HandlingWorld) {
     // A status carries its key and args only: no refusal object rides it
     // (decision 14.124).
     let err = w.the_error();
-    assert!(!err.extras.contains_key("refusal_type"), "{err:?}");
+    assert!(!err.args.contains_key("refusal_type"), "{err:?}");
 }
 
 // --- typed refusals (decisions 14.82, 14.124) ----------------------------------
@@ -820,13 +819,8 @@ async fn refuses_price_moved(w: &mut HandlingWorld, item: String, logs: String) 
 )]
 async fn refused_with_reason(w: &mut HandlingWorld, status: String, reason: String) {
     let err = w.the_error();
-    assert_eq!(err.code, reason, "the reason key ({err:?})");
-    assert_eq!(grpc_name(err.grpc), status, "the gRPC status");
-    assert_eq!(
-        err.status_message(),
-        reason,
-        "the status message IS the reason key (decision 14.37)"
-    );
+    assert_eq!(err.key, reason, "the reason key ({err:?})");
+    assert_eq!(grpc_name(err.code), status, "the gRPC status");
 }
 
 #[then(regex = r"^the refusal's error info carries (.+)$")]
@@ -846,39 +840,39 @@ async fn error_info_carries(w: &mut HandlingWorld, metadata: String) {
         .map_or(metadata.as_str(), |(m, _)| m);
     match metadata {
         "no other metadata" => assert!(
-            err.extras.is_empty(),
+            err.args.is_empty(),
             "expected no metadata, got {:?}",
-            err.extras
+            err.args
         ),
         "no cause" => assert!(
-            !err.extras
+            !err.args
                 .keys()
                 .any(|k| k == "cause" || k.starts_with("cause.")),
             "expected no cause, got {:?}",
-            err.extras
+            err.args
         ),
         _ if metadata.starts_with("no ") => {
             let name = metadata.trim_start_matches("no ");
             assert!(
-                !err.extras.contains_key(name),
+                !err.args.contains_key(name),
                 "expected no {name}, got {:?}",
-                err.extras
+                err.args
             );
         }
         _ => {
             for (name, value) in expected_metadata(metadata) {
-                let carried = err.extras.get(&name);
+                let carried = err.args.get(&name);
                 match value {
                     Some(value) => assert_eq!(
                         carried,
                         Some(&value),
                         "error info {name} (all: {:?})",
-                        err.extras
+                        err.args
                     ),
                     None => assert!(
                         carried.is_some_and(|v| !v.is_empty()),
                         "error info carries {name} (all: {:?})",
-                        err.extras
+                        err.args
                     ),
                 }
             }
@@ -893,7 +887,7 @@ async fn no_text(w: &mut HandlingWorld, text: String) {
         _ => {
             let err = w.the_error();
             vec![
-                ("status message", err.status_message().to_string()),
+                ("status message", err.key.clone()),
                 ("display", err.to_string()),
                 ("error", format!("{err:?}")),
             ]

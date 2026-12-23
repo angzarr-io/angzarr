@@ -12,10 +12,9 @@ rust-version = "1.96"
 # ComponentService, over gRPC on a Unix socket (the go-plugin model), so
 # this crate needs a gRPC client (tonic, with its prost codec), the async
 # runtime it runs on (tokio), and the connector glue for a Unix socket
-# (tower, hyper-util), all of which tonic itself depends on; google.rpc's
-# Status and ErrorInfo come from tonic-types (its maintained prost types,
-# at tonic's version), and grpc.health.v1, which an upcaster sidecar
-# serves, from tonic-health (its messages and client, at tonic's version).
+# (tower, hyper-util), all of which tonic itself depends on;
+# grpc.health.v1, which an upcaster sidecar serves, comes from tonic-health
+# (its messages and client, at tonic's version).
 # The handlers it builds are angzarr-router's (CommandHandler, PolicyComponent, ProjectorHandler),
 # on the router's types, so angzarr-router and angzarr-proto are pinned at
 # the revs the router itself names: ONE angzarr-proto in the graph. The
@@ -41,6 +40,8 @@ file-system.workspace = true
 os.workspace = true
 angzarr-proto = { path = "../angzarr-proto" }
 angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
+# A child's status read as a coded error, and one no child sent told apart.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded" }
 # `CommandHandlerCoordinatorService`'s client stub, which
 # `RemoteCoordinator` calls: an aggregate whose streams a coordinator elsewhere
@@ -62,7 +63,6 @@ prost-types = "0.14"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
 tonic-prost = "0.14"
-tonic-types = "0.14"
 tonic-health = "0.14"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
@@ -72,6 +72,10 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # The kernel test runs on angzarr-ports' MemoryStore (the kernel's own
 # store contract, at its rev).
 [dev-dependencies]
+# google.rpc's Status and ErrorInfo as tonic maintains them: what a child
+# that is not angzarr's writes, so the tests' statuses are not this
+# workspace's reading of the wire.
+tonic-types = "0.14"
 # `purge` on for the tests, so the application's purge is tested and mutated.
 angzarr-embedded-host = { path = ".", features = ["purge"] }
 # Its `test-support` features: `Driven::serving`, with which the component

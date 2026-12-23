@@ -28,7 +28,7 @@ use angzarr_coordinator::{
 };
 use angzarr_coordinator_grpc::{error_info, Edge, Follow, Follows, Queries, ServedReads};
 use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait, ListStreams as _};
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
@@ -1055,7 +1055,7 @@ fn call_refused(w: &mut World, grpc: String) {
     };
     let code = crate::tests::answer::status(&grpc);
     assert_eq!(
-        GrpcCode::from_wire(status.code() as i32),
+        Code::try_from(status.code() as i32).ok(),
         Some(code),
         "{status:?}"
     );
@@ -1545,7 +1545,7 @@ fn subscription_refused(w: &mut World, grpc: String) {
     let status = subscribed.refused.as_ref().expect("refused");
     let code = crate::tests::answer::status(&grpc);
     assert_eq!(
-        GrpcCode::from_wire(status.code() as i32),
+        Code::try_from(status.code() as i32).ok(),
         Some(code),
         "{status:?}"
     );

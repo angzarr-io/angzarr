@@ -242,10 +242,10 @@ pub(crate) fn unknown_aggregate(aggregate: &str) -> KernelError {
 /// [`KernelError::Router`]. A typed refusal is never a failure: it is the
 /// refused arm of an answer (decision 14.124).
 pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure<Rejected> {
-    if error.code == AngzarrReason::HandlerUnavailable.as_str_name() {
+    if error.key == AngzarrReason::HandlerUnavailable.as_str_name() {
         return Failure::Kernel(KernelError::HandlerUnavailable {
             stream: Box::new(command.cover().clone()),
-            cause: error.extras.get(args::CAUSE).cloned().unwrap_or_default(),
+            cause: error.args.get(args::CAUSE).cloned().unwrap_or_default(),
         });
     }
     Failure::Kernel(KernelError::Router(error))
@@ -802,7 +802,7 @@ fn failed(
     dead_letters: &dyn DeadLetterLog,
 ) -> Failure<Rejected> {
     let identified = &command.command;
-    let error = match AngzarrReason::from_str_name(&error.code) {
+    let error = match AngzarrReason::from_str_name(&error.key) {
         Some(AngzarrReason::UnknownCommandType | AngzarrReason::NoFactHandler) => {
             as_sent(error, identified.payload(), &command.current)
         }
@@ -882,10 +882,10 @@ pub(crate) struct Decided {
 /// the router was handed, `current`. The same with no rule applied.
 fn as_sent(mut error: CodedError, sent: &Any, current: &Any) -> CodedError {
     error
-        .extras
+        .args
         .insert(args::TYPE_URL.to_string(), sent.type_url.clone());
     error
-        .extras
+        .args
         .insert(args::UPCAST_TYPE_URL.to_string(), current.type_url.clone());
     error
 }

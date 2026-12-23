@@ -408,8 +408,8 @@ mod pipeline {
             matches!(
                 &refused,
                 Failure::Kernel(KernelError::Router(e))
-                    if e.code == "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE"
-                        && e.extras.get("type_url").map(String::as_str)
+                    if e.key == "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE"
+                        && e.args.get("type_url").map(String::as_str)
                             == Some("/toy.account.v9.Bonus")
             ),
             "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE, named by its type URL: {refused:?}"
@@ -1461,8 +1461,8 @@ mod upcasting {
         let Failure::Kernel(KernelError::Router(error)) = &refused else {
             panic!("the router's refusal: {refused:?}");
         };
-        assert_eq!(error.code, "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
-        let extra = |key: &str| error.extras.get(key).map(String::as_str);
+        assert_eq!(error.key, "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
+        let extra = |key: &str| error.args.get(key).map(String::as_str);
         assert_eq!(
             extra("type_url"),
             Some("/toy.account.cmd.v0.Credit"),
@@ -1482,7 +1482,7 @@ mod upcasting {
         let Failure::Kernel(KernelError::Router(error)) = &refused else {
             panic!("the router's refusal: {refused:?}");
         };
-        let extra = |key: &str| error.extras.get(key).map(String::as_str);
+        let extra = |key: &str| error.args.get(key).map(String::as_str);
         assert_eq!(extra("type_url"), Some("/toy.account.v9.Bonus"));
         assert_eq!(extra("upcast_type_url"), Some("/toy.account.v9.Bonus"));
     }
@@ -1838,18 +1838,18 @@ mod rules_version {
                 panic!("a kernel error: {failure:?}");
             };
             let coded = error.as_coded().expect("a spec key");
-            assert_eq!(coded.code, "ANGZARR_REASON_RULES_VERSION_MISMATCH");
-            assert_eq!(coded.grpc, crate::angzarr_router::error::GrpcCode::Internal);
+            assert_eq!(coded.key, "ANGZARR_REASON_RULES_VERSION_MISMATCH");
+            assert_eq!(coded.code, crate::angzarr_router::error::Code::Internal);
             assert_eq!(
-                coded.extras.get("registered").map(String::as_str),
+                coded.args.get("registered").map(String::as_str),
                 Some("1.4.2+build.7")
             );
             assert_eq!(
-                coded.extras.get("reported").map(String::as_str),
+                coded.args.get("reported").map(String::as_str),
                 Some(reported)
             );
             assert_eq!(
-                coded.extras.get("component").map(String::as_str),
+                coded.args.get("component").map(String::as_str),
                 Some("order")
             );
             assert!(
@@ -2024,14 +2024,14 @@ mod rules_version {
             panic!("a kernel error: {failure:?}");
         };
         let coded = error.as_coded().expect("a spec key");
-        assert_eq!(coded.code, "ANGZARR_REASON_STATE_TYPE_MISMATCH");
-        assert_eq!(coded.grpc, crate::angzarr_router::error::GrpcCode::Internal);
+        assert_eq!(coded.key, "ANGZARR_REASON_STATE_TYPE_MISMATCH");
+        assert_eq!(coded.code, crate::angzarr_router::error::Code::Internal);
         assert_eq!(
-            coded.extras.get("registered").map(String::as_str),
+            coded.args.get("registered").map(String::as_str),
             Some("orders.v1.OrderState")
         );
         assert_eq!(
-            coded.extras.get("state_type").map(String::as_str),
+            coded.args.get("state_type").map(String::as_str),
             Some("orders.v1.LegacyOrderState")
         );
         assert_eq!(failure.recovery(), Recovery::Bug);

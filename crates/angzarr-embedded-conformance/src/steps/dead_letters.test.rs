@@ -118,8 +118,8 @@ fn subscribed(
         return;
     }
     let mut error = internal(&reason);
-    error.grpc = status(&grpc);
-    error.extras = std::iter::once(("cause".to_string(), cause))
+    error.code = status(&grpc);
+    error.args = std::iter::once(("cause".to_string(), cause))
         .chain(
             named(rest.split(", and logs").next().unwrap_or_default())
                 .into_iter()

@@ -6,7 +6,7 @@
 use crate::tests::bind::{done, given, then, Binding, Captures as _};
 use crate::tests::policies::Address;
 
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode, RetryableStatus};
+use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_embedded::ids::external_fact_id;
 use angzarr_embedded::log;
 use angzarr_embedded::testing::LoggedEvent;
@@ -230,8 +230,7 @@ fn record_answered(
     to: String,
     edition: String,
 ) {
-    let declared =
-        AngzarrReason::from_str_name(&reason).and_then(|key| GrpcCode::of_surface(key.surface()));
+    let declared = AngzarrReason::from_str_name(&reason).and_then(|key| key.surface()?.status());
     assert_eq!(declared, Some(status(&status_name)), "{reason}");
     let logged = facts_logged(w, &fact);
     assert!(

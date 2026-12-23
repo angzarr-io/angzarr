@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use angzarr_coordinator::{Allowlist, BodyKind, NoCommands, Reach, ReadOp};
 use angzarr_coordinator_grpc::{error_info, ServedReads};
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{Registry, Timestamp};
@@ -475,10 +475,10 @@ fn main_events(w: &mut World, count: usize, aggregate: String, root: String) {
 /// The status the last query was refused with, if a query was made: the
 /// scenario's "the request is refused", which an EndEdition scenario reads
 /// as its own (`steps/editions.test.rs`).
-pub(crate) fn refused_with(w: &World) -> Option<GrpcCode> {
+pub(crate) fn refused_with(w: &World) -> Option<Code> {
     let answered = w.queried.answered.as_ref()?;
     let status = answered.as_ref().expect_err("refused");
-    Some(GrpcCode::from_wire(status.code() as i32).expect("a gRPC code"))
+    Some(Code::try_from(status.code() as i32).expect("a gRPC code"))
 }
 
 fn command_refused(w: &mut World, reason: String, aggregate: String) {

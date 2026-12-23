@@ -8,8 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use angzarr_embedded::angzarr_proto::google::rpc::Code;
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::v1::DeliveryOutcome;
 use std::convert::Infallible;
@@ -25,7 +24,7 @@ pub(crate) enum Answered {
     Refused(Any),
     /// Failed: a status, its reason key and args.
     Failed {
-        status: GrpcCode,
+        status: Code,
         reason: String,
         args: BTreeMap<String, String>,
     },
@@ -62,19 +61,19 @@ fn flat(diagnostic: &dyn Diagnostic) -> BTreeMap<String, String> {
 
 fn coded(error: CodedError) -> Answered {
     Answered::Failed {
-        status: error.grpc,
-        reason: error.code,
-        args: error.extras,
+        status: error.code,
+        reason: error.key,
+        args: error.args,
     }
 }
 
 /// The status a failure with no wire form of its own stands for.
-fn by_recovery(recovery: Recovery) -> GrpcCode {
+fn by_recovery(recovery: Recovery) -> Code {
     match recovery {
-        Recovery::Invalid => GrpcCode::InvalidArgument,
-        Recovery::Business => GrpcCode::FailedPrecondition,
-        Recovery::Retry => GrpcCode::Unavailable,
-        Recovery::Bug => GrpcCode::Internal,
+        Recovery::Invalid => Code::InvalidArgument,
+        Recovery::Business => Code::FailedPrecondition,
+        Recovery::Retry => Code::Unavailable,
+        Recovery::Bug => Code::Internal,
     }
 }
 
@@ -115,7 +114,7 @@ impl Answered {
     pub(crate) fn of_failed(failed: &angzarr_embedded::angzarr_bus::Failed) -> Answered {
         let status = failed.status.expect("a step's failure carries its status");
         Answered::Failed {
-            status: GrpcCode::from_wire(status as i32).expect("a gRPC status"),
+            status,
             reason: failed.cause.code().to_string(),
             args: flat(&failed.cause),
         }
@@ -132,12 +131,12 @@ impl Answered {
         match error {
             StepError::Kernel(error) => kernel(error),
             StepError::Rejected(report) => Answered::Failed {
-                status: GrpcCode::FailedPrecondition,
+                status: Code::FailedPrecondition,
                 reason: report.code().to_string(),
                 args: flat(report),
             },
             StepError::PolicyFailed(report) => Answered::Failed {
-                status: GrpcCode::Internal,
+                status: Code::Internal,
                 reason: report.code().to_string(),
                 args: flat(report),
             },
@@ -145,7 +144,7 @@ impl Answered {
     }
 
     /// The status, `None` when OK (accepted or refused).
-    pub(crate) fn status(&self) -> Option<GrpcCode> {
+    pub(crate) fn status(&self) -> Option<Code> {
         match self {
             Answered::Ok(_) | Answered::Refused(_) => None,
             Answered::Failed { status, .. } => Some(*status),
@@ -170,8 +169,8 @@ impl Answered {
 }
 
 /// A gRPC status by its spec name (`ABORTED`): `google.rpc.Code`'s.
-pub(crate) fn status(name: &str) -> GrpcCode {
+pub(crate) fn status(name: &str) -> Code {
     Code::from_str_name(name)
-        .and_then(|code| GrpcCode::from_wire(code as i32))
+        .and_then(|code| Code::try_from(code as i32).ok())
         .unwrap_or_else(|| panic!("no gRPC status {name}"))
 }

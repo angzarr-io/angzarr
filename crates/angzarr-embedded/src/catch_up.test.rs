@@ -157,7 +157,7 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
     );
     // Each key is answered under the status the spec pairs it with.
     let statuses: Vec<_> = refused.iter().flatten().map(CatchUpError::status).collect();
-    use angzarr_router::error::GrpcCode::{FailedPrecondition, InvalidArgument, NotFound};
+    use angzarr_router::error::Code::{FailedPrecondition, InvalidArgument, NotFound};
     assert_eq!(
         statuses,
         [
@@ -172,7 +172,7 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
     };
     assert_eq!(
         unavailable.status(),
-        angzarr_router::error::GrpcCode::Unavailable
+        angzarr_router::error::Code::Unavailable
     );
     assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 0);
 }
@@ -276,7 +276,7 @@ fn disk() -> angzarr_ports::Cause {
 /// restart, or a repair, mends.
 #[test]
 fn a_lost_or_damaged_store_is_answered_under_its_own_key() {
-    use angzarr_router::error::GrpcCode::{DataLoss, Unavailable};
+    use angzarr_router::error::Code::{DataLoss, Unavailable};
     let (registry, _store) = behind_on_two();
     let kernel = Kernel::new(&registry);
     let answered = |broken: Broken| {

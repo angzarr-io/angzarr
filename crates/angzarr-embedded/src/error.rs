@@ -464,7 +464,7 @@ impl KernelError {
             KernelError::Store(error) => {
                 let (reason, extras) = store_forwarded(error.first())?;
                 let coded = super::route::spec_coded(reason, extras);
-                let grpc = coded.grpc;
+                let grpc = coded.code;
                 return Some(coded.with_errors(cascaded(error, grpc)));
             }
             KernelError::Upcast {
@@ -509,7 +509,7 @@ impl KernelError {
             KernelError::Malformed(m) => Wrapped(m.code()),
             KernelError::Replay(error) => Wrapped(error.code()),
             KernelError::Store(error) => Wrapped(error.code()),
-            KernelError::Router(error) => Wrapped(&error.code),
+            KernelError::Router(error) => Wrapped(&error.key),
         }
     }
 
@@ -584,7 +584,7 @@ fn store_forwarded(
 /// too; none for an error alone.
 fn cascaded(
     error: &StoreError,
-    grpc: angzarr_router::error::GrpcCode,
+    grpc: angzarr_router::error::Code,
 ) -> Vec<angzarr_router::error::CodedError> {
     use super::diagnostic::DiagnosticToWire;
     match error {
@@ -857,7 +857,7 @@ impl KernelError {
             }
             KernelError::Store(error) => store_args(error),
             KernelError::Router(error) => error
-                .extras
+                .args
                 .iter()
                 .map(|(name, value)| (name.as_str(), Arg::Str(value.clone())))
                 .collect(),
@@ -935,7 +935,7 @@ pub fn class(code: i32) -> Class {
 /// the caller's to hear, a fatal bug an operator's; ABORTED (reload) and a
 /// retryable bug are run again.
 fn router_recovery(error: &angzarr_router::error::CodedError) -> Recovery {
-    match class(error.grpc as i32) {
+    match class(error.code as i32) {
         Class::BusinessFatal => Recovery::Business,
         Class::BugFatal => Recovery::Bug,
         Class::BusinessImmediate | Class::BugRetryable => Recovery::Retry,
@@ -1097,9 +1097,9 @@ mod tests;
 /// carries of a step that failed with no caller left (decision 14.171).
 pub(crate) fn status_of_kernel(error: &KernelError) -> angzarr_proto::google::rpc::Code {
     match error {
-        KernelError::Router(coded) => wire(coded.grpc),
+        KernelError::Router(coded) => wire(coded.code),
         error => match error.as_coded() {
-            Some(coded) => wire(coded.grpc),
+            Some(coded) => wire(coded.code),
             None => by_recovery(error.recovery()),
         },
     }
@@ -1130,7 +1130,7 @@ fn by_recovery(recovery: Recovery) -> angzarr_proto::google::rpc::Code {
 }
 
 /// The router's status as the wire's code.
-fn wire(code: angzarr_router::error::GrpcCode) -> angzarr_proto::google::rpc::Code {
+fn wire(code: angzarr_router::error::Code) -> angzarr_proto::google::rpc::Code {
     use angzarr_proto::google::rpc::Code;
     Code::try_from(code as i32).unwrap_or(Code::Unknown)
 }

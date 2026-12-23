@@ -15,7 +15,7 @@ use std::time::Duration;
 use angzarr_ports::memory::MemoryStore;
 
 use crate::angzarr_router::cpb;
-use crate::angzarr_router::error::{CodedError, GrpcCode};
+use crate::angzarr_router::error::{Code, CodedError};
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, opened, registry, slice, AccountCmd, Edit};
 use crate::v1::{CommandBook, DeliveryOutcome, Projection};
@@ -463,12 +463,12 @@ fn refused(
     assert_eq!(failure, Failure::Kernel(error.clone()));
     assert_eq!(failure.recovery(), Recovery::Invalid);
     let coded = error.as_coded().unwrap();
-    assert_eq!(coded.grpc, GrpcCode::InvalidArgument);
+    assert_eq!(coded.code, Code::InvalidArgument);
     let extras: Vec<(String, String)> = extras
         .iter()
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect();
-    assert_eq!(coded.extras.into_iter().collect::<Vec<_>>(), extras);
+    assert_eq!(coded.args.into_iter().collect::<Vec<_>>(), extras);
 }
 
 #[test]
@@ -550,11 +550,11 @@ fn a_malformed_book_is_refused_as_handle_refuses_it() {
 fn view_store_down() -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR".to_string(),
-        extras: [("cause".to_string(), "VIEW_STORE_UNAVAILABLE".to_string())]
+        key: "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR".to_string(),
+        args: [("cause".to_string(), "VIEW_STORE_UNAVAILABLE".to_string())]
             .into_iter()
             .collect(),
-        grpc: GrpcCode::Unavailable,
+        code: Code::Unavailable,
     }
 }
 
@@ -583,10 +583,10 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     assert_eq!(failure.recovery(), Recovery::Retry);
     assert_eq!(error.code(), "ANGZARR_REASON_SYNC_PROJECTION_FAILED");
     let coded = error.as_coded().unwrap();
-    assert_eq!(coded.grpc, GrpcCode::Unavailable);
+    assert_eq!(coded.code, Code::Unavailable);
     let stream = crate::error::cover_text(&cover("account", 1));
     assert_eq!(
-        coded.extras.into_iter().collect::<Vec<_>>(),
+        coded.args.into_iter().collect::<Vec<_>>(),
         [
             (
                 "cause".to_string(),
@@ -891,7 +891,7 @@ fn a_passed_deadline_is_coded_with_its_milliseconds() {
 fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
     let (balances, other) = (View::named("balances"), View::named("other"));
     other.fail_with(Some(CodedError {
-        grpc: GrpcCode::Internal,
+        code: Code::Internal,
         ..view_store_down()
     }));
     let registry = with_views(&[&balances, &other]);

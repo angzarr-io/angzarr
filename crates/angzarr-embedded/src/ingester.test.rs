@@ -251,17 +251,17 @@ impl IngesterComponent for Payments {
 fn moved(held: u64, from: u64) -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: crate::v1::AngzarrReason::PositionMoved
+        key: crate::v1::AngzarrReason::PositionMoved
             .as_str_name()
             .to_string(),
-        extras: [
+        args: [
             ("component".to_string(), INGESTER.to_string()),
             ("expected".to_string(), from.to_string()),
             ("actual".to_string(), held.to_string()),
         ]
         .into_iter()
         .collect(),
-        grpc: crate::angzarr_router::error::GrpcCode::FailedPrecondition,
+        code: crate::angzarr_router::error::Code::FailedPrecondition,
     }
 }
 

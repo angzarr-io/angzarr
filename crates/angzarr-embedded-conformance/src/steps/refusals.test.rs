@@ -465,7 +465,7 @@ fn answers_with_status(w: &mut Coordinator, _wallet: String, answer: String) {
         "refused, carrying InsufficientFunds" => Refusal::Typed(insufficient_funds(0, 500)),
         grpc => {
             let mut error = internal(&format!("WALLET_{grpc}"));
-            error.grpc = status(grpc);
+            error.code = status(grpc);
             Refusal::Error(error)
         }
     };

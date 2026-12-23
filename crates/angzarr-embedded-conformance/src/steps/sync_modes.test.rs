@@ -507,8 +507,8 @@ fn fails_naming_projector(
 /// `projector`'s next run fails `status` with `reason`, its cause `cause`.
 fn projector_fails(w: &mut Coordinator, projector: &str, status: &str, reason: &str, cause: &str) {
     let mut error = crate::tests::policy::internal(reason);
-    error.grpc = crate::tests::answer::status(status);
-    error.extras = [("cause".to_string(), cause.to_string())].into();
+    error.code = crate::tests::answer::status(status);
+    error.args = [("cause".to_string(), cause.to_string())].into();
     *w.projectors[projector].fails.lock().unwrap() = Some(error);
 }
 

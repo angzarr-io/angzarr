@@ -58,7 +58,7 @@ use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{
     BehindStream, CatchUpBehind, CatchUpOutcome, StreamCatchUp,
 };
-use angzarr_router::error::GrpcCode;
+use angzarr_router::error::Code;
 use coded_diagnostic::{Arg, Diagnostic};
 
 use super::*;
@@ -106,21 +106,21 @@ pub enum CatchUpError {
 impl CatchUpError {
     /// The status the spec answers it under (readiness-admin.md §1), for
     /// a host serving the call over the wire.
-    pub fn status(&self) -> GrpcCode {
+    pub fn status(&self) -> Code {
         match self {
-            CatchUpError::ComponentNotFound { .. } => GrpcCode::NotFound,
+            CatchUpError::ComponentNotFound { .. } => Code::NotFound,
             CatchUpError::NotEventHandler { .. } | CatchUpError::ScopeUnread { .. } => {
-                GrpcCode::FailedPrecondition
+                Code::FailedPrecondition
             }
-            CatchUpError::RequestInvalid { .. } => GrpcCode::InvalidArgument,
+            CatchUpError::RequestInvalid { .. } => Code::InvalidArgument,
             CatchUpError::StoreUnavailable { cause }
                 if matches!(cause.first(), StoreError::Damaged { .. }) =>
             {
-                GrpcCode::DataLoss
+                Code::DataLoss
             }
             CatchUpError::StoreUnavailable { .. }
             | CatchUpError::StoreLost { .. }
-            | CatchUpError::PositionUnanswered { .. } => GrpcCode::Unavailable,
+            | CatchUpError::PositionUnanswered { .. } => Code::Unavailable,
         }
     }
 }

@@ -422,10 +422,10 @@ async fn a_command_to_an_edition_is_refused_and_writes_nothing() {
     let Failure::Kernel(KernelError::Router(refused)) = &failure else {
         panic!("refused before its handler: {failure:?}")
     };
-    assert_eq!(refused.code, "ANGZARR_REASON_EDITION_NOT_FORKED");
+    assert_eq!(refused.key, "ANGZARR_REASON_EDITION_NOT_FORKED");
     assert_eq!(
-        refused.grpc,
-        angzarr_router::error::GrpcCode::FailedPrecondition
+        refused.code,
+        angzarr_router::error::Code::FailedPrecondition
     );
     assert_eq!(failure.recovery(), Recovery::Business);
     assert_eq!(store.covers("tally").await, Ok(vec![]), "nothing written");
@@ -562,7 +562,7 @@ async fn a_panicking_decide_writes_nothing_and_frees_the_handle() {
         matches!(
             &refused,
             Failure::Kernel(KernelError::Router(e))
-                if e.extras.get("cause").map(String::as_str) == Some("ANGZARR_REASON_HANDLER_PANICKED")
+                if e.args.get("cause").map(String::as_str) == Some("ANGZARR_REASON_HANDLER_PANICKED")
         ),
         "{refused:?}"
     );

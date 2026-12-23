@@ -25,7 +25,7 @@ use angzarr_proto::v1::Sequence;
 use angzarr_proto::Any;
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
-use angzarr_router::error::{CodedError, GrpcCode, HandlerError, Refusal};
+use angzarr_router::error::{Code, CodedError, HandlerError, Refusal};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::PageContext;
 use coded_diagnostic::{Arg, Diagnostic, Report};
@@ -144,8 +144,8 @@ impl Diagnostic for Rejected {
 /// [`OnHandlerFailure`](super::OnHandlerFailure) says (owner's ruling, 2026-12-14:
 /// bad parsing never retries).
 pub(crate) fn is_unparseable(error: &CodedError) -> bool {
-    let cause = error.extras.get(angzarr_proto::v1::reason_args::CAUSE);
-    unparsed(&error.code, cause.map(String::as_str))
+    let cause = error.args.get(angzarr_proto::v1::reason_args::CAUSE);
+    unparsed(&error.key, cause.map(String::as_str))
 }
 
 /// [`is_unparseable`], of a failure as the kernel reports it: its code,
@@ -181,7 +181,7 @@ fn unparsed(code: &str, cause: Option<&str>) -> bool {
 /// ([`OnHandlerFailure`](super::OnHandlerFailure)). A retryable bug is
 /// retried first, then dead-lettered.
 pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
-    super::error::class(error.grpc as i32) == super::error::Class::BugFatal
+    super::error::class(error.code as i32) == super::error::Class::BugFatal
 }
 
 /// A handler's failure as the kernel takes it (decision 14.163): only the
@@ -395,10 +395,10 @@ pub trait SpecKey: Copy {
     /// How its option says it surfaces.
     fn surface(self) -> Option<angzarr_proto::ReasonSurface>;
     /// The gRPC code it travels with: its declared status's
-    /// ([`GrpcCode::of_surface`]). A readiness key never travels as a
+    /// ([`angzarr_proto::ReasonSurface::status`]). A readiness key never travels as a
     /// status, so it has none.
-    fn grpc(self) -> Option<GrpcCode> {
-        GrpcCode::of_surface(self.surface())
+    fn grpc(self) -> Option<Code> {
+        self.surface()?.status()
     }
 }
 
@@ -420,10 +420,10 @@ pub fn spec_coded(
     extras: impl IntoIterator<Item = (String, String)>,
 ) -> CodedError {
     CodedError {
-        code: key.key().to_string(),
-        extras: extras.into_iter().collect(),
+        key: key.key().to_string(),
+        args: extras.into_iter().collect(),
         errors: Vec::new(),
-        grpc: key.grpc().unwrap_or(GrpcCode::Internal),
+        code: key.grpc().unwrap_or(Code::Internal),
     }
 }
 
@@ -443,10 +443,9 @@ pub(crate) fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
 /// The router's `error` as a report: its key, its args, then the errors
 /// it lists, if any, as its `errors` list, each a report the same way.
 pub(crate) fn report(error: &CodedError) -> Report {
-    let keyed = (error.extras.iter())
-        .fold(Report::new(error.code.clone()), |keyed, (name, value)| {
-            keyed.arg(name.clone(), value.as_str())
-        });
+    let keyed = (error.args.iter()).fold(Report::new(error.key.clone()), |keyed, (name, value)| {
+        keyed.arg(name.clone(), value.as_str())
+    });
     match error.errors.as_slice() {
         [] => keyed,
         errors => {

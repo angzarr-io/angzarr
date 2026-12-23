@@ -347,7 +347,7 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
         panic!("not the store's failure: {refused:?}");
     };
     assert_eq!(
-        error.as_coded().unwrap().code,
+        error.as_coded().unwrap().key,
         "ANGZARR_REASON_STORE_UNAVAILABLE"
     );
     assert_eq!(
@@ -405,7 +405,7 @@ async fn a_lost_store_takes_liveness_down_and_a_damaged_one_drains() {
         let Err(Failure::Kernel(refused)) = app.handle(seat(1), &sampled(1)).await else {
             panic!("not a failure");
         };
-        assert_eq!(refused.as_coded().unwrap().code, key);
+        assert_eq!(refused.as_coded().unwrap().key, key);
         assert_eq!(conditions_of(&app), vec![condition as i32]);
         assert_eq!(app.runtime_conditions().statuses().liveness, live);
         app.shutdown().await;

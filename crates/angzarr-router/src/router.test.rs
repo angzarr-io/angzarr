@@ -133,7 +133,7 @@ fn build_err(builder: RouterBuilder) -> CodedError {
 #[test]
 fn an_empty_configuration_fails_to_build() {
     assert_eq!(
-        build_err(RouterBuilder::new()).code,
+        build_err(RouterBuilder::new()).key,
         AngzarrReason::NoHandlersRegistered.as_str_name(),
         "C-0060"
     );
@@ -168,9 +168,9 @@ fn a_router_hosts_one_component_and_refuses_a_second_of_any_kind() {
                 second,
                 "second",
             ));
-            assert_eq!(err.code, "ANGZARR_REASON_DUPLICATE_COMPONENT");
-            assert_eq!(err.grpc, crate::error::GrpcCode::Internal);
-            let extra = |key: &str| err.extras.get(key).map(String::as_str);
+            assert_eq!(err.key, "ANGZARR_REASON_DUPLICATE_COMPONENT");
+            assert_eq!(err.code, crate::error::Code::Internal);
+            let extra = |key: &str| err.args.get(key).map(String::as_str);
             assert_eq!(
                 extra(angzarr_proto::v1::reason_args::REGISTERED),
                 Some("first")
@@ -179,7 +179,7 @@ fn a_router_hosts_one_component_and_refuses_a_second_of_any_kind() {
                 extra(angzarr_proto::v1::reason_args::REFUSED),
                 Some("second")
             );
-            assert_eq!(err.extras.len(), 2, "{:?}", err.extras);
+            assert_eq!(err.args.len(), 2, "{:?}", err.args);
         }
     }
 }
@@ -199,10 +199,10 @@ fn a_router_dispatches_commands_and_facts_to_its_aggregate() {
     let resp = now(router.dispatch_record(&fact("order", "test.Paid"))).expect("fact");
     assert_eq!(recorded_label(&resp), "paid");
     let err = now(router.dispatch_handle(&command("order", "test.Unknown"))).unwrap_err();
-    assert_eq!(err.code, "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
+    assert_eq!(err.key, "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
     crate::test_support::assert_bug(&err);
     let err = now(router.dispatch_record(&fact("order", "test.Unrecorded"))).unwrap_err();
-    assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
+    assert_eq!(err.key, AngzarrReason::NoFactHandler.as_str_name());
     crate::test_support::assert_bug(&err);
 }
 
@@ -336,8 +336,8 @@ fn a_router_refuses_dispatch_of_another_kind() {
             }
             let verb_kind = verb_kinds.join(" or ");
             let err = err.unwrap_or_else(|| panic!("a {kind} router answered a {verb_kind} verb"));
-            assert_eq!(err.code, no_kind, "{kind} router, {verb_kind} verb");
-            assert_eq!(err.grpc, crate::error::GrpcCode::Unimplemented);
+            assert_eq!(err.key, no_kind, "{kind} router, {verb_kind} verb");
+            assert_eq!(err.code, crate::error::Code::Unimplemented);
         }
     }
 }
@@ -417,9 +417,9 @@ fn a_router_refuses_another_component_naming_both() {
         .build()
         .expect("build");
     let err = router.refuse_another_component("payment");
-    assert_eq!(err.code, AngzarrReason::DuplicateComponent.as_str_name());
+    assert_eq!(err.key, AngzarrReason::DuplicateComponent.as_str_name());
     assert_eq!(
-        err.extras,
+        err.args,
         [
             ("refused".to_string(), "payment".to_string()),
             ("registered".to_string(), "plain".to_string()),

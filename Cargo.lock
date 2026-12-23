@@ -340,6 +340,7 @@ dependencies = [
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-component",
+ "angzarr-proto-status",
  "angzarr-proto-transport-distributed",
  "angzarr-proto-transport-embedded",
  "angzarr-router",

@@ -187,10 +187,10 @@ impl prost::Name for LedgerState {
 /// coordinator classifies a fatal bug (decision 14.42).
 pub fn assert_bug(err: &crate::error::CodedError) {
     assert_eq!(
-        err.grpc,
-        crate::error::GrpcCode::Internal,
+        err.code,
+        crate::error::Code::Internal,
         "{}: the router's own malformed-input error is a bug",
-        err.code
+        err.key
     );
 }
 
@@ -204,23 +204,19 @@ pub fn assert_fold_failed(
     located: &[(&str, &str)],
     state_type_url: &str,
 ) {
-    use crate::error::GrpcCode;
+    use crate::error::Code;
     use angzarr_proto::v1::reason_args;
-    assert_eq!(
-        err.grpc,
-        GrpcCode::Internal,
-        "a failing fold is a handler bug"
-    );
-    assert_eq!(err.code, code);
+    assert_eq!(err.code, Code::Internal, "a failing fold is a handler bug");
+    assert_eq!(err.key, code);
     for (key, value) in located {
         assert_eq!(
-            err.extras.get(*key).map(String::as_str),
+            err.args.get(*key).map(String::as_str),
             Some(*value),
             "{key}"
         );
     }
     assert_eq!(
-        err.extras
+        err.args
             .get(reason_args::STATE_TYPE_URL)
             .map(String::as_str),
         Some(state_type_url)

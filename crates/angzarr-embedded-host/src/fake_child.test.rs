@@ -79,13 +79,13 @@ use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 
-use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_TYPE_URL};
 use angzarr_proto::v1 as pb;
 use angzarr_proto::Any;
 use prost::Message;
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::{Request, Response, Status};
+use tonic_types::pb::{ErrorInfo, Status as RpcStatus};
 
 use crate::config::{ComponentConfig, HostConfig, Supervision};
 use crate::host::SOCKET_ENV;
@@ -1228,11 +1228,11 @@ fn status(
 ) -> Status {
     let info = ErrorInfo {
         reason: reason.to_string(),
-        domain: angzarr_router::error::ERROR_INFO_DOMAIN.to_string(),
+        domain: "angzarr.io".to_string(),
         metadata: [(metadata.0.to_string(), metadata.1.to_string())].into(),
     };
     let info = Any {
-        type_url: ERROR_INFO_TYPE_URL.to_string(),
+        type_url: "type.googleapis.com/google.rpc.ErrorInfo".to_string(),
         value: info.encode_to_vec().into(),
     };
     let rpc = RpcStatus {

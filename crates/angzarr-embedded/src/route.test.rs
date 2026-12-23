@@ -40,8 +40,8 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
     let error = DynCommandHandler::handle(handler, &request)
         .ready()
         .expect_err("the persisted event does not fold");
-    assert_eq!(error.code, AngzarrReason::FoldFailed.as_str_name());
-    let extra = |key: &str| error.extras.get(key).map(String::as_str);
+    assert_eq!(error.key, AngzarrReason::FoldFailed.as_str_name());
+    let extra = |key: &str| error.args.get(key).map(String::as_str);
     assert_eq!(extra("cause"), Some(code!("payload-decode")), "{error:?}");
     assert_eq!(
         extra("cause.type_url"),
@@ -156,9 +156,9 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
         );
         let bug = CodedError {
             errors: Vec::new(),
-            code: format!("CHILD_BROKE_{n}"),
-            extras: [(format!("table_{n}"), n.to_string())].into(),
-            grpc: angzarr_router::error::GrpcCode::Internal,
+            key: format!("CHILD_BROKE_{n}"),
+            args: [(format!("table_{n}"), n.to_string())].into(),
+            code: angzarr_router::error::Code::Internal,
         };
         let routed = crate::KernelError::Router(bug.clone());
         let routed = (routed.to_string(), routed.code().len(), routed.args().len());
@@ -214,37 +214,34 @@ fn a_rejection_is_compared_and_shown_by_its_object_not_its_kept_value() {
 #[test]
 fn a_spec_key_is_coded_under_its_declared_status() {
     use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::error::GrpcCode;
+    use angzarr_router::error::Code;
     let coded = super::spec_coded(
         AngzarrReason::PmNoInstance,
         [("type_url".to_string(), "/a.B".to_string())],
     );
-    assert_eq!(coded.code, "ANGZARR_REASON_PM_NO_INSTANCE");
-    assert_eq!(coded.grpc, GrpcCode::FailedPrecondition);
-    assert_eq!(
-        coded.extras.get("type_url").map(String::as_str),
-        Some("/a.B")
-    );
+    assert_eq!(coded.key, "ANGZARR_REASON_PM_NO_INSTANCE");
+    assert_eq!(coded.code, Code::FailedPrecondition);
+    assert_eq!(coded.args.get("type_url").map(String::as_str), Some("/a.B"));
     for (grpc, expected) in [
         (
-            super::spec_coded(AngzarrReason::ExpectedSequenceMismatch, []).grpc,
-            GrpcCode::Aborted,
+            super::spec_coded(AngzarrReason::ExpectedSequenceMismatch, []).code,
+            Code::Aborted,
         ),
         (
-            super::spec_coded(AngzarrReason::EditionNotForked, []).grpc,
-            GrpcCode::FailedPrecondition,
+            super::spec_coded(AngzarrReason::EditionNotForked, []).code,
+            Code::FailedPrecondition,
         ),
         (
-            super::spec_coded(AngzarrReason::HandlerUnavailable, []).grpc,
-            GrpcCode::Unavailable,
+            super::spec_coded(AngzarrReason::HandlerUnavailable, []).code,
+            Code::Unavailable,
         ),
         (
-            super::spec_coded(AngzarrReason::PayloadUndecodable, []).grpc,
-            GrpcCode::DataLoss,
+            super::spec_coded(AngzarrReason::PayloadUndecodable, []).code,
+            Code::DataLoss,
         ),
         (
-            super::spec_coded(AngzarrReason::MissingRulesVersion, []).grpc,
-            GrpcCode::Internal,
+            super::spec_coded(AngzarrReason::MissingRulesVersion, []).code,
+            Code::Internal,
         ),
     ] {
         assert_eq!(grpc, expected);
@@ -253,7 +250,7 @@ fn a_spec_key_is_coded_under_its_declared_status() {
     assert_eq!(AngzarrReason::MissingRulesVersion.grpc(), None);
     assert_eq!(
         AngzarrReason::EditionNotForked.grpc(),
-        Some(GrpcCode::FailedPrecondition)
+        Some(Code::FailedPrecondition)
     );
     assert_eq!(
         AngzarrReason::ExpectedSequenceMismatch.key(),
@@ -270,15 +267,15 @@ fn a_spec_key_is_coded_under_its_declared_status() {
 #[test]
 fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
     use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::error::{CodedError, GrpcCode};
+    use angzarr_router::error::{Code, CodedError};
     let keyed = |code: &str, cause: Option<&str>| CodedError {
         errors: Vec::new(),
-        code: code.to_string(),
-        extras: cause
+        key: code.to_string(),
+        args: cause
             .map(|cause| ("cause".to_string(), cause.to_string()))
             .into_iter()
             .collect(),
-        grpc: GrpcCode::Internal,
+        code: Code::Internal,
     };
     let any = AngzarrReason::PayloadUndecodable.as_str_name();
     let decode = code!("payload-decode");
@@ -304,16 +301,16 @@ fn a_routers_error_as_a_report_keeps_the_errors_it_lists() {
     use angzarr_router::error::CodedError;
     use coded_diagnostic::{Arg, Diagnostic};
     let first = CodedError {
-        code: "first".to_string(),
-        extras: [("at".to_string(), "3".to_string())].into(),
+        key: "first".to_string(),
+        args: [("at".to_string(), "3".to_string())].into(),
         errors: Vec::new(),
-        grpc: angzarr_router::error::GrpcCode::Internal,
+        code: angzarr_router::error::Code::Internal,
     };
     let listing = CodedError {
-        code: "top".to_string(),
-        extras: Default::default(),
+        key: "top".to_string(),
+        args: Default::default(),
         errors: vec![first],
-        grpc: angzarr_router::error::GrpcCode::Internal,
+        code: angzarr_router::error::Code::Internal,
     };
     let report = super::report(&listing);
     let args = report.args();

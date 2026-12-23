@@ -509,9 +509,9 @@ fn every_core_key_is_forwarded_under_its_own_key() {
         let key = reason.as_str_name();
         let error = KernelError::Router(CodedError {
             errors: Vec::new(),
-            code: key.to_string(),
-            extras: [("type_url".to_string(), "/a.B".to_string())].into(),
-            grpc: angzarr_embedded::angzarr_router::error::GrpcCode::Internal,
+            key: key.to_string(),
+            args: [("type_url".to_string(), "/a.B".to_string())].into(),
+            code: angzarr_embedded::angzarr_router::error::Code::Internal,
         });
         if error.code() != key {
             problems.push(format!("{key} is {}", error.code()));
@@ -618,11 +618,11 @@ fn router_problems(
     let mut problems = Vec::new();
     let mut raised = BTreeSet::new();
     for (site, error) in errors {
-        if !is_spec_key(&error.code) {
-            problems.push(format!("{site}: {} is no live key", error.code));
+        if !is_spec_key(&error.key) {
+            problems.push(format!("{site}: {} is no live key", error.key));
         }
-        raised.insert(error.code.clone());
-        raised.extend(error.extras.get("cause").cloned());
+        raised.insert(error.key.clone());
+        raised.extend(error.args.get("cause").cloned());
         let mut found = Vec::new();
         spec_keyed(&angzarr_embedded::KernelError::Router(error), &mut found);
         problems.extend(found.into_iter().map(|p| format!("{site}: {p}")));
@@ -659,11 +659,11 @@ fn a_router_raise_site_off_its_key_is_caught() {
     use angzarr_embedded::angzarr_router::error::CodedError;
     let coded = |code: &str, args: &[(&str, &str)]| CodedError {
         errors: Vec::new(),
-        code: code.to_string(),
-        extras: (args.iter())
+        key: code.to_string(),
+        args: (args.iter())
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
-        grpc: angzarr_embedded::angzarr_router::error::GrpcCode::Internal,
+        code: angzarr_embedded::angzarr_router::error::Code::Internal,
     };
     let errors = vec![
         (

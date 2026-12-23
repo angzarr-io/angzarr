@@ -664,8 +664,8 @@ fn degraded(w: &mut Coordinator, name: String, code: String, reason: String) {
         _ => None,
     });
     let error = unanswered.unwrap_or_else(|| panic!("unanswered: {:?}", w.ingesters.reports));
-    assert_eq!(error.code, reason, "{error:?}");
-    assert_eq!(error.grpc, status(&code), "{error:?}");
+    assert_eq!(error.key, reason, "{error:?}");
+    assert_eq!(error.code, status(&code), "{error:?}");
 }
 
 fn lettered(w: &mut Coordinator, record: String) {

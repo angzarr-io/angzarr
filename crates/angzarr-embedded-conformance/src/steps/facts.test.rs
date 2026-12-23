@@ -4,7 +4,7 @@
 //! sent as commands; an input with no provenance malformed; and when an
 //! input is accepted, the instant stamped on its delivery.
 
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::ids::{external_fact_id, reaction_id};
 use angzarr_embedded::v1::event_meta::Causation;
 use angzarr_embedded::v1::{fact_cause, DeliveryOutcome};
@@ -521,11 +521,7 @@ async fn no_provenance(w: &mut Coordinator, name: String, how: String) {
 
 fn answered_no_provenance(w: &mut Coordinator) {
     let answer = w.answer();
-    assert_eq!(
-        answer.status(),
-        Some(GrpcCode::InvalidArgument),
-        "{answer:?}"
-    );
+    assert_eq!(answer.status(), Some(Code::InvalidArgument), "{answer:?}");
     assert!(
         answer.reason().is_some_and(|r| r.contains("provenance")),
         "{answer:?}"
@@ -543,7 +539,7 @@ async fn answered_unavailable(w: &mut Coordinator, name: String, external_id: St
     let business = w.business("order");
     business.every(|a| a.refuse = Some(Refusal::Error(unavailable)));
     w.handle(book.clone()).await;
-    assert_eq!(w.answer().status(), Some(GrpcCode::Unavailable));
+    assert_eq!(w.answer().status(), Some(Code::Unavailable));
     business.every(|a| a.refuse = None);
     w.pending.push(book.into());
 }

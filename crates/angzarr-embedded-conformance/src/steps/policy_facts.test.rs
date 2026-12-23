@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use angzarr_embedded::angzarr_ports::{EventStore as _, StreamRef};
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::ids::reaction_id;
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
@@ -308,11 +308,11 @@ fn rejects_malformed(w: &mut Coordinator, aggregate: String, fact: String) {
     // bug (decision 14.163).
     let refusal = Refusal::Error(CodedError {
         errors: Vec::new(),
-        code: angzarr_embedded::v1::AngzarrReason::NotItsStream
+        key: angzarr_embedded::v1::AngzarrReason::NotItsStream
             .as_str_name()
             .to_string(),
-        extras: BTreeMap::new(),
-        grpc: GrpcCode::InvalidArgument,
+        args: BTreeMap::new(),
+        code: Code::InvalidArgument,
     });
     w.business(&aggregate).rule(Rule {
         input: fact,

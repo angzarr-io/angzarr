@@ -1645,19 +1645,19 @@ impl Supervisor {
 /// `component`'s child's `Describe` failing with `status`
 /// ([`HostError::Describe`]): its code, and its reason and args as the host
 /// reads any status of a child's
-/// ([`status_to_coded`](crate::remote::status_to_coded)), text included;
+/// ([`answered`](crate::remote::answered)), text included;
 /// a call that never reached the child carries no reason of the child's,
 /// the transport's text alone ([`HostError::DescribeUnreached`]).
 pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostError {
-    if let Some(ext_err_txt) = crate::remote::unreached(status) {
+    if let Some(ext_err_txt) = angzarr_proto_status::unreached(status) {
         return HostError::DescribeUnreached {
             aggregate: component.to_string(),
             ext_err_txt,
         };
     }
-    let coded = crate::remote::status_to_coded(component, status);
-    let cause = (coded.extras.into_iter()).fold(
-        coded_diagnostic::Report::new(coded.code),
+    let coded = crate::remote::answered(component, status);
+    let cause = (coded.args.into_iter()).fold(
+        coded_diagnostic::Report::new(coded.key),
         |cause, (name, value)| cause.arg(name, value),
     );
     HostError::Describe {

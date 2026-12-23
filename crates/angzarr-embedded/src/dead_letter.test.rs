@@ -146,13 +146,13 @@ fn a_panicking_ingest_is_answered_to_its_sender_and_never_dead_lettered() {
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("the handler's bug, answered: {failure:?}");
     };
-    assert_eq!(coded.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(coded.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(
-        coded.extras.get("cause").map(String::as_str),
+        coded.args.get("cause").map(String::as_str),
         Some("ANGZARR_REASON_HANDLER_PANICKED")
     );
     assert!(
-        coded.extras.values().all(|v| !v.contains("negative")),
+        coded.args.values().all(|v| !v.contains("negative")),
         "the panic's text stays out: {coded:?}"
     );
     assert!(streams(&store).is_empty(), "nothing written");

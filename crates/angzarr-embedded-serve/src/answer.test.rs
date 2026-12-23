@@ -43,7 +43,7 @@ fn a_store_failure_is_answered_alike_by_the_kernel_and_by_the_edge() {
         let edge = format!("{} {edge}", edge.code as i32);
         let kernel = (KernelError::Store(error.clone()).as_coded()).map_or_else(
             || "no answer".to_string(),
-            |kernel| format!("{} {kernel}", kernel.grpc as i32),
+            |kernel| format!("{} {kernel}", kernel.code as i32),
         );
         if kernel != edge {
             apart.push(format!("{error}\n    kernel {kernel}\n    edge   {edge}"));
@@ -79,10 +79,10 @@ fn a_spec_keyed_kernel_failure_keeps_its_key_args_and_status() {
     let answered = super::coded(&error);
     assert_eq!(
         answered.code,
-        Code::from_number(router.grpc as i32).unwrap()
+        Code::from_number(router.code as i32).unwrap()
     );
-    assert_eq!(answered.key, router.code);
-    assert_eq!(answered.args, router.extras);
+    assert_eq!(answered.key, router.key);
+    assert_eq!(answered.args, router.args);
 }
 
 /// Why: any other kernel failure keeps its own code and args, under the

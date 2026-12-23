@@ -296,8 +296,8 @@ fn a_fact_it_does_not_wrap_is_no_fact_handler() {
     let err = buyin()
         .record(&wrapped(cover_any("x"), Some(history()), None))
         .expect_err("not a wrapped fact");
-    assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
-    assert_eq!(err.extras.get("type_url"), Some(&cover_any("x").type_url));
+    assert_eq!(err.key, AngzarrReason::NoFactHandler.as_str_name());
+    assert_eq!(err.args.get("type_url"), Some(&cover_any("x").type_url));
 }
 
 // A wrapped fact whose bytes do not decode as the fact it names is the
@@ -312,7 +312,7 @@ fn a_wrapped_fact_that_does_not_decode_is_undecodable() {
     let err = buyin()
         .record(&wrapped(garbled, Some(history()), None))
         .expect_err("undecodable");
-    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
+    assert_eq!(err.key, AngzarrReason::PayloadUndecodable.as_str_name());
 }
 
 /// A refusal of the command produced by the event at `cause` of `source()`.
@@ -395,9 +395,9 @@ fn with_no_callback_translate_is_no_refusal_handler() {
     let err = ProcessManagerDispatch::new("buyin", "buyin", folding())
         .record(&refused(3))
         .expect_err("no callback");
-    assert_eq!(err.code, AngzarrReason::NoRefusalHandler.as_str_name());
+    assert_eq!(err.key, AngzarrReason::NoRefusalHandler.as_str_name());
     assert_eq!(
-        err.extras.get("command_type"),
+        err.args.get("command_type"),
         Some(&cover_any("hold").type_url)
     );
     assert_bug(&err);
@@ -421,11 +421,11 @@ fn a_handler_error_or_refusal_is_a_bug() {
     let err = failing
         .record(&trigger(Some(source()), None, None))
         .expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     let err = failing.record(&refused(3)).expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("test.wallet.InsufficientFunds")
     );
 }

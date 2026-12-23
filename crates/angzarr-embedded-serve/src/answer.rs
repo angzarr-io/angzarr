@@ -16,9 +16,9 @@ pub fn coded(error: &KernelError) -> Coded {
     }
     match error.as_coded() {
         Some(keyed) => Coded::new(
-            Code::from_number(keyed.grpc as i32).unwrap_or(Code::Internal),
-            keyed.code,
-            keyed.extras,
+            Code::from_number(keyed.code as i32).unwrap_or(Code::Internal),
+            keyed.key,
+            keyed.args,
         ),
         None => Coded::from_diagnostic(status_of(error.recovery()), error),
     }

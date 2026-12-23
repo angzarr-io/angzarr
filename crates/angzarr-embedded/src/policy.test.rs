@@ -94,14 +94,11 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
         )
         .unwrap_err();
         assert_eq!(
-            refused.code, "ANGZARR_REASON_POLICY_COMMAND_NO_ROOT",
+            refused.key, "ANGZARR_REASON_POLICY_COMMAND_NO_ROOT",
             "{root:?}"
         );
-        assert_eq!(
-            refused.grpc,
-            crate::angzarr_router::error::GrpcCode::Internal
-        );
-        let extra = |key: &str| refused.extras.get(key).map(String::as_str);
+        assert_eq!(refused.code, crate::angzarr_router::error::Code::Internal);
+        let extra = |key: &str| refused.args.get(key).map(String::as_str);
         assert_eq!(extra("aggregate"), Some("ledger"));
         assert_eq!(extra("command_type"), Some("toy.ledger.cmd.v1.Record"));
     }
@@ -119,10 +116,10 @@ fn an_output_with_no_body_is_the_policys_bug() {
         }],
     )
     .unwrap_err();
-    assert_eq!(refused.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(refused.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert!(
         refused
-            .extras
+            .args
             .get("cause")
             .is_some_and(|c| c.ends_with("policy-output-no-body")),
         "{refused:?}"
@@ -142,8 +139,8 @@ fn an_output_never_addresses_its_triggers_own_stream() {
         vec![to_ledger(cpb::output::Body::Fact(record()))],
     )
     .unwrap_err();
-    assert_eq!(refused.code, "ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER");
-    let extra = |key: &str| refused.extras.get(key).map(String::as_str);
+    assert_eq!(refused.key, "ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER");
+    let extra = |key: &str| refused.args.get(key).map(String::as_str);
     assert_eq!(
         extra("stream"),
         Some(format!("ledger/{}@what-if", ledger_root()).as_str())
@@ -181,12 +178,9 @@ fn an_output_the_policy_does_not_list_in_its_sends_is_its_bug() {
         ],
     )
     .unwrap_err();
-    assert_eq!(refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT");
-    assert_eq!(
-        refused.grpc,
-        crate::angzarr_router::error::GrpcCode::Internal
-    );
-    let extra = |key: &str| refused.extras.get(key).map(String::as_str);
+    assert_eq!(refused.key, "ANGZARR_REASON_UNDECLARED_OUTPUT");
+    assert_eq!(refused.code, crate::angzarr_router::error::Code::Internal);
+    let extra = |key: &str| refused.args.get(key).map(String::as_str);
     assert_eq!(extra("component"), Some("account-ledger"));
     assert_eq!(extra("output_type"), Some("toy.ledger.v1.Recorded"));
 }
@@ -593,11 +587,11 @@ fn an_output_whose_cause_is_not_a_page_of_the_book_is_the_components_bug() {
         )
         .expect_err("a cause not in the book");
         assert_eq!(
-            refused.code,
+            refused.key,
             crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
         );
-        assert_eq!(refused.grpc, angzarr_router::error::GrpcCode::Internal);
-        let args: Vec<_> = refused.extras.into_iter().collect();
+        assert_eq!(refused.code, angzarr_router::error::Code::Internal);
+        let args: Vec<_> = refused.args.into_iter().collect();
         assert_eq!(
             args,
             [

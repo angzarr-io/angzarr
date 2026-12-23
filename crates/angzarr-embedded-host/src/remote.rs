@@ -9,20 +9,13 @@
 //!
 //! What comes back is in the router's terms:
 //!
-//! - every status keeps its gRPC code, so the status decides the error's
-//!   class (decision 14.37), and its `google.rpc.ErrorInfo` detail's
-//!   reason and metadata are the code and extras. Its
-//!   `io.angzarr.v1.DiagnosticList` detail holds its errors typed: the
-//!   error itself alone, read from its item, or the errors it lists (a
-//!   store's cascade), each in order. A status with an `ErrorInfo` and no
-//!   list (a client that does not send one) is its `ErrorInfo` alone. The
-//!   message of a status that carries an `ErrorInfo` is never forwarded:
-//!   its key and args are what crosses;
-//! - a status with no `ErrorInfo` is a failure the child did not classify
-//!   (a Python server's uncaught exception):
-//!   `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its `cause` the status code's
-//!   name and the status's message, the child's own text, verbatim as the
-//!   cause's `ext_err_txt`, a third party's;
+//! - every status is read by angzarr-proto-status
+//!   ([`angzarr_proto_status::from_status`]): it keeps its gRPC code, so the
+//!   status decides the error's class (decision 14.37), its key, its args
+//!   and the errors it lists. One with no `ErrorInfo` is a failure the child
+//!   did not classify (a Python server's uncaught exception):
+//!   `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its text the cause's
+//!   `ext_err_txt`;
 //! - a refusal is never an error status: it is an OK answer's `refused`
 //!   arm, the typed refusal (decision 14.124), which the router reads from
 //!   the answer;
@@ -33,24 +26,21 @@
 //!   transport's text verbatim as `ext_err_txt`, a third party's;
 //! - UNAUTHENTICATED (a bad or revoked credential, which no retry mends) is
 //!   INTERNAL: a fatal bug, never retried, so the caller reports and stops;
-//! - the other status angzarr-router's `GrpcCode` has no variant for
-//!   (CANCELLED) arrives UNAVAILABLE: a retryable bug, as the owner ruled.
+//! - CANCELLED arrives UNAVAILABLE: a retryable bug, as the owner ruled.
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use angzarr_proto::v1 as pb;
+use angzarr_proto_status::{from_status, unreached};
 use angzarr_router::cpb;
-use angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
+use angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_router::router::{
     CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
 };
 use angzarr_router::send::BoxFuture;
-use prost::Message;
 use tonic::transport::Channel;
-use tonic::Code;
 
-use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_NAME};
 use angzarr_embedded::{Description, KernelError, UpcastError, UpcastPort, UpcasterDescription};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
@@ -79,7 +69,7 @@ pub mod causes {
 /// Whether a remote handler's error is worth retrying: the child was
 /// unreachable, and will be back.
 pub fn is_retryable(error: &CodedError) -> bool {
-    error.code == AngzarrReason::HandlerUnavailable.as_str_name()
+    error.key == AngzarrReason::HandlerUnavailable.as_str_name()
 }
 
 /// One remote component: its configured name, the descriptor `Describe`
@@ -170,7 +160,7 @@ impl Remote {
         let channel = channel.map_err(|cause| unavailable(name, cause))?;
         match tokio::time::timeout(self.call_timeout, rpc(channel)).await {
             Ok(Ok(response)) => Ok(response.into_inner()),
-            Ok(Err(status)) => Err(status_to_coded(name, &status)),
+            Ok(Err(status)) => Err(answered(name, &status)),
             Err(_elapsed) => Err(unavailable(name, causes::TIMEOUT)),
         }
     }
@@ -531,7 +521,7 @@ impl RemoteUpcaster {
     /// (see [`UpcastPort::upcast`]).
     fn refused(&self, request: &cpb::UpcastRequest, error: CodedError) -> UpcastError {
         if is_retryable(&error) {
-            let cause = error.extras.get("cause").cloned().unwrap_or_default();
+            let cause = error.args.get("cause").cloned().unwrap_or_default();
             return UpcastError::Unavailable {
                 cause: Report::of(&KernelError::HandlerUnavailable {
                     stream: Box::new(pb::Cover {
@@ -636,127 +626,30 @@ impl ProjectorHandler for RemoteProjectorHandler {
     }
 }
 
-/// A non-OK status from the child's `Handle`, in the router's terms (see
-/// the module's docs).
-pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedError {
+/// A non-OK status from a call to `aggregate`'s child, in the router's terms
+/// (see the module's docs).
+pub(crate) fn answered(aggregate: &str, status: &tonic::Status) -> CodedError {
     if let Some(text) = unreached(status) {
         let mut error = unavailable(aggregate, causes::TRANSPORT);
-        error.extras.insert(args::EXT_ERR_TXT.to_string(), text);
+        error.args.insert(args::EXT_ERR_TXT.to_string(), text);
         return error;
     }
-    let details = RpcStatus::decode(status.details())
-        .map(|rpc| rpc.details)
-        .unwrap_or_default();
-    let detail = |name: &str| {
-        let named = |detail: &&prost_types::Any| {
-            angzarr_router::type_name_from_url(&detail.type_url) == name
-        };
-        details
-            .iter()
-            .find(named)
-            .map(|detail| detail.value.as_slice())
-    };
-    let info = detail(ERROR_INFO_NAME).and_then(|value| ErrorInfo::decode(value).ok());
-    let listed = detail(&<pb::DiagnosticList as prost::Name>::full_name())
-        .and_then(|value| pb::DiagnosticList::decode(value).ok());
-    let grpc = grpc_of(status.code());
-    match info {
-        Some(info) => answered(info, listed, grpc),
-        None => CodedError {
-            code: AngzarrReason::UnhandledHandlerError
-                .as_str_name()
-                .to_string(),
-            extras: unclassified(status),
-            errors: Vec::new(),
-            grpc,
-        },
+    let error = from_status(status);
+    CodedError {
+        code: taken_as(error.code),
+        ..error
     }
 }
 
-/// The router's code for a child's status `code`.
-fn grpc_of(code: Code) -> GrpcCode {
+/// The status a child's `code` is taken as: its own, but for the two whose
+/// class here is not their own.
+fn taken_as(code: Code) -> Code {
     match code {
-        Code::InvalidArgument => GrpcCode::InvalidArgument,
-        Code::NotFound => GrpcCode::NotFound,
-        Code::FailedPrecondition => GrpcCode::FailedPrecondition,
-        Code::AlreadyExists => GrpcCode::AlreadyExists,
-        Code::OutOfRange => GrpcCode::OutOfRange,
-        Code::PermissionDenied => GrpcCode::PermissionDenied,
-        Code::Aborted => GrpcCode::Aborted,
-        Code::Unimplemented => GrpcCode::Unimplemented,
-        Code::DataLoss => GrpcCode::DataLoss,
-        Code::Internal => GrpcCode::Internal,
-        Code::Unknown => GrpcCode::Unknown,
-        Code::DeadlineExceeded => GrpcCode::DeadlineExceeded,
-        Code::ResourceExhausted => GrpcCode::ResourceExhausted,
         // A rejected credential stays rejected: a fatal bug, not retried.
-        Code::Unauthenticated => GrpcCode::Internal,
-        // The status angzarr-router's GrpcCode has no variant for
-        // (CANCELLED): a retryable bug, as UNAVAILABLE is.
-        _ => GrpcCode::Unavailable,
-    }
-}
-
-/// A classified status's error: its `ErrorInfo`'s reason and metadata,
-/// and its `DiagnosticList`'s errors, typed. A list of one error under the
-/// reason is the error itself, read from its item; any other list is the
-/// errors the reason lists, in order. A status with no list (a client
-/// that sends the `ErrorInfo` alone) is its `ErrorInfo`.
-fn answered(info: ErrorInfo, listed: Option<pb::DiagnosticList>, grpc: GrpcCode) -> CodedError {
-    let items = listed.map(|list| list.items).unwrap_or_default();
-    if let [item] = items.as_slice() {
-        if item.code == info.reason {
-            return CodedError::from_diagnostic(grpc, item);
-        }
-    }
-    let coded = CodedError {
-        code: info.reason,
-        extras: info.metadata.into_iter().collect(),
-        errors: Vec::new(),
-        grpc,
-    };
-    coded.with_errors(
-        items
-            .iter()
-            .map(|item| CodedError::from_diagnostic(grpc, item)),
-    )
-}
-
-/// The `cause` of a child's status that carries no `ErrorInfo`, a failure
-/// no one classified (a Python server's uncaught exception): its status
-/// code's name, and its message, the child's own text, verbatim as the
-/// cause's `ext_err_txt` when there is one.
-fn unclassified(status: &tonic::Status) -> std::collections::BTreeMap<String, String> {
-    let code = angzarr_proto::google::rpc::Code::try_from(status.code() as i32)
-        .unwrap_or(angzarr_proto::google::rpc::Code::Unknown);
-    let mut cause = std::collections::BTreeMap::from([(
-        args::CAUSE.to_string(),
-        code.as_str_name().to_string(),
-    )]);
-    if !status.message().is_empty() {
-        let text = format!("{}.{}", args::CAUSE, args::EXT_ERR_TXT);
-        cause.insert(text, status.message().to_string());
-    }
-    cause
-}
-
-/// The transport's text, when `status` is one the child never sent: the
-/// call failed on the way (the connection refused or reset, the child gone
-/// mid-call), which tonic reports with no details and the transport's
-/// error as its source. `None` for a status the child answered.
-pub(crate) fn unreached(status: &tonic::Status) -> Option<String> {
-    let sent = RpcStatus::decode(status.details()).is_ok_and(|rpc| !rpc.details.is_empty());
-    let on_the_way = status.code() == Code::Unavailable
-        || (status.code() == Code::Unknown && std::error::Error::source(status).is_some());
-    (!sent && on_the_way).then(|| transport_text(status))
-}
-
-/// The transport's own text for a status the call failed with on the
-/// way: its source's, else the status's message (tonic's).
-fn transport_text(status: &tonic::Status) -> String {
-    match std::error::Error::source(status) {
-        Some(source) => source.to_string(),
-        None => status.message().to_string(),
+        Code::Unauthenticated => Code::Internal,
+        // A retryable bug, as UNAVAILABLE is.
+        Code::Cancelled => Code::Unavailable,
+        code => code,
     }
 }
 

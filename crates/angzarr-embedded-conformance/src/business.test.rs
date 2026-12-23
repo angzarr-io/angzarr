@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
@@ -159,9 +159,9 @@ pub(crate) struct Answer {
 pub(crate) fn unknown_command_type(type_url: &str) -> CodedError {
     CodedError {
         errors: Vec::new(),
-        code: "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE".to_string(),
-        extras: BTreeMap::from([("type_url".to_string(), type_url.to_string())]),
-        grpc: GrpcCode::Internal,
+        key: "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE".to_string(),
+        args: BTreeMap::from([("type_url".to_string(), type_url.to_string())]),
+        code: Code::Internal,
     }
 }
 
@@ -587,9 +587,9 @@ impl Business {
         if is_fact && !handled {
             return Err(Refusal::Error(CodedError {
                 errors: Vec::new(),
-                code: "ANGZARR_REASON_NO_FACT_HANDLER".to_string(),
-                extras: BTreeMap::from([("type_url".to_string(), input.type_url.clone())]),
-                grpc: GrpcCode::Internal,
+                key: "ANGZARR_REASON_NO_FACT_HANDLER".to_string(),
+                args: BTreeMap::from([("type_url".to_string(), input.type_url.clone())]),
+                code: Code::Internal,
             }));
         }
         let names = match &answer.events {

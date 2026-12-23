@@ -94,7 +94,7 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("a coded kernel failure, not {failure:?}");
     };
-    assert_eq!(coded.code, AngzarrReason::NotItsStream.as_str_name());
+    assert_eq!(coded.key, AngzarrReason::NotItsStream.as_str_name());
     assert_eq!(
         pages(&store, &wallet(root())).unwrap().len(),
         2,

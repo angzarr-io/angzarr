@@ -15,7 +15,7 @@ use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcom
 use std::num::NonZeroU32;
 
 use angzarr_embedded::angzarr_ports::EventStore;
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{event_page, Cover, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{DeadLetterStore, FailureSetting, OnHandlerFailure, StreamRef};
@@ -678,14 +678,14 @@ fn handler_answers_status(
     value: String,
 ) {
     let grpc = match status.as_str() {
-        "INVALID_ARGUMENT" => GrpcCode::InvalidArgument,
-        _ => GrpcCode::Aborted,
+        "INVALID_ARGUMENT" => Code::InvalidArgument,
+        _ => Code::Aborted,
     };
     let error = CodedError {
         errors: Vec::new(),
-        code: key,
-        extras: [(arg, value)].into_iter().collect(),
-        grpc,
+        key,
+        args: [(arg, value)].into_iter().collect(),
+        code: grpc,
     };
     w.business(&aggregate).rule(Rule {
         input: command,
@@ -1118,14 +1118,14 @@ fn projector_answers_status(
     key: String,
 ) {
     let grpc = match status.as_str() {
-        "INVALID_ARGUMENT" => GrpcCode::InvalidArgument,
-        _ => GrpcCode::Aborted,
+        "INVALID_ARGUMENT" => Code::InvalidArgument,
+        _ => Code::Aborted,
     };
     let every = CodedError {
         errors: Vec::new(),
-        code: key,
-        extras: Default::default(),
-        grpc,
+        key,
+        args: Default::default(),
+        code: grpc,
     };
     *run_inline(w, &name, &source).every.lock().unwrap() = Some(every);
     own(w, &name, mode(&said), None);
@@ -1205,16 +1205,16 @@ fn coordinator_rejects(
         false => reason,
     };
     let grpc = match said.starts_with("INTERNAL") {
-        true => GrpcCode::Internal,
-        false => GrpcCode::InvalidArgument,
+        true => Code::Internal,
+        false => Code::InvalidArgument,
     };
     w.row
         .insert("destination_reason".to_string(), reason.clone());
     let error = CodedError {
         errors: Vec::new(),
-        code: reason,
-        extras: Default::default(),
-        grpc,
+        key: reason,
+        args: Default::default(),
+        code: grpc,
     };
     w.business(&aggregate).rule(Rule {
         input: command,

@@ -1878,10 +1878,10 @@ pub fn mismatch_of<R>(failure: &crate::Failure<R>) -> Option<(u64, u64)> {
     let crate::Failure::Kernel(crate::KernelError::Router(coded)) = failure else {
         return None;
     };
-    if coded.code != AngzarrReason::ExpectedSequenceMismatch.as_str_name() {
+    if coded.key != AngzarrReason::ExpectedSequenceMismatch.as_str_name() {
         return None;
     }
-    let arg = |name: &str| coded.extras.get(name)?.parse().ok();
+    let arg = |name: &str| coded.args.get(name)?.parse().ok();
     Some((arg(reason_args::EXPECTED)?, arg(reason_args::ACTUAL)?))
 }
 

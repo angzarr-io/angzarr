@@ -337,8 +337,8 @@ fn an_old_command_is_upcast_then_decided() {
         matches!(
             &refused,
             Failure::Kernel(KernelError::Router(e))
-                if e.code == "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE"
-                    && e.extras.get("type_url").map(String::as_str)
+                if e.key == "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE"
+                    && e.args.get("type_url").map(String::as_str)
                         == Some("/toy.account.cmd.v0.Credit")
         ),
         "no upcaster path: ANGZARR_REASON_UNKNOWN_COMMAND_TYPE, naming the type URL: {refused:?}"

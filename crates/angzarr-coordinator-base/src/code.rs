@@ -1,5 +1,5 @@
 //! [`Code`]: the gRPC status a refusal travels with, as a plain enum (no
-//! tonic). The router's table, duplicated: its `GrpcCode`, the same names
+//! tonic). The router's table, duplicated: its `Code`, the same names
 //! and wire numbers, plus UNAUTHENTICATED, an addition beyond the router's
 //! table (`tests/it/status_table.rs` holds the two together).
 
