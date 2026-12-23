@@ -7,7 +7,7 @@ use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQu
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
     query, subscribe_request, AggregateFrom, ListStreamsRequest, Query, SequenceRange,
-    StreamCursor, SubscribeRequest,
+    SubscribeRequest,
 };
 use tonic::service::interceptor::InterceptedService;
 use tonic::service::Interceptor;
@@ -39,14 +39,6 @@ pub(crate) fn unavailable(status: &Status) -> StoreError {
             ("ext_err_txt", Arg::Str(status.message().to_string())),
         ],
     ))
-}
-
-/// One stream's resume point: the next sequence the subscriber needs.
-pub(crate) fn cursor(cover: &Cover, next: u64) -> StreamCursor {
-    StreamCursor {
-        cover: Some(cover.clone()),
-        next_sequence: Some(Sequence::at(next)),
-    }
 }
 
 impl RemoteStore {
@@ -82,22 +74,18 @@ impl<I: Interceptor + Clone> RemoteStore<I> {
         EventStreamServiceClient::new(self.service()).max_decoding_message_size(usize::MAX)
     }
 
-    /// Subscribe to every stream of `aggregate` on every timeline (main and
-    /// each edition, an edition forked after the call included; decision
-    /// 14.142), each from its cursor in `seen` and from its start when not
-    /// listed, an edition's stream from its fork: catch-up, then live
-    /// (`EventStreamService.Subscribe`, `AggregateFrom` with no
-    /// `OneEdition`).
+    /// Subscribe to what commits to every stream of `aggregate`, on every
+    /// timeline (main and each edition, an edition forked after the call
+    /// included; decision 14.142): `EventStreamService.Subscribe`,
+    /// `AggregateFrom` with no `OneEdition`.
     pub(crate) async fn subscribe(
         &self,
         aggregate: &str,
-        seen: Vec<StreamCursor>,
     ) -> Result<Streaming<EventBook>, StoreError> {
         let request = Request::new(SubscribeRequest {
             target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
                 aggregate: aggregate.to_string(),
-                seen,
-                edition: None,
+                ..AggregateFrom::default()
             })),
         });
         Ok(self
