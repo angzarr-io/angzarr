@@ -22,8 +22,8 @@ use angzarr_embedded::v1::{
     Snapshot,
 };
 use angzarr_embedded::{
-    Any, EventStore, Failure, KernelError, Purge, Registry, Sampled, SnapshotStore, StoreError,
-    StreamRef, Timestamp, Write,
+    Any, EventStore, Failure, Kernel, KernelError, Purge, Registry, Sampled, Settings,
+    SnapshotStore, StoreError, StreamRef, Timestamp, Write,
 };
 use angzarr_embedded_host::{App, TokioSpawn};
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -125,7 +125,9 @@ async fn surfaces(
         Err(StoreError::PurgeNotEnabled) => None,
         other => Some(format!("{other:?}")),
     };
-    let kernel = refused(app.kernel().purge(store, stream(2), HEAD, &sampled).await);
+    // A kernel of its own, as a host builds one: the App hands none out.
+    let kernel = Kernel::new(Settings::new(Registry::new()));
+    let kernel = refused(kernel.purge(store, stream(2), HEAD, &sampled).await);
     let one = refused(app.purge(&cover(3), HEAD, &sampled).await);
     let keyed = refused(app.purge_in(&(), &cover(4), HEAD, &sampled).await);
     vec![
