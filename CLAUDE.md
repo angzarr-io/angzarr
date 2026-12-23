@@ -190,7 +190,8 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   `code!("suffix")` (prefixed by the crate name), named args, and a `Display` that
   is the code and args, never English. A new variant needs a code and an en-US
   message in `locales/en-US/messages.ftl` using exactly its args. Codes are never
-  reused. A third party's error text goes verbatim in the arg `ext_err_txt`. The
+  reused. A third party's error text goes
+  verbatim in the arg `ext_err_txt`; the outermost layer may adapt it to what carries or shows it. The
   catalog check holds the catalogs to the errors.
 - **Docs and code state the current design only.** No "previously", "was X now Y",
   strikethroughs, dated decision notes, kept-for-reference sections, or comments
