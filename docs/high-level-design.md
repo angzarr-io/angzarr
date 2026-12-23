@@ -159,7 +159,7 @@ A reader never asks for a read model to be brought up to date. There are two kin
 
 The reader itself never reads the event store; the projection does.
 
-A reactor's own state may be transient in the same way. Both are fine for low traffic and fail for high traffic, since each load reads a whole stream; a busy one must be kept. A reactor's place in the stream is always saved `[inferred]`, or it would act again on old events after a restart.
+A reactor's own state may be transient in the same way. Both are fine for low traffic and fail for high traffic, since each load reads a whole stream. Moving a busy one from transient to durable is an easy swap that changes no business logic. A reactor's place in the stream is always saved `[inferred]`, or it would act again on old events after a restart.
 
 A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
 
