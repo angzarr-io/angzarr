@@ -333,6 +333,28 @@ fn a_handler_whose_store_is_full_answers_nothing_done() {
     assert_eq!(broker.unanswered(), []);
 }
 
+/// Why: a mark that stands answers for the messages, whether it was there
+/// before this failure or not, and also where the store then refuses to say
+/// why. Asked for again, they would come back for the whole of an outage.
+#[test]
+fn a_failure_under_a_standing_mark_asks_for_no_message_again() {
+    let already = [Waiting::Failed("target-away".into()), Waiting::Unfinished];
+    for waiting in already {
+        let mut world = World::new();
+        let broker = Broker::new(&world.disk);
+        world.disk.commit(1, 1);
+        world.disk.put(1, 0, Some(waiting));
+        world.ledger.next_on(1, Does::Fails("target-slow"));
+        world.disk.faulty.fail([Fault::Unavailable]);
+        let hub = world.start_fed(1);
+        let _attached = world.attach(&hub, &broker);
+        broker.publish(1, 0);
+        world.run();
+        assert_eq!(world.ledger.books_of(1).len(), 1, "it failed");
+        assert_eq!(broker.answers(), [(0, Answer::Done)]);
+    }
+}
+
 /// Why: B3. A parked, halted or suspended stream's messages are answered, so
 /// that none is sent again however long it waits for its person.
 #[test]
@@ -574,6 +596,31 @@ fn a_stop_answers_what_needs_no_mark() {
     world.finish(stopping.mark());
     world.run();
     assert_eq!(broker.unanswered(), []);
+}
+
+/// Why: a stop hears of one stream from several sides, and an old message says
+/// less than a later commit. What is owed is up to the highest: by the lower,
+/// a stream handled that far would count as done, and its last events be lost.
+#[test]
+fn a_stop_goes_by_the_highest_head_told_of() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let gate = world.ledger.waits_on(1);
+    let hub = world.start(1);
+    let _attached = world.attach(&hub, &broker);
+    world.disk.commit(1, 1);
+    world.run();
+    world.disk.commit(2, 3);
+    broker.publish(2, 0);
+    world.run();
+    world.disk.put(2, 1, None);
+    let stopping = world.pool.spawn_watched(hub.stop());
+    drop(gate);
+    world.run();
+    let left = world.finish(stopping.take().expect("stopped").mark());
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].from, left[0].head), (Some(1), 3));
+    assert_eq!(world.disk.position(2).waiting, Some(Waiting::Unfinished));
 }
 
 /// Why: a mark the stop could not save answers nothing: the broker still has

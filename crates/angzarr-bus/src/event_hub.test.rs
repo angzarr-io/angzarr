@@ -777,6 +777,24 @@ fn a_release_between_the_look_and_the_mark_misses_no_stream() {
     assert_eq!(world.disk.position(1), at(1));
 }
 
+/// Why: the same race on a long stream. The mark just saved is the stream's
+/// now, though the turn found none when it began: a first book short of the
+/// end keeps it, or a crash after it leaves nothing that says the rest is owed.
+#[test]
+fn a_mark_saved_in_a_turn_outlives_its_book_too() {
+    let mut world = World::new();
+    world.ledger.pause(1, true);
+    let _hub = world.start(1);
+    let ledger = Arc::clone(&world.ledger);
+    (world.disk.faulty).before(At::Write, move |_| ledger.pause(1, false));
+    world.disk.commit(1, 200);
+    world.fuse.cut(2);
+    world.run();
+    let position = world.disk.position(1);
+    assert!((1..200).contains(&position.next), "one book: {position:?}");
+    assert_eq!(position.waiting, Some(Waiting::Unfinished));
+}
+
 /// Why: a halted stream whose mark cannot be saved is known to nobody: the
 /// release would not find it. The hub keeps it and tries the mark again, and
 /// hands nothing meanwhile.
