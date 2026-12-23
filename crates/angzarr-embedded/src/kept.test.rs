@@ -36,7 +36,7 @@ pub(crate) struct Db {
     /// once: a crash between being handed it and committing it.
     pub(crate) crash_before_commit: Option<u64>,
     /// Its database cannot be opened: every position query fails.
-    closed: bool,
+    pub(crate) closed: bool,
     /// Its business code is broken: every book fails, a bug, until mended.
     broken: bool,
     /// How many position queries it was asked.

@@ -10,7 +10,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
+use angzarr_bus::event_hub::{start, Events, Hub, Parts, Saved, StreamKey, Turned};
+use angzarr_bus::Outcome;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{Backoff, BoxFuture, CommitNotify, Opaque, Position, PositionKey, Waiting};
 
@@ -188,6 +189,10 @@ pub(crate) const RETRY: Backoff = Backoff {
     jitter: 0.0,
 };
 
+/// What a handler told its host of: each failure's stream, and what became of
+/// it.
+type Heard = Arc<Mutex<Vec<(Cover, Outcome)>>>;
+
 /// An application over a store: its kernel, and its handlers' hubs.
 pub(crate) struct World {
     pub(crate) store: Arc<MemoryStore>,
@@ -231,10 +236,22 @@ impl World {
 
     /// `name` started on its hub.
     fn hub(&self, name: &str) -> Hub<EventHandler<MemoryStore>> {
+        self.telling_hub(name, &Heard::default())
+    }
+
+    /// [`World::hub`], what it tells of each failure kept in `told`.
+    fn telling_hub(&self, name: &str, told: &Heard) -> Hub<EventHandler<MemoryStore>> {
         let handlers = EventHandler::all(&self.kernel, &self.store);
         let mut handlers = handlers.into_iter();
         let handler = handlers.find(|one| one.name() == name).expect("registered");
-        let handler = handler.paused_by(self.unwritable.clone());
+        let told = Arc::clone(told);
+        let telling: super::Telling = Arc::new(move |report: &angzarr_bus::Report<'_>| {
+            if let angzarr_bus::Report::Failed(failed) = report {
+                let said = (failed.stream.clone(), failed.outcome);
+                told.lock().unwrap().push(said);
+            }
+        });
+        let handler = handler.paused_by(self.unwritable.clone()).telling(telling);
         let parts = Parts {
             positions: handler.positions(),
             handler: Arc::new(handler),
@@ -599,4 +616,58 @@ async fn a_caller_is_given_the_projectors_answer() {
     let within = Deadline::within(Duration::from_secs(1));
     let late = hub.call(&key(), 2, within).await.expect_err("too late");
     assert_eq!(late.code, Code::DeadlineExceeded);
+}
+
+// -------------------------------------------- what the host is told
+
+/// Why: a stream is held by more than its handler's own code: here, by a
+/// position nobody can answer. Held in silence it is found by nobody, and
+/// with no mark the next start does not know of it: the event is lost to the
+/// projector until its stream's next one. The mark is the store's to keep,
+/// which is well.
+#[tokio::test(start_paused = true)]
+async fn one_whose_position_cannot_be_read_is_marked_and_told_of() {
+    let viewed = Viewed::default();
+    viewed.db().closed = true;
+    let world = World::new(viewing(&viewed), |settings| settings);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hub = world.telling_hub(VIEW, &told);
+    world.commit(1).await;
+    assert!(matches!(hub.tell(&key(), 1).await, Turned::Held(_)));
+    let marked = world.row(VIEW).waiting;
+    assert!(matches!(marked, Some(Waiting::Failed(_))), "{marked:?}");
+    assert_eq!(*told.lock().unwrap(), [(account(), Outcome::Held)]);
+
+    let stopping = hub.stop().await;
+    let left = stopping.mark().await;
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0].saved, Saved::Not, "the next start knows of it");
+
+    viewed.db().closed = false;
+    let hub = world.hub(VIEW);
+    hub.take_up().await.expect("the marks are read");
+    hub.quiet().await;
+    assert_eq!(viewed.view(&account()), [0]);
+    assert_eq!(world.row(VIEW), at_rest(0));
+}
+
+/// Why: the host is told of what holds a stream by the hub, whoever failed: a
+/// handler that told of its own failure as well would have each counted twice.
+#[tokio::test(start_paused = true)]
+async fn each_failed_attempt_is_told_of_once() {
+    for (name, world) in [
+        (PROJECTOR, World::projecting(&Scripted::failing([away()]))),
+        (POLICY, World::reacting(&Scripted::failing([away()]))),
+    ] {
+        let told = Heard::default();
+        let hub = world.telling_hub(name, &told);
+        world.commit(1).await;
+        assert!(matches!(hub.tell(&key(), 1).await, Turned::Held(_)));
+        hub.quiet().await;
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(account(), Outcome::Held)],
+            "{name}"
+        );
+    }
 }

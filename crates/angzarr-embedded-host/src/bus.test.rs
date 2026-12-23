@@ -762,15 +762,17 @@ async fn a_sequencing_anomaly_is_logged_counted_and_told_to_the_host() {
     call.await.expect("the call's own decision stands");
     let stuck = app.caught_up(&[UNMOVED]).await;
     assert!(stuck.is_err(), "{stuck:?}");
+    // It is tried again for as long as it runs: counted once it has stopped.
+    app.shutdown(std::time::Duration::ZERO).await;
 
     let unmoved = "angzarr-bus-mark-unmoved";
     let sequencing = logged.of(angzarr_embedded::log::SEQUENCING);
-    assert_eq!(sequencing.len(), 1, "{sequencing:?}");
+    let met = sequencing.len();
+    assert!(met > 0);
     assert_eq!(sequencing[0].field("subscription"), Some(UNMOVED));
     assert_eq!(sequencing[0].field("reason"), Some(unmoved));
-    assert_eq!(metrics.serve_failures(UNMOVED, unmoved), 1);
-    assert_eq!(*told.lock().unwrap(), [unmoved]);
-    app.shutdown(std::time::Duration::ZERO).await;
+    assert_eq!(metrics.serve_failures(UNMOVED, unmoved), met as u64);
+    assert_eq!(*told.lock().unwrap(), vec![unmoved; met]);
 }
 
 /// The store's own transport, polled on the runtime's timer: what
