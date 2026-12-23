@@ -59,7 +59,7 @@
 //! every call answers the letters it wrote; and a log the application
 //! supplies ([`AppBuilder::dead_letter_log`]) also gets each as its line.
 //! The host writes to no terminal: what it would say goes back to its
-//! caller ([`App::resumed`], [`Unserved`]), and its children's output goes
+//! caller ([`App::resumed`]), and its children's output goes
 //! where the application routes it ([`crate::ChildOutput`]).
 //!
 //! The App has no runtime and no thread of its own, and is given the host's
@@ -75,26 +75,24 @@
 //! App tells the bus and the children to stop and drops its handles of
 //! the stores.
 
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, LetterCount};
-use angzarr_embedded::v1::{
-    CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
-};
-use angzarr_embedded::{Answer, Answered, HandledSync, Misconfigured};
+use angzarr_embedded::v1::{CommandBook, ComponentReadiness, Cover, EventPage, ReferenceBook};
+use angzarr_embedded::{Answer, HandledSync, Misconfigured};
 use angzarr_embedded::{
     Backoff, CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting,
-    Handled, HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable,
-    Publishes, Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache,
-    StoreError, StreamRef, Time, WriteWatch, WriteWatches,
+    Handled, HandlerFailures, Kernel, KernelError, OnHandlerFailure, OnRetryable, Publishes,
+    Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache, StoreError,
+    StreamRef, Time, WriteWatch, WriteWatches,
 };
 use angzarr_embedded::{CatchUpError, Lifted};
 use angzarr_embedded::{Observed, Retained, Retention};
@@ -104,9 +102,7 @@ use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
 
-use crate::config::Expose;
 use crate::error::HostError;
-use crate::exposure::{Arrival, NotExposed, Unserved};
 use crate::host::{ChildExit, Host};
 use crate::stores::Stores;
 use crate::time::TokioTime;
@@ -147,7 +143,7 @@ pub struct AppBuilder<R: Stores> {
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
     cache: Option<StateCache>,
-    exposed: BTreeMap<String, Expose>,
+    exposure: Exposure,
     /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
     /// [`AppBuilder::bus_from_store`]), with the key of the store it
     /// serves: whose runtime memory its kernel shares (decision 14.165).
@@ -362,11 +358,11 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// The aggregates served to the host's listener, by `component` name,
-    /// each as exposed ([`App::serve_in`]); one not here is exposed
-    /// `"none"`.
-    pub fn exposed(mut self, exposed: BTreeMap<String, Expose>) -> AppBuilder<R> {
-        self.exposed = exposed;
+    /// Who may reach each aggregate from outside, by `component` name, for
+    /// every edge in front of the application to ask ([`App::exposure`]):
+    /// nobody, until given.
+    pub fn exposed(mut self, exposure: Exposure) -> AppBuilder<R> {
+        self.exposure = exposure;
         self
     }
 
@@ -449,7 +445,7 @@ impl<R: Stores> AppBuilder<R> {
             driven: self.bus.is_none(),
             core,
             stores: self.stores,
-            exposed: self.exposed,
+            exposure: self.exposure,
             resumed: Vec::new(),
             lifted: Vec::new(),
             memories: Mutex::new(Vec::new()),
@@ -635,9 +631,8 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     /// What its kernel is built of, shared with its bus's serve.
     core: Arc<Core>,
     stores: R,
-    /// Each `component` entry exposed to the host's listener, by name: one
-    /// not here is exposed `"none"`.
-    exposed: BTreeMap<String, Expose>,
+    /// Who may reach each aggregate from outside.
+    exposure: Exposure,
     /// The resumes at start that failed, by store.
     resumed: Vec<(R::Key, Failure<Infallible>)>,
     /// The handlers its start caught up, their halts lifted, by store.
@@ -678,7 +673,7 @@ impl<R: Stores> App<R> {
             retry: OnRetryable::default(),
             snapshots: SnapshotPolicy::default(),
             cache: None,
-            exposed: BTreeMap::new(),
+            exposure: Exposure::default(),
             bus: None,
             spawn: None,
             conditions: RuntimeConditions::starting(),
@@ -1212,11 +1207,13 @@ impl<R: Stores> App<R> {
         &self.core.registry
     }
 
-    /// Each `component` entry exposed to the host's listener, by name, as
-    /// configured ([`AppBuilder::exposed`]); one not here is exposed
-    /// `"none"`.
-    pub fn exposure(&self) -> &BTreeMap<String, Expose> {
-        &self.exposed
+    /// Who may reach each aggregate from outside ([`AppBuilder::exposed`]):
+    /// what an edge in front of the application asks before it calls
+    /// ([`Exposure::admits`]), answering its caller as for an aggregate
+    /// that is not there when it is refused. The App's own calls are the
+    /// host's, and ask nothing.
+    pub fn exposure(&self) -> &Exposure {
+        &self.exposure
     }
 
     /// The host of the remote components.
@@ -1461,68 +1458,6 @@ impl<R: Stores> App<R> {
             })
     }
 
-    /// The exposure seam ([`crate::exposure`]): one request to the host's
-    /// listener, which arrived from `arrived`, for the store of `key`.
-    /// Handled as [`App::handle_in`] handles a book when its aggregate's
-    /// `component` entry is exposed to the arrival, and answered as
-    /// `CommandHandlerCoordinatorService.Handle` answers, in core's messages
-    /// ([`Answered`]; its listener builds the distributed transport's
-    /// `CommandResponse` from it): the addressed stream's events and the
-    /// delivery outcome. An aggregate not exposed to
-    /// the arrival is refused as an unknown aggregate is
-    /// (`Malformed::UnknownAggregate`), the real reason beside it for the
-    /// listener's own log ([`Unserved::Hidden`]).
-    pub async fn serve_in(
-        &self,
-        key: &R::Key,
-        book: CommandBook,
-        arrived: Arrival,
-        sampled: &Sampled,
-    ) -> Result<Answered, Unserved> {
-        let cover = book.cover.clone();
-        if let Some(cover) = &cover {
-            let expose = self
-                .exposed
-                .get(&cover.aggregate)
-                .copied()
-                .unwrap_or_default();
-            if !arrived.admitted_by(expose) {
-                return Err(Unserved::Hidden {
-                    answer: Failure::Kernel(KernelError::Malformed(Malformed::UnknownAggregate {
-                        aggregate: cover.aggregate.clone(),
-                    })),
-                    hidden: NotExposed {
-                        aggregate: cover.aggregate.clone(),
-                        arrival: arrived,
-                        expose,
-                    },
-                });
-            }
-        }
-        let answer = self
-            .handle_in(key, book, sampled)
-            .await
-            .map_err(Unserved::Failed)?;
-        let handled = match answer {
-            Answer::Accepted(handled) => handled,
-            Answer::Refused(rejected) => {
-                return Ok(Answered::Refused(rejected.refusal_object().clone()));
-            }
-        };
-        let events = handled
-            .books()
-            .into_iter()
-            .find(|book| book.cover == cover)
-            .unwrap_or(EventBook {
-                cover,
-                ..EventBook::default()
-            });
-        Ok(Answered::Accepted {
-            events: Some(events),
-            delivery: handled.delivery(),
-        })
-    }
-
     /// Stops the application in order: its bus first, if it serves one
     /// (told to stop, and its drain awaited: what is in flight settled,
     /// positions recorded, its transport closed), then the remote
@@ -1649,16 +1584,6 @@ impl<R: Stores<Key = ()>> App<R> {
         from: u64,
     ) -> Result<Vec<EventPage>, KernelError> {
         self.events_in_from(&(), cover, from).await
-    }
-
-    /// [`App::serve_in`] the one store.
-    pub async fn serve(
-        &self,
-        book: CommandBook,
-        arrived: Arrival,
-        sampled: &Sampled,
-    ) -> Result<Answered, Unserved> {
-        self.serve_in(&(), book, arrived, sampled).await
     }
 }
 

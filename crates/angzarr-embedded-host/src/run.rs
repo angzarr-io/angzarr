@@ -2,10 +2,11 @@
 //! `main.rs` calls: the config read, its components launched and held to
 //! it ([`App::from_config`]), and its SQLite store opened.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
     Catalog, FailureSetting, HandlerFailures, KernelError, Misconfigured, OnRetryable, Registry,
     SnapshotPolicy, Spawn, StoreError,
@@ -17,7 +18,7 @@ use file_system::Fs;
 
 use crate::app::{App, AppBuilder, Shutdown};
 use crate::config::{
-    handler_failures, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
+    exposure, handler_failures, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
 };
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
@@ -179,12 +180,12 @@ impl std::ops::Deref for RunApp {
 }
 
 /// An application's parts its config gives, held to it ([`App::from_config`]):
-/// its started host, its registry, which components are exposed, and its
+/// its started host, its registry, who may reach each component, and its
 /// kernel's settings. [`Configured::stores`] makes the [`AppBuilder`] of it.
 pub struct Configured {
     host: Host,
     registry: Registry,
-    exposed: BTreeMap<String, Expose>,
+    exposure: Exposure,
     failure: FailureSetting,
     failures: HandlerFailures,
     retry: OnRetryable,
@@ -199,7 +200,7 @@ impl Configured {
     pub fn stores<R: Stores>(self, stores: R) -> AppBuilder<R> {
         App::builder(stores, self.registry)
             .host(self.host)
-            .exposed(self.exposed)
+            .exposed(self.exposure)
             .on_handler_failure(self.failure.mode)
             .park_bound(self.failure.park_bound)
             .handler_failures(self.failures)
@@ -241,7 +242,6 @@ async fn open_store(path: &Path, fs: Arc<dyn Fs>) -> Result<SqliteConnections, S
     angzarr_store_sqlite::connect::to_write(&real, &store_settings(path, fs)).await
 }
 
-/// The `kind` a process manager is refused exposure under: not a
 /// Whether the component `name` is registered here as a process manager:
 /// an aggregate whose component name it is (decision 14.50), or a remote
 /// aggregate the host registered under its `component` entry name.
@@ -419,10 +419,10 @@ impl App {
     ) -> Result<Configured, HostError> {
         let (failure, failures) = handler_failures(config);
         match registered(config, languages, &host, register) {
-            Ok((registry, exposed)) => Ok(Configured {
+            Ok(registry) => Ok(Configured {
                 host,
                 registry,
-                exposed,
+                exposure: exposure(config),
                 failure,
                 failures,
                 retry: on_retryable(&config.retry),
@@ -435,14 +435,13 @@ impl App {
 }
 
 /// The registry of `config`'s application: `host`'s remote components and
-/// those `register` registers, held to the config; and its components
-/// exposed, by name.
+/// those `register` registers, held to the config.
 fn registered(
     config: &HostConfig,
     languages: &Languages,
     host: &Host,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<(Registry, BTreeMap<String, Expose>), HostError> {
+) -> Result<Registry, HostError> {
     let mut registry = Registry::new();
     let refused = |e: Misconfigured| HostError::Register {
         cause: Report::of(&e),
@@ -452,22 +451,22 @@ fn registered(
     register(&mut registry).map_err(refused)?;
     let local = Registered::of(registry.catalog()).since(&hosted);
     listed(config, languages, &local, registry.catalog())?;
-    let exposed: BTreeMap<String, Expose> = config
+    let exposed = config
         .components
         .iter()
         .filter(|c| c.expose != Expose::None)
-        .map(|c| (c.name.clone(), c.expose))
-        .collect();
+        .map(|c| &c.name);
+    // The first by name, whatever the config's order.
     if let Some(name) = exposed
-        .keys()
-        .find(|name| process_manager(registry.catalog(), name))
+        .filter(|name| process_manager(registry.catalog(), name))
+        .min()
     {
         return Err(HostError::NotExposable {
             aggregate: name.clone(),
             kind: ComponentKind::ProcessManager.as_str_name().to_string(),
         });
     }
-    Ok((registry, exposed))
+    Ok(registry)
 }
 
 #[cfg(test)]

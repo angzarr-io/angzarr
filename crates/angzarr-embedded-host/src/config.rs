@@ -33,6 +33,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use angzarr_coordinator::{Exposure, Reach};
 use angzarr_embedded::{
     FailureSetting, HandlerFailures, OnHandlerFailure, OnRetryable, SnapshotPolicy,
 };
@@ -116,6 +117,19 @@ pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError
             ext_err_txt: e.to_string(),
         })?;
     parse(&text, &path.display().to_string())
+}
+
+/// Who may reach each of `config`'s components from outside: each entry's
+/// `expose`, by its name.
+pub fn exposure(config: &HostConfig) -> Exposure {
+    Exposure::new(config.components.iter().map(|component| {
+        let reach = match component.expose {
+            Expose::None => Reach::None,
+            Expose::Loopback => Reach::Loopback,
+            Expose::Ip => Reach::Ip,
+        };
+        (component.name.as_str(), reach)
+    }))
 }
 
 /// `retry` as the kernel's [`OnRetryable`].

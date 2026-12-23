@@ -2,11 +2,10 @@
 //! filter) through the gate onto the reads engine; the other RPCs are
 //! UNIMPLEMENTED with a typed status.
 
-use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::slice::from_ref;
 
-use angzarr_coordinator::{Gate, Reach, ReadOp, Served, Session};
+use angzarr_coordinator::{Exposure, Gate, ReadOp, Served, Session};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
@@ -40,22 +39,22 @@ pub trait Queries: Served + MaybeSend + MaybeSync {
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>>;
 }
 
-/// A [`Reads`] engine and the reach it serves each aggregate at.
+/// A [`Reads`] engine and who may reach which aggregate through it.
 pub struct ServedReads<S> {
     pub(crate) reads: Reads<S>,
-    served: BTreeMap<String, Reach>,
+    exposure: Exposure,
 }
 
 impl<S: ReadPorts> ServedReads<S> {
-    /// `reads`, serving the aggregates in `served`.
-    pub fn new(reads: Reads<S>, served: BTreeMap<String, Reach>) -> ServedReads<S> {
-        ServedReads { reads, served }
+    /// `reads`, serving each aggregate as far as `exposure` says.
+    pub fn new(reads: Reads<S>, exposure: Exposure) -> ServedReads<S> {
+        ServedReads { reads, exposure }
     }
 }
 
 impl<S> Served for ServedReads<S> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.served.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.exposure
     }
 }
 

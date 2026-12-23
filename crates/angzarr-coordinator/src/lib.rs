@@ -2,9 +2,10 @@
 //! "coordinator" here is the serving edge of a runtime; the embedded
 //! kernel's private `coordinator` module is its in-process pipeline.)
 //!
-//! - Routing and reach: [`Arrival`] (where a request came from), [`Reach`]
-//!   (how far an aggregate is served), [`Served`] (what a frontend says per
-//!   aggregate) and [`Hidden`] (why an aggregate was answered as an unknown one:
+//! - Who may reach an aggregate: [`Exposure`], the one decision every edge
+//!   asks, of an [`Arrival`] (where a request came from) and the [`Reach`]
+//!   the host gave the aggregate (how far it is served); [`Served`] (what
+//!   holds one: each half) and [`Hidden`] (why an aggregate was answered as an unknown one:
 //!   the log's, never the caller's).
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
 //!   to take commands through `Handle`, `HandleAsync` and `HandleSync`,

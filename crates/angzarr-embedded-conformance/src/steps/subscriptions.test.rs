@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{
-    Allowlist, Arrival, Credential, Gate, NoCommands, Principal, Reach, ReadOp, Served,
+    Allowlist, Arrival, Credential, Exposure, Gate, NoCommands, Principal, ReadOp, Served,
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{error_info, Edge, Follow, Follows, Queries, ServedReads};
@@ -115,8 +115,8 @@ struct Counted {
 }
 
 impl Served for Counted {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 

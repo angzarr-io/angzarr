@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use angzarr_coordinator::{
-    Allowlist, Arrival as GateArrival, BodyKind, Credential, Gate, Principal, Unauthenticated,
+    Allowlist, Arrival as GateArrival, BodyKind, Credential, Exposure, Gate, Principal, Reach,
+    Unauthenticated,
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_router::cpb;
@@ -217,11 +218,11 @@ pub fn table_registry() -> Registry {
 /// The table, served on a loopback TCP port behind the bearer gate, as
 /// angzarr-embedded-serve serves an embedded application.
 pub async fn serve() -> Coordinated {
-    use served_host::{App, Expose};
+    use served_host::App;
     let store = MemoryStore::new();
     let app = App::builder(Arc::new(store.clone()), table_registry())
         .spawn_on(crate::counted::current())
-        .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
+        .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
         .start()
         .await
         .expect("the app starts");
@@ -230,7 +231,7 @@ pub async fn serve() -> Coordinated {
     let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app), move || {
         sampled(minted.fetch_add(1, Ordering::SeqCst) + 1)
     });
-    let reads = angzarr_embedded_serve::reads(store, angzarr_embedded_serve::exposed(&app), &app);
+    let reads = angzarr_embedded_serve::reads(store, app.exposure().clone(), &app);
     let edge = angzarr_embedded_serve::edge(
         commands,
         reads,

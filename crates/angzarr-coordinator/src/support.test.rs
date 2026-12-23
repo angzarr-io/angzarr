@@ -20,7 +20,6 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 // The gate's fixtures: an application's gate over a token table, an audit
 // sink that records everything it is given, and endpoints.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -30,8 +29,8 @@ use angzarr_proto::v1::{
 };
 
 use crate::{
-    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Gate, Principal, Reach,
-    ReadOp, Served, Unauthenticated,
+    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Exposure, Gate,
+    Principal, Reach, ReadOp, Served, Unauthenticated,
 };
 
 /// The type URL of the fact the table's agents send.
@@ -304,20 +303,16 @@ impl AuditSink<Agent> for Sink {
 }
 
 /// What serves aggregates: `table` to loopback, `lobby` to the network.
-pub fn served() -> BTreeMap<String, Reach> {
-    [
-        ("table".to_string(), Reach::Loopback),
-        ("lobby".to_string(), Reach::Ip),
-    ]
-    .into()
+pub fn served() -> Exposure {
+    Exposure::new([("table", Reach::Loopback), ("lobby", Reach::Ip)])
 }
 
-/// A served-by-map reads half, for the stream checks.
-pub struct Table(pub BTreeMap<String, Reach>);
+/// A reads half that is its exposure, for the stream checks.
+pub struct Table(pub Exposure);
 
 impl Served for Table {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.0.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.0
     }
 }
 
@@ -339,7 +334,7 @@ mod endpoint {
     use angzarr_proto::v1::{CommandBook, EventBook, ReferenceBook, Uuid};
 
     use super::served;
-    use crate::{Commands, Reach, Served, Synced};
+    use crate::{Commands, Exposure, Served, Synced};
 
     /// An endpoint's own failure: its native unknown-aggregate, apart from a
     /// coded refusal.
@@ -372,7 +367,7 @@ mod endpoint {
     /// duplicate), refuses the command type [`REFUSED`] with its typed
     /// refusal, takes every operation, and records what it was given.
     pub struct Endpoint {
-        pub reach: std::collections::BTreeMap<String, Reach>,
+        pub exposure: Exposure,
         pub handled: Mutex<Vec<CommandBook>>,
         pub recorded: Mutex<Vec<ReferenceBook>>,
         pub synced: Mutex<Vec<Vec<String>>>,
@@ -388,9 +383,9 @@ mod endpoint {
             Endpoint::serving(served())
         }
 
-        pub fn serving(reach: std::collections::BTreeMap<String, Reach>) -> Endpoint {
+        pub fn serving(exposure: Exposure) -> Endpoint {
             Endpoint {
-                reach,
+                exposure,
                 handled: Mutex::new(Vec::new()),
                 recorded: Mutex::new(Vec::new()),
                 synced: Mutex::new(Vec::new()),
@@ -439,8 +434,8 @@ mod endpoint {
     }
 
     impl Served for Endpoint {
-        fn reach(&self, aggregate: &str) -> Reach {
-            self.reach.reach(aggregate)
+        fn exposure(&self) -> &Exposure {
+            &self.exposure
         }
     }
 
@@ -507,8 +502,8 @@ mod endpoint {
     pub struct Bare(pub Endpoint);
 
     impl Served for Bare {
-        fn reach(&self, aggregate: &str) -> Reach {
-            self.0.reach(aggregate)
+        fn exposure(&self) -> &Exposure {
+            self.0.exposure()
         }
     }
 

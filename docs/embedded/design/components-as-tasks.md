@@ -148,8 +148,9 @@ angzarr code starts its own runtime.
     fails the start, the App stopped again first.
   - Given no bus, the App drives one on each call (§2.1); given one, the
     same receivers are served on its task.
-  - `App::serve_in` narrows `Handled` to the
-    `CommandHandlerCoordinatorService.Handle` answer.
+  - `App::exposure` says who may reach each aggregate from outside
+    (angzarr-coordinator's `Exposure`, built from the config): every edge
+    in front of the App asks it, and the App's own calls ask nothing.
 - **The host's children** (`host.rs`, `remote.rs`):
   - **The host gives the socket directory**: `Host::launcher(config,
     socket_dir, fs)` and `run(config, socket_dir, fs, spawn, register)`.
@@ -641,8 +642,7 @@ Remains:
   - Keyed by stream, so commands for one stream are serialised. Optimistic
     races remain the spec's model; the keying removes most re-runs.
   - `App::handle_in` and the other verbs call its local client;
-    `App::serve_in` becomes the tonic server of the same trait
-    (angzarr-embedded-serve).
+    angzarr-embedded-serve is the tonic server of the same trait.
 - **Removed:**
   - the driven bus's run of policies and process managers on the
     caller's future (`Bus::drive`, angzarr-embedded-host `driven.rs`), and

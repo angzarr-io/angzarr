@@ -99,7 +99,6 @@ pub mod config;
 pub mod coordinator;
 mod driven;
 pub mod error;
-pub mod exposure;
 pub mod host;
 pub mod output;
 mod owed;
@@ -115,6 +114,9 @@ mod wedged;
 #[cfg(not(unix))]
 mod without_unix;
 
+/// Who may reach an application's aggregates from outside
+/// ([`App::exposure`]): the one decision every edge in front of it asks.
+pub use angzarr_coordinator::{Arrival, Exposure, Hidden, Reach};
 /// The host config's schema crate, whose types [`config`] re-exports.
 pub use angzarr_embedded_host_config;
 pub use app::{App, AppBuilder, Shutdown};
@@ -124,7 +126,6 @@ pub use config::{
 };
 pub use coordinator::RemoteCoordinator;
 pub use error::{Embedded, HostError};
-pub use exposure::{Arrival, NotExposed, Unserved};
 pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
@@ -155,7 +156,6 @@ pub const EN_US: (&str, &str) = (
 /// catalog parity test.
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let mut samples = error::diagnostic_samples();
-    samples.extend(exposure::diagnostic_samples());
     samples.extend(config::diagnostic_samples());
     samples
 }

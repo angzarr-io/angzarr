@@ -10,12 +10,12 @@
 //!   `handle` (`HandleSync` its `handle_sync`), a fact its `record`
 //!   (`RecordSync` its `record_sync`), `EndEdition` its `end_edition`, each
 //!   sampled afresh by the application's sampler, under the App's own
-//!   retries and wait. Each aggregate is served at its exposure
-//!   ([`reach_of`]).
+//!   retries and wait. Who may reach each aggregate is the App's exposure
+//!   (`App::exposure`).
 //! - [`reads`]: the edge's read half, angzarr-reads' engine over the same
 //!   store, every page it answers upcast through the application's own
 //!   upcasters ([`AppUpcast`]), as the kernel's readers' are, serving each
-//!   aggregate at the [`Reach`] the application exposes it at ([`exposed`]).
+//!   aggregate as far as the [`Exposure`] it is given says: the App's.
 //! - [`coded`]: a kernel failure as the edge answers it.
 //! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
 //!   command-handler, edition-admin, event-query and event-stream services
@@ -27,10 +27,9 @@
 //! kernel's vocabulary), angzarr-embedded-host (the application served and
 //! its upcasters) and angzarr-reads (the read engine).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_coordinator::{Coordinator, Gate, Reach};
+use angzarr_coordinator::{Coordinator, Exposure, Gate};
 use angzarr_coordinator_grpc::{Edge, ServedReads, Server};
 use angzarr_embedded::{Spawn, Time};
 use angzarr_embedded_host::{App, Stores};
@@ -44,7 +43,7 @@ mod upcast;
 /// links.
 pub use angzarr_embedded_host;
 pub use answer::coded;
-pub use served::{exposed, reach_of, ServedApp};
+pub use served::ServedApp;
 pub use upcast::AppUpcast;
 
 /// The edge over an application of stores `R`: its inputs and EndEdition
@@ -52,19 +51,19 @@ pub use upcast::AppUpcast;
 /// [`reads`]), behind gate `G`.
 pub type AppEdge<R, Q, G> = Edge<ServedApp<R>, Q, G>;
 
-/// The read half over `store`, `app`'s, serving each aggregate in `served`
-/// at its reach (an application's, [`exposed`]); any other is served
-/// nowhere. Every page it answers, to GetEvents and to Subscribe, is upcast
-/// through `app`'s upcasters ([`AppUpcast`]), so no client is handed a
+/// The read half over `store`, `app`'s, serving each aggregate as far as
+/// `exposure` says (an application's own, `App::exposure`, so an aggregate
+/// is read where it is written). Every page it answers, to GetEvents and to
+/// Subscribe, is upcast through `app`'s upcasters ([`AppUpcast`]), so no client is handed a
 /// shape the store holds but the application no longer reads (decision
 /// 14.39).
 pub fn reads<S: ReadPorts, R: Stores + 'static>(
     store: S,
-    served: BTreeMap<String, Reach>,
+    exposure: Exposure,
     app: &Arc<App<R>>,
 ) -> ServedReads<S> {
     let upcast = Arc::new(AppUpcast::new(Arc::clone(app)));
-    ServedReads::new(Reads::new(store).with_upcast(upcast), served)
+    ServedReads::new(Reads::new(store).with_upcast(upcast), exposure)
 }
 
 /// The command half `commands` and the reads `reads` behind `gate`: the

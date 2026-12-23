@@ -194,7 +194,8 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
         for cover in covers {
             self.coordinator
                 .reads
-                .route(&cover.aggregate, self.arrival)
+                .exposure()
+                .admits(&cover.aggregate, self.arrival)
                 .map_err(Denied::NotExposed)?;
         }
         match covers.iter().find(|cover| !self.owns(cover)) {
@@ -340,7 +341,8 @@ mod commands {
             let cover = cover.cloned().unwrap_or_default();
             self.coordinator
                 .commands
-                .route(&cover.aggregate, self.arrival)
+                .exposure()
+                .admits(&cover.aggregate, self.arrival)
                 .map_err(Denied::NotExposed)?;
             if self.owns(&cover) {
                 Ok(())

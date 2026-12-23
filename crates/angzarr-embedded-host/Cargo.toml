@@ -31,6 +31,10 @@ angzarr-embedded = { path = "../angzarr-embedded" }
 # The config's schema and its versioned loader: angzarr.yaml, which the CLI
 # writes, read strictly.
 angzarr-embedded-host-config = { path = "../angzarr-embedded-host-config" }
+# Who may reach an aggregate from outside: `Exposure`, which the App carries
+# from its config for every edge in front of it to ask. No commands, no
+# reads: the decision alone.
+angzarr-coordinator = { path = "../angzarr-coordinator", default-features = false }
 coded-diagnostic = { workspace = true }
 # The store `run` opens: SQLite, at the config's [store] path or in memory.
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }

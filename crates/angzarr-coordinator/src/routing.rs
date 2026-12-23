@@ -1,7 +1,7 @@
 //! Routing and reach: where a request arrived from, how far an aggregate is
 //! served, and why an aggregate was answered as an unknown one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use coded_diagnostic::{code, Arg, Diagnostic};
@@ -28,7 +28,7 @@ impl Arrival {
     /// Whether an aggregate reached as far as `reach` is served to a request
     /// from here: loopback is admitted by `Loopback` and `Ip`, the network
     /// by `Ip` alone, and `None` admits nothing.
-    pub fn admitted_by(&self, reach: Reach) -> bool {
+    fn admitted_by(&self, reach: Reach) -> bool {
         match self {
             Arrival::Loopback => reach >= Reach::Loopback,
             Arrival::Ip => reach == Reach::Ip,
@@ -36,7 +36,7 @@ impl Arrival {
     }
 }
 
-/// How far an aggregate is served: the ceiling a frontend reports per aggregate.
+/// How far an aggregate is served, as an [`Exposure`] says of each.
 /// Ordered by reach, `None` the least.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reach {
@@ -58,11 +58,6 @@ impl Reach {
             Reach::Ip => "ip",
         }
     }
-
-    /// Whether this reach admits `arrival` ([`Arrival::admitted_by`]).
-    pub fn admits(&self, arrival: Arrival) -> bool {
-        arrival.admitted_by(*self)
-    }
 }
 
 /// Who may reach which aggregate: how far each is served. One value the
@@ -76,55 +71,41 @@ impl Exposure {
     /// one given [`Reach::None`], to nobody.
     pub fn new<A: Into<String>>(served: impl IntoIterator<Item = (A, Reach)>) -> Exposure {
         let served = served.into_iter();
-        Exposure(served.map(|(name, reach)| (name.into(), reach)).collect())
+        Exposure(
+            served
+                .filter(|(_, reach)| *reach != Reach::None)
+                .map(|(aggregate, reach)| (aggregate.into(), reach))
+                .collect(),
+        )
+    }
+
+    /// Every aggregate to nobody: the exposure of what serves nothing.
+    pub fn to_nobody() -> &'static Exposure {
+        static TO_NOBODY: Exposure = Exposure(BTreeMap::new());
+        &TO_NOBODY
     }
 
     /// Whether a call to `aggregate` that arrived from `arrival` may go
     /// further, or why not: the [`Hidden`] an edge logs, answering its
     /// caller as it answers for an aggregate that is not there.
     pub fn admits(&self, aggregate: &str, arrival: Arrival) -> Result<(), Hidden> {
+        let reach = self.0.get(aggregate).copied().unwrap_or_default();
+        if arrival.admitted_by(reach) {
+            return Ok(());
+        }
         Err(Hidden {
             aggregate: aggregate.to_string(),
             arrival,
-            reach: Reach::None,
+            reach,
         })
     }
 }
 
-/// What says, per aggregate, how far it is served: the embedded host's expose
-/// map, a distributed coordinator's single aggregate, a read container's
-/// configured table. An aggregate it does not name is not served.
+/// What says who may reach the aggregates it serves: each half of a
+/// coordinator, by the one [`Exposure`] it was built with.
 pub trait Served {
-    /// How far `aggregate` is served.
-    fn reach(&self, aggregate: &str) -> Reach;
-
-    /// Whether a request for `aggregate` that arrived from `arrival` may be
-    /// served, or why not: the [`Hidden`] a frontend answers as an unknown
-    /// aggregate and logs.
-    fn route(&self, aggregate: &str, arrival: Arrival) -> Result<(), Hidden> {
-        let reach = self.reach(aggregate);
-        if arrival.admitted_by(reach) {
-            Ok(())
-        } else {
-            Err(Hidden {
-                aggregate: aggregate.to_string(),
-                arrival,
-                reach,
-            })
-        }
-    }
-}
-
-impl Served for BTreeMap<String, Reach> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.get(aggregate).copied().unwrap_or_default()
-    }
-}
-
-impl Served for HashMap<String, Reach> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.get(aggregate).copied().unwrap_or_default()
-    }
+    /// Who may reach which aggregate.
+    fn exposure(&self) -> &Exposure;
 }
 
 /// Why a request for `aggregate` was answered as an unknown aggregate: it is

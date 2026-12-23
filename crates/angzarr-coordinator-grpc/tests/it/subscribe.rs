@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_coordinator::{Coordinator, Reach, Served};
+use angzarr_coordinator::{Coordinator, Exposure, Reach, Served};
 use angzarr_coordinator_grpc::{
     error_info, Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
 };
@@ -67,8 +67,8 @@ fn pushed() -> Follow {
 struct Unpushed<R>(R);
 
 impl<R: Served> Served for Unpushed<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.0.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.0.exposure()
     }
 }
 
@@ -106,8 +106,8 @@ struct Failing<R> {
 }
 
 impl<R: Served> Served for Failing<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -149,8 +149,8 @@ struct Counting<R> {
 }
 
 impl<R: Served> Served for Counting<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -192,8 +192,8 @@ struct Signalled<R> {
 }
 
 impl<R: Served> Served for Signalled<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 
@@ -250,7 +250,7 @@ where
     W: FnOnce(ServedReads<Arc<MemoryStore>>) -> R,
 {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
+    let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
     let commands = Counter::new(Arc::clone(&store), served.clone());
     let reads = wrap(ServedReads::new(Reads::new(Arc::clone(&store)), served));
     let tokens = Tokens::default();
@@ -682,8 +682,8 @@ struct ForkingOnList<R> {
 }
 
 impl<R: Served> Served for ForkingOnList<R> {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.reads.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        self.reads.exposure()
     }
 }
 

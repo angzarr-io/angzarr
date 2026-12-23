@@ -19,7 +19,7 @@ use angzarr_coordinator_grpc::{Edge, Follow, ServedReads};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{Cover, EventBook, Uuid};
-use angzarr_embedded_host::{App, Expose, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService as _;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService as _;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService as _;
@@ -175,14 +175,7 @@ async fn subject(allowlist: Allowlist) -> Subject {
     let store = MemoryStore::new();
     let app = App::builder(Arc::new(store.clone()), tables(&[PUBLIC, INSIDE, HIDDEN]))
         .spawn_on(Arc::new(TokioSpawn::current()))
-        .exposed(
-            [
-                (PUBLIC.to_string(), Expose::Ip),
-                (INSIDE.to_string(), Expose::Loopback),
-                (ABSENT.to_string(), Expose::Ip),
-            ]
-            .into(),
-        )
+        .exposed(exposure())
         .start()
         .await
         .expect("the app starts");
@@ -198,7 +191,7 @@ async fn subject(allowlist: Allowlist) -> Subject {
         allowlist,
         revoked: Arc::clone(&revoked),
     };
-    let reads = crate::reads(store, crate::exposed(&app), &app);
+    let reads = crate::reads(store, app.exposure().clone(), &app);
     let edge = crate::edge(
         served(Arc::clone(&app)).0,
         reads,

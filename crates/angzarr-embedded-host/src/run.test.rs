@@ -1,4 +1,4 @@
-use angzarr_embedded::{Answer, Answered, Registry};
+use angzarr_embedded::{Answer, Registry};
 use test_dir::TestDir;
 
 use super::*;
@@ -477,21 +477,19 @@ impl angzarr_embedded::angzarr_router::router::CommandHandler for NoHandler {
     }
 }
 
-/// What the exposure seam answers beyond the owner's cases: an exposed
-/// process manager is refused at run, and a decision with no events is
-/// answered with the addressed stream, empty.
-mod exposure_edges {
+/// Who may reach a component from outside, as its config says.
+mod exposure {
+    use angzarr_coordinator::Reach;
     use angzarr_embedded::angzarr_router::cpb::{
         handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
     };
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::router::CommandHandler;
-    use angzarr_embedded::v1::{ComponentKind, DeliveryOutcome, EventBook};
+    use angzarr_embedded::v1::ComponentKind;
 
     use super::fixtures::*;
     use super::*;
     use crate::config::{ComponentConfig, Expose};
-    use crate::exposure::Arrival;
 
     /// An in-process component's entry, exposed `expose`.
     fn in_process(name: &str, expose: Expose) -> ComponentConfig {
@@ -590,6 +588,20 @@ mod exposure_edges {
         }
     }
 
+    /// Why: every edge in front of the App asks its exposure, so it must be
+    /// the config's: each component as far as its entry's `expose`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_apps_exposure_is_the_configs() {
+        for (expose, reach) in [
+            (Expose::None, Reach::None),
+            (Expose::Loopback, Reach::Loopback),
+            (Expose::Ip, Reach::Ip),
+        ] {
+            let app = quiet(ComponentKind::Aggregate, expose).await.unwrap();
+            assert_eq!(app.exposure(), &Exposure::new([("quiet", reach)]));
+        }
+    }
+
     /// Only an aggregate is served through the listener: an aggregate exposed
     /// but registered as a process manager is refused at run, by its
     /// descriptor's kind; one not exposed runs.
@@ -635,30 +647,6 @@ mod exposure_edges {
                 aggregate: "pmg-quiet".to_string(),
                 kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             })
-        );
-    }
-
-    /// A decision with no events is answered APPLIED, with the addressed
-    /// stream's book, empty.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_decision_with_no_events_answers_the_addressed_stream_empty() {
-        let app = quiet(ComponentKind::Aggregate, Expose::Ip)
-            .await
-            .expect("the app runs");
-        let book = book("quiet", 1, 1, "/test.meet.v1.Meet");
-        let response = app
-            .serve(book.clone(), Arrival::Ip, &sampled(1))
-            .await
-            .expect("served");
-        assert_eq!(
-            response,
-            Answered::Accepted {
-                events: Some(EventBook {
-                    cover: book.cover,
-                    ..EventBook::default()
-                }),
-                delivery: DeliveryOutcome::Applied,
-            }
         );
     }
 }
