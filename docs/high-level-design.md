@@ -68,9 +68,9 @@ What angzarr promises those who build on it:
 
 ### The words
 
-A **stream** is the events of one thing, such as one order, in order.
+Messages travel in **books**. As in a real one, a book has **pages**, in order, and a **cover** that says which book it is. Each page is a command, an event or a fact. The cover names the aggregate, the **root** (which order, say), and the **edition**, when it is a fork of the main history.
 
-Events travel as a **book**. As in a real one, the **pages** are in order, one event on each, and the **cover** says which book it is: its aggregate, its **root** (which order), and its **edition**, when it is a fork of the main history. A stream is the whole book; a message usually carries only some of its pages, under the same cover.
+A **stream** is every event recorded under one cover, in order.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
