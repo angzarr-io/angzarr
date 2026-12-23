@@ -39,7 +39,7 @@ What angzarr promises those who build on it:
 3. **Order holds.** No handler is given one stream's events out of order.
 4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The one exception: after a crash, an event may wait unannounced until its stream's next event or a backfill.
 5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
-6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day.
+6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day. Loading one thing into a cache costs as much as that one stream is long.
 
 \* Unless someone deliberately erases it:
 
@@ -59,10 +59,10 @@ What angzarr promises those who build on it:
 ## Tenets
 
 - **Small enough to hold in one head.** One person can know the whole design: this document and one short design for each part.
-- **Less mechanism over more coverage.** A rare loss that is documented and that a person can repair is better than another moving part.
+- **Cover the uncommon, not the far-fetched.** What will happen now and then in real use gets machinery. What takes a freak chain of events is documented and left for a person to repair, rather than given another moving part.
 - **Order over progress.** A stream waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
-- **Standards over our own.** `[inferred]`
+- **Standards over our own.** An existing standard is used before anything is invented.
 
 ## System Design
 
