@@ -70,6 +70,14 @@ impl Diagnostic {
         }
         flat
     }
+
+    /// This error as another's `cause`, as text pairs: its code under
+    /// `cause`, each of its args under `cause.<arg>`.
+    pub(crate) fn as_cause(&self) -> Vec<(String, String)> {
+        let mut flat = Vec::new();
+        flatten_cause(&mut flat, crate::v1::reason_args::CAUSE, self);
+        flat
+    }
 }
 
 /// `cause` under `name` onto `flat`: its code, then its args under

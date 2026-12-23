@@ -1,8 +1,16 @@
-//! [`CodedError`]: the one coded form of an error.
+//! [`CodedError`]: the one coded form of an error, and core's own keys in
+//! that form ([`CodedError::bug`], [`CodedError::undecodable`], ...).
 
 use std::collections::BTreeMap;
 
 use crate::google::rpc::Code;
+use crate::v1::diagnostic_arg::Value;
+use crate::v1::{reason_args, AngzarrReason, Diagnostic, DiagnosticArg};
+use crate::ReasonSurface;
+
+/// The name a failure's list of errors travels under, as its
+/// `Diagnostic`'s list arm.
+const ERRORS: &str = "errors";
 
 /// An error as it crosses a boundary: a status, a KEY and an ARGUMENT MAP
 /// (decision 14.37), never English, and never tonic's: a component's trait,
@@ -45,4 +53,255 @@ impl CodedError {
         self.errors.extend(errors);
         self
     }
+
+    /// The spec key `reason` with its args, under the status its
+    /// `(io.angzarr.v1.reason)` option declares (decision 14.65).
+    pub fn spec(reason: AngzarrReason, args: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self::surfaced(reason.as_str_name(), reason.surface(), args)
+    }
+
+    /// `key` with its args, under the status `surface` names: the
+    /// `(reason)` option's surface of any enum of keys (core's, or a
+    /// transport's). A readiness key, or one that declares none, is never
+    /// answered so; it is INTERNAL here, the status of the bug answering it
+    /// would be.
+    pub fn surfaced(
+        key: &str,
+        surface: Option<ReasonSurface>,
+        args: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let code = surface.and_then(ReasonSurface::status);
+        Self::new(code.unwrap_or(Code::Internal), key, args)
+    }
+
+    /// `diagnostic` under `code`: its code the key, its args as text (a
+    /// number as its decimal text, a wrapped cause flattened as `cause` and
+    /// `cause.<arg>`), and the errors its list arm holds as
+    /// [`errors`](Self::errors), each under `code` too.
+    pub fn from_diagnostic(code: Code, diagnostic: &Diagnostic) -> Self {
+        let (lists, args): (Vec<_>, Vec<_>) = (diagnostic.typed_args.iter().cloned())
+            .partition(|arg| matches!(arg.value, Some(Value::List(_))));
+        let scalar = Diagnostic {
+            code: String::new(),
+            typed_args: args,
+        };
+        let errors = (lists.iter()).flat_map(|arg| match &arg.value {
+            Some(Value::List(list)) => list.items.as_slice(),
+            _ => &[],
+        });
+        Self::new(code, diagnostic.code.as_str(), scalar.flat_args())
+            .with_errors(errors.map(|error| Self::from_diagnostic(code, error)))
+    }
+
+    /// This error as a key and args (types.proto, the diagnostic region):
+    /// its args as text, then the errors it lists, if any, as its `errors`
+    /// list arm, each in order and typed the same way.
+    pub fn diagnostic(&self) -> Diagnostic {
+        let mut wire = Diagnostic::with_text_args(self.key.clone(), self.args.clone());
+        if !self.errors.is_empty() {
+            wire.typed_args.push(DiagnosticArg::list(
+                ERRORS,
+                self.errors.iter().map(CodedError::diagnostic),
+            ));
+        }
+        wire
+    }
+
+    /// A command or fact whose type URL reaches no registered handler
+    /// (`code` ANGZARR_REASON_UNKNOWN_COMMAND_TYPE or ANGZARR_REASON_NO_FACT_HANDLER): a bug (INTERNAL;
+    /// owner ruling, 2026-10-29), its one arg `type_url` the type it was
+    /// given (C-0682). The coordinator upcast it, and relays the type as sent
+    /// beside it (decision 14.39).
+    pub fn unknown_type(reason: AngzarrReason, type_url: &str) -> Self {
+        Self::spec(
+            reason,
+            [(reason_args::TYPE_URL.to_string(), type_url.to_string())],
+        )
+    }
+
+    /// A payload of `kind` that does not decode: ANGZARR_REASON_PAYLOAD_UNDECODABLE
+    /// (DATA_LOSS, decision 14.160), whatever the payload. `type_url` is
+    /// its Any's type URL as held, `message_type` the fully-qualified type
+    /// it was decoded as, and `ext_err_txt` the decoder's own text,
+    /// verbatim (a third party's, decision 14.37). The bytes held, or sent,
+    /// are not what their type says: no resend mends them, so it is never
+    /// retried.
+    pub fn undecodable(
+        kind: PayloadKind,
+        type_url: &str,
+        message_type: &str,
+        ext_err_txt: &str,
+    ) -> Self {
+        Self::spec(
+            AngzarrReason::PayloadUndecodable,
+            [
+                (reason_args::KIND.to_string(), kind.as_str().to_string()),
+                (reason_args::TYPE_URL.to_string(), type_url.to_string()),
+                (
+                    reason_args::MESSAGE_TYPE.to_string(),
+                    message_type.to_string(),
+                ),
+                (
+                    reason_args::EXT_ERR_TXT.to_string(),
+                    ext_err_txt.to_string(),
+                ),
+            ],
+        )
+    }
+
+    /// A fold of events that failed (INTERNAL), under `code`: ANGZARR_REASON_FOLD_FAILED
+    /// for persisted events, ANGZARR_REASON_FOLD_FAILED_EMITTED for the events the command
+    /// emitted. Those events were accepted (or emitted) by the same apply
+    /// logic, so the failure is a handler regression, never corrupt data.
+    /// `at` names the failing page or, when it is unknown, the batch's
+    /// range; `cause`, the fold's own failure as a key and args, is
+    /// flattened in as `cause` and `cause.<arg>`.
+    pub fn fold_failed(
+        reason: AngzarrReason,
+        at: FoldAt<'_>,
+        state_type_url: &str,
+        cause: Option<&Diagnostic>,
+    ) -> Self {
+        let mut details = match at {
+            FoldAt::Page { sequence, type_url } => vec![
+                (reason_args::SEQUENCE.to_string(), sequence.to_string()),
+                (reason_args::TYPE_URL.to_string(), type_url.to_string()),
+            ],
+            FoldAt::Range { first, last } => vec![
+                (reason_args::FIRST_SEQUENCE.to_string(), first.to_string()),
+                (reason_args::LAST_SEQUENCE.to_string(), last.to_string()),
+            ],
+        };
+        details.push((
+            reason_args::STATE_TYPE_URL.to_string(),
+            state_type_url.to_string(),
+        ));
+        if let Some(cause) = cause {
+            details.extend(cause.as_cause());
+        }
+        Self::spec(reason, details)
+    }
+
+    /// An unclassified error that escaped a business handler (INTERNAL):
+    /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with no cause. What escaped stays in the
+    /// handler's own log.
+    pub fn unhandled() -> Self {
+        Self::spec(AngzarrReason::UnhandledHandlerError, [])
+    }
+
+    /// A business handler that panicked (INTERNAL): ANGZARR_REASON_UNHANDLED_HANDLER_ERROR
+    /// with cause ANGZARR_REASON_HANDLER_PANICKED. The panic's message stays in the
+    /// handler's own log.
+    pub fn panicked() -> Self {
+        Self::bug(AngzarrReason::HandlerPanicked.as_str_name(), [])
+    }
+
+    /// A bug: a defect, never a business answer, an aggregate's own key
+    /// included (a rejection that is not a typed refusal is a bug). It
+    /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL), with `code` and `details` as its cause, flattened as
+    /// `cause=<code>` and `cause.<arg>=<value>` (decision 14.37); the
+    /// runtime alerts it and dead-letters the input, and it never reaches
+    /// a policy's ReactToRefusal.
+    pub fn bug(code: &str, details: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self::spec(
+            AngzarrReason::UnhandledHandlerError,
+            Diagnostic::with_text_args(code, details).as_cause(),
+        )
+    }
+
+    /// A bug the handler marks retryable (an external dependency that is
+    /// down), under the status it picks (decision 14.37, owner's rulings
+    /// 2026-10-29, latest): that status, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `code`
+    /// and `details` as its cause, flattened as [`Self::bug`]'s are. The
+    /// runtime retries it with capped backoff, then dead-letters it; it
+    /// never reaches a policy's ReactToRefusal.
+    pub fn retryable_bug(
+        status: RetryableStatus,
+        code: &str,
+        details: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        CodedError {
+            code: status.into(),
+            ..Self::bug(code, details)
+        }
+    }
 }
+
+/// Its key, then its args, ` name=value` each, a value quoted where it would
+/// not parse back, then the errors it lists, each as it shows, in order, in
+/// brackets (` errors=[a x=1, b]`): what its [`Diagnostic`] shows; never
+/// English (decision 14.37).
+impl std::fmt::Display for CodedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.diagnostic().fmt(f)
+    }
+}
+
+/// A std error, so a fold's applier may fail with one: the failing fold then
+/// carries it as its `cause`.
+impl std::error::Error for CodedError {}
+
+/// The status a handler picks for a bug it
+/// marks retryable ([`CodedError::retryable_bug`]; decision 14.37, owner's
+/// rulings 2026-10-29, latest). The statuses are not interchangeable, and
+/// a retry loop honours the difference:
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryableStatus {
+    /// UNAVAILABLE: resend. The dependency is down for now.
+    Unavailable,
+    /// DEADLINE_EXCEEDED: resend only if the call is idempotent; the work
+    /// may have happened. (A command is idempotent by its `command_id`.)
+    DeadlineExceeded,
+    /// RESOURCE_EXHAUSTED: wait longer before resending; a quota or a
+    /// capacity limit was hit.
+    ResourceExhausted,
+}
+
+impl From<RetryableStatus> for Code {
+    fn from(status: RetryableStatus) -> Self {
+        match status {
+            RetryableStatus::Unavailable => Code::Unavailable,
+            RetryableStatus::DeadlineExceeded => Code::DeadlineExceeded,
+            RetryableStatus::ResourceExhausted => Code::ResourceExhausted,
+        }
+    }
+}
+
+/// Where a failing fold failed: the page, when known, else the batch's
+/// sequence range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldAt<'a> {
+    Page { sequence: u64, type_url: &'a str },
+    Range { first: u64, last: u64 },
+}
+
+/// Where a payload that does not decode sat: the `kind` arg of
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE (decision 14.160), never part of the
+/// key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayloadKind {
+    /// A stored event.
+    Event,
+    /// A stored snapshot, or a delivered starting state.
+    Snapshot,
+    /// A command.
+    Command,
+    /// A fact.
+    Fact,
+}
+
+impl PayloadKind {
+    /// The `kind` arg's value: `event`, `snapshot`, `command` or `fact`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PayloadKind::Event => "event",
+            PayloadKind::Snapshot => "snapshot",
+            PayloadKind::Command => "command",
+            PayloadKind::Fact => "fact",
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "coded_error.test.rs"]
+mod tests;

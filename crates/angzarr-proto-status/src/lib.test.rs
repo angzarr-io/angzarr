@@ -3,7 +3,7 @@ use angzarr_proto::CodedError;
 use prost::Message;
 use tonic::Status;
 
-use super::{from_status, to_status};
+use super::{from_status, to_status, unreached};
 
 fn args<const N: usize>(pairs: [(&str, &str); N]) -> Vec<(String, String)> {
     pairs
@@ -245,4 +245,25 @@ fn a_lone_errors_typed_args_are_read_as_text() {
             args([("a", "b"), ("cause", "io"), ("cause.errno", "5")])
         )
     );
+}
+
+/// Why: a call that never reached a server is worth sending again, and a
+/// server's own answer is not to be taken for one: a status with details was
+/// sent, whatever its code, and an UNKNOWN is the transport's only when the
+/// transport's error is its source, whose text is then the one kept.
+#[test]
+fn a_status_no_server_sent_is_unreached_with_the_transports_text() {
+    let refused = Status::unavailable("connection refused");
+    assert_eq!(unreached(&refused).as_deref(), Some("connection refused"));
+    for transport in [tonic::Code::Unknown, tonic::Code::Unavailable] {
+        let mut broken = Status::new(transport, "transport error");
+        broken.set_source(std::sync::Arc::new(std::io::Error::other("reset by peer")));
+        assert_eq!(unreached(&broken).as_deref(), Some("reset by peer"));
+        let details = rpc_status(Code::Unavailable, "K", &[(ERROR_INFO, &error_info())]);
+        assert_eq!(unreached(&sent(Code::Unavailable, "K", details)), None);
+    }
+    assert_eq!(unreached(&Status::unknown("what")), None);
+    let mut answered = Status::internal("broke");
+    answered.set_source(std::sync::Arc::new(std::io::Error::other("x")));
+    assert_eq!(unreached(&answered), None, "a code no transport gives");
 }
