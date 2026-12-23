@@ -311,6 +311,9 @@ pub(crate) enum Does {
     Claims(u64),
     /// It waits for the test, then handles the book whole.
     Waits(oneshot::Receiver<()>),
+    /// It handles the book whole, and waits for the test once its write has
+    /// begun.
+    WaitsInTheWrite(oneshot::Receiver<()>),
     /// It waits for the test, then fails under this code.
     WaitsAndFails(oneshot::Receiver<()>, &'static str),
 }
@@ -398,7 +401,7 @@ impl Ledger {
         locked(&self.attempts).clone()
     }
 
-    async fn landed(&self, write: Write<'_>, how: Handled) -> Handled {
+    async fn landed(&self, write: Write<'_>, how: Handled<u64>) -> Handled<u64> {
         match self.disk.write(write).await {
             Ok(_) => how,
             Err(StoreError::PositionMoved { .. }) => Handled::Moved,
@@ -406,13 +409,16 @@ impl Ledger {
         }
     }
 
-    async fn handled(&self, book: &Book, next: u64) -> Handled {
+    async fn handled(&self, book: &Book, next: u64) -> Handled<u64> {
         let marks = [book.mark(next)];
-        self.landed(Write::marks(COMPONENT, &marks), Handled::To { next })
-            .await
+        self.landed(
+            Write::marks(COMPONENT, &marks),
+            Handled::To { next, answer: next },
+        )
+        .await
     }
 
-    async fn parked(&self, book: &Book, code: &str) -> Handled {
+    async fn parked(&self, book: &Book, code: &str) -> Handled<u64> {
         let marks = [book.parked(code)];
         let letters = [DeadLetter {
             stream: book.stream.cover().clone(),
@@ -443,6 +449,10 @@ pub(crate) fn failure(code: &str) -> CodedError {
 }
 
 impl Handler for Ledger {
+    /// The sequence it handled to, as business code would answer something of
+    /// the book.
+    type Answer = u64;
+
     fn wants(&self, stream: &Cover) -> bool {
         stream.aggregate != UNREAD
     }
@@ -462,7 +472,7 @@ impl Handler for Ledger {
         })
     }
 
-    fn handle(&self, book: Book) -> BoxFuture<'_, Handled> {
+    fn handle(&self, book: Book) -> BoxFuture<'_, Handled<u64>> {
         Box::pin(async move {
             let stream = book.stream.cover().clone();
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
@@ -476,13 +486,22 @@ impl Handler for Ledger {
             match does {
                 None => self.handled(&book, book.next()).await,
                 Some(Does::StopsAt(next)) => self.handled(&book, next).await,
-                Some(Does::Claims(next)) => Handled::To { next },
+                Some(Does::Claims(next)) => Handled::To { next, answer: next },
                 Some(Does::Fails(code)) => Handled::Failed(failure(code)),
                 Some(Does::Parks(code)) => self.parked(&book, code).await,
                 Some(Does::Panics) => panic!("the test's own: business code that panics"),
                 Some(Does::Waits(gate)) => {
                     let _ = gate.await;
                     self.handled(&book, book.next()).await
+                }
+                Some(Does::WaitsInTheWrite(gate)) => {
+                    let marks = [book.mark(book.next())];
+                    let _ = gate.await;
+                    let how = Handled::To {
+                        next: book.next(),
+                        answer: book.next(),
+                    };
+                    self.landed(Write::marks(COMPONENT, &marks), how).await
                 }
                 Some(Does::WaitsAndFails(gate, code)) => {
                     let _ = gate.await;

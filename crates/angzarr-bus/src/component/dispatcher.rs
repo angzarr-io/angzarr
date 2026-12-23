@@ -271,6 +271,7 @@ impl<S: Step> Dispatcher<S> {
             Message::Call { stream, call } => self.called(stream, call),
             Message::Left { stream } => self.lanes.withdraw(&stream, Call::left),
             Message::Told(touched) => self.notice(touched),
+            Message::Quiet(ask) => drop(ask),
         }
     }
 

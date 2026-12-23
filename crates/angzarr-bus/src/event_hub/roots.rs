@@ -18,6 +18,7 @@ use std::time::Duration;
 use angzarr_proto::v1::{event_page, EventPage};
 use futures_channel::oneshot;
 
+use super::reader::turned;
 use super::{Answer, StreamKey, Turned};
 use crate::component::Outcome;
 
@@ -145,11 +146,7 @@ impl<T> Roots<T> {
     /// The callers of `stream` that a turn which ended so answers, and what
     /// with. One whose events are not all handled waits for the next.
     pub(super) fn heard(&mut self, stream: &StreamKey, how: &Outcome) -> Vec<(Caller, Turned)> {
-        let turned = match how {
-            Outcome::At { next, .. } => Turned::To { next: *next },
-            Outcome::Held { error, .. } => Turned::Held(error.clone()),
-            Outcome::Parked => Turned::Paused,
-        };
+        let turned = turned(how);
         let callers = std::mem::take(&mut self.root(stream).callers);
         let (heard, waiting) = callers.into_iter().partition(|(head, _)| match how {
             Outcome::At { next, .. } => head <= next,

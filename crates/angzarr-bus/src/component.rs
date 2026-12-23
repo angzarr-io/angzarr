@@ -83,6 +83,7 @@ mod instance;
 mod lanes;
 mod local;
 
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -204,7 +205,7 @@ impl Cancellation {
         self.closed.store(true, Ordering::Release);
     }
 
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
 }
@@ -298,6 +299,17 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
     /// end: each is an instance fewer, and none is started in its place.
     pub fn lost(&self) -> usize {
         self.lost.load(Ordering::Acquire)
+    }
+
+    /// Wait until it owes nothing: nothing waits, runs or is held. It answers
+    /// a number that grows with whatever the component does or is told of, so
+    /// one that is the same at a second asking says that nothing happened
+    /// between. At once, with 0, for a component that stops.
+    pub fn quiet(&self) -> impl Future<Output = u64> + MaybeSend + 'static {
+        let (ask, answered) = oneshot::channel();
+        // Refused once the component stops: then it is not waited for.
+        self.reach.quiet(ask);
+        async move { answered.await.unwrap_or(0) }
     }
 
     /// Stop it: a call made after this one is refused
