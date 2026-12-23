@@ -34,7 +34,7 @@ pub(crate) struct MainParts {
 /// The parts the scenario names, by their name in it.
 const PARTS: [&str; 4] = [
     "streams",
-    "policy outbox entries",
+    "unsent outputs of a message outbox",
     "policy and projector positions",
     "projections",
 ];

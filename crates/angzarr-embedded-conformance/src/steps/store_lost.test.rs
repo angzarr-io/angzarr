@@ -16,18 +16,11 @@ use angzarr_embedded::v1::{Cover, RuntimeCondition};
 use angzarr_embedded::{DeadLetterLog, DeadLetterStore, StoreError, StreamRef};
 use angzarr_embedded_host::{App, TokioSpawn};
 
-use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::bind::{done, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served$"#,
-        |w, c| {
-            served_projector(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
     when(
         r#"^the store's connection is lost for good while "(\w+)" is handed an event$"#,
         |w, c| Box::pin(async move { lost_while_handed(w, c.arg(0)).await }),
@@ -37,7 +30,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r"^the event is handed again once the runtime has restarted$",
+        r"^once the runtime has restarted, the event is handed again before its stream's next event, or at a catch-up an operator asks for$",
         |w, _| {
             handed_again(w);
             done()
@@ -45,12 +38,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
 ];
 
-/// The bus-served projector the scenario names, and the event it is
-/// handed.
+/// The event the scenario's projector is handed.
 #[derive(Default)]
 pub(crate) struct Lost {
-    /// Its name and source aggregate.
-    projector: Option<(String, String)>,
     /// The stream of the event it was handed when the store was lost.
     stream: Option<Cover>,
 }
@@ -133,7 +123,7 @@ where
 {
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
     let mut registry = w.registry();
-    crate::tests::bus_delivery::projected(&mut registry, projector.clone(), source);
+    projected(&mut registry, projector.clone(), source);
     let builder = App::builder(Arc::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
@@ -160,21 +150,17 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     waited.await.unwrap_or_else(|_| panic!("{what} in time"));
 }
 
-fn served_projector(w: &mut Coordinator, name: String, source: String) {
+/// The source of the scenario's projector `name`, its aggregate one of
+/// the world's.
+fn source_of(w: &mut Coordinator, name: &str) -> String {
+    let projected = w.projectors.get(name).expect("the projector");
+    let source = projected.aggregates[0].clone();
     w.aggregate(&source);
-    w.lost.projector = Some((name, source));
-}
-
-/// The scenario's projector, its name and source.
-fn named(w: &Coordinator, name: &str) -> (String, String) {
-    let served = w.lost.projector.clone();
-    let (named, source) = served.expect("a projector that is served");
-    assert_eq!(named, name, "the projector the scenario serves");
-    (named, source)
+    source
 }
 
 async fn lost_while_handed(w: &mut Coordinator, name: String) {
-    let (name, source) = named(w, &name);
+    let source = source_of(w, &name);
     w.begin();
     let stream = w.cover(&source, "0192a6b0-0000-7000-8000-0000000000c1");
     let runtime = runtime();
@@ -221,7 +207,8 @@ fn no_letter(w: &mut Coordinator) {
 /// for, as an operator triggers it.
 fn handed_again(w: &mut Coordinator) {
     let stream = w.lost.stream.clone().expect("an event handed");
-    let (name, source) = w.lost.projector.clone().expect("a projector");
+    let (name, projected) = w.projectors.first_key_value().expect("a projector");
+    let (name, source) = (name.clone(), projected.aggregates[0].clone());
     let runtime = runtime();
     let projector = Handed::new(&name);
     let sampled = w.next_sample();
@@ -237,4 +224,27 @@ fn handed_again(w: &mut Coordinator) {
         app.shutdown().await;
     });
     assert_eq!(projector.all(), [(stream, 0)], "handed again");
+}
+
+/// `projector` of `source`, registered into `registry`: on the bus of
+/// the App that hosts one.
+pub(crate) fn projected(
+    registry: &mut angzarr_embedded::Registry,
+    projector: impl ProjectorHandler + 'static,
+    source: &str,
+) {
+    use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, ProjectorDescriptor};
+    let name = projector.name().to_string();
+    let descriptor = ComponentDescriptor {
+        name: name.clone(),
+        rules_version: "conformance".to_string(),
+        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+            input_aggregates: vec![source.to_string()],
+            accepts_resequenced: false,
+            keeps_position: false,
+            per_call: 0,
+        })),
+    };
+    (registry.described_projector(descriptor, projector))
+        .unwrap_or_else(|e| panic!("{name} registers: {e}"));
 }

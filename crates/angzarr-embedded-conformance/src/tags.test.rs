@@ -10,8 +10,9 @@
 //!   scenario drives, so its scenario cannot pass.
 //! - `unbound_*`: angzarr-embedded may well satisfy it, but no step binding
 //!   drives it yet, so its scenario cannot pass.
-//! - `pending_*`: the spec decided it, and its build is under way on a
-//!   branch not yet merged; the tag goes when that branch lands.
+//! - `pending_*`: the spec decided it, and a later piece of the master
+//!   sequence builds it: the tag's `why` names the piece, which binds the
+//!   scenario and drops the tag.
 //!
 //! No kind promises a pass. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
@@ -47,23 +48,6 @@ pub(crate) use angzarr_scenario_tags::{id, key, stale, values, Ended, Ending, Ta
 const IN_PROCESS_CHAIN: Tag = Tag {
     name: "divergence_in_process_chain",
     why: "commands run in process and the caller waits for all of the chain, whatever the mode: no command is queued, so no asynchronous command exists (the bus delivers events, not commands)",
-};
-
-/// The chain writes no transient outbox. Each step of a command's chain is
-/// delivered in process, so it writes no outbox entry; its positions say
-/// what is still owed. Its command ids are the derived ones, so the audit
-/// record is identical.
-///
-/// A policy served on a bus (`Kernel::react_served`, in `served.rs`) is the
-/// exception and does write one: its stamped outputs, with the policy's
-/// position past the trigger, in one write, relayed in process at once and
-/// cleared, the pending ones relayed when the policy is next served. The
-/// scenarios below that name an outbox entry across a crash or a deleted
-/// edition are driven by a coordinator the runner does not host, and none
-/// has a step that serves a policy on a bus yet.
-const NO_OUTBOX: Tag = Tag {
-    name: "divergence_no_outbox",
-    why: "the command chain delivers each step in process and writes no outbox entry (positions say what is owed); only a policy served on a bus writes one, and no step drives that path",
 };
 
 /// No edition administration RPC. Editions are core (the kernel reads
@@ -209,16 +193,6 @@ const UNBOUND_PM_TRANSIENT: Tag = Tag {
     why: "the transient bound is built with policies on their own tasks (gloomy-widget): a process manager's step whose instance is not forked in the edition holds its position and is never dead-lettered yet",
 };
 
-/// A fact failing for a transient cause, retried within the longer bound,
-/// then dead-lettered as `rejected_fact` (decisions 14.148 and 14.149):
-/// the kernel parks a fact its destination's bug fails at the retry cap
-/// (decision 14.147); the transient bound is built with policies on their
-/// own tasks (task gloomy-widget).
-const SLICE_7D_FACT_STALL: Tag = Tag {
-    name: "unbound_fact_stall",
-    why: "transient bound built with policies on their own tasks (gloomy-widget)",
-};
-
 /// A component's admission (decision 14.156): its bounded inbox, shedding
 /// a call that finds it full (`ANGZARR_REASON_COMPONENT_BUSY`), its stop,
 /// serving what it accepted and refusing what comes after
@@ -262,14 +236,12 @@ const SPACED_PLACEHOLDER: Tag = Tag {
     why: "the outline's step is a placeholder named with a space, which the runner leaves unsubstituted, so no binding can match it",
 };
 
-/// The failure setting (SKIP, PARK, HALT; decision 14.163) is built for
-/// every event handler and bound in handler_failure.test.rs; these
-/// scenarios drive what no binding drives yet: an outbox relay's rejection
-/// after the policy's position moved past (C-1168), and a destination
-/// router that cannot decode a policy's fact (C-1145).
+/// The failure setting (PARK, HALT; decision 14.163) is built for every
+/// event handler and bound in handler_failure.test.rs; no binding drives a
+/// destination's router that cannot decode a policy's fact (C-1145).
 const UNBOUND_FAILURE_SETTING: Tag = Tag {
     name: "unbound_failure_setting",
-    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for every event handler; this scenario's outbox relay or destination decode failure is not bound yet",
+    why: "the failure setting (decision 14.163) is built for every event handler; a destination that cannot decode the policy's fact is not bound yet",
 };
 
 /// The DLQ admin (decisions 14.132 and 14.162), served in process and
@@ -366,23 +338,6 @@ const UNBOUND_READINESS_ADMIN: Tag = Tag {
     why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
 };
 
-/// A start sends the outbox entries a crash left unsent (decision
-/// 14.166), and lists no stream; but the relay reads each entry's trigger
-/// event, one event by its sequence, to build the trigger book a refused
-/// output's letter and its causation are placed by.
-const DIVERGENCE_RELAY_READS_TRIGGER: Tag = Tag {
-    name: "divergence_relay_reads_trigger",
-    why: "the start's relay reads each unsent entry's one trigger event, by its sequence, to place a refused output's letter; it lists no stream",
-};
-
-/// The kernel hands a projector a stream's owed events as one book; a
-/// failure of the book holds the stream at the book's first event, not at
-/// the event inside it the business code failed on.
-const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
-    name: "divergence_projector_book_held_at_its_start",
-    why: "a projector is handed a stream's owed events as one book, and a failure holds the stream at the book's first event, not at the event that failed inside it",
-};
-
 /// Decision 14.167's admin application: a component's registration with
 /// it, its reflection of what each component serves, its forwarding and
 /// its leases, and the embedded host's internal admin API. None is built
@@ -391,18 +346,6 @@ const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
 const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
     name: "unbound_admin_application",
     why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
-};
-
-/// Decision 14.171's delivery configurations, over a broker
-/// (delivery_configurations.feature's rows that run or switch to one): the
-/// sync inline and async in-process rows are bound
-/// (`steps/delivery_configurations.test.rs`), these are not. A broker here
-/// is NATS (angzarr-bus-nats, a server the runner would spawn from the
-/// pinned nats-server): binding it makes angzarr-bus-nats and its NATS
-/// client dependencies of this runner, which they are not.
-const UNBOUND_OVER_A_BROKER: Tag = Tag {
-    name: "unbound_delivery_over_a_broker",
-    why: "delivery_configurations.feature's over-a-broker rows: a broker here is NATS (angzarr-bus-nats), not a dependency of this runner; its sync inline and async in-process rows are bound",
 };
 
 /// Decision 14.168's event receiver scenarios (event_receiver.feature):
@@ -439,6 +382,126 @@ const UNBOUND_SNAPSHOT_UPCAST: Tag = Tag {
     why: "no step binding drives an upcaster sidecar over a stored snapshot's state yet",
 };
 
+/// Event handlers on their own tasks, fed by one hub: a handler waits on a
+/// stream at a failure that may pass, for as long as it takes, and holds it
+/// at an event that does not decode; what it waited on is marked in its
+/// position and gone on with at a start; its start time; HandleSync through
+/// the same entry; a stop that says what was left; and a held stream's
+/// reason in its readiness. The runtime here retries within its cap, passes
+/// an undecodable event and reads the change feed at a start.
+const PENDING_HANDLERS_ON_TASKS: Tag = Tag {
+    name: "pending_handlers_on_tasks",
+    why: "piece K5 (event handlers on their own tasks): the runtime still retries within a cap, passes an event that does not decode, and catches up from the change feed at a start",
+};
+
+/// Fair reading in books: a handler declaring CALL_SHAPE_BOOK handed several
+/// events in one call. The kernel hands every handler one event a call; a
+/// book's verdicts, causes and output indexes are judged by
+/// angzarr-embedded's own tests (`reactor.test.rs`, `process_manager.test.rs`).
+const PENDING_BOOKS: Tag = Tag {
+    name: "pending_book_per_call",
+    why: "pieces K4 and K5 (fair reading in books): the kernel hands every handler one event a call, whatever it declares",
+};
+
+/// One step for every handler (docs/design/reactors.md): its outputs sent
+/// directly, before its own write; a message its destination cannot take
+/// sent again until it does, or until the time limit its host set, when it
+/// is given up in one write; a moved target asked again a bounded number of
+/// times. The kernel writes a handler's outputs with its position, sends
+/// them after, and letters one that keeps failing at the retry cap.
+const PENDING_ONE_STEP: Tag = Tag {
+    name: "pending_one_step",
+    why: "piece K8 (one step: outputs sent directly, sent again without a cap, the host's time limit): the kernel still sends after its write and gives up at the retry cap",
+};
+
+/// A broker as a feed (NATS): an event settled once handled or marked, read
+/// again from the store when its bytes are damaged. A broker here is a
+/// server this runner does not have; the rows that need none are bound.
+const PENDING_BROKER_FEED: Tag = Tag {
+    name: "pending_broker_feed",
+    why: "piece K7 (NATS as a feed): a broker is not a dependency of this runner, and its feed is rewritten by that piece",
+};
+
+/// A handler in another process fed by a coordinator's stream
+/// (`Subscribe`, followed), from its own positions.
+const PENDING_REMOTE_FEED: Tag = Tag {
+    name: "pending_remote_feed",
+    why:
+        "piece K6 (gRPC's feed): no handler in another process is fed by a coordinator's stream yet",
+};
+
+/// A reactor's kept state, handed with its trigger and its verdict and
+/// replaced in the step's write by what it returns. The kernel hands None and keeps
+/// nothing; what a verdict's state must keep to is judged already
+/// (C-1461).
+const PENDING_REACTOR_STATE: Tag = Tag {
+    name: "pending_reactor_state",
+    why: "piece K10 (reactor state): the kernel hands a reactor no state and stores none",
+};
+
+/// A projection held in memory, built from the beginning when its host asks
+/// for it.
+const PENDING_READ_MODEL: Tag = Tag {
+    name: "pending_read_model",
+    why: "piece K11 (read models in memory): no projector is registered as kept in memory",
+};
+
+/// The message outbox a host may give a handler: its answer saved with its
+/// position, then sent, and sent after a crash without asking the handler
+/// again.
+const PENDING_MESSAGE_OUTBOX: Tag = Tag {
+    name: "pending_message_outbox",
+    why: "piece C1 (MessageOutbox): no host gives a handler an outbox of its own",
+};
+
+/// Events a broker could not be sent, kept and published in order when it
+/// is back.
+const PENDING_PUBLISH_OUTBOX: Tag = Tag {
+    name: "pending_publish_outbox",
+    why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
+};
+
+/// A projector keeping its own position: its letters' replays settled by the
+/// next operation on them, and the change to and from keeping its own.
+const PENDING_OWN_POSITION: Tag = Tag {
+    name: "pending_own_position",
+    why: "piece C3 (projectors keeping their own position): a replay it applied before a crash is settled only when its position is next asked for, and a change of who keeps the position is not told to the record",
+};
+
+/// Purge as the spec has it: the stream erased but for one StreamClosed, the
+/// purge event told to every handler, its unsent messages dropped, one
+/// stream ended by EditionEnded, and what a purge reached read back. The
+/// purge here deletes a stream's events and leaves its tombstone at the
+/// head, where a later write goes on.
+const PENDING_PURGE: Tag = Tag {
+    name: "pending_purge",
+    why: "piece C4 (purge, ending a stream, GetPurgeReach): a purge still leaves its tombstone at the head of a stream that may be written again, and no operation ends one stream",
+};
+
+/// Finding out whether the store can be written without leaving a trace in
+/// it (`EventStore::probe`), and how long to wait between tries.
+const PENDING_DISK_PROBE: Tag = Tag {
+    name: "pending_disk_probe",
+    why: "piece A5 (the disk probe): the runtime retries the write that failed instead of probing its store",
+};
+
+/// An operator's suspension of a stream in one edition. The stored
+/// suspension names an aggregate and a root and no edition, so it needs a
+/// migration and a transfer generation, which follow piece A6's.
+const PENDING_SUSPENDED_EDITION: Tag = Tag {
+    name: "pending_suspended_edition",
+    why: "the stored suspension names no edition: its migration follows piece A6's, and piece K5 reads it",
+};
+
+/// A command's events and the snapshot due with them are one write
+/// (`Append::snapshot`), so a snapshot that cannot be stored stores no
+/// event: held by angzarr-ports' conformance suite, which every store runs.
+/// No step fails a store's write of a snapshot alone.
+const UNBOUND_SNAPSHOT_WRITE: Tag = Tag {
+    name: "unbound_snapshot_write",
+    why: "a command's events and its due snapshot are one write, held by angzarr-ports' conformance suite over every store; no step binding fails a snapshot's write yet",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -450,6 +513,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1227", UNBUILT_ADMIN_APPLICATION),
     ("C-1228", UNBUILT_ADMIN_APPLICATION),
     ("C-1229", UNBUILT_ADMIN_APPLICATION),
+    ("C-1473#1", PENDING_PURGE),
+    ("C-1473#2", PENDING_PURGE),
+    ("C-1473#3", PENDING_PURGE),
     // answer_declarations.feature
     // component_admission.feature
     ("C-1119", UNBOUND_COMPONENT_TASKS),
@@ -473,10 +539,22 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
-    ("C-1217#3", DIVERGENCE_BOOK_HELD_AT_START),
+    ("C-1449", PENDING_HANDLERS_ON_TASKS),
+    ("C-1450", PENDING_HANDLERS_ON_TASKS),
+    ("C-1451", PENDING_REMOTE_FEED),
+    ("C-1477", PENDING_HANDLERS_ON_TASKS),
+    ("C-1478", PENDING_HANDLERS_ON_TASKS),
+    ("C-1479", PENDING_HANDLERS_ON_TASKS),
+    ("C-1480", PENDING_HANDLERS_ON_TASKS),
+    ("C-1481", PENDING_HANDLERS_ON_TASKS),
+    ("C-1510", PENDING_BROKER_FEED),
+    ("C-1511", PENDING_BROKER_FEED),
+    ("C-1512", PENDING_BROKER_FEED),
+    ("C-1482", PENDING_READ_MODEL),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
     ("C-0460", UNBOUND),
+    ("C-1012", PENDING_ONE_STEP),
     // dead_letter_queue.feature
     ("C-0996", IN_PROCESS_CHAIN),
     ("C-0738", IN_PROCESS_CHAIN),
@@ -484,6 +562,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0447", NO_CLAIM_CHECK),
     ("C-0732", IN_PROCESS_CHAIN),
     ("C-0733", IN_PROCESS_CHAIN),
+    ("C-0444", PENDING_ONE_STEP),
+    ("C-0445", PENDING_ONE_STEP),
+    ("C-1141#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1141#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1141#3", PENDING_HANDLERS_ON_TASKS),
+    ("C-1141#4", PENDING_HANDLERS_ON_TASKS),
     // dlq_admin.feature
     ("C-0802", DLQ_ADMIN_IN_PROCESS),
     ("C-1029", UNBOUND_DLQ_ADMIN),
@@ -499,7 +583,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1154#4", DLQ_ADMIN_IN_PROCESS),
     ("C-1155", UNBOUND_DLQ_ADMIN),
     // edition_forks.feature
-    ("C-1051", SLICE_7D_FACT_STALL),
     ("C-1110", UNBOUND_PM_TRANSIENT),
     ("C-0628", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
@@ -507,6 +590,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0814", NO_EDITION_ADMIN),
     ("C-0636", NO_EDITION_ADMIN),
     ("C-1057", NO_EDITION_ADMIN),
+    ("C-0630", PENDING_ONE_STEP),
+    ("C-1051", PENDING_ONE_STEP),
+    ("C-1333", PENDING_PURGE),
+    ("C-1334", PENDING_PURGE),
+    ("C-1335", PENDING_PURGE),
+    ("C-1336", PENDING_PURGE),
+    ("C-1337", PENDING_PURGE),
+    ("C-1338", PENDING_PURGE),
+    ("C-1339", PENDING_PURGE),
     // edition_propagation.feature
     // event_receiver.feature
     ("C-1238", UNBOUND_RECEIVER),
@@ -530,7 +622,27 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
     ("C-1166#4", SPACED_PLACEHOLDER),
-    ("C-1168", UNBOUND_FAILURE_SETTING),
+    ("C-1508#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1508#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1165#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1165#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1483", PENDING_BROKER_FEED),
+    ("C-1484", PENDING_ONE_STEP),
+    ("C-1485", PENDING_HANDLERS_ON_TASKS),
+    ("C-1486#1", PENDING_ONE_STEP),
+    ("C-1486#2", PENDING_ONE_STEP),
+    ("C-1486#3", PENDING_ONE_STEP),
+    ("C-1487#1", PENDING_PURGE),
+    ("C-1487#2", PENDING_PURGE),
+    ("C-1487#3", PENDING_ONE_STEP),
+    ("C-1487#4", PENDING_ONE_STEP),
+    ("C-1456#1", PENDING_ONE_STEP),
+    ("C-1456#2", PENDING_ONE_STEP),
+    ("C-1472", PENDING_ONE_STEP),
+    ("C-1167#1", PENDING_ONE_STEP),
+    ("C-1167#2", PENDING_ONE_STEP),
+    ("C-1167#3", PENDING_ONE_STEP),
+    ("C-1168", PENDING_MESSAGE_OUTBOX),
     // handler_suspension.feature
     ("C-1176", UNBOUND_SUSPENSION),
     ("C-1177", UNBOUND_SUSPENSION),
@@ -546,19 +658,46 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1183#2", UNBOUND_SUSPENSION),
     ("C-1209", UNBOUND_SUSPENSION),
     ("C-1210", UNBOUND_SUSPENSION),
+    ("C-1446", PENDING_SUSPENDED_EDITION),
+    // per_call_delivery.feature
+    ("C-1303", PENDING_BOOKS),
+    ("C-1304", PENDING_BOOKS),
+    ("C-1305#1", PENDING_BOOKS),
+    ("C-1305#2", PENDING_BOOKS),
+    ("C-1306", PENDING_BOOKS),
+    ("C-1307", PENDING_BOOKS),
+    ("C-1308", PENDING_BOOKS),
+    ("C-1309", PENDING_BOOKS),
+    ("C-1310", PENDING_BOOKS),
+    ("C-1317#1", PENDING_PURGE),
+    ("C-1317#2", PENDING_PURGE),
+    ("C-1317#3", PENDING_PURGE),
+    ("C-1317#4", PENDING_PURGE),
+    ("C-1317#5", PENDING_PURGE),
+    ("C-1317#6", PENDING_PURGE),
     // policy_addressing.feature
     // policy_facts.feature
-    ("C-0977", SLICE_7D_FACT_STALL),
     ("C-1097", UNBOUND_DLQ_ADMIN),
-    ("C-1098", SLICE_7D_FACT_STALL),
-    ("C-1099", SLICE_7D_FACT_STALL),
-    ("C-1145#1", UNBOUND),
+    ("C-0977", PENDING_ONE_STEP),
+    ("C-1095", PENDING_ONE_STEP),
+    ("C-1096", PENDING_ONE_STEP),
+    ("C-1098", PENDING_ONE_STEP),
+    ("C-1099", PENDING_ONE_STEP),
+    ("C-1145#1", UNBOUND_FAILURE_SETTING),
     ("C-1145#2", UNBOUND_FAILURE_SETTING),
-    ("C-1145#3", UNBOUND_FAILURE_SETTING),
+    ("C-1494#1", PENDING_ONE_STEP),
+    ("C-1494#2", PENDING_MESSAGE_OUTBOX),
+    ("C-1495", PENDING_ONE_STEP),
+    ("C-1496", PENDING_MESSAGE_OUTBOX),
     // policy_refusal.feature
-    ("C-0616", NO_OUTBOX),
+    ("C-1488", PENDING_ONE_STEP),
+    ("C-0981#2", PENDING_ONE_STEP),
+    ("C-0981#3", PENDING_ONE_STEP),
+    ("C-1513", PENDING_ONE_STEP),
+    ("C-0616", PENDING_MESSAGE_OUTBOX),
+    ("C-0674", PENDING_ONE_STEP),
+    ("C-0835", PENDING_ONE_STEP),
     // process_manager_delivery.feature
-    ("C-1000", DIVERGENCE_RELAY_READS_TRIGGER),
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
     ("C-1232", UNBOUND_PM_PIPELINE),
     ("C-1233", UNBOUND_PM_PIPELINE),
@@ -566,27 +705,119 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1235", UNBOUND_PM_PIPELINE),
     ("C-1236", UNBOUND_PM_PIPELINE),
     ("C-1237", UNBOUND_PM_PIPELINE),
+    ("C-1000", PENDING_MESSAGE_OUTBOX),
+    ("C-1498", PENDING_ONE_STEP),
+    ("C-1499", PENDING_ONE_STEP),
+    ("C-1514", PENDING_ONE_STEP),
     // processed_state.feature
-    // decision 14.171's scenarios and those it amends
+    ("C-0771", PENDING_PURGE),
+    ("C-0772#1", PENDING_PURGE),
+    ("C-0772#2", PENDING_PURGE),
+    ("C-0772#3", PENDING_PURGE),
+    ("C-0773", PENDING_PURGE),
+    ("C-0880", PENDING_PURGE),
+    ("C-0881", PENDING_PURGE),
+    ("C-1087", PENDING_PURGE),
+    ("C-0882", PENDING_PURGE),
+    ("C-1312", PENDING_PURGE),
+    ("C-1313", PENDING_PURGE),
+    ("C-1314", PENDING_PURGE),
+    ("C-1315#1", PENDING_PURGE),
+    ("C-1315#2", PENDING_PURGE),
+    ("C-1315#3", PENDING_PURGE),
+    ("C-1316", PENDING_PURGE),
+    ("C-1331", PENDING_PURGE),
+    ("C-1332", PENDING_PURGE),
+    ("C-1340", PENDING_PURGE),
+    ("C-1341", PENDING_PURGE),
+    ("C-1342", PENDING_PURGE),
+    ("C-1344#1", PENDING_PURGE),
+    ("C-1344#2", PENDING_PURGE),
+    ("C-1347#1", PENDING_PURGE),
+    ("C-1347#2", PENDING_PURGE),
+    ("C-1348", PENDING_PURGE),
+    ("C-1349", PENDING_PURGE),
+    ("C-1365", PENDING_PURGE),
+    ("C-1437", PENDING_PURGE),
+    ("C-1442#1", PENDING_PURGE),
+    ("C-1442#2", PENDING_PURGE),
+    ("C-1443#1", PENDING_PURGE),
+    ("C-1443#2", PENDING_PURGE),
+    ("C-1444#1", PENDING_PURGE),
+    ("C-1444#2", PENDING_PURGE),
+    ("C-1444#3", PENDING_PURGE),
+    ("C-1445#1", PENDING_PURGE),
+    ("C-1445#2", PENDING_PURGE),
+    ("C-1445#3", PENDING_PURGE),
+    ("C-1464", PENDING_PURGE),
+    ("C-1465", PENDING_PURGE),
+    ("C-1466", PENDING_PURGE),
+    ("C-1467", PENDING_PURGE),
+    ("C-1468", PENDING_PURGE),
+    ("C-1469#1", PENDING_PURGE),
+    ("C-1469#2", PENDING_PURGE),
+    ("C-1470", PENDING_PURGE),
+    ("C-1471", PENDING_PURGE),
     // projector_own_position.feature
     ("C-1276", DIVERGENCE_OWN_POSITION_REDELIVERY),
     ("C-1277", DIVERGENCE_OWN_POSITION_START),
     ("C-1278", DIVERGENCE_OWN_POSITION_START),
     ("C-1279", NO_IN_MEMORY_STORE_IDENTITY),
+    ("C-1281#1", PENDING_OWN_POSITION),
+    ("C-1281#2", PENDING_OWN_POSITION),
+    ("C-1281#3", PENDING_OWN_POSITION),
+    ("C-1281#4", PENDING_OWN_POSITION),
+    ("C-1430#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1430#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1431", PENDING_OWN_POSITION),
+    ("C-1432", PENDING_OWN_POSITION),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
     ("C-0842", NO_CLOUDEVENTS),
     // delivery_configurations.feature
-    ("C-1265#3", UNBOUND_OVER_A_BROKER),
-    ("C-1266#2", UNBOUND_OVER_A_BROKER),
-    ("C-1266#3", UNBOUND_OVER_A_BROKER),
+    ("C-1265#2", PENDING_BROKER_FEED),
+    ("C-1266#1", PENDING_BROKER_FEED),
+    ("C-1266#2", PENDING_BROKER_FEED),
+    ("C-1474#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1474#2", PENDING_BROKER_FEED),
+    ("C-1475#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1475#2", PENDING_REMOTE_FEED),
+    ("C-1475#3", PENDING_BROKER_FEED),
+    ("C-1476", PENDING_BROKER_FEED),
+    // reactor_delivery.feature
+    ("C-1507", PENDING_HANDLERS_ON_TASKS),
+    ("C-1410", PENDING_REACTOR_STATE),
+    ("C-1411", PENDING_REACTOR_STATE),
+    ("C-1412", PENDING_REACTOR_STATE),
+    ("C-1413", PENDING_REACTOR_STATE),
+    ("C-1414", PENDING_REACTOR_STATE),
+    ("C-1415", PENDING_REACTOR_STATE),
+    ("C-1433", PENDING_REACTOR_STATE),
+    ("C-1434", PENDING_REACTOR_STATE),
+    ("C-1438", PENDING_REACTOR_STATE),
+    ("C-1439#1", PENDING_REACTOR_STATE),
+    ("C-1439#2", PENDING_REACTOR_STATE),
+    ("C-1440", PENDING_REACTOR_STATE),
+    ("C-1441", PENDING_REACTOR_STATE),
+    ("C-1460", PENDING_REACTOR_STATE),
+    ("C-1462#1", PENDING_REACTOR_STATE),
+    ("C-1462#2", PENDING_REACTOR_STATE),
+    ("C-1462#3", PENDING_REACTOR_STATE),
+    ("C-1463#1", PENDING_REACTOR_STATE),
+    ("C-1463#2", PENDING_REACTOR_STATE),
     // readiness.feature
     // A replay recorded applied or failed is the DLQ admin's; deleting a
     // letter from the store is bound (C-1131).
     ("C-1130", NO_BUS_REPLAY),
     ("C-1132", NO_BUS_REPLAY),
     ("C-1184", UNBOUND_SUSPENSION),
+    ("C-1135", PENDING_ONE_STEP),
+    ("C-1138#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1138#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1138#3", PENDING_HANDLERS_ON_TASKS),
+    ("C-1500", PENDING_HANDLERS_ON_TASKS),
+    ("C-1501", PENDING_OWN_POSITION),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
     ("C-1150", UNBOUND_READINESS_ADMIN),
@@ -600,6 +831,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0554#1", NO_QUERY_SNAPSHOT),
     ("C-0555#1", NO_QUERY_SNAPSHOT),
     ("C-0560#1", NO_QUERY_SNAPSHOT),
+    ("C-1435", UNBOUND_SNAPSHOT_WRITE),
     // runtime_health.feature
     ("C-1185", UNBOUND_RUNTIME_HEALTH),
     ("C-1186", UNBOUND_RUNTIME_HEALTH),
@@ -617,6 +849,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1199", UNBOUND_RUNTIME_HEALTH),
     ("C-1200", UNBOUND_RUNTIME_HEALTH),
+    ("C-1502#1", PENDING_DISK_PROBE),
+    ("C-1502#2", PENDING_DISK_PROBE),
+    ("C-1502#3", PENDING_DISK_PROBE),
+    ("C-1503", PENDING_DISK_PROBE),
+    ("C-1504", PENDING_HANDLERS_ON_TASKS),
+    ("C-1505", PENDING_HANDLERS_ON_TASKS),
+    ("C-1506", PENDING_PUBLISH_OUTBOX),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
     ("C-0282", UNBOUND_FOLD),
@@ -645,10 +884,19 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0830#7", NO_CORRELATION_READS),
     ("C-0830#8", NO_CORRELATION_READS),
     ("C-0831#2", NO_CORRELATION_READS),
+    ("C-1515#1", PENDING_PURGE),
+    ("C-1515#2", PENDING_PURGE),
+    ("C-1515#3", PENDING_PURGE),
+    ("C-1515#4", PENDING_PURGE),
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),
     ("C-0427", IN_PROCESS_CHAIN),
     ("C-0429", IN_PROCESS_CHAIN),
+    ("C-1457", PENDING_HANDLERS_ON_TASKS),
+    ("C-1458#1", PENDING_HANDLERS_ON_TASKS),
+    ("C-1458#2", PENDING_HANDLERS_ON_TASKS),
+    ("C-1458#3", PENDING_HANDLERS_ON_TASKS),
+    ("C-1459", PENDING_HANDLERS_ON_TASKS),
     // temporal_query.feature
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),

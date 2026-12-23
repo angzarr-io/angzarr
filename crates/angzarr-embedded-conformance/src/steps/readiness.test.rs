@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::{DeadLetter, EventStore, OutboxEntry, Write};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
-use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor,
@@ -282,13 +282,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose retry policy has no cap$"#,
-        |w, c| {
-            uncapped_projector(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
         r#"^a projector "(\w+)" that reports degraded with (\d+) unreplayed letter$"#,
         |w, c| {
             degraded_projector(w, c.arg(0), c.arg(1));
@@ -300,30 +293,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { failed_on_an_event(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
     given(
-        r#"^"(\w+)" keeps failing with a retryable status on an event of order "([\w-]+)"$"#,
-        |w, c| {
-            keeps_failing(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is caught up$"#,
+        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is caught up(?:, its outputs going through a message outbox)?$"#,
         |w, c| {
             policy(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
     given(
-        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is served, whose failure setting is PARK$"#,
+        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)", whose failure setting is PARK$"#,
         |w, c| {
             staying_policy(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is (served|run inline), whose failure setting is (PARK|HALT)$"#,
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)", whose failure setting is (PARK|HALT)$"#,
         |w, c| {
-            projector_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            projector_with_setting(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
@@ -332,110 +318,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { failed_and_halted(w, c.arg(0), c.arg(1)).await }),
     ),
     then(
-        r#"^"(\w+)" reports degraded and not halted, with order "([\w-]+)" among its held streams$"#,
+        r#"^"(\w+)" reports degraded and not halted, with order "([\w-]+)" among its held streams, parked$"#,
         |w, c| {
             reports_parked(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline, whose retryable failures are not retried$"#,
-        |w, c| {
-            inline_unretried(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)" failed with a retryable status on an event of order "([\w-]+)", and its position stayed$"#,
-        |w, c| Box::pin(async move { failed_retryable(w, c.arg(0), c.arg(1)).await }),
-    ),
-    given(
-        r#"^the runtime stopped, with no later event of order "[\w-]+" committed$"#,
-        |w, _| {
-            stopped(w);
-            done()
-        },
-    ),
-    when(r"^the runtime starts$", |w, _| Box::pin(starts(w))),
-    then(r#"^"(\w+)" projects the event it failed on$"#, |w, c| {
-        projects_the_failed(w, c.arg(0));
-        done()
-    }),
-    given(
-        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is run inline$"#,
-        |w, c| {
-            policy(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)"'s reaction failed INTERNAL on an event of order "([\w-]+)", which was dead-lettered, and its position stayed$"#,
-        |w, c| {
-            Box::pin(async move {
-                failed_on_an_event(w, c.arg(0), c.arg(1), String::new()).await;
-            })
-        },
-    ),
-    given(r"^the runtime has restarted$", |w, _| {
-        Box::pin(crate::tests::handler_failure::restarts(w))
-    }),
-    when(
-        r#"^a command to order "([\w-]+)" writes its next event$"#,
-        |w, c| {
-            Box::pin(async move {
-                let cover = w.cover("order", &c.arg::<String>(0));
-                w.begin();
-                w.record(&cover, EVENT, None).await;
-            })
-        },
-    ),
-    then(
-        r#"^"(\w+)" projects the event it failed on, then the new event, in sequence order$"#,
-        |w, c| {
-            projects_both(w, c.arg(0));
-            done()
-        },
-    ),
-    given(r#"^"(\w+)"'s business code no longer fails$"#, |w, c| {
-        no_longer_fails(w, c.arg(0));
-        done()
-    }),
-    then(
-        r#"^"(\w+)" projects the event of order "([\w-]+)"$"#,
-        |w, c| {
-            projects_the_event(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^no dead letter was written for it, and "(\w+)" reports no condition$"#,
-        |w, c| {
-            no_letter_no_condition(w, c.arg(0));
-            done()
-        },
-    ),
-    given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline$"#,
-        |w, c| {
-            inline_projector(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^a command to order "([\w-]+)" was handled, and "(\w+)" projected the events it wrote$"#,
-        |w, c| Box::pin(async move { handled_and_projected(w, c.arg(0), c.arg(1)).await }),
-    ),
-    then(
-        r#"^"(\w+)" reports no condition, with 0 unreplayed letters and no held streams$"#,
-        |w, c| {
-            reports_nothing(w, c.arg(0));
-            done()
-        },
-    ),
-    given(
-        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is run inline, whose failure setting is PARK$"#,
-        |w, c| {
-            inline_parking_policy(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
@@ -464,7 +349,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose outbox holds a command it produced for the \w+ event at sequence (\d+) of order "([\w-]+)"$"#,
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose outputs go through a message outbox, which holds a command it produced for the \w+ event at sequence (\d+) of order "([\w-]+)"$"#,
         |w, c| {
             owing_policy(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
             done()
@@ -474,7 +359,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         entry_undecodable(w);
         done()
     }),
-    when(r"^the outbox is relayed$", |w, _| {
+    when(r"^the outbox's messages are sent$", |w, _| {
         outbox_relayed(w);
         done()
     }),
@@ -526,9 +411,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(?:"(\w+)"|it) reports (\w+(?: and \w+)?)(?: condition)?(?: and no other condition| and not halted)?, with (\d+) unreplayed letters?(?: and (\d+) undelivered outputs?)?(?: and order "([\w-]+)" among its held streams)?$"#,
+        r#"^(?:"(\w+)"|it) reports (\w+(?: and \w+)?)(?: condition)?(?: and no other condition| and not halted)?, with (\d+) unreplayed letters?(?: and (\d+) undelivered outputs?)?(?: and order "([\w-]+)" among its held streams(?:, (parked))?)?$"#,
         |w, c| {
             reports(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            let parked: String = c.arg(5);
+            if !parked.is_empty() {
+                let stream = w.cover("order", &c.arg::<String>(4));
+                holds_parked(the_read(w), &stream);
+            }
             done()
         },
     ),
@@ -548,7 +438,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, with no unreplayed letter$"#,
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)", with no unreplayed letter$"#,
         |w, c| {
             served_with_no_letter(w, c.arg(0), c.arg(1));
             done()
@@ -576,21 +466,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
     projector(w, &name, &source);
-}
-
-fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
-    projector(w, &name, &source);
-    // The bus's cap is the kernel's retries: none given up short of
-    // the most there are.
-    w.retry = OnRetryable {
-        max_retries: u32::MAX,
-        backoff: angzarr_embedded::Backoff {
-            initial: Duration::from_millis(1),
-            max: Duration::from_millis(1),
-            ..w.retry.backoff
-        },
-        ..w.retry
-    };
 }
 
 fn degraded_projector(w: &mut Coordinator, name: String, letters: u64) {
@@ -674,16 +549,6 @@ fn named_policy(w: &Coordinator, name: &str) -> Arc<Mutex<crate::tests::policy::
     Arc::clone(&def.unwrap_or_else(|| panic!("a policy {name}")).script)
 }
 
-fn keeps_failing(w: &mut Coordinator, name: String, order: String) {
-    let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
-    unavailable.code = Code::Unavailable;
-    let cover = w.cover("order", &order);
-    w.write(&cover, &[EVENT]);
-    let failing = Arc::clone(&projector_named(w, &name).expect("the projector").failing);
-    failing.lock().unwrap().push((cover.clone(), unavailable));
-    w.readied.held.push(cover);
-}
-
 fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
 }
@@ -699,18 +564,9 @@ fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
 
 // ------------------------------------------- a halt (decisions 14.163, 14.165)
 
-/// Served on the App's bus, or run inline, under its own setting.
-fn projector_with_setting(
-    w: &mut Coordinator,
-    name: String,
-    source: String,
-    mode: String,
-    said: String,
-) {
-    match mode.as_str() {
-        "served" => drop(projector(w, &name, &source)),
-        _ => drop(run_inline(w, &name, &source)),
-    }
+/// Served on the App's bus, under its own setting.
+fn projector_with_setting(w: &mut Coordinator, name: String, source: String, said: String) {
+    projector(w, &name, &source);
     let mode = match said.as_str() {
         "HALT" => OnHandlerFailure::Halt,
         _ => OnHandlerFailure::Park,
@@ -745,126 +601,18 @@ fn reports_parked(w: &mut Coordinator, name: String, order: String) {
     assert_eq!(read.component, name);
     let expected = [ReadinessCondition::Degraded];
     assert_eq!(conditions(read), expected, "{read:?}");
-    assert!(
-        read.held_covers().contains(&w.cover("order", &order)),
-        "{read:?}"
-    );
+    holds_parked(read, &w.cover("order", &order));
+}
+
+/// `read` names `stream` among its held streams, parked by a dead letter.
+fn holds_parked(read: &ComponentReadiness, stream: &Cover) {
+    let held = (read.held.iter()).find(|held| held.stream.as_ref() == Some(stream));
+    assert!(held.is_some_and(|held| held.parked), "{read:?}");
 }
 
 // ------------------------------------------- an unlettered hold (decision 14.165)
 
-fn inline_unretried(w: &mut Coordinator, name: String, source: String) {
-    run_inline(w, &name, &source);
-    w.retry = OnRetryable {
-        max_retries: 0,
-        ..w.retry
-    };
-}
-
-/// Its failure wrote no letter: the stream is held in the runtime's
-/// memory, the App's own once it starts and runs what is owed.
-async fn failed_retryable(w: &mut Coordinator, name: String, order: String) {
-    let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
-    unavailable.code = Code::Unavailable;
-    let cover = w.cover("order", &order);
-    let inline = inline_named(w, &name).expect("the projector");
-    inline
-        .failing
-        .lock()
-        .unwrap()
-        .push((cover.clone(), unavailable));
-    // The runtime had started: its start's read keeps each receiver's
-    // place in the change feed, which a later start reads from.
-    let store = crate::tests::catch_up::Counted::over(w.store.clone());
-    crate::tests::catch_up::restart_read(w, &store).await;
-    w.begin();
-    w.record(&cover, EVENT, None).await;
-    assert_eq!(w.position(&name, &cover), 0, "its position stayed");
-    assert!(w.log.letters().is_empty(), "no letter");
-    w.readied.held.push(cover);
-}
-
-/// The event the projector failed on, owed after the restart (the hold
-/// was the runtime's memory), handed in the new event's catch-up, first.
-fn projects_both(w: &mut Coordinator, name: String) {
-    let inline = inline_named(w, &name).expect("the projector");
-    let held = w
-        .readied
-        .held
-        .first()
-        .expect("the stream it failed on")
-        .clone();
-    let projected: Vec<_> = (inline.projected.lock().unwrap().iter())
-        .filter(|(stream, _)| *stream == held)
-        .map(|(_, event)| event.clone())
-        .collect();
-    assert_eq!(
-        projected,
-        [EVENT, EVENT],
-        "the held event, then the new one"
-    );
-}
-
-/// `name`'s business code fixed: an inline projector's, or a policy's
-/// (delivery_configurations.feature's).
-fn no_longer_fails(w: &mut Coordinator, name: String) {
-    match inline_named(w, &name) {
-        Some(inline) => inline.failing.lock().unwrap().clear(),
-        None => crate::tests::delivery_configurations::mended(w, &name),
-    }
-}
-
-fn projects_the_event(w: &mut Coordinator, name: String, order: String) {
-    let cover = w.cover("order", &order);
-    let inline = inline_named(w, &name).expect("the projector");
-    let projected = inline.projected.lock().unwrap().clone();
-    assert!(
-        projected.contains(&(cover, EVENT.to_string())),
-        "{projected:?}"
-    );
-}
-
-fn no_letter_no_condition(w: &mut Coordinator, name: String) {
-    assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
-    w.readied.held.clear();
-    read(w, &name);
-    let read = the_read(w);
-    assert_eq!(conditions(read), [], "{read:?}");
-}
-
 // ------------------------------------------- run inline (decision 14.161)
-
-/// Registered in the kernel's registry: run inline, in its trigger's
-/// chain, with no subscription.
-/// Run inline, nothing is retried within the call (decision 14.171).
-fn inline_projector(w: &mut Coordinator, name: String, source: String) {
-    inline_unretried(w, name, source);
-}
-
-/// The runtime stopped: its memory, and the holds it kept, gone with it.
-fn stopped(w: &mut Coordinator) {
-    w.memory = std::sync::Arc::default();
-}
-
-/// The runtime started (decision 14.171): a handler run inline gets the
-/// restart cursor as a served one does, its start reading what changed.
-async fn starts(w: &mut Coordinator) {
-    w.caught.restarting = true;
-    crate::tests::handler_failure::restarts(w).await;
-}
-
-/// The held stream's event, projected after its failure.
-fn projects_the_failed(w: &mut Coordinator, name: String) {
-    let inline = inline_named(w, &name).expect("the projector");
-    let held = (w.readied.held.first())
-        .expect("the stream it failed on")
-        .clone();
-    let projected: Vec<_> = (inline.projected.lock().unwrap().iter())
-        .filter(|(stream, _)| *stream == held)
-        .map(|(_, event)| event.clone())
-        .collect();
-    assert_eq!(projected, [EVENT], "the event it failed on, once");
-}
 
 /// The projector `name` of `source`, run inline: registered in the
 /// kernel's registry.
@@ -879,32 +627,6 @@ pub(crate) fn run_inline<'w>(w: &'w mut Coordinator, name: &str, source: &str) -
 /// The projector `name` run inline, if the scenario has one.
 pub(crate) fn inline_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Projecting> {
     w.readied.inline.iter().find(|p| p.name == name)
-}
-
-/// A command whose events the inline projector was handed in its chain:
-/// the call answered, the projection with it.
-async fn handled_and_projected(w: &mut Coordinator, order: String, _name: String) {
-    let cover = w.cover("order", &order);
-    w.begin();
-    w.record(&cover, EVENT, None).await;
-    let (_, answer) = w.handled.last().expect("the command's answer");
-    assert!(answer.is_ok(), "handled and projected: {answer:?}");
-}
-
-fn reports_nothing(w: &mut Coordinator, name: String) {
-    let read = the_read(w);
-    assert_eq!(read.component, name);
-    assert_eq!(conditions(read), [], "{read:?}");
-    assert_eq!(read.unreplayed_letters, 0, "{read:?}");
-    assert_eq!(read.held, [], "{read:?}");
-}
-
-/// Run inline under PARK, `OnHandlerFailure::Park`: its position kept at the trigger it dead-lettered, the stream
-/// held at its failure.
-fn inline_parking_policy(w: &mut Coordinator, name: String, from: String, to: String) {
-    w.policy(&name, &from, &to);
-    w.failure_setting = OnHandlerFailure::Park;
-    w.readied.stay = true;
 }
 
 // ------------------------------------------------- keep-first (decision 14.162)
@@ -1124,7 +846,7 @@ async fn command_dead_lettered(w: &mut Coordinator, name: String, inventory: Str
 fn on_bus(w: &Coordinator) -> (angzarr_embedded::Registry, bool) {
     let mut registry = w.registry();
     for p in &w.readied.projectors {
-        crate::tests::bus_delivery::projected(&mut registry, p.clone(), &p.source);
+        crate::tests::store_lost::projected(&mut registry, p.clone(), &p.source);
     }
     for name in &w.readied.bus_policies {
         let (descriptor, policy) = w.policy_parts(name);

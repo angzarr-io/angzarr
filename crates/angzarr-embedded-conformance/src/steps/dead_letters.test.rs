@@ -6,7 +6,6 @@
 
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{AngzarrDeadLetter, ComponentKind};
-use angzarr_embedded::OnRetryable;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -35,13 +34,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 c.arg(4),
                 c.arg(5),
             );
-            done()
-        },
-    ),
-    given(
-        r"^the policy's (?:retry budget|retry cap) is (\d+) attempts?$",
-        |w, c| {
-            retry_budget(w, c.arg(0));
             done()
         },
     ),
@@ -127,13 +119,6 @@ fn subscribed(
         )
         .collect();
     locked(&script).fails = Some(error);
-}
-
-fn retry_budget(w: &mut Coordinator, attempts: u32) {
-    w.retry = OnRetryable {
-        max_retries: attempts - 1,
-        ..w.retry
-    };
 }
 
 async fn delivered_to_policy(w: &mut Coordinator, order: String) {

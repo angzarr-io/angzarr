@@ -71,68 +71,12 @@ async fn caught_up_then_live(w: &mut Coordinator, name: &str, order: &str, event
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // The restart cursor (decision 14.166 as amended, 14.171).
-    given(
-        r#"^the coordinator crashed after the event at sequence (\d+) of order "([\w-]+)" was committed and before "\w+" was handed it$"#,
-        |w, c| {
-            let (sequence, order) = (c.arg(0), c.arg(1));
-            Box::pin(async move { crashed_after_commit(w, sequence, order).await })
-        },
-    ),
-    given(
-        r#"^order "([\w-]+)" had events at sequences 0 and 1 committed while "\w+" was served, and the coordinator crashed before it was handed them$"#,
-        |w, c| {
-            let order = c.arg(0);
-            Box::pin(async move { committed_while_served(w, order, 2).await })
-        },
-    ),
-    given(
-        r#"^"(\w+)"'s place in the change feed is older than the store keeps$"#,
-        |w, c| {
-            let name = c.arg(0);
-            Box::pin(async move { place_older_than_kept(w, name).await })
-        },
-    ),
-    then(
-        r#"^"(\w+)" is handed the event at sequence (\d+) of order "([\w-]+)", with no later event of it committed$"#,
-        |w, c| {
-            handed_only_at(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
     then(
         r#"^"(\w+)" is handed the events at sequences (\d+) and (\d+) of order "([\w-]+)", in sequence order$"#,
         |w, c| {
             let cover = stream(w, "order", c.text(3));
             handed_in_order(w, c.arg(0), (c.arg(1), c.arg(2)), cover);
             done()
-        },
-    ),
-    then(
-        r"^its start lists no stream and reads only the changes committed since its place in the change feed$",
-        |w, _| {
-            // The one order the scenario committed while served.
-            let order = w
-                .caught
-                .served_order
-                .clone()
-                .expect("an order committed while served");
-            start_read_only_changes(w, &order);
-            done()
-        },
-    ),
-    then(
-        r#"^the start reports that it cannot tell what changed for "(\w+)" while it was down$"#,
-        |w, c| {
-            reports_overflow(w, c.arg(0));
-            done()
-        },
-    ),
-    when(
-        r#"^the coordinator starts "(\w+)" while order "([\w-]+)" commits the events at sequences (\d+) and (\d+)$"#,
-        |w, c| {
-            Box::pin(async move {
-                starts_while_committing(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await
-            })
         },
     ),
     given(r#"^"(\w+)" has processed nothing$"#, |w, c| {
@@ -177,14 +121,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move { arrives_for(w, sequence, (aggregate, root), name).await })
         },
     ),
-    when(
-        r#"^an event appended to order "([\w-]+)" after the purge arrives for "\w+"$"#,
-        |w, c| {
-            let order: String = c.arg(0);
-            let next = w.pages(&stream(w, "order", &order)).len() as u64;
-            Box::pin(async move { arrives(w, next, "order".to_string(), order).await })
-        },
-    ),
     given(
         r#"^order "([\w-]+)" holds events at sequences 0 and 1$"#,
         |w, c| {
@@ -208,19 +144,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^its start lists no stream and reads no event$"#,
-        |w, _| {
-            start_read_nothing(w);
-            done()
-        },
-    ),
     then(r#"^"(\w+)" is handed nothing$"#, |w, c| {
         handed_nothing_at_all(w, c.arg(0));
         done()
     }),
     given(
-        r#"^order "([\w-]+)"'s events were all committed before "(\w+)" was first served$"#,
+        r#"^order "([\w-]+)"'s events were all committed before "(\w+)" was first started$"#,
         |w, c| {
             committed_before_served(w, c.arg(0), c.arg(1));
             done()
@@ -363,12 +292,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
 ];
-
-async fn starts_while_committing(w: &mut Coordinator, name: String, order: String, a: u64, b: u64) {
-    let head = w.pages(&w.cover("order", &order)).len() as u64;
-    assert_eq!((a, b), (head, head + 1), "the next two sequences");
-    caught_up_then_live(w, &name, &order, 2).await;
-}
 
 fn processed_nothing(w: &mut Coordinator, name: String) {
     assert!(books(w, &name).is_empty());
@@ -578,9 +501,6 @@ pub(crate) struct Caught {
     overflowed: Vec<String>,
     /// The streams the last start read events of, once per read.
     pub(crate) start_streams: Vec<Cover>,
-    /// The order committed while the receivers were served, before the
-    /// crash.
-    served_order: Option<String>,
 }
 
 /// What a [`Counted`] store was asked: the streams listed (`covers`,
@@ -871,66 +791,6 @@ pub(crate) async fn restart_read(w: &mut Coordinator, store: &Counted) {
     w.caught.overflowed = overflowed;
 }
 
-/// The receivers served on the bus, as before a crash: the start's read
-/// that keeps each one's place in the change feed.
-async fn served_before_the_crash(w: &mut Coordinator) {
-    let store = Counted::over(w.store.clone());
-    restart_read(w, &store).await;
-    w.caught.restarting = true;
-}
-
-/// C-1262: the receivers were served, then the event at `sequence` of
-/// `order` (and any before it) committed, and the coordinator crashed
-/// before it was handed.
-async fn crashed_after_commit(w: &mut Coordinator, sequence: u64, order: String) {
-    served_before_the_crash(w).await;
-    let cover = stream(w, "order", &order);
-    let held = w.pages(&cover).len() as u64;
-    let events = vec!["Happened"; (sequence + 1).saturating_sub(held) as usize];
-    w.write(&cover, &events);
-}
-
-/// C-1263: `order` had `events` committed while the receivers were
-/// served, and the coordinator crashed before they were handed.
-async fn committed_while_served(w: &mut Coordinator, order: String, events: usize) {
-    served_before_the_crash(w).await;
-    let cover = stream(w, "order", &order);
-    w.write(&cover, &vec!["Happened"; events]);
-    w.caught.served_order = Some(order);
-}
-
-/// C-1264: `name`'s place in the change feed is one the store's feed no
-/// longer keeps: from the store's side, a place it cannot read from, as
-/// another store's is.
-async fn place_older_than_kept(w: &mut Coordinator, name: String) {
-    served_before_the_crash(w).await;
-    let elsewhere = MemoryStore::new();
-    let forgotten = elsewhere.changes_cursor().await.unwrap();
-    w.store.keep_feed_cursor(&name, &forgotten).await.unwrap();
-}
-
-fn handed_only_at(w: &mut Coordinator, name: String, sequence: u64, order: String) {
-    let cover = stream(w, "order", &order);
-    assert_eq!(sequences(w, &name, &cover), [sequence], "{name}");
-    let head = w.pages(&cover).len() as u64;
-    assert_eq!(head, sequence + 1, "no later event of it committed");
-}
-
-/// C-1263: the start listed nothing, and every event it read is of the
-/// one stream changed since the receiver's place.
-fn start_read_only_changes(w: &mut Coordinator, order: &str) {
-    let start = w.caught.start.expect("a start");
-    assert_eq!(start.listed, 0, "a start lists no stream: {start:?}");
-    let changed = stream(w, "order", order);
-    let read = &w.caught.start_streams;
-    assert!(!read.is_empty(), "it reads the changed stream");
-    assert!(read.iter().all(|s| *s == changed), "{read:?}");
-}
-
-fn reports_overflow(w: &mut Coordinator, name: String) {
-    assert_eq!(w.caught.overflowed, [name], "reported by the start");
-}
-
 /// `w`'s cover of `aggregate` `root`.
 fn stream(w: &Coordinator, aggregate: &str, root: &str) -> Cover {
     w.cover(aggregate, root)
@@ -1131,11 +991,6 @@ fn handed_two_streams(
     }
 }
 
-fn start_read_nothing(w: &mut Coordinator) {
-    let start = w.caught.start.expect("a start");
-    assert_eq!(start, Counts::default(), "a start lists and reads nothing");
-}
-
 fn handed_nothing_at_all(w: &mut Coordinator, name: String) {
     let books = match crate::tests::pm_events::manager_books(w, &name) {
         Some(books) => books,
@@ -1271,7 +1126,7 @@ fn reports_conditions(w: &mut Coordinator, name: String, said: String) {
     let (expected, held) = match said.as_str() {
         "degraded and no other condition" => (vec![Degraded], false),
         "degraded and not halted, the stream held" => (vec![Degraded], true),
-        "degraded and halted" => (vec![Degraded, Halted], false),
+        "degraded and halted" => (vec![Degraded, Halted], true),
         other => panic!("no conditions {other}"),
     };
     assert_eq!(conditions, expected, "{read:?}");

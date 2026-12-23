@@ -73,13 +73,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (\w+) events carry correlation_id "([^"]+)"$"#,
-        |w, c| {
-            input_events_carry(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
         r#"^nothing is appended to stream "([\w-]+)" root "([^"]+)"$"#,
         |w, c| {
             nothing_appended(w, c.arg(0), c.arg(1));
@@ -189,19 +182,6 @@ fn events_carry(w: &mut Coordinator, component: String, correlated: String) {
         false => w.aggregate_of(&component),
     };
     assert_correlated(&persisted_in(w, &aggregate), &correlated);
-}
-
-fn input_events_carry(w: &mut Coordinator, input: String, correlated: String) {
-    let event = recorded(&input).to_string();
-    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
-    let pages: Vec<EventPage> = aggregates
-        .iter()
-        .flat_map(|d| persisted_in(w, d))
-        .filter(|p| {
-            angzarr_embedded::angzarr_router::page_event(p).is_some_and(|a| bare(a) == event)
-        })
-        .collect();
-    assert_correlated(&pages, &correlated);
 }
 
 fn nothing_appended(w: &mut Coordinator, aggregate: String, name: String) {

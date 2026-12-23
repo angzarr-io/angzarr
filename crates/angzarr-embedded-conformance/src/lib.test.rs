@@ -40,8 +40,6 @@ mod world;
 mod admission;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
-#[path = "steps/bus_delivery.test.rs"]
-pub(crate) mod bus_delivery;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]
@@ -178,7 +176,6 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
     bind::collection(&[
         admission::STEPS,
         answer_declarations::STEPS,
-        bus_delivery::STEPS,
         catch_up::STEPS,
         conflict::STEPS,
         dead_letters::STEPS,

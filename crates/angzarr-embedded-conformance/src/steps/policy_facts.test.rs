@@ -16,7 +16,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::Input;
 
-use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::bind::{done, given, then, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered, Refusal, Rule};
 use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{arm_of, quoted, reaction, reacts, Address, Header};
@@ -195,20 +195,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the policy sends the fact again under its retry policy, up to the configured cap$",
-        |w, _| {
-            sent_again_up_to_the_cap(w);
-            done()
-        },
-    ),
-    then(
-        r#"^at the cap a dead letter is published to "angzarr\.dlq\.([\w-]+)", holding the (\w+) fact as rejected_fact with its fact_id and provenance as sent$"#,
-        |w, c| {
-            parked_as_sent(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
         r#"^its reason is (\w+) as last answered, its retry_count the retries made, and its source_component "([\w-]+)", an aggregate$"#,
         |w, c| {
             parked_why(w, c.arg(0), c.arg(1));
@@ -223,10 +209,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^order "([\w-]+)" records (\w+) and then (\w+)$"#,
         |w, c| Box::pin(async move { records_two(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
-    when(r"^the (\w+) fact is dead-lettered at the cap$", |w, c| {
-        parked_at_the_cap(w, c.arg(0));
-        done()
-    }),
     then(
         r#"^the policy "(\w+)"'s position on order "[\w-]+" passes the (\w+) event$"#,
         |w, c| {
@@ -490,9 +472,16 @@ fn sent_field(w: &mut Coordinator, field: String, value: String) {
         }
         "produced component" => assert_eq!(produced(input).component, words[0]),
         _ => {
-            // Produced, with no Handling: the produced arm has none.
-            assert_eq!(value, "produced, with no Handling");
+            assert_eq!(
+                value,
+                "produced, with no expected sequence, the Output stating none"
+            );
             produced(input);
+            let Input::Command(book) = input else {
+                panic!("a command, not {input:?}");
+            };
+            let page = book.page.as_ref().expect("a page");
+            assert_eq!(page.expected_sequence, None);
         }
     }
 }
@@ -535,14 +524,6 @@ fn answers_with_undeclared(w: &mut Coordinator, aggregate: String, fact: String)
     business.every(|a| a.events = Some(vec![UNDECLARED.to_string()]));
 }
 
-/// The bug's short bound is the retry policy's cap: sent once and retried
-/// `max_retries` times, a wait before each retry.
-fn sent_again_up_to_the_cap(w: &mut Coordinator) {
-    let output = w.policies.last().expect("a policy").output.clone();
-    assert_eq!(facts_to(w, &output), w.retry.max_retries as usize + 1);
-    assert_eq!(w.waits.waited().len(), w.retry.max_retries as usize);
-}
-
 /// The one letter holding a fact (rejected_fact).
 fn the_fact_letter(w: &Coordinator) -> AngzarrDeadLetter {
     let held: Vec<AngzarrDeadLetter> = letters(w)
@@ -551,29 +532,6 @@ fn the_fact_letter(w: &Coordinator) -> AngzarrDeadLetter {
         .collect();
     assert_eq!(held.len(), 1, "one parked fact: {:?}", letters(w));
     held[0].clone()
-}
-
-/// The fact is parked on the destination's side, as it was sent: the
-/// redrive (C-1097) sends this very fact again, its identity unchanged.
-fn parked_as_sent(w: &mut Coordinator, aggregate: String, fact: String) {
-    let Some(Payload::RejectedFact(book)) = the_fact_letter(w).payload else {
-        unreachable!("the_fact_letter holds a fact");
-    };
-    assert_eq!(
-        book.cover.as_ref().map(|c| c.aggregate.as_str()),
-        Some(aggregate.as_str())
-    );
-    // Sent once and again under the retry policy, the same fact each time.
-    let sent = (w.business(&aggregate).delivered().iter())
-        .find_map(|d| match d.input() {
-            Some(Input::Fact(book)) => Some(book),
-            _ => None,
-        })
-        .expect("the fact was sent");
-    let (parked, sent) = (book.page.expect("a page"), sent.page.expect("a page"));
-    assert_eq!(parked.payload.as_ref().map(bare), Some(fact));
-    assert_eq!(parked.fact_id, sent.fact_id, "its fact_id as sent");
-    assert_eq!(parked.provenance, sent.provenance, "its provenance as sent");
 }
 
 /// The letter names the destination's bug, the last answer, and how often
@@ -607,16 +565,6 @@ async fn records_two(w: &mut Coordinator, order: String, first: String, second: 
     let correlation = w.order_correlation.clone();
     w.record(&cover, &first, correlation.as_deref()).await;
     w.record(&cover, &second, correlation.as_deref()).await;
-}
-
-/// The chain runs in process, so the fact was parked as its trigger was
-/// recorded: this is that outcome, the letter of the one fact.
-fn parked_at_the_cap(w: &mut Coordinator, fact: String) {
-    let Some(Payload::RejectedFact(book)) = the_fact_letter(w).payload else {
-        unreachable!("the_fact_letter holds a fact");
-    };
-    let parked = book.page.and_then(|p| p.payload);
-    assert_eq!(parked.as_ref().map(bare), Some(fact));
 }
 
 /// The sender did nothing wrong: its position moves past the trigger whose

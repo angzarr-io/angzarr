@@ -182,9 +182,6 @@ pub(crate) struct Coordinator {
     /// The last ForkStream's stream, and what it came to: the store's
     /// refusal, if any.
     pub(crate) forked: Option<(Cover, Result<(), angzarr_embedded::StoreError>)>,
-    /// The projectors served on a bus, not the registry: each its name,
-    /// its source and how its handler answers.
-    pub(crate) on_bus: Vec<crate::tests::bus_delivery::OnBus>,
     /// The inputs whose callers dropped their calls before an answer, in
     /// order.
     pub(crate) dropped: Vec<Input>,
@@ -385,7 +382,6 @@ impl Coordinator {
             described: None,
             admin: None,
             forked: None,
-            on_bus: Vec::new(),
             dropped: Vec::new(),
             readied: Default::default(),
             started: Default::default(),
@@ -977,7 +973,7 @@ impl Coordinator {
                     input_aggregates: projected.aggregates.clone(),
                     accepts_resequenced: false,
                     keeps_position: false,
-                    per_call: 0,
+                    per_call: projected.per_call as i32,
                 })),
             };
             registry

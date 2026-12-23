@@ -82,7 +82,7 @@ pub(crate) fn reacts(w: &mut Coordinator, header: &Header, reaction: Reaction) {
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+")(?:, whose descriptor names output aggregate "[\w-]+")?$"#,
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+")(?:, whose sends lists the "[\w-]+" command \w+)?$"#,
         |w, c| {
             policy(w, c.arg(0));
             done()

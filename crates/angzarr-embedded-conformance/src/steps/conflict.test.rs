@@ -64,7 +64,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r"^a policy's (\w+) command, with produced provenance and so no Handling$",
+        r"^a policy's (\w+) command, with produced provenance and no expected sequence$",
         |w, c| {
             produced_command(w, c.arg(0));
             done()
@@ -131,13 +131,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^the policy "(\w+)"'s position passes the (\w+) event, and it reports undelivered$"#,
-        |w, c| {
-            sender_past_and_undelivered(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
 ];
 
 fn names_conflict(w: &mut Coordinator, command: String, conflict: String) {
@@ -167,8 +160,7 @@ fn refuses_it(w: &mut Coordinator, refusal: String) {
 }
 
 /// A command a policy produced for the order stream: produced provenance
-/// (its cause a payment event), so no Handling and no expected sequence
-/// (decision 14.122).
+/// (its cause a payment event), stating no expected sequence.
 fn produced_command(w: &mut Coordinator, name: String) {
     let cover = w.order();
     let mut book = w.command(&cover, &name);
@@ -272,22 +264,4 @@ fn refused_carrying(w: &mut Coordinator, refusal: String) {
         Answered::Refused(object) => assert_eq!(bare(&object), refusal),
         other => panic!("refused, not {other:?}"),
     }
-}
-
-/// A command its destination fails to the race cap is the destination's
-/// failure, never the sender's (decision 14.163): the policy moves past
-/// its trigger whatever its setting, and its letter, the command's,
-/// counts against it as the sender, UNDELIVERED (decision 14.159).
-fn sender_past_and_undelivered(w: &mut Coordinator, name: String, _event: String) {
-    let def = w.policies.last().expect("a policy");
-    let cover = w.cover(&def.inputs[0].clone(), "p-1");
-    let head = w.pages(&cover).len() as u64;
-    assert_eq!(w.position(&name, &cover), head, "past its trigger");
-    crate::tests::readiness::read(w, &name);
-    let read = crate::tests::readiness::the_read(w);
-    assert!(
-        read.conditions()
-            .any(|c| c == angzarr_embedded::v1::ReadinessCondition::Undelivered),
-        "undelivered: {read:?}"
-    );
 }

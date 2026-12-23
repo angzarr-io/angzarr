@@ -389,13 +389,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r"^business code is handed only pages of the event arm$",
-        |w, _| {
-            only_event_pages(w);
-            done()
-        },
-    ),
     then(r"^the router is never given it$", |w, _| {
         router_never_given(w);
         done()
@@ -543,13 +536,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" gains nothing$"#,
         |w, c| {
             gains_nothing(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r"^it is dead-lettered as rejected_command with that reason, and an alert is raised$",
-        |w, _| {
-            command_dead_lettered(w);
             done()
         },
     ),
@@ -1623,19 +1609,6 @@ fn end_answers_ok(w: &mut Coordinator) {
 fn gains_nothing(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
-}
-
-fn command_dead_lettered(w: &mut Coordinator) {
-    let reason = refusal(w).reason().map(str::to_string).expect("a reason");
-    let letters = w.log.letters();
-    assert!(
-        letters
-            .iter()
-            .any(|l| matches!(l.payload, Some(Payload::RejectedCommand(_)))
-                && reason_of(l).is_some_and(|r| r.code == reason)),
-        "{letters:?}"
-    );
-    assert!(!w.alerts().is_empty(), "an alert");
 }
 
 async fn input_arrives(

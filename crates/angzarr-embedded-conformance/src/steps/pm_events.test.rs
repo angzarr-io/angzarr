@@ -225,9 +225,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^it carries no Handling and the correlation "([^"]+)"$"#,
+        r#"^it carries the correlation "([^"]+)", and no expected sequence, since "\w+" stated none$"#,
         |w, c| {
-            no_handling(w, c.arg(0));
+            no_expectation(w, c.arg(0));
             done()
         },
     ),
@@ -301,6 +301,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
+        r#"^a process manager "(\w+)" handling "([\w-]+)" events that answers (\w+) with a (\w+) to "([\w-]+)" and no event of its own, its outputs going through a message outbox$"#,
+        |w, c| {
+            // The kernel's relay is a message outbox every handler has.
+            handling_that_sends(w, c.arg(0), c.arg(1), c.arg(3), c.arg(4), c.arg(2));
+            done()
+        },
+    ),
+    given(
         r#"^a process manager "(\w+)" handling "([\w-]+)" events that sends (\w+) to "([\w-]+)" on (\w+)$"#,
         |w, c| {
             handling_that_sends(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
@@ -349,14 +357,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { records_under(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
     then(
-        r#"^stream "([\w-]+)" root "([^"]+)" holds (\w+), written in one write with the (\w+) output$"#,
+        r#"^stream "([\w-]+)" root "([^"]+)" holds (\w+)$"#,
         |w, c| {
-            holds_with_output(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            instance_holds(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
     then(
-        r#"^"([\w-]+)" "([^"]+)" records (\w+), its provenance produced by "(\w+)"$"#,
+        r#"^"([\w-]+)" "([^"]+)" records (\w+) once, its provenance produced by "(\w+)"$"#,
         |w, c| {
             records_produced_by(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
@@ -384,34 +392,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)"$"#,
-        |w, c| {
-            handling_aggregates(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    given(
         r#"^payment "([\w-]+)" holds events at sequences 0 and 1$"#,
         |w, c| {
             payment_holds(w, c.arg(0));
             done()
         },
     ),
-    when(
-        r#"^the coordinator starts "(\w+)" with no position recorded$"#,
-        |w, c| Box::pin(async move { starts_with_no_position(w, c.arg(0)).await }),
-    ),
-    then(
-        r#"^"(\w+)" is handed every event of order "([\w-]+)" and of payment "([\w-]+)", each stream in sequence order$"#,
-        |w, c| {
-            handed_every_event(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(r"^no order across the two streams is promised$", |w, _| {
-        no_cross_stream_order(w);
-        done()
-    }),
     given(
         r#"^a "(\w+)" process manager whose starting event is (\w+) of "([\w-]+)"$"#,
         |w, c| {
@@ -871,7 +857,7 @@ fn sent_produced(w: &mut Coordinator, name: &str) -> angzarr_embedded::v1::Produ
     }
 }
 
-fn no_handling(w: &mut Coordinator, correlation: String) {
+fn no_expectation(w: &mut Coordinator, correlation: String) {
     let commands: Vec<String> = (w.managers.iter())
         .flat_map(|def| locked(&def.script).reactions.clone())
         .flat_map(|r| r.outputs)
@@ -882,6 +868,7 @@ fn no_handling(w: &mut Coordinator, correlation: String) {
         page.provenance,
         Some(command_page::Provenance::Produced(_))
     ));
+    assert_eq!(page.expected_sequence, None);
     assert_eq!(
         page.correlation_id,
         Some(crate::tests::world::root(&correlation))
@@ -1173,22 +1160,11 @@ fn instance_events(
         .collect()
 }
 
-fn holds_with_output(
-    w: &mut Coordinator,
-    aggregate: String,
-    correlation: String,
-    event: String,
-    output: String,
-) {
+fn instance_holds(w: &mut Coordinator, aggregate: String, correlation: String, event: String) {
     let held: Vec<String> = (instance_events(w, &aggregate, &correlation).into_iter())
         .map(|(name, _)| name)
         .collect();
     assert!(held.contains(&event), "{event} on {aggregate}: {held:?}");
-    let sent: Vec<Delivered> = (w.aggregates.values())
-        .flat_map(|aggregate| aggregate.business.delivered())
-        .filter(|delivered| delivered.payload().is_some_and(|p| bare(&p) == output))
-        .collect();
-    assert_eq!(sent.len(), 1, "{output} sent once");
 }
 
 fn records_produced_by(
@@ -1291,51 +1267,6 @@ pub(crate) fn handling_aggregates(
 fn payment_holds(w: &mut Coordinator, payment: String) {
     let cover = w.cover("payment", &payment);
     w.write(&cover, &["Happened", "Happened"]);
-}
-
-async fn starts_with_no_position(w: &mut Coordinator, name: String) {
-    manager(w, &name);
-}
-
-/// The sequences of each book `name` was handed of `cover`, in the order
-/// handed.
-fn handed_of(w: &Coordinator, name: &str, cover: &Cover) -> Vec<Vec<u64>> {
-    (script(w, name).handed.iter())
-        .filter_map(|request| request.events.as_ref())
-        .filter(|book| book.cover.as_ref() == Some(cover))
-        .map(|book| book.pages.iter().map(|p| p.plain_sequence()).collect())
-        .collect()
-}
-
-fn handed_every_event(w: &mut Coordinator, name: String, order: String, payment: String) {
-    for (cover, count) in [
-        (w.cover("order", &order), 5),
-        (w.cover("payment", &payment), 2),
-    ] {
-        let handed: Vec<u64> = handed_of(w, &name, &cover).concat();
-        assert_eq!(handed, (0..count).collect::<Vec<_>>(), "{cover:?}");
-    }
-}
-
-/// No order across streams is promised: no book the process manager is
-/// handed holds events of two streams, so nothing it is handed orders one
-/// stream's events against another's.
-fn no_cross_stream_order(w: &mut Coordinator) {
-    let name = w.managers.last().expect("a process manager").name.clone();
-    let handed = script(w, &name).handed.clone();
-    assert!(!handed.is_empty(), "it was handed events");
-    for request in handed {
-        let book = request.events.expect("a book");
-        let cover = book.cover.clone().expect("a cover");
-        assert!(
-            book.pages.iter().all(|page| page
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.correlation_id.as_ref())
-                .is_none_or(|correlation| Some(correlation) == cover.root.as_ref())),
-            "one stream's events only: {book:?}"
-        );
-    }
 }
 
 /// The last event a process manager was handed, if one was: its bare type

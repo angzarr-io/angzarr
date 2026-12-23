@@ -112,6 +112,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
+        r#"^"(\w+)"'s outputs go through a message outbox$"#,
+        |w, c| {
+            through_an_outbox(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
         r#"^"(\w+)"'s refusal callback fails with INTERNAL$"#,
         |w, c| {
             callback_fails(w, c.arg(0));
@@ -119,9 +126,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"(\w+)"'s HandleRefusal answers a fact output with no payload for "[\w-]+"$"#,
+        r#"^"(\w+)"'s HandleRefusal answers a fact output with no payload for "([\w-]+)"$"#,
         |w, c| {
-            empty_translation(w, c.arg(0));
+            empty_translation(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -288,13 +295,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^wallet "([\w-]+)"'s stream holds no event with that (?:command_)?id$"#,
-        |w, c| {
-            no_event_with_id(w, c.arg(0));
-            done()
-        },
-    ),
-    then(
         r#"^"(\w+)"'s HandleRefusal (is not called|is called with the refusal|is called with the (\w+) refusal)$"#,
         |w, c| {
             translate_called(w, c.arg(0), c.arg(1), c.arg(2));
@@ -302,23 +302,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^HoldFunds is retried with backoff up to its configured cap, then dead-lettered and alerted$",
-        |w, _| {
-            retried_then_dead_lettered(w);
-            done()
-        },
-    ),
-    then(
         r"^HoldFunds is neither sent again nor dead-lettered$",
         |w, _| {
             neither_retried_nor_dead_lettered(w);
-            done()
-        },
-    ),
-    then(
-        r"^HoldFunds is dead-lettered and an alert is raised$",
-        |w, _| {
-            hold_funds_dead_lettered(w);
             done()
         },
     ),
@@ -386,13 +372,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^CloseHold is answered INTERNAL with reason (\w+), cause (\w+) and cause\.wallet "([\w-]+)"$"#,
         |w, c| {
             close_hold_answered(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r"^the (\w+) command is dead-lettered (?:and alerted|with that reason and alerted)$",
-        |w, c| {
-            delivery_dead_lettered(w, c.arg(0));
             done()
         },
     ),
@@ -489,8 +468,8 @@ pub(crate) fn callback_fails(w: &mut Coordinator, name: String) {
     locked(&named_policy(w, &name).script).translation = Some(Translation::Fails(code));
 }
 
-fn empty_translation(w: &mut Coordinator, name: String) {
-    locked(&named_policy(w, &name).script).translation = Some(Translation::Empty);
+fn empty_translation(w: &mut Coordinator, name: String, aggregate: String) {
+    locked(&named_policy(w, &name).script).translation = Some(Translation::Empty(aggregate));
 }
 
 fn builds_another(w: &mut Coordinator, name: String, command: String, on: String) {
@@ -822,16 +801,10 @@ fn its_correlation(w: &mut Coordinator, correlation: String) {
     assert_eq!(page.correlation_id, Some(root(&correlation)));
 }
 
-fn no_event_with_id(w: &mut Coordinator, wallet: String) {
-    let hold = the_hold(w).id();
-    let cover = w.cover("wallet", &wallet);
-    for page in w.pages(&cover) {
-        let cause = page
-            .meta
-            .as_ref()
-            .and_then(|m| crate::tests::world::cause_of(m).0);
-        assert_ne!(cause, hold);
-    }
+/// The kernel's relay is a message outbox every handler has: its answer
+/// is written with its position, then sent from what was written.
+fn through_an_outbox(w: &mut Coordinator, name: String) {
+    named_policy(w, &name);
 }
 
 fn translate_called(w: &mut Coordinator, name: String, called: String, refusal: String) {
@@ -849,12 +822,6 @@ fn translate_called(w: &mut Coordinator, name: String, called: String, refusal: 
 /// How often HoldFunds was delivered.
 fn holds(w: &mut Coordinator) -> usize {
     w.business("wallet").delivered().len()
-}
-
-fn retried_then_dead_lettered(w: &mut Coordinator) {
-    assert_eq!(holds(w), w.retry.max_retries as usize + 1);
-    assert_eq!(w.waits.waited().len(), w.retry.max_retries as usize);
-    assert!(!w.log.letters().is_empty() && !w.alerts().is_empty());
 }
 
 /// The dead letters of HoldFunds itself: its rejected command.
@@ -878,11 +845,6 @@ fn neither_retried_nor_dead_lettered(w: &mut Coordinator) {
         "{:?}",
         hold_funds_letters(w)
     );
-}
-
-fn hold_funds_dead_lettered(w: &mut Coordinator) {
-    assert_eq!(holds(w), 1);
-    assert!(!hold_funds_letters(w).is_empty() && !w.alerts().is_empty());
 }
 
 /// The events recorded in `aggregate` since the first when, but for the
@@ -1061,20 +1023,6 @@ fn close_hold_answered(w: &mut Coordinator, reason: String, cause: String, walle
     assert_eq!(answer.reason(), Some(reason.as_str()), "{answer:?}");
     assert_eq!(answer.arg("cause"), Some(cause.as_str()));
     assert_eq!(answer.arg("cause.wallet"), Some(wallet.as_str()));
-}
-
-fn delivery_dead_lettered(w: &mut Coordinator, command: String) {
-    let letters = hold_funds_letters(w);
-    assert!(
-        letters.iter().any(|l| match &l.payload {
-            Some(Payload::RejectedCommand(book)) => (book.page.as_ref())
-                .and_then(|p| p.payload.as_ref())
-                .is_some_and(|any| bare(any) == command),
-            _ => false,
-        }),
-        "{letters:?}"
-    );
-    assert!(!w.alerts().is_empty());
 }
 
 fn hold_funds_not_forked(w: &mut Coordinator, reason: String, wallet: String, edition: String) {

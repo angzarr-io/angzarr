@@ -25,7 +25,6 @@ use angzarr_embedded::{EventStore as _, Ingest, Ingesting, Misconfigured};
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::handler_failure::{mode, own};
 use crate::tests::policy::{bare, locked, payload};
 use crate::tests::world::{package, root, Coordinator};
 
@@ -69,15 +68,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"(\w+)" turns "(\w+)" into a fact with no root$"#,
         |w, c| {
             rootless(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)"'s failure setting is (SKIP|PARK|HALT)$"#,
-        |w, c| {
-            let (name, setting): (String, String) = (c.arg(0), c.arg(1));
-            named(w, &name);
-            own(w, &name, mode(&setting), None);
             done()
         },
     ),
@@ -157,20 +147,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the payment of "(\w+)" is recorded, and "(\w+)" holds feed "([\w-]+)" past "(\w+)"$"#,
-        |w, c| {
-            recorded_once(w, c.arg(0));
-            holds_after(w, c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    then(
         r#"^feed "([\w-]+)" is parked for "(\w+)" past "(\w+)", and "(\w+)" is not recorded$"#,
         |w, c| {
             Box::pin(async move {
                 let (feed, name, past, unrecorded) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
                 parked(w, feed, name, past, unrecorded).await;
             })
+        },
+    ),
+    then(
+        r#"^"(\w+)" is halted, and "(\w+)" is not recorded$"#,
+        |w, c| {
+            halted(w, c.arg(0), c.arg(1));
+            done()
         },
     ),
     then(
@@ -216,6 +205,7 @@ enum Seen {
     Duplicate(String),
     Lettered(String),
     Parked(String),
+    Halted,
     Other,
 }
 
@@ -229,6 +219,7 @@ impl Seen {
             Ingesting::Duplicate { external_id, .. } => Seen::Duplicate(external_id.to_string()),
             Ingesting::Lettered { external_id, .. } => Seen::Lettered(external_id.to_string()),
             Ingesting::Parked { feed } => Seen::Parked(feed.to_string()),
+            Ingesting::Halted => Seen::Halted,
             _ => Seen::Other,
         }
     }
@@ -712,6 +703,19 @@ async fn parked(w: &mut Coordinator, feed: String, name: String, past: String, u
         Vec::<String>::new(),
         "{unrecorded}"
     );
+}
+
+/// The ingester reported itself halted (none of its feeds is read), and
+/// `unrecorded` reached no stream.
+fn halted(w: &mut Coordinator, name: String, unrecorded: String) {
+    named(w, &name);
+    let reports = &w.ingesters.reports;
+    assert!(
+        reports.iter().any(|r| matches!(r, Seen::Halted)),
+        "{reports:?}"
+    );
+    let written = recorded(w, &unrecorded);
+    assert_eq!(written, Vec::<String>::new(), "{unrecorded}");
 }
 
 fn refused(w: &mut Coordinator, reason: String, command: String) {

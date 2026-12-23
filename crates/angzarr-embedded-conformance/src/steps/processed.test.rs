@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_bus::DurablePositions;
-use angzarr_embedded::angzarr_ports::{ListStreams as _, Processed as _};
+use angzarr_embedded::angzarr_ports::Processed as _;
 use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
-use angzarr_embedded::v1::{Cover, EventBook};
+use angzarr_embedded::v1::{CallShape, Cover, EventBook};
 #[cfg(feature = "purge")]
 use angzarr_embedded::Purge as _;
 use angzarr_embedded::{CatchUp, EventStore as _, StreamRef, Write};
@@ -32,6 +32,8 @@ pub(crate) struct Projected {
     pub(crate) fails_on: Option<String>,
     /// The sequence every run holding it fails on, if any.
     pub(crate) fails_at: Option<u64>,
+    /// What its descriptor declares a call hands it.
+    pub(crate) per_call: CallShape,
 }
 
 impl Projected {
@@ -130,23 +132,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(r#"^"(\w+)" catches up$"#, |w, c| {
-        Box::pin(async move { catches_up(w, c.arg(0)).await })
-    }),
-    then(
-        r#"^"(\w+)" is handed the tombstone of order "([\w-]+)" at sequence (\d+)(, and answers nothing)?$"#,
-        |w, c| {
-            handed_tombstone(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" is handed the tombstone of order "([\w-]+)" at sequence (\d+), then the event at sequence (\d+)$"#,
-        |w, c| {
-            handed_tombstone_then(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
     then(
         r#"^"(\w+)" is handed nothing of order "([\w-]+)"$"#,
         |w, c| {
@@ -168,42 +153,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^order "([\w-]+)" is destroyed: its last event is a tombstone at sequence (\d+)$"#,
-        |w, c| {
-            destroyed(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(r#"^order "([\w-]+)" is still listed$"#, |w, c| {
-        still_listed(w, c.arg(0));
-        done()
-    }),
-    when(r#"^an event is appended to order "([\w-]+)"$"#, |w, c| {
-        appended(w, c.arg(0));
-        done()
-    }),
-    then(
-        r#"^order "([\w-]+)" holds an event at sequence (\d+) after the tombstone$"#,
-        |w, c| {
-            holds_after(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^order "([\w-]+)" holds one tombstone, at sequence (\d+)$"#,
-        |w, c| {
-            one_tombstone(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^order "([\w-]+)" holds tombstones at sequences (\d+) and (\d+)$"#,
-        |w, c| {
-            two_tombstones(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
     given(
         r#"^order "([\w-]+)" is forked into edition "([\w-]+)" with one event of its own$"#,
         |w, c| {
@@ -215,30 +164,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         Box::pin(async move { edition_is_ended(w, c.arg(0)).await })
     }),
     then(
-        r#"^(?:the purge succeeds, and )?the edition "([\w-]+)" of order "([\w-]+)" ends with a tombstone(?: at sequence (\d+))?$"#,
-        |w, c| {
-            edition_ends(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
         r#"^order "([\w-]+)" in main still holds events at sequences 0 to (\d+)$"#,
         |w, c| {
             main_still_holds(w, c.arg(0), c.arg(1));
             done()
         },
     ),
-    then(
-        r#"^"(\w+)"'s React is not called for order "([\w-]+)"$"#,
-        |w, c| {
-            react_not_called(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
     given(
-        r#"^a projector "(\w+)" of (?:aggregate "([\w-]+)"|aggregates "([\w-]+)" and "([\w-]+)")$"#,
+        r#"^a projector "(\w+)" of (?:aggregate "([\w-]+)"|aggregates "([\w-]+)" and "([\w-]+)")( that declares a book per call)?$"#,
         |w, c| {
-            projector_of(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            let name: String = c.arg(0);
+            projector_of(w, name.clone(), c.arg(1), c.arg(2), c.arg(3));
+            let book: String = c.arg(4);
+            if !book.is_empty() {
+                declares_a_book(w, &name);
+            }
             done()
         },
     ),
@@ -403,40 +343,6 @@ pub(crate) fn handed(w: &Coordinator, name: &str, cover: &Cover) -> Vec<EventBoo
         .collect()
 }
 
-fn handed_tombstone(w: &mut Coordinator, name: String, order: String, n: u64, nothing: String) {
-    let cover = w.cover("order", &order);
-    let books = handed(w, &name, &cover);
-    let [book] = books.as_slice() else {
-        panic!("one book: {books:?}");
-    };
-    let sequences: Vec<u64> = book.pages.iter().map(|p| p.plain_sequence()).collect();
-    assert_eq!(sequences, [n], "the tombstone alone");
-    assert!(angzarr_embedded::angzarr_ports::tombstone::is(
-        &book.pages[0]
-    ));
-    if !nothing.is_empty() {
-        let others: Vec<String> = (w.aggregates.keys())
-            .filter(|d| d.as_str() != "order")
-            .cloned()
-            .collect();
-        for aggregate in others {
-            assert!(w.business(&aggregate).delivered().is_empty(), "{aggregate}");
-        }
-    }
-}
-
-/// The tombstone first, then the event after it, as one stream's
-/// catch-up hands them.
-fn handed_tombstone_then(w: &mut Coordinator, name: String, order: String, n: u64, next: u64) {
-    let cover = w.cover("order", &order);
-    let pages: Vec<_> = (handed(w, &name, &cover).into_iter())
-        .flat_map(|book| book.pages)
-        .collect();
-    let sequences: Vec<u64> = pages.iter().map(|p| p.plain_sequence()).collect();
-    assert_eq!(sequences, [n, next], "the tombstone, then the event");
-    assert!(angzarr_embedded::angzarr_ports::tombstone::is(&pages[0]));
-}
-
 fn handed_nothing(w: &mut Coordinator, name: String, order: String) {
     let cover = w.cover("order", &order);
     assert_eq!(handed(w, &name, &cover), []);
@@ -473,53 +379,6 @@ fn builds_projection(w: &mut Coordinator, order: String, name: String, n: u64) {
 fn stored(w: &Coordinator, cover: &Cover) -> Vec<angzarr_embedded::v1::EventPage> {
     let stream = StreamRef::try_from(cover).unwrap();
     futures_ready(w.store.read(stream, 0, None)).pages
-}
-
-fn tombstones(pages: &[angzarr_embedded::v1::EventPage]) -> Vec<u64> {
-    (pages.iter())
-        .filter(|p| angzarr_embedded::angzarr_ports::tombstone::is(p))
-        .map(|p| p.plain_sequence())
-        .collect()
-}
-
-fn destroyed(w: &mut Coordinator, order: String, n: u64) {
-    let cover = w.cover("order", &order);
-    let pages = stored(w, &cover);
-    let last = pages.last().expect("a stream");
-    assert!(
-        angzarr_embedded::angzarr_ports::tombstone::is(last),
-        "{last:?}"
-    );
-    assert_eq!(last.plain_sequence(), n);
-}
-
-fn still_listed(w: &mut Coordinator, order: String) {
-    let cover = w.cover("order", &order);
-    let listed = futures_ready(w.store.list_streams(None));
-    assert!(listed.iter().any(|(listed, _)| *listed == cover));
-}
-
-fn appended(w: &mut Coordinator, order: String) {
-    let cover = w.cover("order", &order);
-    w.write(&cover, &["Happened"]);
-}
-
-fn holds_after(w: &mut Coordinator, order: String, n: u64) {
-    let cover = w.cover("order", &order);
-    let pages = stored(w, &cover);
-    let last = pages.last().expect("a stream");
-    assert_eq!(last.plain_sequence(), n);
-    assert!(!angzarr_embedded::angzarr_ports::tombstone::is(last));
-}
-
-fn one_tombstone(w: &mut Coordinator, order: String, n: u64) {
-    let cover = w.cover("order", &order);
-    assert_eq!(tombstones(&stored(w, &cover)), [n]);
-}
-
-fn two_tombstones(w: &mut Coordinator, order: String, a: u64, b: u64) {
-    let cover = w.cover("order", &order);
-    assert_eq!(tombstones(&stored(w, &cover)), [a, b]);
 }
 
 /// `order` in `edition`.
@@ -569,25 +428,6 @@ async fn edition_is_ended(w: &mut Coordinator, edition: String) {
     assert!(matches!(ended, Ok(n) if *n > 0), "{ended:?}");
 }
 
-/// The purge succeeded: the When step's purge panics on a refusal. An
-/// ended stream's end stays, before its tombstone (decision 14.144).
-fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: String) {
-    let cover = in_edition(w, &order, &edition);
-    let pages = stored(w, &cover);
-    let last = pages.last().expect("a stream");
-    assert!(
-        angzarr_embedded::angzarr_ports::tombstone::is(last),
-        "{last:?}"
-    );
-    if let Ok(n) = n.parse::<u64>() {
-        assert_eq!(last.plain_sequence(), n);
-    }
-    assert!(
-        pages.iter().any(angzarr_embedded::angzarr_ports::is_fork),
-        "its fork is kept"
-    );
-}
-
 fn main_still_holds(w: &mut Coordinator, order: String, last: u64) {
     let cover = w.cover("order", &order);
     let sequences: Vec<u64> = stored(w, &cover)
@@ -595,20 +435,6 @@ fn main_still_holds(w: &mut Coordinator, order: String, last: u64) {
         .map(|p| p.plain_sequence())
         .collect();
     assert_eq!(sequences, (0..=last).collect::<Vec<_>>());
-}
-
-fn react_not_called(w: &mut Coordinator, name: String, order: String) {
-    let cover = w.cover("order", &order);
-    let def = w
-        .policies
-        .iter()
-        .find(|p| p.name == name)
-        .expect("the policy");
-    let sources = crate::tests::policy::locked(&def.script).sources.clone();
-    assert!(
-        sources.iter().all(|s| s.cover.as_ref() != Some(&cover)),
-        "{sources:?}"
-    );
 }
 
 fn projector_of(w: &mut Coordinator, name: String, one: String, first: String, second: String) {
@@ -623,6 +449,12 @@ fn projector_of(w: &mut Coordinator, name: String, one: String, first: String, s
             ..Projected::default()
         },
     );
+}
+
+/// `name`'s descriptor declares CALL_SHAPE_BOOK.
+fn declares_a_book(w: &mut Coordinator, name: &str) {
+    let projected = w.projectors.get_mut(name).expect("the projector");
+    projected.per_call = CallShape::Book;
 }
 
 fn order_holds(w: &mut Coordinator, order: String, last: usize) {

@@ -431,24 +431,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^exactly one dead letter holds the (\w+) event, its reason (\w+) with arg kind "(\w+)"$"#,
-        |w, c| {
-            one_letter_holds(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r#"^the policy "(\w+)"'s position on order "([\w-]+)" passes the (\w+) event, which is not handed to it again$"#,
-        |w, c| {
-            passes_not_again(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" has no parked stream and is not halted$"#,
-        |w, c| Box::pin(async move { none_parked(w, c.arg(0)).await }),
-    ),
-    then(
         r#"^its arg cause is "(\w+)", its arg cause\.(\w+) is "([^"]+)" and its arg cause\.status is "(\w+)"$"#,
         |w, c| {
             cause_args(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
@@ -462,26 +444,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(
-        r#"^an? (\w+) event for "([\w-]+)" whose payload does not decode is delivered to it$"#,
-        |w, c| Box::pin(async move { undecodable_delivered(w, c.arg(0), c.arg(1)).await }),
-    ),
     then(r"^the handler is attempted once$", |w, _| {
         attempted_once(w);
         done()
     }),
-    then(
-        r#"^the handler's position on "([\w-]+)" passes the (\w+) event, and the handler has no parked stream and is not halted$"#,
-        |w, c| Box::pin(async move { handler_passes(w, c.arg(0), c.arg(1)).await }),
-    ),
     when(
         r#"^an? (\w+) command for order "([\w-]+)" is sent awaiting the decision$"#,
         |w, c| Box::pin(async move { sent_awaiting(w, c.arg(0), c.arg(1)).await }),
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose failure setting is (SKIP|PARK|HALT), whose business code answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+)$"#,
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)", whose business code answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+)$"#,
         |w, c| {
-            projector_answers_status(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            projector_answers_status(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
@@ -493,13 +467,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose failure setting is (SKIP|PARK|HALT), whose business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+")$"#,
         |w, c| {
             policy_sending_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
-            done()
-        },
-    ),
-    given(
-        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" that is served, whose failure setting is (SKIP|PARK|HALT)$"#,
-        |w, c| {
-            served_policy_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
@@ -521,24 +488,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the failure is dead-lettered with the destination's reason, and an alert is raised$",
         |w, _| {
             lettered_with_destinations_reason(w);
-            done()
-        },
-    ),
-    then(
-        r#"^the stream order "([\w-]+)" is parked past the (\w+) event for "(\w+)"$"#,
-        |w, c| Box::pin(async move { parked_past(w, c.arg(0), c.arg(1), c.arg(2)).await }),
-    ),
-    then(
-        r#"^the (\w+) command is dead-lettered as rejected_command with reason (\w+), and an alert is raised$"#,
-        |w, c| {
-            command_lettered(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^the policy "(\w+)"'s position on order "([\w-]+)" passes the (\w+) event, and the policy is handed the (\w+) event$"#,
-        |w, c| {
-            passes_and_handed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
@@ -980,40 +929,6 @@ fn config_refused(w: &mut Coordinator, _name: String) {
     assert!(loaded.contains("component[0].park_bound"), "{loaded}");
 }
 
-fn one_letter_holds(w: &mut Coordinator, event: String, reason: String, kind: String) {
-    let letters = w.log.letters();
-    let holding: Vec<_> = (letters.iter())
-        .filter(|letter| match &letter.payload {
-            Some(Payload::RejectedEvents(book)) => event_names(book).contains(&event),
-            _ => false,
-        })
-        .collect();
-    assert_eq!(holding.len(), 1, "{letters:?}");
-    let why = format!("{:?}", holding[0]);
-    assert!(why.contains(&reason) && why.contains(&kind), "{why}");
-}
-
-fn passes_not_again(w: &mut Coordinator, name: String, order: String, event: String) {
-    let cover = w.cover("order", &order);
-    let at = sequence_of(w, &cover, &event);
-    assert!(w.position(&name, &cover) > at, "past {event}");
-    let again = (handed_to_policy(w, &name).iter())
-        .filter(|(s, e)| *s == cover && *e == event)
-        .count();
-    assert!(again <= 1, "handed once at most");
-}
-
-async fn none_parked(w: &mut Coordinator, name: String) {
-    for order in ["order-1"] {
-        let cover = w.cover("order", order);
-        let stream = StreamRef::try_from(&cover).expect("a stream");
-        let letters = (w.store.letter_reads()).expect("the store keeps letters");
-        let parked = angzarr_embedded::angzarr_ports::parked(letters, &name, stream);
-        assert!(!parked.await.expect("read"), "{order} parked");
-    }
-    assert!(!halted(w, &name).await, "{name} not halted");
-}
-
 fn cause_args(w: &mut Coordinator, cause: String, arg: String, value: String, status: String) {
     let crate::tests::answer::Answered::Failed { args, .. } = w.answer() else {
         panic!("a failure: {:?}", w.answer());
@@ -1058,26 +973,6 @@ fn subscribed_with(
     };
 }
 
-/// Written whole, its bytes not its type's, then handed by a catch-up.
-async fn undecodable_delivered(w: &mut Coordinator, event: String, order: String) {
-    w.speak_of(&order);
-    let cover = w.cover("order", &order);
-    let page = EventPage {
-        sequence: Some(Sequence::at(w.pages(&cover).len() as u64)),
-        body: Some(event_page::Body::Event(angzarr_embedded::Any {
-            type_url: w.type_url("order", &event),
-            value: vec![0xff, 0xff, 0xff].into(),
-        })),
-        meta: Some(EventMeta {
-            correlation_id: cover.root.clone(),
-            ..EventMeta::default()
-        }),
-    };
-    w.append_pages(&cover, &[page]);
-    w.begin();
-    w.catch_up_all().await;
-}
-
 fn attempted_once(w: &mut Coordinator) {
     let name = the_handler(w);
     let attempts = match inline_named(w, &name) {
@@ -1090,14 +985,6 @@ fn attempted_once(w: &mut Coordinator) {
     assert_eq!(attempts, 1, "{name} attempted once");
 }
 
-async fn handler_passes(w: &mut Coordinator, order: String, event: String) {
-    let name = the_handler(w);
-    let cover = w.cover("order", &order);
-    let at = sequence_of(w, &cover, &event);
-    assert!(w.position(&name, &cover) > at, "past {event}");
-    none_parked(w, name).await;
-}
-
 // ------------------------------------------- a component's own runtime status
 
 async fn sent_awaiting(w: &mut Coordinator, command: String, order: String) {
@@ -1108,12 +995,10 @@ async fn sent_awaiting(w: &mut Coordinator, command: String, order: String) {
     w.handle(book).await;
 }
 
-/// Run inline, failing every book it is handed with its own `status`.
 fn projector_answers_status(
     w: &mut Coordinator,
     name: String,
     source: String,
-    said: String,
     status: String,
     key: String,
 ) {
@@ -1128,7 +1013,6 @@ fn projector_answers_status(
         code: grpc,
     };
     *run_inline(w, &name, &source).every.lock().unwrap() = Some(every);
-    own(w, &name, mode(&said), None);
 }
 
 async fn delivered_to_projector(w: &mut Coordinator, event: String, order: String) {
@@ -1170,21 +1054,6 @@ fn policy_sending_with_setting(
     w.policy(&header.name, &header.input, &header.output);
     own(w, &header.name, mode(&said), None);
     sends(w, &header.name, &on, &command, (&to.aggregate, &to.root));
-}
-
-/// Run inline, as every policy here is; the command it sends for the
-/// trigger is `ReserveStock`, for "inventory" "inv-7".
-/// The policy `name`, under its setting `said`: the feature runs on a
-/// served bus ([`crate::served`]), where a setting applies.
-fn served_policy_with_setting(
-    w: &mut Coordinator,
-    name: String,
-    from: String,
-    to: String,
-    said: String,
-) {
-    w.policy(&name, &from, &to);
-    own(w, &name, mode(&said), None);
 }
 
 /// The destination's coordinator's own answer, under a key of
@@ -1239,52 +1108,6 @@ fn lettered_with_destinations_reason(w: &mut Coordinator) {
         .any(|why| why.code == reason);
     assert!(with, "a letter under {reason}: {letters:?}");
     assert!(!w.alerts().is_empty(), "an alert");
-}
-
-/// Parked by its park mark where the outbox write left the position: just
-/// past `event` (decisions 14.168 and 14.171).
-async fn parked_past(w: &mut Coordinator, order: String, event: String, name: String) {
-    let cover = w.cover("order", &order);
-    let at = sequence_of(w, &cover, &event);
-    assert_eq!(w.position(&name, &cover), at + 1, "past {event}");
-    let stream = StreamRef::try_from(&cover).expect("a stream");
-    let letters = (w.store.letter_reads()).expect("the store keeps letters");
-    let parked = angzarr_embedded::angzarr_ports::parked(letters, &name, stream);
-    assert!(parked.await.expect("read"), "parked by its park mark");
-}
-
-fn command_lettered(w: &mut Coordinator, command: String, reason: String) {
-    let letters = w.log.letters();
-    let held = letters.iter().any(|letter| match &letter.payload {
-        Some(Payload::RejectedCommand(book)) => {
-            let named = (book.page.as_ref())
-                .and_then(|page| page.payload.as_ref())
-                .is_some_and(|any| bare(any) == command);
-            named && crate::tests::outcomes::reason_of(letter).is_some_and(|why| why.code == reason)
-        }
-        _ => false,
-    });
-    assert!(held, "{command} under {reason}: {letters:?}");
-    assert!(!w.alerts().is_empty(), "an alert");
-}
-
-fn passes_and_handed(
-    w: &mut Coordinator,
-    name: String,
-    order: String,
-    event: String,
-    next: String,
-) {
-    let cover = w.cover("order", &order);
-    assert!(
-        w.position(&name, &cover) > sequence_of(w, &cover, &event),
-        "past {event}"
-    );
-    let handed = handed_to_policy(w, &name);
-    assert!(
-        handed.contains(&(cover, next.clone())),
-        "{next} handed: {handed:?}"
-    );
 }
 
 fn reports_undelivered(w: &mut Coordinator, name: String, outputs: u64) {

@@ -81,16 +81,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a replay of the letter was applied by "(\w+)", and the coordinator crashed before recording it$"#,
         |w, c| Box::pin(async move { replay_crashed(w, c.arg(0)).await }),
     ),
-    given(
-        r#"^"(\w+)" follows SKIP and holds order "([\w-]+)" at sequence (\d+)$"#,
-        |w, c| {
-            let (name, order, at): (String, String, u64) = (c.arg(0), c.arg(1), c.arg(2));
-            w.served = true;
-            own(w, &name, OnHandlerFailure::Skip, None);
-            holds(w, name, order, at);
-            done()
-        },
-    ),
     when(
         r#"^an operator lists the streams behind for "(\w+)"$"#,
         |w, c| Box::pin(async move { lists_behind(w, c.arg(0)).await }),
@@ -113,9 +103,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     when(r"^an operator deletes the letter$", |w, _| {
         Box::pin(async move { deletes_letter(w).await })
-    }),
-    when(r#"^"(\w+)" fails for good on sequence (\d+)$"#, |w, c| {
-        Box::pin(async move { fails_for_good(w, c.arg(0), c.arg(1)).await })
     }),
     then(
         r#"^"(\w+)" holds order "([\w-]+)" at sequence (\d+), committed with its view$"#,
@@ -224,24 +211,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the replay is recorded APPLIED and the stream released$",
-        |w, _| Box::pin(async move { replay_settled(w).await }),
-    ),
-    then(
         r#"^the event at sequence (\d+) is not handed to "(\w+)" again$"#,
         |w, c| {
             not_handed_again(w, c.arg(0), c.arg(1));
             done()
         },
     ),
-    then(r"^the failure is dead-lettered$", |w, _| {
-        failure_lettered(w);
-        done()
-    }),
-    then(r#"^sequence (\d+) is handed to "(\w+)" next$"#, |w, c| {
-        handed_next(w, c.arg(0), c.arg(1));
-        done()
-    }),
 ];
 
 /// This module's steps that only a build with `purge` runs, bound.
@@ -868,12 +843,6 @@ async fn deletes_letter(w: &mut Coordinator) {
     assert_eq!(removed, 1, "the letter deleted");
 }
 
-async fn fails_for_good(w: &mut Coordinator, name: String, at: u64) {
-    begin(w);
-    def(w, &name).db().fails_on = Some(at);
-    drive(w).await;
-}
-
 // ------------------------------------------------------------------- thens
 
 fn committed_with_view(w: &mut Coordinator, name: String, order_name: String, at: u64) {
@@ -1039,20 +1008,6 @@ fn view_dropped(w: &mut Coordinator, name: String, at: u64) {
     assert_eq!(db.last(&cover), Some(at), "its position");
 }
 
-/// The keeping projector's letter: its replay recorded APPLIED, once,
-/// and no longer parking the stream.
-async fn replay_settled(w: &mut Coordinator) {
-    let name = (w.kept.projectors.iter().find(|def| def.keeps))
-        .expect("a projector keeping its own position")
-        .name
-        .clone();
-    let kept = one_letter(w, &name).await;
-    let outcomes: Vec<_> = kept.replays.iter().map(|replay| replay.outcome()).collect();
-    let applied = angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied;
-    assert_eq!(outcomes, [applied], "{kept:?}");
-    assert_eq!(kept.parks, None, "the stream released: {kept:?}");
-}
-
 fn not_handed_again(w: &mut Coordinator, at: u64, name: String) {
     let db = def(w, &name).db();
     let handed = db.handed_since();
@@ -1060,25 +1015,4 @@ fn not_handed_again(w: &mut Coordinator, at: u64, name: String) {
     let cover = stream(w);
     let once = db.view(&cover).iter().filter(|seq| **seq == at).count();
     assert_eq!(once, 1, "applied once: {:?}", db.view(&cover));
-}
-
-fn failure_lettered(w: &mut Coordinator) {
-    let name = (w.kept.projectors.iter().find(|def| def.keeps))
-        .expect("a projector keeping its own position")
-        .name
-        .clone();
-    let letters = w.log.letters();
-    let theirs = letters
-        .iter()
-        .filter(|letter| letter.source_component == name);
-    assert_eq!(theirs.count(), 1, "{letters:?}");
-}
-
-/// After the failed event, `at` is the next it is handed.
-fn handed_next(w: &mut Coordinator, at: u64, name: String) {
-    let db = def(w, &name).db();
-    let failed = db.fails_on.expect("a failing event");
-    let handed = db.handed_since();
-    let after = handed.iter().find(|seq| **seq > failed);
-    assert_eq!(after, Some(&at), "{handed:?}");
 }

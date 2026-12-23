@@ -67,8 +67,9 @@ pub(crate) enum Translation {
     Fact(String),
     /// These outputs, each a type of its `aggregate`'s package at its root.
     Outputs(Vec<Reaction>),
-    /// A fact with no payload, for the trigger's root (C-1076).
-    Empty,
+    /// A fact with no payload, its Cover naming this aggregate and the
+    /// trigger's root (C-1076).
+    Empty(String),
     /// A failure.
     Fails(CodedError),
 }
@@ -310,13 +311,15 @@ impl PolicyComponent for Policy {
                 })
             }
             // For the trigger's root, of no type.
-            Some(Translation::Empty) => {
+            Some(Translation::Empty(aggregate)) => {
                 let root = (request.trigger.as_ref())
                     .and_then(|book| book.cover.as_ref())
                     .and_then(|cover| cover.root.clone());
+                let mut fact = policy::fact(root, Any::default());
+                fact.cover.get_or_insert_default().aggregate = aggregate.clone();
                 Ok(HandleRefusalResponse {
                     state: None,
-                    outputs: policy::caused_by(vec![policy::fact(root, Any::default())], cause),
+                    outputs: policy::caused_by(vec![fact], cause),
                 })
             }
             Some(Translation::Fails(error)) => Err(error.clone()),

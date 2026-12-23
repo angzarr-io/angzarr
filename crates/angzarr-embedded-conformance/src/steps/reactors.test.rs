@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
 use angzarr_embedded::angzarr_router::cpb;
-use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::reactor::{ReactorComponent, ReactorVerdict};
 use angzarr_embedded::ids::{reaction_id, trigger_fact_id};
 use angzarr_embedded::v1::{
@@ -77,20 +77,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(
-        r#"^the carrier cannot be reached, so every verdict of "(\w+)" fails UNAVAILABLE$"#,
-        |w, c| {
-            the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Unreachable;
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)"'s failure setting is (SKIP|PARK|HALT) and its retry cap is reached$"#,
-        |w, c| {
-            setting_at_cap(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
+    given(r#"^every verdict of "(\w+)" fails INTERNAL$"#, |w, c| {
+        the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Fails;
+        done()
+    }),
+    given(r#"^"(\w+)"'s failure setting is (PARK|HALT)$"#, |w, c| {
+        has_setting(w, c.arg(0), c.arg(1));
+        done()
+    }),
     given(r#"^"(\w+)" answers its verdict unset$"#, |w, c| {
         the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Unset;
         done()
@@ -269,8 +263,8 @@ enum Verdict {
     /// As one that knows its outside record: SKIP carrying the effect's
     /// outputs when the trigger's key has a record, else DELIVER.
     Knows,
-    /// It fails: the outside system cannot be reached.
-    Unreachable,
+    /// It fails with a bug of its own.
+    Fails,
     /// Neither DELIVER nor SKIP.
     Unset,
     /// SKIP, carrying a fact of this type on the output aggregate.
@@ -449,9 +443,8 @@ impl ReactorVerdict for Instance {
                 (Answered::Skip(names(&outputs)), skip(outputs))
             }
             Verdict::Knows => (Answered::Deliver, Ok(verdict(cpb::ReactorVerdict::Deliver))),
-            Verdict::Unreachable => {
-                let unreachable = RetryableStatus::Unavailable;
-                let error = CodedError::retryable_bug(unreachable, "CARRIER_UNREACHABLE", []);
+            Verdict::Fails => {
+                let error = CodedError::bug("BOOKINGS_UNREADABLE", []);
                 (Answered::Failed, Err(error))
             }
             Verdict::Unset => (
@@ -622,7 +615,7 @@ fn booking_exists(w: &mut Coordinator) {
     locked(&the_one(w).outside).records.push(key);
 }
 
-fn setting_at_cap(w: &mut Coordinator, name: String, setting: String) {
+fn has_setting(w: &mut Coordinator, name: String, setting: String) {
     own(w, &name, mode(&setting), None);
 }
 
