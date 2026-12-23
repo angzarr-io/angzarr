@@ -286,6 +286,30 @@ fn an_event_told_of_and_not_yet_readable_is_waited_for() {
     assert_eq!(world.ledger.books_of(1), [[0]]);
 }
 
+/// Why: the same with the stream marked. Events 3 and 4 were answered done
+/// under the mark, and the store has them not yet when the hold ends. A step
+/// that reads to where the store ends has not read to the stream's end: were
+/// the mark to go with it, a crash would lose both.
+#[test]
+fn a_mark_stays_while_the_store_is_behind_what_was_told() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    world.ledger.next_on(1, Does::Fails("target-away"));
+    world.disk.commit(1, 3);
+    for sequence in 0..5 {
+        broker.publish(1, sequence);
+    }
+    world.run();
+    assert_eq!(broker.unanswered(), []);
+    world.fuse.cut(1);
+    world.pass(SECOND);
+    let position = world.disk.position(1);
+    assert_eq!(position.next, 3);
+    assert_eq!(position.waiting, Some(Waiting::Unfinished));
+}
+
 /// Why: a message that carried its event saves the read of it, which over a
 /// network is a call for each event. Only where nothing else is owed: a
 /// stream that is marked is read, for the event's own message says nothing of

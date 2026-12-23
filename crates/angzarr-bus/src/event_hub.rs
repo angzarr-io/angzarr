@@ -62,24 +62,34 @@ mod events;
 mod feed;
 mod key;
 mod positions;
+mod reader;
+mod roots;
+mod stopping;
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Page, Spawn, StoreError,
-    Time, Waiting,
+    Time, Touched, Waiting,
 };
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 
-use crate::component::Hold;
+use crate::component::{self, Hold, Limits, Running};
+use crate::{RetryPolicy, StopHandle};
 
 pub use events::Events;
 pub use feed::{Answer, Feed, Notice};
 pub use key::StreamKey;
 pub use positions::{positions_of, Positions, WaitingStream};
+pub use stopping::{Saved, Stopping, Unhandled};
+
+use feed::{attached, Taker};
+use reader::{Mail, Reader};
+use roots::Roots;
 
 /// An event handler as the hub runs it. Its instances share it.
 pub trait Handler: MaybeSend + MaybeSync + 'static {
@@ -144,9 +154,8 @@ pub struct Book {
     expected: u64,
     /// The position once every page is handled.
     next: u64,
-    /// The stream's waiting mark stands, and the book does not reach the
-    /// stream's end: handled whole, it leaves the stream unfinished.
-    unfinished: bool,
+    /// The stream's end, as far as was read or told.
+    end: u64,
     /// The stream's waiting mark stands.
     marked: bool,
 }
@@ -162,8 +171,8 @@ impl Book {
     /// below `next` are handled. The waiting mark goes only where that is the
     /// end of the stream.
     pub fn mark(&self, next: u64) -> Mark<'_> {
-        let _ = (self.unfinished, self.marked);
-        self.at(next, None)
+        let unfinished = self.marked && next < self.end;
+        self.at(next, unfinished.then_some(Waiting::Unfinished))
     }
 
     /// What the write that parks the stream says of it, `code` the failure's:
@@ -208,16 +217,54 @@ where
     H: Handler,
     S: EventRead + 'static,
 {
-    let _ = (name, spawn, time, parts.events.parts());
+    let mail: Arc<Mail> = Arc::new(Mutex::new(Roots::new()));
+    let reader = Reader {
+        handler: Arc::clone(&parts.handler),
+        positions: Arc::clone(&parts.positions),
+        events: parts.events,
+        mail: Arc::clone(&mail),
+        retry: RetryPolicy {
+            cap: None,
+            backoff: parts.retry,
+        },
+        time: Arc::clone(&time),
+    };
+    let limits = Limits {
+        instances: parts.instances,
+        waiting: 0,
+    };
+    let step = Arc::new(reader);
+    let (stop, stopped) = crate::stop();
     Hub {
+        running: component::start(name, step, parts.commits, limits, spawn, time),
         handler: parts.handler,
+        positions: parts.positions,
+        mail,
+        feeds: LetGo(stop),
+        stopped,
     }
 }
 
 /// A started handler. Dropped, it stops with nothing marked, as a crash
 /// leaves it but for the steps running, which finish.
 pub struct Hub<H> {
+    running: Running<Infallible, Infallible>,
     handler: Arc<H>,
+    positions: Arc<dyn Positions>,
+    mail: Arc<Mail>,
+    /// Ends the attachments' taking, at a stop and when the hub is dropped.
+    feeds: LetGo,
+    /// What each attachment takes messages until.
+    stopped: crate::Stop,
+}
+
+/// Fires its stop when it is dropped.
+struct LetGo(StopHandle);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.fire();
+    }
 }
 
 impl<H: Handler> Hub<H> {
@@ -236,7 +283,25 @@ impl<H: Handler> Hub<H> {
     ///
     /// The marks cannot be read. Nothing was taken up; it is asked again.
     pub async fn take_up(&self) -> Result<(), StoreError> {
+        let notices = self.running.notices();
+        for waiting in self.positions.waiting().await? {
+            if waiting.parked {
+                continue;
+            }
+            // The head is not known, and need not be: a turn reads to the end.
+            // Given back once the hub stops: the mark stands as it is.
+            let _ = notices.tell(Touched {
+                stream: waiting.stream.cover().clone(),
+                head: waiting.position.next,
+            });
+        }
         Ok(())
+    }
+
+    /// How many of the handler's tasks the host's executor has dropped before
+    /// their end.
+    pub fn lost(&self) -> usize {
+        self.running.lost()
     }
 
     /// Take what `feed` brings, and answer it, until the hub has stopped and
@@ -251,64 +316,37 @@ impl<H: Handler> Hub<H> {
         &self,
         feed: F,
     ) -> impl Future<Output = Result<(), F::Error>> + MaybeSend + 'static {
-        let _ = Arc::clone(&self.handler);
-        async move {
-            drop(feed);
-            Ok(())
-        }
+        let taker = Taker {
+            handler: Arc::clone(&self.handler),
+            mail: Arc::clone(&self.mail),
+            notices: self.running.notices(),
+        };
+        attached(feed, taker, self.stopped.clone())
     }
 
-    /// Stop the handler: no message is taken from now on, a step that runs
-    /// finishes, and no other begins. Nothing is marked yet.
-    pub async fn stop(self) -> Stopping {
-        Stopping { _private: () }
+    /// Stop the handler: from this call on no message is taken; a step that
+    /// runs finishes, and no other begins. The future ends with the tasks.
+    /// Nothing is marked yet.
+    pub fn stop(self) -> BoxFuture<'static, Stopping<H>> {
+        let Hub {
+            running,
+            handler,
+            positions,
+            mail,
+            feeds,
+            ..
+        } = self;
+        drop(feeds);
+        let stopped = running.stop();
+        Box::pin(async move {
+            Stopping {
+                handler,
+                positions,
+                mail,
+                stopped: stopped.await,
+            }
+        })
     }
-}
-
-/// A handler that has stopped, and has yet to save what it owes.
-pub struct Stopping {
-    _private: (),
-}
-
-impl Stopping {
-    /// Save what is owed: once nothing commits any more, and before the
-    /// stores close. Every stream told of and not read to its end is given
-    /// its waiting mark, those committed since the handler stopped among
-    /// them, in one write; the messages of the streams saved are answered;
-    /// and what is left is named, in no order.
-    ///
-    /// A stream another process moved meanwhile is left out: it is handled
-    /// there.
-    pub async fn mark(self) -> Vec<Unhandled> {
-        Vec::new()
-    }
-}
-
-/// One stream a stopped handler still owes something.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Unhandled {
-    /// The stream.
-    pub stream: StreamKey,
-    /// The handler's position there; none where it could not be read.
-    pub from: Option<u64>,
-    /// The stream's head, as far as the hub was told.
-    pub head: u64,
-    /// The failure that holds it; none where it only waited its turn.
-    pub held: Option<CodedError>,
-    /// Whether the next start goes on with it.
-    pub saved: Saved,
-}
-
-/// Whether a stream's waiting mark is in the handler's store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Saved {
-    /// It was there before the stop: readiness has been naming it.
-    Before,
-    /// The stop saved it.
-    Now,
-    /// It could not be saved. The stream waits for its next event, for its
-    /// feed to bring the message again, or for a person.
-    Not,
 }
 
 #[cfg(test)]

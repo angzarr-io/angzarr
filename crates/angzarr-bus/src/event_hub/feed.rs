@@ -1,13 +1,21 @@
 //! [`Feed`]: what brings a hub events from outside its process.
 
-use std::future::Future;
+use std::convert::Infallible;
+use std::future::{poll_fn, Future};
+use std::pin::{pin, Pin};
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use angzarr_ports::{MaybeSend, MaybeSync};
+use angzarr_ports::{MaybeSend, MaybeSync, Touched};
 use angzarr_proto::v1::EventPage;
 use coded_diagnostic::Diagnostic;
+use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-use super::StreamKey;
+use super::reader::{locked, Mail, Reply};
+use super::{Handler, StreamKey};
+use crate::component::Notices;
+use crate::{Fired, Stop};
 
 /// One message a feed brings: a stream has events up to `head`.
 #[derive(Debug)]
@@ -66,4 +74,131 @@ pub trait Feed: MaybeSend + MaybeSync {
         ticket: Self::Ticket,
         answer: Answer,
     ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend;
+}
+
+/// What takes a feed's messages in.
+pub(super) struct Taker<H> {
+    pub(super) handler: Arc<H>,
+    pub(super) mail: Arc<Mail>,
+    pub(super) notices: Notices<Infallible, Infallible>,
+}
+
+/// A message's ticket, and its feed's own list of what to answer.
+struct Due<T> {
+    ticket: T,
+    answers: UnboundedSender<(T, Answer)>,
+}
+
+impl<T: MaybeSend> Reply for Due<T> {
+    fn give(self: Box<Self>, answer: Answer) {
+        // Refused once the attachment has ended: the feed brings it again.
+        let _ = self.answers.unbounded_send((self.ticket, answer));
+    }
+}
+
+impl<H: Handler> Taker<H> {
+    /// Take `notice` in, at once. Its ticket is kept before the stream is told
+    /// of, so that the turn which that brings finds it.
+    fn take<T: MaybeSend + 'static>(
+        &self,
+        notice: Notice<T>,
+        answers: &UnboundedSender<(T, Answer)>,
+    ) {
+        let Notice {
+            stream,
+            head,
+            page,
+            ticket,
+        } = notice;
+        let due = ticket.map(|ticket| -> Box<dyn Reply> {
+            let answers = answers.clone();
+            Box::new(Due { ticket, answers })
+        });
+        let answered = if self.handler.wants(stream.cover()) {
+            let answered = locked(&self.mail).came(&stream, head, page, due);
+            let stream = stream.cover().clone();
+            // Given back once the hub stops: the message is among those the
+            // stop marks.
+            let _ = self.notices.tell(Touched { stream, head });
+            answered
+        } else {
+            due
+        };
+        if let Some(due) = answered {
+            due.give(Answer::Done);
+        }
+    }
+}
+
+/// What an attachment heard next.
+enum Heard<N, T> {
+    /// The hub stops.
+    Stop,
+    /// This is to be answered.
+    Due(T, Answer),
+    Came(N),
+}
+
+/// `feed`'s messages given to `taker` until `stop`, and answered until none
+/// is left that may be.
+pub(super) async fn attached<F: Feed, H: Handler>(
+    feed: F,
+    taker: Taker<H>,
+    stop: Stop,
+) -> Result<(), F::Error>
+where
+    F::Ticket: 'static,
+{
+    let (answers, mut due) = mpsc::unbounded();
+    taking(&feed, taker, answers, &mut due, stop).await?;
+    // It ends once the hub keeps no message any more, answered or not.
+    while let Ok((ticket, answer)) = due.recv().await {
+        feed.answer(ticket, answer).await?;
+    }
+    Ok(())
+}
+
+/// Take what comes until `stop`, answering meanwhile. The taker goes with it:
+/// after a stop the messages are the hub's alone.
+async fn taking<F: Feed, H: Handler>(
+    feed: &F,
+    taker: Taker<H>,
+    answers: UnboundedSender<(F::Ticket, Answer)>,
+    due: &mut UnboundedReceiver<(F::Ticket, Answer)>,
+    stop: Stop,
+) -> Result<(), F::Error>
+where
+    F::Ticket: 'static,
+{
+    let mut fired = stop.fired();
+    loop {
+        let mut next = pin!(feed.next());
+        // One `next` for as long as it takes: an answer given meanwhile does
+        // not start it again.
+        let notice = loop {
+            let heard = poll_fn(|cx| heard(cx, &mut fired, due, next.as_mut()));
+            match heard.await {
+                Heard::Stop => return Ok(()),
+                Heard::Due(ticket, answer) => feed.answer(ticket, answer).await?,
+                Heard::Came(notice) => break notice?,
+            }
+        };
+        taker.take(notice, &answers);
+    }
+}
+
+fn heard<N: Future, T>(
+    cx: &mut Context<'_>,
+    fired: &mut Fired,
+    due: &mut UnboundedReceiver<(T, Answer)>,
+    next: Pin<&mut N>,
+) -> Poll<Heard<N::Output, T>> {
+    if pin!(fired).poll(cx).is_ready() {
+        return Poll::Ready(Heard::Stop);
+    }
+    // Never closed here: `taking` holds a sender.
+    if let Poll::Ready(Ok((ticket, answer))) = pin!(due.recv()).poll(cx) {
+        return Poll::Ready(Heard::Due(ticket, answer));
+    }
+    next.poll(cx).map(Heard::Came)
 }
