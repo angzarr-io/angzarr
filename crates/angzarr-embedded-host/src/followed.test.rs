@@ -93,6 +93,10 @@ impl EventStore for Followed {
         self.inner.find_command(stream, command_id).await
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        EventStore::probe(&self.inner).await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         EventStore::covers(&self.inner, aggregate).await
     }

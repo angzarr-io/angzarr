@@ -47,6 +47,11 @@ pub enum SqlError {
     /// change token that could miss a commit, or an open a call pays for,
     /// so it is refused.
     ConnectionLost,
+    /// The file at the store's path is another store's: its identity is
+    /// not the one the store's own connections read. The store's file was
+    /// moved or replaced under it, and what it writes lands in the file
+    /// moved away.
+    AnotherStore,
     /// A stored root of `length` bytes, not a UUID's 16.
     BadRoot { length: usize },
     /// The store's stored identity, of `length` bytes, not a UUID's 16.
@@ -75,6 +80,7 @@ impl SqlError {
             SqlError::DamagedFile { .. } => code!("damaged-file"),
             SqlError::NoDataVersion => code!("no-data-version"),
             SqlError::ConnectionLost => code!("connection-lost"),
+            SqlError::AnotherStore => code!("another-store"),
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadIdentity { .. } => code!("bad-identity"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
@@ -100,7 +106,9 @@ impl SqlError {
             SqlError::DamagedFile { errno, detail } => {
                 vec![("errno", Arg::Uint(*errno)), text(detail)]
             }
-            SqlError::NoDataVersion | SqlError::ConnectionLost => Vec::new(),
+            SqlError::NoDataVersion | SqlError::ConnectionLost | SqlError::AnotherStore => {
+                Vec::new()
+            }
             SqlError::BadRoot { length } | SqlError::BadIdentity { length } => {
                 vec![("length", Arg::Uint(*length as u64))]
             }
@@ -246,6 +254,7 @@ pub fn errors() -> Vec<SqlError> {
         },
         SqlError::NoDataVersion,
         SqlError::ConnectionLost,
+        SqlError::AnotherStore,
         SqlError::BadRoot { length: 3 },
         SqlError::BadIdentity { length: 3 },
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
@@ -401,6 +410,14 @@ pub(crate) fn bad_root(length: usize) -> StoreError {
 pub(crate) fn bad_identity(length: usize) -> StoreError {
     StoreError::Damaged {
         cause: SqlError::BadIdentity { length }.cause(),
+    }
+}
+
+/// The file at the store's path another store's, found by a test write:
+/// only a reopen mends it.
+pub(crate) fn another_store() -> StoreError {
+    StoreError::Lost {
+        cause: SqlError::AnotherStore.cause(),
     }
 }
 

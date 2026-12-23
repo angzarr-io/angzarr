@@ -1253,6 +1253,11 @@ impl EventStore for MemoryStore {
         Ok(self.lock().find_command(&key(stream), command_id))
     }
 
+    /// Landed: a store in memory has no medium to refuse a write.
+    async fn probe(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         Ok(covers_of(&self.lock().data.streams, aggregate))
     }

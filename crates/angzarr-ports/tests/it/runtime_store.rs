@@ -252,6 +252,10 @@ impl EventStore for Kept {
     ) -> Result<Vec<EventPage>, StoreError> {
         self.events.find_command(stream, command_id).await
     }
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.events.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.events.covers(aggregate).await
     }

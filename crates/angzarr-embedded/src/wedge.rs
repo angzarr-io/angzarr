@@ -28,6 +28,10 @@
 //! still run to its end. Nothing here reads a clock: the host's timer is
 //! the only one.
 //!
+//! The watch also holds whether its store's medium takes writes
+//! ([`Medium`]), told by the same store: `UNWRITABLE` holds while any
+//! store's refuses them (decision 14.200).
+//!
 //! Every store has a watch of its own, its writes' alone, made of the
 //! runtime's [`WriteWatches`] by the store's name (the owner's ruling of
 //! 2026-12-16): WRITER_WEDGED holds while a write of any store is wedged,
@@ -47,6 +51,7 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{StoreError, Time, WriteLockHook};
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 
+use crate::medium::{Landed, Medium};
 use angzarr_coordinator_base::DiagnosticToWire;
 
 /// The default `wedged_write_factor`: three lock waits.
@@ -129,19 +134,44 @@ impl coded_diagnostic::Diagnostic for WriterWedged {
     }
 }
 
-/// Which of a runtime's stores are wedged and which locked, by name.
+/// Which of a runtime's stores are wedged, which locked and which refuse
+/// writes, by name.
 #[derive(Default)]
 struct Judged {
     wedged: BTreeSet<String>,
     /// Each locked store's last contention, as the wire carries it.
     locked: BTreeMap<String, Diagnostic>,
+    /// Each store whose medium refuses writes, with its last refusal, as
+    /// the wire carries it.
+    unwritable: BTreeMap<String, Diagnostic>,
+}
+
+/// `store` in `failing` with its last failure, or out of it (`None`): the
+/// failure its condition holds with, the one just seen or a store's still
+/// failing; none once no store fails.
+fn failing(
+    failing: &mut BTreeMap<String, Diagnostic>,
+    store: &str,
+    last: Option<Diagnostic>,
+) -> Option<Diagnostic> {
+    match last {
+        Some(last) => {
+            failing.insert(store.to_string(), last.clone());
+            Some(last)
+        }
+        None => {
+            failing.remove(store);
+            failing.values().next().cloned()
+        }
+    }
 }
 
 /// A runtime's watches of its stores' writes, one per store
-/// ([`WriteWatches::watch_of`]), setting and clearing `WRITER_WEDGED` and
-/// `STORE_LOCKED` on its conditions: each holds while any store's watch
-/// says so, `WRITER_WEDGED`'s failure naming a wedged store
-/// ([`WriterWedged`]), `STORE_LOCKED`'s a locked store's last contention.
+/// ([`WriteWatches::watch_of`]), setting and clearing `WRITER_WEDGED`,
+/// `STORE_LOCKED` and `UNWRITABLE` on its conditions: each holds while any
+/// store's watch says so, `WRITER_WEDGED`'s failure naming a wedged store
+/// ([`WriterWedged`]), `STORE_LOCKED`'s a locked store's last contention,
+/// `UNWRITABLE`'s a store's last refusal by its medium.
 pub struct WriteWatches {
     conditions: RuntimeConditions,
     judged: Mutex<Judged>,
@@ -164,6 +194,7 @@ impl WriteWatches {
             watches: Arc::clone(self),
             store: store.into(),
             held: Mutex::default(),
+            medium: Medium::default(),
         })
     }
 
@@ -195,30 +226,37 @@ impl WriteWatches {
     /// seen, or a store still locked, or cleared once none is.
     fn locked(&self, store: &str, last: Option<Diagnostic>) {
         let mut judged = self.judged();
-        let failure = match last {
-            Some(last) => {
-                judged.locked.insert(store.to_string(), last.clone());
-                Some(last)
-            }
-            None => {
-                judged.locked.remove(store);
-                judged.locked.values().next().cloned()
-            }
-        };
+        let failure = failing(&mut judged.locked, store, last);
+        self.holds(RuntimeCondition::StoreLocked, failure);
+    }
+
+    /// `store`'s medium refusing writes, `last` its last refusal, or taking
+    /// them (`None`): `UNWRITABLE` set with the refusal just seen, or a
+    /// store's still refusing, or cleared once none is.
+    fn unwritable(&self, store: &str, last: Option<Diagnostic>) {
+        let mut judged = self.judged();
+        let failure = failing(&mut judged.unwritable, store, last);
+        self.holds(RuntimeCondition::Unwritable, failure);
+    }
+
+    /// `condition` set with `failure`, or cleared without one.
+    fn holds(&self, condition: RuntimeCondition, failure: Option<Diagnostic>) {
         match failure {
-            Some(failure) => (self.conditions).set(RuntimeCondition::StoreLocked, Some(failure)),
-            None => self.conditions.clear(RuntimeCondition::StoreLocked),
+            Some(failure) => self.conditions.set(condition, Some(failure)),
+            None => self.conditions.clear(condition),
         }
     }
 }
 
 /// A runtime's watch of one store's writes holding its write lock: the
 /// hook the store is written with, told each write's outcome, judging
-/// that store wedged or locked for its runtime's [`WriteWatches`].
+/// that store wedged, locked or unwritable for its runtime's
+/// [`WriteWatches`].
 pub struct WriteWatch {
     watches: Arc<WriteWatches>,
     store: String,
     held: Mutex<Held>,
+    medium: Medium,
 }
 
 impl WriteWatch {
@@ -232,6 +270,23 @@ impl WriteWatch {
     /// The name of the store it watches.
     pub fn store(&self) -> &str {
         &self.store
+    }
+
+    /// Whether its store's medium takes writes.
+    pub(crate) fn medium(&self) -> &Medium {
+        &self.medium
+    }
+
+    /// Its store's medium refused a write, `error`: `UNWRITABLE` set.
+    pub(crate) fn refused(&self, error: &StoreError) {
+        let refusal = error.to_wire();
+        (self.medium).refused(|| self.watches.unwritable(&self.store, Some(refusal)));
+    }
+
+    /// A write of its store's was answered well, saying `landed` of the
+    /// medium: `UNWRITABLE` cleared for this store if it takes writes.
+    pub(crate) fn landed(&self, landed: Landed) {
+        (self.medium).landed(landed, || self.watches.unwritable(&self.store, None));
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -309,7 +364,7 @@ impl WriteWatch {
                 return;
             }
             self.tick();
-            Yielded(false).await;
+            Yielded::default().await;
         }
     }
 
@@ -363,7 +418,8 @@ impl WriteLockHook for WriteWatch {
 
 /// Pending once, waking itself: its task yields to the others on its
 /// thread, whatever runs it.
-struct Yielded(bool);
+#[derive(Default)]
+pub(crate) struct Yielded(bool);
 
 impl Future for Yielded {
     type Output = ();

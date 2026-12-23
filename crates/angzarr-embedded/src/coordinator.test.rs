@@ -253,6 +253,10 @@ mod dedup {
             Ok(pages)
         }
 
+        async fn probe(&self) -> Result<(), crate::StoreError> {
+            self.store.probe().await
+        }
+
         async fn covers(
             &self,
             aggregate: &str,
@@ -1990,6 +1994,10 @@ mod rules_version {
             command_id: angzarr_ports::Uuid,
         ) -> Result<Vec<crate::v1::EventPage>, crate::StoreError> {
             self.store.find_command(stream, command_id).await
+        }
+
+        async fn probe(&self) -> Result<(), crate::StoreError> {
+            self.store.probe().await
         }
 
         async fn covers(

@@ -5,6 +5,7 @@ use angzarr_ports::{Cause, EventStore, SnapshotStore, StoreError, StreamRef, Uui
 use angzarr_proto::v1::RuntimeCondition;
 
 use super::Observed;
+use crate::medium::Landed;
 use crate::DiagnosticToWire;
 
 fn cause() -> Cause {
@@ -17,20 +18,19 @@ fn observed() -> (Observed<FaultyStore<MemoryStore>>, RuntimeConditions) {
     (store, conditions)
 }
 
-/// An empty append to a stream at 0: a write that lands nothing but
-/// commits.
+/// One event appended to a stream at 0: a write that carries something.
 async fn append(store: &Observed<FaultyStore<MemoryStore>>) -> Result<(), StoreError> {
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    let pages = [angzarr_ports::contract::page(0, 1)];
     store
-        .write(Write::append("order", stream, 0, &[]))
+        .write(Write::append("order", stream, 0, &pages))
         .await
         .map(drop)
 }
 
-/// Decision 14.164 (`health.md` §4): the failed write is the probe. A write
-/// the store's medium refuses sets UNWRITABLE, with that failure; the next
-/// write that commits clears it, and the runtime is ready again with no
-/// heartbeat row written.
+/// Decision 14.164 (`health.md` §4): a write the store's medium refuses
+/// sets UNWRITABLE, with that failure; a write of work that lands clears
+/// it, and the runtime is ready again.
 #[tokio::test]
 async fn a_write_the_medium_refuses_sets_unwritable_until_a_write_commits() {
     let (store, conditions) = observed();
@@ -61,43 +61,112 @@ async fn contention_sets_nothing() {
     assert!(conditions.readiness().conditions.is_empty());
 }
 
-/// `health.md` §4: a refusal the store is sure of (a conflict) clears
-/// UNWRITABLE: another writer committed meanwhile.
-#[tokio::test]
-async fn a_refusal_the_store_is_sure_of_clears_unwritable() {
-    let (store, conditions) = observed();
-    store.inner().fail([
-        Fault::Error(StoreError::unwritable(cause())),
-        Fault::Conflict,
-    ]);
-    assert!(append(&store).await.is_err());
-    assert!(conditions.holds(RuntimeCondition::Unwritable));
-    assert!(matches!(
-        append(&store).await,
-        Err(StoreError::Conflict { .. })
-    ));
-    assert!(!conditions.holds(RuntimeCondition::Unwritable));
+/// Every refusal a write is answered for a race it lost, which the store
+/// is sure of.
+fn races_lost() -> [StoreError; 4] {
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    [
+        StoreError::conflict(stream, 0, 1),
+        StoreError::position_moved("order-mailer", stream, 0, 1),
+        StoreError::reactor_state_moved("order-mailer", stream, 1, 2),
+        StoreError::NotPending {
+            owner: "order-mailer".into(),
+            id: Uuid::from_bytes([2; 16]),
+        },
+    ]
 }
 
-/// Why: a reactor's stale state is refused because another copy's write
-/// committed, so the medium takes writes. Left out of the refusals the
-/// store is sure of, it would keep a runtime drained over a disk that has
-/// room again.
+/// Why (decision 14.200; `health.md` §4): a store refuses a lost race on
+/// what it read, before it writes a byte, so the refusal says nothing of
+/// the disk. The other write that won may have landed before the disk
+/// filled, or the caller may simply hold an old head. Were it to clear
+/// UNWRITABLE, every stale command sent to a full disk would report the
+/// runtime ready, and its next write would drain it again.
 #[test]
-fn a_stale_reactor_state_refused_clears_unwritable() {
+fn a_race_lost_on_a_full_disk_leaves_unwritable_as_it_stood() {
+    for lost in races_lost() {
+        let (store, conditions) = observed();
+        let full = StoreError::unwritable(cause());
+        assert!(store.landed::<()>(Err(full.clone()), Landed::Work).is_err());
+        assert!(store.landed::<()>(Err(lost.clone()), Landed::Work).is_err());
+        assert_eq!(
+            conditions.readiness().conditions,
+            vec![RuntimeCondition::Unwritable as i32],
+            "{lost:?}"
+        );
+        assert_eq!(
+            conditions.readiness().failures[0].cause,
+            Some(full.to_wire()),
+            "{lost:?}: with the disk's own failure"
+        );
+    }
+}
+
+/// Why (decision 14.200): the test write is a write. One that lands clears
+/// UNWRITABLE, one the medium refuses sets it; and one that found the store
+/// lost says so, though no call of an application's met it.
+#[tokio::test]
+async fn a_probe_sets_and_clears_unwritable_as_a_write_does() {
     let (store, conditions) = observed();
-    let full: Result<(), StoreError> = Err(StoreError::unwritable(cause()));
-    assert!(store.wrote(full).is_err());
-    assert!(conditions.holds(RuntimeCondition::Unwritable));
+    let full = StoreError::unwritable(cause());
+    store.inner().refuse_writes(Some(full.clone()));
+    assert_eq!(store.probe().await, Err(full));
+    assert_eq!(
+        conditions.readiness().conditions,
+        vec![RuntimeCondition::Unwritable as i32]
+    );
+    store.inner().refuse_writes(None);
+    assert_eq!(store.probe().await, Ok(()));
+    assert!(conditions.readiness().conditions.is_empty());
+    let lost = StoreError::Lost { cause: cause() };
+    store.inner().refuse_writes(Some(lost.clone()));
+    assert_eq!(store.probe().await, Err(lost));
+    assert!(conditions.holds(RuntimeCondition::StoreLost));
+}
+
+/// Why: a write that changes nothing asks nothing of the disk, and a store
+/// answers it well on a full one: an append of no page, a clear of entries
+/// already cleared, a feed's cursor kept where it already stood. Read as a
+/// landed write, any of them would report a full disk writable, a clear at
+/// every turn of the relay.
+#[tokio::test]
+async fn a_write_that_changes_nothing_leaves_unwritable_as_it_stood() {
+    use angzarr_ports::{Changes, FeedCursors, Outbox};
+    let (store, conditions) = observed();
+    store
+        .inner()
+        .refuse_writes(Some(StoreError::unwritable(cause())));
+    assert!(append(&store).await.is_err());
+    store.inner().refuse_writes(None);
+
+    assert_eq!(store.clear("saga", &[]).await, Ok(0));
+    assert!(conditions.holds(RuntimeCondition::Unwritable), "a clear");
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
-    let moved: Result<(), StoreError> = Err(StoreError::reactor_state_moved(
-        "order-mailer",
-        stream,
-        1,
-        2,
-    ));
-    assert!(store.wrote(moved).is_err());
-    assert!(!conditions.holds(RuntimeCondition::Unwritable));
+    let empty = Write::append("order", stream, 0, &[]);
+    assert!(store.write(empty).await.is_ok());
+    assert!(conditions.holds(RuntimeCondition::Unwritable), "an append");
+    let cursor = store.changes_cursor().await.unwrap();
+    assert_eq!(store.keep_feed_cursor("bus", &cursor).await, Ok(()));
+    assert!(conditions.holds(RuntimeCondition::Unwritable), "a cursor");
+}
+
+/// Why: keeping a feed's cursor is a write. A full disk refusing it, taken
+/// for a read the medium refused, would report a store unreadable that
+/// answers every read, and leave UNWRITABLE unset, so the bus would not
+/// pause and the disk would not be tested.
+#[tokio::test]
+async fn a_feed_cursor_the_medium_refuses_to_keep_sets_unwritable() {
+    use angzarr_ports::{Changes, FeedCursors};
+    let (store, conditions) = observed();
+    let cursor = store.changes_cursor().await.unwrap();
+    store
+        .inner()
+        .refuse_writes(Some(StoreError::unwritable(cause())));
+    assert!(store.keep_feed_cursor("bus", &cursor).await.is_err());
+    assert_eq!(
+        conditions.readiness().conditions,
+        vec![RuntimeCondition::Unwritable as i32]
+    );
 }
 
 /// `health.md` §3 and §5: a read the medium refuses is STORE_UNREADABLE,
@@ -120,8 +189,8 @@ fn a_read_sets_unreadable_and_a_lost_or_damaged_store_stays_so() {
     let lost: Result<(), StoreError> = Err(StoreError::Lost { cause: cause() });
     assert!(store.answered(lost).is_err());
     let damaged: Result<(), StoreError> = Err(StoreError::Damaged { cause: cause() });
-    assert!(store.wrote(damaged).is_err());
-    assert!(store.wrote(Ok(())).is_ok());
+    assert!(store.landed(damaged, Landed::Work).is_err());
+    assert!(store.landed(Ok(()), Landed::Work).is_ok());
     assert!(store.answered(Ok(())).is_ok());
     assert_eq!(
         conditions.readiness().conditions,
@@ -175,7 +244,7 @@ fn conflict_then(rollback: StoreError) -> StoreError {
 fn a_cascade_sets_the_condition_of_every_error_it_holds() {
     let (store, conditions) = observed();
     let lost = conflict_then(StoreError::Lost { cause: cause() });
-    assert!(store.wrote::<()>(Err(lost.clone())).is_err());
+    assert!(store.landed::<()>(Err(lost.clone()), Landed::Work).is_err());
     assert!(conditions.holds(RuntimeCondition::StoreLost));
     assert!(!conditions.statuses().liveness, "a lost store is liveness");
 
@@ -190,14 +259,13 @@ fn a_cascade_sets_the_condition_of_every_error_it_holds() {
     assert!(conditions.holds(RuntimeCondition::StoreDamaged));
 }
 
-/// The ruling as it meets the race rule (`health.md` §4): a refusal the
-/// store is sure of clears UNWRITABLE, but not when an error in its wake
-/// is the medium refusing; that sets UNWRITABLE.
+/// The same ruling for UNWRITABLE: a race lost sets nothing by itself, but
+/// an error in its wake that is the medium refusing sets it.
 #[test]
 fn a_sure_refusal_whose_rollback_the_medium_refuses_sets_unwritable() {
     let (store, conditions) = observed();
     let refused = conflict_then(StoreError::unwritable(cause()));
-    assert!(store.wrote::<()>(Err(refused)).is_err());
+    assert!(store.landed::<()>(Err(refused), Landed::Work).is_err());
     assert!(conditions.holds(RuntimeCondition::Unwritable));
 }
 
@@ -220,6 +288,13 @@ async fn contention_in_a_cascades_wake_continues_the_watchs_run() {
     assert!(append(&store).await.is_err());
     watch.tick();
     assert!(conditions.holds(RuntimeCondition::StoreLocked));
+}
+
+/// An outbox entry of `owner`'s kept in `store`: its id.
+async fn owed_by(store: &MemoryStore, owner: &str) -> Uuid {
+    let entries = [angzarr_ports::contract::entry(7, owner, 1)];
+    angzarr_ports::contract::put_outbox(store, &entries).await;
+    entries[0].id
 }
 
 /// A memory store whose calls on the ports a bus is served on answer
@@ -491,8 +566,8 @@ async fn the_waiting_streams_the_medium_refuses_set_unreadable_until_answered() 
 
 /// Decision 14.164 (`health.md` §4): the relay's clear of what it
 /// delivered is a write of this process's, so the medium refusing it sets
-/// UNWRITABLE, and a clear that commits clears it; the watch is told each
-/// outcome, so a clear that commits ends a run of contention.
+/// UNWRITABLE, and a clear that lands clears it; the watch is told each
+/// outcome, so a clear that lands ends a run of contention.
 #[tokio::test]
 async fn an_outbox_clear_the_medium_refuses_sets_unwritable_until_one_commits() {
     use angzarr_ports::Outbox;
@@ -512,7 +587,8 @@ async fn an_outbox_clear_the_medium_refuses_sets_unwritable_until_one_commits() 
     watch.tick();
     assert!(conditions.holds(RuntimeCondition::StoreLocked));
     store.inner().refuse(None);
-    assert_eq!(store.clear("saga", &[]).await, Ok(0));
+    let id = owed_by(&store.inner().store, "saga").await;
+    assert_eq!(store.clear("saga", &[id]).await, Ok(1));
     assert!(conditions.readiness().conditions.is_empty());
 }
 

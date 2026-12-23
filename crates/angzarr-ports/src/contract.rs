@@ -629,6 +629,43 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
     assert_eq!(store.covers("account").await, Ok(vec![]));
 }
 
+/// Why: a runtime tests a store it may be losing writes on, again and
+/// again, for as long as its medium refuses them. A test write that left
+/// anything (an event, a stream, a position, a snapshot, another identity)
+/// would be a write no one made, one more at each test; and one a sound
+/// store refused would keep its runtime drained for good.
+pub async fn a_probe_lands_and_leaves_the_store_as_it_was<S: Store>(store: S) {
+    let s = main_stream("account", 1);
+    let k = key("h", s);
+    let first = snapshot(0, "1");
+    let marks = [mark(k, 0, 1)];
+    let held = Write {
+        events: Some(Append {
+            stream: s,
+            expected: 0,
+            pages: &[page(0, 1)],
+            snapshot: Some(&first),
+        }),
+        marks: &marks,
+        ..Write::by(k.handler)
+    };
+    store.write(held).await.unwrap();
+    let identity = store.identity().await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(store.probe().await, Ok(()), "a sound store lands it");
+    }
+    assert_eq!(store.read(s, 0, None).await.unwrap().pages, [page(0, 1)]);
+    assert_eq!(store.covers("account").await, Ok(vec![s.to_cover()]));
+    assert_eq!(store.position(k).await, Ok(stands(1)));
+    assert_eq!(store.read_snapshot(s).await, Ok(Some(first)));
+    assert_eq!(store.identity().await.unwrap(), identity, "its identity");
+    assert_eq!(
+        append(&store, s, 1, &[page(1, 2)]).await,
+        Ok(2),
+        "the next write goes on from where the last left the stream"
+    );
+}
+
 // ----------------------------------------------------------- base: reads
 
 pub async fn read_is_bounded_by_from_and_to<S: Store>(store: S) {
@@ -7642,6 +7679,7 @@ macro_rules! store_contract {
             append_checks_the_expected_length_and_continuity,
             append_refuses_a_stale_first_sequence,
             an_empty_append_checks_and_creates_nothing,
+            a_probe_lands_and_leaves_the_store_as_it_was,
             read_is_bounded_by_from_and_to,
             a_read_of_no_such_stream_is_empty_at_zero,
             a_read_past_the_end_is_empty_but_knows_the_end,

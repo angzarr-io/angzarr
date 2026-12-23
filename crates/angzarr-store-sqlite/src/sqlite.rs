@@ -56,7 +56,8 @@ use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    bad_identity, damaged, no_data_version, unavailable, undecodable, Damage, SqlError,
+    another_store, bad_identity, damaged, no_data_version, unavailable, undecodable, Damage,
+    SqlError,
 };
 use crate::returns::{HandOver, Taken};
 use crate::schema::{ReactorStates, Snapshots};
@@ -283,6 +284,43 @@ impl Conn {
         self.ended(&mut conn, done).await
     }
 
+    /// A test write on `conn`: the store's identity changed and changed
+    /// back, committed, telling no follower and marking no change, for
+    /// nothing changed; rolled back as [`Conn::written`] is where it fails.
+    /// `opened` for it, `conn` may have reached another file than the
+    /// store's: one whose identity is not the store's own is not written.
+    async fn tested(&self, conn: &mut SqliteConnection, opened: bool) -> Result<(), StoreError> {
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let tx = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(unavailable)?;
+        let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            let identity = ex.identity().await?;
+            if opened && identity != self.own_identity().await? {
+                return Err(another_store());
+            }
+            let identity = identity.into_bytes();
+            ex.execute(statements::set_identity(identity.map(|byte| !byte)))
+                .await?;
+            ex.execute(statements::set_identity(identity)).await
+        };
+        let done = self.committed(tx, body, |_| {}).await;
+        self.ended(conn, done).await.map(drop)
+    }
+
+    /// The identity of the file the store's own connections reach, read on
+    /// the watch's: never one of the calls', which a store with a single
+    /// one could be waiting for.
+    async fn own_identity(&self) -> Result<Uuid, StoreError> {
+        let mut own = Exec {
+            conn: self.watching().await?,
+            sent: &self.sent,
+            touched: Vec::new(),
+        };
+        own.identity().await
+    }
+
     /// `body` on `tx`, then its `COMMIT`, `ending` given the streams it
     /// touched before that is sent.
     async fn committed<T>(
@@ -375,7 +413,8 @@ impl SqliteStore {
     }
 
     /// The store over `connections`, the host's: it reads and writes with
-    /// them and opens none of its own. Several stores over the same
+    /// them and opens none of its own, but for a test write where they were
+    /// given the way to ([`EventStore::probe`]). Several stores over the same
     /// connections (or clones of them) share them, and their commit signal.
     pub fn over(connections: SqliteConnections) -> SqliteStore {
         SqliteStore::on(connections, &MIGRATOR)
@@ -739,6 +778,14 @@ struct Exec<'a, C> {
 impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     fn count(&self) {
         self.sent.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The store's identity. One not sixteen bytes long is damage.
+    async fn identity(&mut self) -> Result<Uuid, StoreError> {
+        let rows = self.rows(statements::store_identity()).await?;
+        let row = rows.first().ok_or_else(no_data_version)?;
+        let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
+        Uuid::from_slice(&bytes).map_err(|_| bad_identity(bytes.len()))
     }
 
     /// The rows `statement` answers.
@@ -1549,14 +1596,9 @@ impl EventStore for SqliteStore {
     /// one read. One not sixteen bytes long is damage.
     async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
         self.conn
-            .moment(async |moment| {
-                let rows = moment.rows(statements::store_identity()).await?;
-                let row = rows.first().ok_or_else(no_data_version)?;
-                let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-                let identity = Uuid::from_slice(&bytes);
-                identity.map(Some).map_err(|_| bad_identity(bytes.len()))
-            })
+            .moment(async |moment| moment.identity().await)
             .await
+            .map(Some)
     }
 
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
@@ -1621,6 +1663,36 @@ impl EventStore for SqliteStore {
             .await?
             .find_command(stream, command_id)
             .await
+    }
+
+    /// The store's identity (migration 0017) changed and changed back, in
+    /// one `BEGIN IMMEDIATE` transaction ([`Conn::tested`]). Not set to what
+    /// it is: SQLite writes nothing for that, and says ok on a full disk.
+    ///
+    /// Over connections [`crate::connect`] made to a file, on a connection
+    /// opened for it and closed after it (ruling 72), one at a time, never
+    /// creating the file: so a file deleted, or that this process may no
+    /// longer write, fails it, and another store's in its place is this one
+    /// lost (`angzarr-store-sqlite-another-store`). In memory, and over a
+    /// host's own pools, on a connection of the calls' pool: a full disk
+    /// fails it, but a file deleted, replaced or made read-only since that
+    /// connection was opened does not.
+    async fn probe(&self) -> Result<(), StoreError> {
+        let held = self.conn.held.held();
+        let Some(probing) = &held.probing else {
+            return self
+                .conn
+                .tested(&mut *self.conn.acquire().await?, false)
+                .await;
+        };
+        let _turn = probing.turn.acquire(1).await;
+        #[cfg(test)]
+        held.opened.fetch_add(1, Ordering::Relaxed);
+        let mut conn = probing.connect().await.map_err(unavailable)?;
+        let tested = self.conn.tested(&mut conn, true).await;
+        // Its answer is the test's: a close that fails leaves nothing open.
+        let _ = conn.close().await;
+        tested
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
@@ -2668,6 +2740,10 @@ mod handover_tests;
 #[cfg(test)]
 #[path = "held.test.rs"]
 mod held_tests;
+
+#[cfg(test)]
+#[path = "probe_write.test.rs"]
+mod probe_write_tests;
 
 #[cfg(test)]
 #[path = "runtime_state.test.rs"]

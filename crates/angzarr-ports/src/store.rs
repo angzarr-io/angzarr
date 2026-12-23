@@ -422,6 +422,25 @@ pub trait EventStore: MaybeSend + MaybeSync {
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
+    /// A test write: whether the store's medium takes writes, answered as a
+    /// write that lands or fails is (decision 14.200; angzarr-project's
+    /// `health.md` section 4). What a runtime whose medium refused a write
+    /// asks, on its host's time, to find that it takes them again.
+    ///
+    /// - It reaches the medium as a write does: a store that would answer
+    ///   without asking it (one whose bytes would not change) has answered
+    ///   nothing.
+    /// - It leaves nothing: what the store holds, and what its change feed
+    ///   and its followers tell, is the same after it, landed or failed.
+    /// - It never makes a store that is not there.
+    ///
+    /// A small write may land where a larger one is refused, so one that
+    /// lands says the medium takes a write, not that it takes every write.
+    /// A store with no medium to refuse a write (in memory) lands it.
+    /// Required, with no default: a store wrapping another that did not
+    /// pass it on would report a full disk writable.
+    fn probe(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
+
     /// [`EventStore::write`], `hook` told while the write holds the store's
     /// write lock ([`crate::LockHeld`]): from the moment it takes the lock
     /// until it commits or rolls back, never while it waits for it
@@ -1562,6 +1581,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
         (**self).covers(aggregate)
+    }
+    fn probe(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
+        (**self).probe()
     }
     fn write_hooked(
         &self,
