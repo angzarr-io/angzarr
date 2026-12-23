@@ -8,7 +8,7 @@ Software reacts and responds. Something happens, other parts must act on it, and
 
 Recording what happened puts reacting first. Any part can respond to an event without the part that recorded it knowing, new reactions can be added later, and the history and as many views as readers need come with it.
 
-Few teams work this way, because the plumbing is hard: storing events, delivering them in order, retrying, spotting repeats, recovering. It is harder still outside the few languages that have a framework for it.
+Few teams work this way, because the plumbing is hard: getting every event to everything that responds to it, in order, retrying, spotting repeats, recovering, and keeping it all. It is harder still outside the few languages that have a framework for it.
 
 ## Approach
 
@@ -16,7 +16,7 @@ angzarr is a CQRS and event-sourcing framework: the base that applications are b
 
 It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The interfaces are the same gRPC services in both.
 
-The application writes small pieces of business logic. angzarr stores their events, routes messages between them, and delivers each stream's events in order.
+The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader touches the write side, and no command writes a read model.
