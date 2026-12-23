@@ -446,11 +446,11 @@ fn the_calls_that_wait_are_counted_until_they_start_or_leave() {
 fn closed_lanes_give_calls_alone_and_name_every_book_owed() {
     let mut lanes = after(held(seconds(5)));
     lanes.notice(wrote(2, 1));
+    assert_eq!(next(&mut lanes), book(2, 1));
     lanes.notice(wrote(3, 2));
     lanes.call(ledger(3), 'a');
     lanes.call(ledger(3), 'b');
     lanes.notice(wrote(4, 4));
-    assert_eq!(next(&mut lanes), book(2, 1));
     lanes.close();
 
     assert_eq!(next(&mut lanes), call(3, 'a'));

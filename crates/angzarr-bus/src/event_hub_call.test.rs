@@ -86,12 +86,13 @@ fn a_call_hands_what_came_before_its_events_first() {
 #[test]
 fn a_call_does_not_queue_behind_the_streams_that_wait() {
     let mut world = World::new();
-    let hub = world.start(1);
+    let hub = world.start_fed(1);
     let open = world.ledger.waits_on(1);
-    world.disk.commit(1, 1);
-    world.run();
-    for root in 2..=101 {
+    for root in 1..=101 {
         world.disk.commit(root, 1);
+        // Told of one by one, for they wait in the order they are told of.
+        drop(hub.tell(&key(root), 1));
+        world.run();
     }
     let called = call(&world, &hub, 102, 0);
     world.run();

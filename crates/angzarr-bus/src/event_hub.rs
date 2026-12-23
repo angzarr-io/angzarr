@@ -11,7 +11,8 @@
 //! - **the handler's own marks** ([`Hub::take_up`]), which the host asks for
 //!   at a start and after whatever releases a stream.
 //!
-//! A free instance takes the stream waiting longest and gives it one turn:
+//! A free instance takes the stream waiting longest, one that a caller waits
+//! for before all others, and gives it one turn:
 //! the handler's position is read, one book is read from it
 //! ([`Events`]), and the [`Handler`] is given it. The hub keeps no position
 //! and no event: the store is asked at each turn, so a position moved, reset
@@ -64,7 +65,9 @@
 //! A caller that waits for the handler's answer is a call of the component
 //! ([`Step::call`]), and shares the stream's one entry with everything above:
 //! it runs in the stream's turn, never beside a book, and is tried at once on a
-//! held stream. It begins and ends the stream's turn here as a book does, so
+//! held stream. It takes the next free instance, before every stream nobody
+//! waits for, and reads its stream from the handler's position: what waited
+//! there is handled with it. It begins and ends the stream's turn here as a book does, so
 //! the messages that come meanwhile wait for its end; and one that left the
 //! stream as it was, being cancelled before its write, leaves the mark
 //! standing and the hold running.
@@ -423,6 +426,8 @@ impl<H: Handler> Hub<H> {
     /// on, and wait for its answer: the synchronous call. It shares the
     /// stream's one entry with whatever else tells of it, so an event is
     /// handed once, by the call or by its commit's notice, whichever is first.
+    /// It goes before the streams nobody waits for, so a host that never stops
+    /// calling can keep those waiting.
     ///
     /// A stream that is held is tried at once, and that attempt's failure is
     /// the call's answer. One a letter, a halt or a suspension keeps the
