@@ -15,6 +15,7 @@ angzarr is a CQRS and event-sourcing framework, supplied as a library. The appli
 
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
 - **Events drive everything else.** Handlers are told of events and react.
+- **Business logic sits behind gRPC.** angzarr drives all of it by calling gRPC services, so it can be written in any language and run in angzarr's process or its own.
 - **The system is eventually consistent.** A handler that missed something catches up on one root when that root's next event arrives, or when a person asks for it.
 
 ## Target Users
@@ -109,8 +110,8 @@ Within angzarr, routing, addressing and storage are never left to business code.
 ### The host is in control
 angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
 
-### Every contract between components is a gRPC service
-In one process the same calls are made without the network, never through a second interface.
+### Business logic is driven through gRPC
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, upcaster), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. angzarr calls the business logic; the business logic does not call angzarr. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
 
 ## Success Metrics
 
