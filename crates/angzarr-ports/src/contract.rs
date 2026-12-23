@@ -1456,27 +1456,37 @@ pub async fn a_forgotten_position_takes_its_reactors_state_with_it<S: Store>(sto
 
 /// Why: the condition is for a race; a reactor alone never meets it. Each
 /// of its writes lands over what it read: the first, over none, the next,
-/// and one after its position, and with it its state, was forgotten.
+/// and one after its position, and with it its state, was forgotten. Its
+/// writes are counted from 1, and from 1 again after that: a removed state
+/// leaves nothing behind, its count neither.
 pub async fn a_reactor_alone_writes_its_state_time_after_time<S: Store>(store: S) {
     let k = key("order-mailer", main_stream("order", 1));
-    for rules in ["one", "two", "three"] {
+    for (version, rules) in (1..).zip(["one", "two", "three"]) {
         let read = store.read_reactor_state(k).await.unwrap();
         let next = snapshot(0, rules);
         assert_eq!(
             answer(&store, k, &read, &next).await,
             Ok(Written::default())
         );
-        assert_eq!(state_of(&store, k).await, Ok(Some(next)), "{rules}");
+        let state = Some(next);
+        assert_eq!(
+            store.read_reactor_state(k).await,
+            Ok(ReactorState { version, state })
+        );
     }
     put(&store, k, 0).await.unwrap();
     let read = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(read.state, None, "forgotten");
+    assert_eq!(read, ReactorState::default(), "forgotten, its count too");
     let anew = snapshot(0, "anew");
     assert_eq!(
         answer(&store, k, &read, &anew).await,
         Ok(Written::default())
     );
-    assert_eq!(state_of(&store, k).await, Ok(Some(anew)));
+    let (version, state) = (1, Some(anew));
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(ReactorState { version, state })
+    );
 }
 
 /// Why: two live copies of a reactor each answer a refusal of another
@@ -1547,6 +1557,37 @@ pub async fn a_state_read_before_a_reset_is_not_put_back_after_it<S: Store>(stor
         "the state it read was removed"
     );
     assert_eq!(state_of(&store, k).await, Ok(None), "still none");
+}
+
+/// Why: a write may put its position back to the start and carry the state
+/// to start from. Judged after the reset, a write made on the current state
+/// would be refused, and one that expects none would land over a state it
+/// never read.
+pub async fn a_state_in_the_write_that_resets_replaces_the_one_before<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    let before = snapshot(0, "before");
+    put_state(&store, k, 1, &before).await.unwrap();
+    let read = store.read_reactor_state(k).await.unwrap();
+    let anew = snapshot(0, "anew");
+    let marks = [mark(k, 1, 0)];
+    let reset = |expected| Write {
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected,
+            state: &anew,
+        }),
+        ..Write::marks(k.handler, &marks)
+    };
+    assert_eq!(
+        store.write(reset(0)).await,
+        state_moved(k, &ReactorState::default(), &read),
+        "one is kept where it expects none"
+    );
+    assert_eq!(store.position(k).await, Ok(1), "no reset either");
+    assert_eq!(state_of(&store, k).await, Ok(Some(before)));
+    store.write(reset(read.version)).await.unwrap();
+    assert_eq!(store.position(k).await, Ok(0));
+    assert_eq!(state_of(&store, k).await, Ok(Some(anew)));
 }
 
 // ------------------------------------------------------- base: positions
@@ -6629,7 +6670,8 @@ fn reactor_state(stream: StreamRef<'_>, reactor: &str, state: Snapshot) -> Impor
 
 /// Why: a reactor carried without its state goes on from nothing. An
 /// imported state reads back as its reactor's on its stream, counted, and
-/// as no other's nor the stream's snapshot.
+/// as no other's nor the stream's snapshot. It is at version 1, as one
+/// written once: at 0 a writer that read none would replace it.
 pub async fn an_imported_reactor_state_reads_back<S>(store: S)
 where
     S: Store + Import,
@@ -6641,7 +6683,11 @@ where
     let landed = imported(&store, &rows, "a reactor's state").await;
     assert_eq!(landed.reactor_states, 1, "counted");
     let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
-    assert_eq!(state_of(&store, mailer).await, Ok(Some(state)));
+    let (version, state) = (1, Some(state));
+    assert_eq!(
+        store.read_reactor_state(mailer).await,
+        Ok(ReactorState { version, state })
+    );
     assert_eq!(state_of(&store, biller).await, Ok(None));
     assert_eq!(store.read_snapshot(s).await, Ok(None), "no snapshot");
 }
@@ -6939,6 +6985,7 @@ macro_rules! store_contract {
             two_writers_of_one_state_land_the_first_alone,
             two_first_states_of_a_reactor_land_the_first_alone,
             a_state_read_before_a_reset_is_not_put_back_after_it,
+            a_state_in_the_write_that_resets_replaces_the_one_before,
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
             a_mark_lands_only_over_the_position_it_expects,

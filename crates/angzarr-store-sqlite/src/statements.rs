@@ -1763,6 +1763,13 @@ pub(crate) fn snapshot_of<T: KeepsSnapshots>(key: SnapshotKey) -> SelectStatemen
         .to_owned()
 }
 
+/// Row `(state, wire, version)`: the reactor's state at `key`.
+pub(crate) fn reactor_state(key: SnapshotKey) -> SelectStatement {
+    snapshot_of::<ReactorStates>(key)
+        .column(ReactorStates::Version)
+        .to_owned()
+}
+
 #[cfg(feature = "purge")]
 /// Delete the stream's own events `from <= sequence < to`, and with them
 /// the command ids recorded in their rows.
@@ -1824,7 +1831,8 @@ pub(crate) fn delete_snapshots() -> DeleteStatement {
     Query::delete().from_table(Snapshots::Table).to_owned()
 }
 
-/// Keep `snapshot` in `T` at `key`, replacing the one before.
+/// Keep `snapshot` in `T` at `key`, replacing the one before; where `T`
+/// counts a row's writes, at version 1, or one past the one replaced.
 pub(crate) fn upsert_snapshot<T: KeepsSnapshots>(
     ((aggregate, edition, root), reactor): SnapshotKey,
     snapshot: &Snapshot,
@@ -1837,16 +1845,22 @@ pub(crate) fn upsert_snapshot<T: KeepsSnapshots>(
     }
     values.push(snapshot.encode_to_vec().into());
     values.push(i64::from(WireVersion::CURRENT.0).into());
+    let mut columns = key.clone();
+    columns.extend([T::SNAPSHOT, T::WIRE]);
+    let mut replace = OnConflict::columns(key);
+    replace.update_columns([T::SNAPSHOT, T::WIRE]);
+    if let Some(column) = T::VERSION {
+        columns.push(column);
+        values.push(literal(1));
+        let stored = Expr::col((T::TABLE, column));
+        replace.value(column, stored.add(literal(1)));
+    }
     Ok(Query::insert()
         .into_table(T::TABLE)
-        .columns(key.iter().copied().chain([T::SNAPSHOT, T::WIRE]))
+        .columns(columns)
         .values(values)
         .map_err(unavailable)?
-        .on_conflict(
-            OnConflict::columns(key)
-                .update_columns([T::SNAPSHOT, T::WIRE])
-                .to_owned(),
-        )
+        .on_conflict(replace)
         .to_owned())
 }
 

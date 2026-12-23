@@ -312,8 +312,8 @@ struct Data {
     snapshots: Arc<BTreeMap<Key, Snapshot>>,
     positions: Arc<BTreeMap<PositionPlace, u64>>,
     /// Each reactor's state on each stream it reacts to, keyed as its
-    /// position there is.
-    reactor_states: Arc<BTreeMap<PositionPlace, Snapshot>>,
+    /// position there is, with its version ([`crate::ReactorState`]).
+    reactor_states: Arc<BTreeMap<PositionPlace, (u64, Snapshot)>>,
     /// Pending outbox entries, oldest write first (which keeps each
     /// stream's order; the contract promises none across streams).
     outbox: Arc<Vec<OutboxEntry>>,
@@ -406,7 +406,8 @@ impl Data {
     }
 
     /// `owner`'s positions moved by `marks`, one put to 0 taking its state
-    /// on the stream with it; then `reactor_state`, kept where it is keyed.
+    /// on the stream with it; then `reactor_state`, kept where it is keyed,
+    /// one version past the one there (1 where none is).
     fn land_marks(
         &mut self,
         owner: &str,
@@ -421,8 +422,41 @@ impl Data {
             Arc::make_mut(&mut self.positions).insert(at, mark.next);
         }
         if let Some((at, kept)) = reactor_state {
-            Arc::make_mut(&mut self.reactor_states).insert(at, kept);
+            let version = self.state_version(&at) + 1;
+            Arc::make_mut(&mut self.reactor_states).insert(at, (version, kept));
         }
+    }
+
+    /// The reactor's state `write` carries, where it is kept: its stream's
+    /// edition holding ([`Data::edition_holds`]), and refused
+    /// [`StoreError::ReactorStateMoved`] unless the state there is at the
+    /// version the write expects.
+    fn state_admitted(
+        &self,
+        write: &Write<'_>,
+        landing: Option<&Key>,
+    ) -> Result<Option<(PositionPlace, Snapshot)>, StoreError> {
+        let Some(kept) = write.reactor_state else {
+            return Ok(None);
+        };
+        let k = key(kept.stream);
+        self.edition_holds(&k, landing)?;
+        let at = (k, write.owner.to_string());
+        let actual = self.state_version(&at);
+        if actual != kept.expected {
+            return Err(StoreError::reactor_state_moved(
+                write.owner,
+                kept.stream,
+                kept.expected,
+                actual,
+            ));
+        }
+        Ok(Some((at, kept.state.clone())))
+    }
+
+    /// The version the reactor's state at `at` is at: 0 while none is kept.
+    fn state_version(&self, at: &PositionPlace) -> u64 {
+        (self.reactor_states.get(at)).map_or(0, |(version, _)| *version)
     }
 
     /// The dead letters about stream `k`, in key order.
@@ -541,7 +575,7 @@ impl Data {
         rows.extend(
             (self.reactor_states.iter())
                 .filter(|((on, _), _)| on == k)
-                .map(|((_, reactor), state)| ExportRow::ReactorState {
+                .map(|((_, reactor), (_, state))| ExportRow::ReactorState {
                     stream: stream.clone(),
                     reactor: reactor.clone(),
                     stored: state.encode_to_vec(),
@@ -1053,18 +1087,7 @@ impl EventStore for MemoryStore {
             }
             state.data.edition_holds(&k, landing_key.as_ref())?;
         }
-        let reactor_state = match write.reactor_state {
-            Some(crate::StateWrite {
-                stream,
-                state: kept,
-                ..
-            }) => {
-                let k = key(stream);
-                state.data.edition_holds(&k, landing_key.as_ref())?;
-                Some(((k, write.owner.to_string()), kept.clone()))
-            }
-            None => None,
-        };
+        let reactor_state = state.data.state_admitted(&write, landing_key.as_ref())?;
         let letters = write
             .dead_letters
             .iter()
@@ -1154,11 +1177,13 @@ impl SnapshotStore for MemoryStore {
         key: PositionKey<'_>,
     ) -> Result<crate::ReactorState, StoreError> {
         let state = self.lock();
-        // RED: no version is kept, and `write` checks none.
-        Ok(crate::ReactorState {
-            version: 0,
-            state: state.data.reactor_states.get(&place(key)).cloned(),
-        })
+        let kept = state.data.reactor_states.get(&place(key)).cloned();
+        Ok(
+            kept.map_or_else(Default::default, |(version, state)| crate::ReactorState {
+                version,
+                state: Some(state),
+            }),
+        )
     }
 }
 
@@ -1772,7 +1797,7 @@ impl Import for MemoryStore {
         let states = Arc::make_mut(&mut data.reactor_states);
         for (stream, reactor, state) in &plan.reactor_states {
             let at = (key(StreamRef::try_from(stream)?), reactor.clone());
-            states.insert(at, state.clone());
+            states.insert(at, (1, state.clone()));
         }
         let letters = Arc::make_mut(&mut data.dead_letters);
         for kept in &plan.dead_letters {

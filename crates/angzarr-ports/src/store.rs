@@ -132,8 +132,8 @@ pub struct Write<'a> {
 }
 
 /// A write's owner's state (a reactor's) replaced: on `stream`, from the
-/// version its owner read ([`ReactorState::version`]; 0 when none was ever
-/// written) to `state`. Landed only if the stored version is still
+/// version its owner read ([`ReactorState::version`]; 0 when none is
+/// kept) to `state`. Landed only if the stored version is still
 /// `expected` ([`StoreError::ReactorStateMoved`] otherwise): a refusal's
 /// answer moves no position, so nothing else tells two live copies apart
 /// that both read one state. Judged as the write finds the store, before a
@@ -149,10 +149,19 @@ pub struct StateWrite<'a> {
 /// A reactor's state on a stream, as a store reads it.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ReactorState {
-    /// How many times it was changed: 0 until first written, then one more
-    /// for each write of it and each removal (a purge of the stream, the
-    /// position there forgotten). It never goes back, so no two states of
-    /// one reactor on one stream share one.
+    /// How many times it was written since none was kept: 0 while none is,
+    /// 1 at its first write, then one more at each. A removal (a purge of
+    /// the stream, the position there forgotten) deletes the state and its
+    /// version with it, so the next written is at 1 again; an imported one
+    /// is at 1.
+    ///
+    /// **Accepted risk.** A writer that read the state before a removal is
+    /// refused while none is kept, and while the new one's version is not
+    /// the one it read. Once the new count reaches that number the late
+    /// write lands, and replaces the new state unnoticed. It takes a writer
+    /// slower than the removal and every write since; refusing it would
+    /// take a row kept for each state removed, and a removal leaves nothing
+    /// behind.
     pub version: u64,
     /// The state; `None` while none is kept.
     pub state: Option<Snapshot>,

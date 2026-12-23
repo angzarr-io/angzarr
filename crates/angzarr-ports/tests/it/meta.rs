@@ -3108,6 +3108,11 @@ fn the_reactor_state_checks_catch_a_state_landed_over_one_it_did_not_read() {
         broken,
         ReactorStateUnconditional,
     );
+    catches!(
+        a_state_in_the_write_that_resets_replaces_the_one_before,
+        broken,
+        ReactorStateUnconditional,
+    );
     #[cfg(feature = "purge")]
     catches!(
         a_state_read_before_a_purge_is_not_put_back_after_it,

@@ -41,6 +41,7 @@ pub(crate) enum ReactorStates {
     Root,
     Reactor,
     State,
+    Version,
     Wire,
 }
 
@@ -269,6 +270,8 @@ pub(crate) trait KeepsSnapshots: Keyed {
     /// The column telling a stream's rows apart by reactor; none where a
     /// stream has one row, its own.
     const REACTOR: Option<Self>;
+    /// The column counting a row's writes; none where they are not counted.
+    const VERSION: Option<Self>;
     const SNAPSHOT: Self;
     const WIRE: Self;
 }
@@ -276,6 +279,7 @@ pub(crate) trait KeepsSnapshots: Keyed {
 impl KeepsSnapshots for Snapshots {
     const TABLE: Self = Snapshots::Table;
     const REACTOR: Option<Self> = None;
+    const VERSION: Option<Self> = None;
     const SNAPSHOT: Self = Snapshots::Snapshot;
     const WIRE: Self = Snapshots::Wire;
 }
@@ -283,6 +287,7 @@ impl KeepsSnapshots for Snapshots {
 impl KeepsSnapshots for ReactorStates {
     const TABLE: Self = ReactorStates::Table;
     const REACTOR: Option<Self> = Some(ReactorStates::Reactor);
+    const VERSION: Option<Self> = Some(ReactorStates::Version);
     const SNAPSHOT: Self = ReactorStates::State;
     const WIRE: Self = ReactorStates::Wire;
 }

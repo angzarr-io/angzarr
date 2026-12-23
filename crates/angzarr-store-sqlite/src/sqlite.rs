@@ -58,8 +58,8 @@ use crate::error::{
     bad_identity, damaged, no_data_version, unavailable, undecodable, Damage, SqlError,
 };
 use crate::returns::Taken;
-use crate::schema::{KeepsSnapshots, ReactorStates, Snapshots};
-use crate::statements::{SnapshotKey, StoredKey};
+use crate::schema::{ReactorStates, Snapshots};
+use crate::statements::StoredKey;
 use crate::{rows, statements, Dialect, Integrity};
 
 /// SQLite keeps NULLs distinct in a key, so the main timeline is `''`.
@@ -823,35 +823,50 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         &mut self,
         stream: StreamRef<'_>,
     ) -> Result<Option<Snapshot>, StoreError> {
-        self.snapshot_at::<Snapshots>(stream, statements::snapshot_key(stream))
-            .await
+        let key = statements::snapshot_key(stream);
+        let rows = self.rows(statements::snapshot_of::<Snapshots>(key)).await?;
+        let kept = rows.first().map(|row| stored_snapshot(stream, row));
+        kept.transpose()
     }
 
     async fn read_reactor_state(
         &mut self,
         key: PositionKey<'_>,
     ) -> Result<ReactorState, StoreError> {
-        let state = self
-            .snapshot_at::<ReactorStates>(key.stream, statements::reactor_key(key))
-            .await?;
-        // RED: no version is kept, and `put_marks` checks none.
-        Ok(ReactorState { version: 0, state })
+        let of = statements::reactor_key(key);
+        let rows = self.rows(statements::reactor_state(of)).await?;
+        let Some(row) = rows.first() else {
+            return Ok(ReactorState::default());
+        };
+        Ok(ReactorState {
+            version: state_version(row)?,
+            state: Some(stored_snapshot(key.stream, row)?),
+        })
     }
 
-    /// The snapshot `T` keeps at `key`, on `stream`, decoded as the wire
-    /// version that wrote it.
-    async fn snapshot_at<T: KeepsSnapshots>(
+    /// `owner`'s state on `kept`'s stream, checked: refused
+    /// [`StoreError::ReactorStateMoved`] unless it is at the version `kept`
+    /// expects, 0 while none is kept.
+    async fn check_reactor_state(
         &mut self,
-        stream: StreamRef<'_>,
-        key: SnapshotKey,
-    ) -> Result<Option<Snapshot>, StoreError> {
-        let rows = self.rows(statements::snapshot_of::<T>(key)).await?;
-        let Some(row) = rows.first() else {
-            return Ok(None);
-        };
-        let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-        let wire: i64 = row.try_get(1).map_err(unavailable)?;
-        rows::snapshot(&stream.to_cover(), wire, &bytes).map(Some)
+        owner: &str,
+        kept: StateWrite<'_>,
+    ) -> Result<(), StoreError> {
+        let of = statements::reactor_key(PositionKey {
+            handler: owner,
+            stream: kept.stream,
+        });
+        let rows = self.rows(statements::reactor_state(of)).await?;
+        let actual = rows.first().map_or(Ok(0), state_version)?;
+        if actual == kept.expected {
+            return Ok(());
+        }
+        Err(StoreError::reactor_state_moved(
+            owner,
+            kept.stream,
+            kept.expected,
+            actual,
+        ))
     }
 
     /// The first sequence of `stream`'s own rows in its edition: none while
@@ -1005,20 +1020,23 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(Some(next))
     }
 
-    /// The write's positions moved, and its reactor's state on a stream:
-    /// a position forgotten takes the owner's state there with it, and the
-    /// state the write carries lands after.
+    /// The write's positions moved, and its reactor's state on a stream,
+    /// each over the one it expects: a position forgotten takes the owner's
+    /// state there with it, and the state the write carries lands after.
     async fn put_marks(&mut self, write: &Write<'_>) -> Result<(), StoreError> {
         for mark in write.marks {
             self.put_position(write.owner, *mark).await?;
-            if mark.next == 0 {
-                let forgotten = PositionKey {
-                    handler: write.owner,
-                    stream: mark.stream,
-                };
-                self.execute(statements::delete_reactor_state(forgotten))
-                    .await?;
-            }
+        }
+        if let Some(kept) = write.reactor_state {
+            self.check_reactor_state(write.owner, kept).await?;
+        }
+        for mark in write.marks.iter().filter(|mark| mark.next == 0) {
+            let forgotten = PositionKey {
+                handler: write.owner,
+                stream: mark.stream,
+            };
+            self.execute(statements::delete_reactor_state(forgotten))
+                .await?;
         }
         if let Some(StateWrite { stream, state, .. }) = write.reactor_state {
             let key = statements::reactor_key(PositionKey {
@@ -2275,6 +2293,20 @@ fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
     let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
     let cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
     Ok(((aggregate, edition, root), cover))
+}
+
+/// The snapshot in a `(snapshot, wire, ..)` row on `stream`, decoded as the
+/// wire version that wrote it.
+fn stored_snapshot(stream: StreamRef<'_>, row: &SqliteRow) -> Result<Snapshot, StoreError> {
+    let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
+    let wire: i64 = row.try_get(1).map_err(unavailable)?;
+    rows::snapshot(&stream.to_cover(), wire, &bytes)
+}
+
+/// The version in a `(state, wire, version)` row.
+fn state_version(row: &SqliteRow) -> Result<u64, StoreError> {
+    let version: i64 = row.try_get(2).map_err(unavailable)?;
+    Ok(version.unsigned_abs())
 }
 
 /// The snapshot bytes of a row of `statements::export_snapshots`, on

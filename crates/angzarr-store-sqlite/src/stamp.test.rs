@@ -269,8 +269,8 @@ async fn holding_states(path: &std::path::Path, states: &[(&str, Vec<u8>, i64)])
     let mut conn = raw(path).await;
     for (reactor, state, wire) in states {
         sqlx::query(
-            "INSERT INTO reactor_states (domain, edition, root, reactor, state, wire) \
-             VALUES ('tasks', '', ?, ?, ?, ?)",
+            "INSERT INTO reactor_states (domain, edition, root, reactor, state, version, wire) \
+             VALUES ('tasks', '', ?, ?, ?, 1, ?)",
         )
         .bind(ROOT.to_vec())
         .bind(*reactor)
@@ -347,7 +347,8 @@ async fn a_reactors_state_raises_the_stamps_newest() {
         let newer = if over {
             "UPDATE reactor_states SET wire = 2"
         } else {
-            "INSERT INTO reactor_states SELECT domain, edition, root, 'biller', state, 2 \
+            "INSERT INTO reactor_states \
+             SELECT domain, edition, root, 'biller', state, version, 2 \
              FROM reactor_states"
         };
         sqlx::query(newer).execute(&mut conn).await.unwrap();
