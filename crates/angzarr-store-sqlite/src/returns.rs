@@ -176,6 +176,8 @@ impl Returns {
         .await?;
         Ok(Taken {
             conn: Some(conn),
+            #[cfg(feature = "purge")]
+            patience: None,
             home: Arc::clone(self),
         })
     }
@@ -187,12 +189,35 @@ impl Returns {
 pub(crate) struct Taken {
     /// `None` once closed.
     conn: Option<PoolConnection<Sqlite>>,
+    /// The busy timeout, in milliseconds, its way back gives it again:
+    /// `None` while it has its own ([`Taken::waiting_on_no_lock`]).
+    #[cfg(feature = "purge")]
+    patience: Option<i64>,
     home: Arc<Returns>,
 }
 
 impl Taken {
     fn live(&self) -> &PoolConnection<Sqlite> {
         self.conn.as_ref().unwrap_or_else(|| unreachable!("closed"))
+    }
+
+    /// The connection, waiting on no lock from here until it is let go of:
+    /// its busy timeout is 0, and its way back gives it its own again, so a
+    /// caller gone at any point leaves no impatient connection to the next.
+    #[cfg(feature = "purge")]
+    pub(crate) async fn waiting_on_no_lock(
+        &mut self,
+    ) -> Result<&mut SqliteConnection, sqlx::Error> {
+        let own = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&mut **self)
+            .await?;
+        // Before the timeout is changed: the change may land with this
+        // call dropped before its answer.
+        self.patience = Some(own);
+        sqlx::query("PRAGMA busy_timeout = 0")
+            .execute(&mut **self)
+            .await?;
+        Ok(&mut **self)
     }
 
     /// The connection closed, and lost to its pool, which never connects
@@ -230,10 +255,30 @@ impl Drop for Taken {
     /// The emptied `PoolConnection`, dropped after, spawns only sqlx's
     /// upkeep of the pool's size, which a full pool skips.
     fn drop(&mut self) {
+        #[cfg(feature = "purge")]
+        if let Some(own) = self.patience {
+            if let Some(conn) = self.conn.take() {
+                self.home.push(patient_again(conn, own));
+            }
+            return;
+        }
         if let Some(conn) = self.conn.as_mut() {
             self.home.push(conn.return_to_pool());
         }
     }
+}
+
+/// The way back of `conn`, its busy timeout `own` milliseconds again first.
+#[cfg(feature = "purge")]
+async fn patient_again(mut conn: PoolConnection<Sqlite>, own: i64) {
+    let again = sqlx::AssertSqlSafe(format!("PRAGMA busy_timeout = {own}"));
+    // Setting it fails only on a connection whose thread is gone, which
+    // the return's own ping then closes.
+    let _ = sqlx::query(again)
+        .persistent(false)
+        .execute(&mut *conn)
+        .await;
+    conn.return_to_pool().await;
 }
 
 /// A future that is pending once, so whatever holds a connection runs

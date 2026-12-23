@@ -4,7 +4,10 @@
 //! every query whether its bytes are or not, so nothing the store answers
 //! tells the two apart.
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
@@ -188,6 +191,8 @@ async fn a_purge_under_an_open_reader_answers_at_once_and_the_next_pass_overwrit
     assert_waits_its_turn(&store).await;
 
     drop(reader);
+    // Its transaction ends on its connection's own thread: waited for.
+    store.conn().connections().settled().await;
     assert_eq!(store.purge(stream(1), 3).await, Ok(0), "nothing to remove");
     assert_gone(&path);
     store.close().await.unwrap();
@@ -197,9 +202,10 @@ async fn a_purge_under_an_open_reader_answers_at_once_and_the_next_pass_overwrit
 /// lock: one left impatient by a purge that would not wait refuses a later
 /// write that only had to queue.
 async fn assert_waits_its_turn(store: &SqliteStore) {
-    let calls = &store.conn().connections().held().calls;
+    let size = store.conn().connections().held().calls.size();
+    assert!(size > 0, "its connections are held");
     let mut taken = Vec::new();
-    for _ in 0..calls.size() {
+    for _ in 0..size {
         let mut conn = store.connection().await.unwrap();
         let wait: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
             .fetch_one(&mut *conn)
@@ -208,6 +214,50 @@ async fn assert_waits_its_turn(store: &SqliteStore) {
         assert_eq!(u128::try_from(wait), Ok(PATIENT.as_millis()));
         taken.push(conn);
     }
+}
+
+/// Why: a client that cancels a purge drops its future at any point, some
+/// between the connection made to wait on no lock and its own wait given
+/// back. After every one the next purge lands and each connection waits its
+/// turn; one left impatient would refuse writes at random from then on.
+#[tokio::test]
+async fn a_purge_dropped_after_any_poll_leaves_no_connection_impatient() {
+    let path = database();
+    let settings = Settings {
+        connections: 1,
+        busy_timeout: PATIENT,
+        ..Settings::default()
+    };
+    let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());
+    let mut finished = false;
+    for polls in 0..200 {
+        finished = {
+            let mut purge = std::pin::pin!(store.purge(stream(1), 0));
+            polled(purge.as_mut(), polls).await
+        };
+        assert_waits_its_turn(&store).await;
+        assert_eq!(store.purge(stream(1), 0).await, Ok(0), "poll {polls}");
+        if finished {
+            break;
+        }
+    }
+    assert!(finished, "the purge ran to its end within the polls tried");
+    store.close().await.unwrap();
+}
+
+/// `call` polled up to `polls` times: whether it ended. Between polls the
+/// connection's thread is let answer, so the polls reach the call's later
+/// steps; what is asserted depends on where a drop falls, never on how long
+/// this takes.
+async fn polled(mut call: Pin<&mut impl Future>, polls: usize) -> bool {
+    let mut cx = Context::from_waker(Waker::noop());
+    for _ in 0..polls {
+        if call.as_mut().poll(&mut cx).is_ready() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    false
 }
 
 /// Why: a host may keep the file in its rollback journal

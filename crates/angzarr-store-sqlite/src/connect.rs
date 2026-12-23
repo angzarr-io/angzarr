@@ -76,7 +76,8 @@ pub struct Settings {
     pub backer: Option<Backer>,
     /// What every connection to a file is made from: the host's pragmas
     /// on it (`synchronous`, `cache_size`, `mmap_size`, ...). The file, the
-    /// busy timeout, read-only and creating the file are set over it.
+    /// busy timeout, read-only, creating the file and, on a connection that
+    /// writes, `secure_delete` (always on) are set over it.
     pub options: SqliteConnectOptions,
 }
 

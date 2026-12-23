@@ -22,7 +22,10 @@ use crate::returns::{Returns, Taken};
 ///
 /// - `calls`: the connections its reads and writes run on, side by side.
 ///   A write is `BEGIN IMMEDIATE`, so they must be able to write (a store
-///   over read-only ones refuses every write, `unavailable`).
+///   over read-only ones refuses every write, `unavailable`). Each has
+///   `secure_delete` on, or what its writes replace and what SQLite moves
+///   between pages stays in the file, out of reach of a later purge; a
+///   purge turns it on for itself, whoever made its connection.
 /// - `reads`: the connections its read units read on, one held by each
 ///   unit while it is open. Kept apart from `calls`, so units open at once
 ///   never leave the store without a connection to write on; read-only, so
