@@ -410,7 +410,7 @@ impl Data {
             }
             let position = Position {
                 next: mark.next,
-                waiting: (mark.waiting.as_ref()).map(|waiting| Waiting::of_code(waiting.code())),
+                waiting: (mark.waiting.as_ref()).map(|waiting| Waiting::of(waiting.code(), None)),
             };
             Arc::make_mut(&mut self.positions).insert(at, position);
         }

@@ -2420,7 +2420,7 @@ fn stored_position(row: &SqliteRow, first: usize) -> Result<Position, StoreError
     let waiting: Option<String> = row.try_get(first + 1).map_err(unavailable)?;
     Ok(Position {
         next: next.unsigned_abs(),
-        waiting: waiting.as_deref().map(Waiting::of_code),
+        waiting: waiting.as_deref().map(|code| Waiting::of(code, None)),
     })
 }
 

@@ -225,7 +225,9 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 // It names no event of its book, or one past it.
                 Handled::To { .. } => return Err(Stuck::Failed(CodedError::unhandled())),
                 Handled::Moved => return Err(Stuck::Moved),
-                Handled::Failed(error) => return Err(Stuck::Failed(error)),
+                Handled::Failed(error) | Handled::TargetFailed { error, .. } => {
+                    return Err(Stuck::Failed(error))
+                }
                 Handled::Parked => return Ok((PAUSED, None)),
             }
         } else {
@@ -270,7 +272,14 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             true => Left::Marked { more: true },
             false => Left::Unsaved(after),
         };
-        (left, Outcome::Held { after, error })
+        (
+            left,
+            Outcome::Held {
+                after,
+                error,
+                target: None,
+            },
+        )
     }
 
     async fn is_paused(&self, stream: &StreamKey) -> Result<bool, Stuck> {

@@ -203,7 +203,7 @@ impl Pending {
             stream: unhandled.stream.cover().clone(),
             from: unhandled.from,
             head: unhandled.head,
-            held: unhandled.held,
+            held: unhandled.held.map(|hold| hold.error),
             saved: unhandled.saved != Saved::Not,
             known: unhandled.saved == Saved::Before,
         }

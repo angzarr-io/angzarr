@@ -619,6 +619,11 @@ pub enum Waiting {
     /// a purge must not leave that behind. No failure has an empty code: a
     /// store keeps one as [`Waiting::Unfinished`].
     Failed(String),
+    /// A failure of the aggregate `target`, which the handler's step on the
+    /// stream needs and could not have: its stable code, and no more, as
+    /// [`Waiting::Failed`]'s. An aggregate with no name is none: a store
+    /// keeps that as [`Waiting::Failed`].
+    Target { code: String, target: String },
 }
 
 impl Waiting {
@@ -627,15 +632,30 @@ impl Waiting {
     pub fn code(&self) -> &str {
         match self {
             Waiting::Unfinished => "",
-            Waiting::Failed(code) => code,
+            Waiting::Failed(code) | Waiting::Target { code, .. } => code,
         }
     }
 
-    /// What `code` spells ([`Waiting::code`]).
-    pub fn of_code(code: &str) -> Waiting {
-        match code {
-            "" => Waiting::Unfinished,
-            code => Waiting::Failed(code.to_string()),
+    /// The aggregate whose failure it is, where the failure is not the
+    /// handler's own.
+    pub fn target(&self) -> Option<&str> {
+        match self {
+            Waiting::Target { target, .. } => Some(target),
+            Waiting::Unfinished | Waiting::Failed(_) => None,
+        }
+    }
+
+    /// What `code` spells ([`Waiting::code`]), a failure of `target`'s
+    /// where one is named ([`Waiting::target`]).
+    pub fn of(code: &str, target: Option<&str>) -> Waiting {
+        let code = code.to_string();
+        match target.filter(|target| !target.is_empty()) {
+            _ if code.is_empty() => Waiting::Unfinished,
+            Some(target) => Waiting::Target {
+                code,
+                target: target.to_string(),
+            },
+            None => Waiting::Failed(code),
         }
     }
 }

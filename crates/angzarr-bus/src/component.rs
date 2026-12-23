@@ -156,6 +156,8 @@ pub struct Hold {
     pub failures: u32,
     /// The last one's error.
     pub error: CodedError,
+    /// The aggregate whose failure it is; none, it is the component's own.
+    pub target: Option<String>,
 }
 
 /// Where a step left its stream.
@@ -170,7 +172,13 @@ pub enum Outcome {
         more: bool,
     },
     /// A failure that may pass: tried again once `after` has passed.
-    Held { after: Duration, error: CodedError },
+    Held {
+        after: Duration,
+        error: CodedError,
+        /// The aggregate whose failure it is; none, it is the component's
+        /// own.
+        target: Option<String>,
+    },
     /// Stopped until something else releases it, and forgotten here: the
     /// release tells of the stream again.
     Parked,

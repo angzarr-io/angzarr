@@ -48,6 +48,7 @@ pub(crate) fn held(after: Duration) -> Outcome {
     Outcome::Held {
         after,
         error: unreachable_target(),
+        target: None,
     }
 }
 

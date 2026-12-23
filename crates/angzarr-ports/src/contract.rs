@@ -519,6 +519,14 @@ fn failed() -> Option<Waiting> {
     Some(Waiting::Failed(CODE.to_string()))
 }
 
+/// Stopped by the failure of code [`CODE`] of the aggregate `kitchen`.
+fn awaits_target() -> Waiting {
+    Waiting::Target {
+        code: CODE.to_string(),
+        target: "kitchen".to_string(),
+    }
+}
+
 /// The position at `next` of a handler waiting there as `waiting` says.
 fn waits(next: u64, waiting: Waiting) -> Position {
     Position {
@@ -2010,6 +2018,10 @@ pub async fn a_writes_marks_are_its_owners_positions<S: Store>(store: S) {
 /// still owed replaces the failure, and a step that owes nothing ends the
 /// wait. Another handler on the stream, and the same one elsewhere, wait on
 /// nothing. An empty code reads as unfinished, in every store alike.
+///
+/// A failure of another aggregate's names it (ruling 89), or an operator
+/// looks for the fault in a handler with none: until the handler's next
+/// word there, and only where it was named.
 pub async fn a_mark_says_its_root_waits_beside_its_position<S: Store>(store: S) {
     let s = main_stream("order", 1);
     let k = key("order-ledger", s);
@@ -2022,6 +2034,18 @@ pub async fn a_mark_says_its_root_waits_beside_its_position<S: Store>(store: S) 
     let elsewhere = key("order-ledger", main_stream("order", 2));
     for other in [key("order-wallet", s), elsewhere] {
         assert_eq!(store.position(other).await, Ok(Position::default()));
+    }
+    let nameless = Waiting::Target {
+        code: CODE.to_string(),
+        target: String::new(),
+    };
+    for (says, kept) in [
+        (awaits_target(), awaits_target()),
+        (nameless, Waiting::Failed(CODE.to_string())),
+        (awaits_target(), awaits_target()),
+    ] {
+        put_waiting(&store, k, (5, 5), Some(says)).await.unwrap();
+        assert_eq!(store.position(k).await, Ok(waits(5, kept)));
     }
     let owed = Some(Waiting::Unfinished);
     put_waiting(&store, k, (5, 5), owed).await.unwrap();
@@ -5639,13 +5663,14 @@ async fn released_by_its_last_letter<S>(
 /// letter, by every way a letter leaves: a landed replay, a removal by id,
 /// a removal by key and a drain. A failed replay and a letter that leaves
 /// others behind change nothing. A stream parked with no position of its
-/// own to stand beside is left waiting at 0.
+/// own to stand beside is left waiting at 0, and one that waited for a
+/// target too waits for none.
 pub async fn a_crash_after_the_last_letter_leaves_does_not_lose_the_root<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
     let owner = "summary";
-    let roots = [1, 2, 3, 4].map(|n| main_stream("order", n));
+    let roots = [1, 2, 3, 4, 5].map(|n| main_stream("order", n));
     released_by_its_last_letter(&store, key(owner, roots[0]), async |letter| {
         for outcome in [ReplayOutcome::Failed, ReplayOutcome::Applied] {
             let before = store.position(key(owner, roots[0])).await.unwrap();
@@ -5668,11 +5693,16 @@ where
         store.remove_dead_letters(&by_key).await.unwrap();
     })
     .await;
-    let letter = dead_letter(roots[3], DeadLetterAt::Sequence(0), owner, 1);
-    park_by(&store, owner, roots[3], &[letter]).await;
-    store.drain_dead_letters(roots[3]).await.unwrap();
-    let drained = store.position(key(owner, roots[3])).await;
-    assert_eq!(drained, Ok(waits(0, Waiting::Unfinished)), "a drain");
+    let target = Some(awaits_target());
+    let targeted = key(owner, roots[4]);
+    put_waiting(&store, targeted, (0, 0), target).await.unwrap();
+    for root in [roots[3], roots[4]] {
+        let letter = dead_letter(root, DeadLetterAt::Sequence(0), owner, 1);
+        park_by(&store, owner, root, &[letter]).await;
+        store.drain_dead_letters(root).await.unwrap();
+        let drained = store.position(key(owner, root)).await;
+        assert_eq!(drained, Ok(waits(0, Waiting::Unfinished)), "a drain");
+    }
     let waiting = store.waiting(owner).await.unwrap();
     let found: Vec<Cover> = waiting.into_iter().map(|(stream, ..)| stream).collect();
     assert_eq!(found, covers(&roots), "a start finds every one");
@@ -7194,8 +7224,9 @@ where
 
 /// Why: a store carried to another build must not lose which streams its
 /// handlers wait on, or a start there never carries on with them. Each
-/// position is exported with what it says of the wait, one at 0 that waits
-/// included: it is the only row that says its handler ever met the stream.
+/// position is exported with what it says of the wait, the target it waits
+/// for included, and one at 0 that waits: it is the only row that says its
+/// handler ever met the stream.
 pub async fn export_gives_what_a_handler_waits_on_with_its_position<S>(store: S)
 where
     S: Store + Export,
@@ -7206,14 +7237,15 @@ where
     put_waiting(&store, key("h", second), (3, 3), owed)
         .await
         .unwrap();
-    put_waiting(&store, key("h", first), (0, 0), failed())
+    let target = Some(awaits_target());
+    put_waiting(&store, key("h", first), (0, 0), target)
         .await
         .unwrap();
     let position = |s: StreamRef<'_>, at| Exported::Position(s.to_cover(), "h".to_string(), at);
     assert_eq!(
         export_of(&store, "positions waited on").await,
         vec![
-            position(first, waits(0, Waiting::Failed(CODE.to_string()))),
+            position(first, waits(0, awaits_target())),
             position(second, waits(3, Waiting::Unfinished)),
         ]
     );
@@ -7739,9 +7771,10 @@ pub async fn an_imported_position_waits_as_it_did<S>(store: S)
 where
     S: Store + Import,
 {
-    let roots = [1, 2, 3].map(|n| main_stream("order", n));
+    let roots = [1, 2, 3, 4].map(|n| main_stream("order", n));
     let positions = [
         waits(2, Waiting::Failed(CODE.to_string())),
+        waits(1, awaits_target()),
         waits(0, Waiting::Unfinished),
         stands(0),
     ];
@@ -7753,12 +7786,12 @@ where
         })
         .collect();
     let landed = imported(&store, &rows, "positions waited on").await;
-    assert_eq!(landed.positions, 2, "the third is no position");
+    assert_eq!(landed.positions, 3, "the last is no position");
     for (s, position) in roots.iter().zip(&positions) {
         assert_eq!(store.position(key("h", *s)).await, Ok(position.clone()));
     }
     let waiting = store.waiting("h").await.unwrap();
-    assert_eq!(waiting.len(), 2, "both found by a start: {waiting:?}");
+    assert_eq!(waiting.len(), 3, "all found by a start: {waiting:?}");
 }
 
 /// I9: an imported snapshot reads back as the stream's.

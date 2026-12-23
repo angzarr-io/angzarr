@@ -508,7 +508,7 @@ impl<'p> Decoder<'p> {
                 handler: p.handler.clone(),
                 position: Position {
                     next: p.next.0,
-                    waiting: p.waiting.as_deref().map(Waiting::of_code),
+                    waiting: (p.waiting.as_deref()).map(|code| Waiting::of(code, None)),
                 },
             },
             v8::Record::ReactorState(r) => ImportRow::ReactorState {

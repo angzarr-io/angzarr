@@ -7,12 +7,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use angzarr_ports::{Mark, StoreError, Touched, Waiting};
-use angzarr_proto::CodedError;
 
 use super::reader::{locked, Mail};
 use super::roots::Roots;
 use super::{Answer, Handler, Positions, StreamKey};
-use crate::component::Stopped;
+use crate::component::{Hold, Stopped};
 
 /// How many marks one write of a stop holds: a disk nearly full refuses a
 /// large write where a small one lands, a store is held for as long as one
@@ -37,7 +36,7 @@ pub struct Unhandled {
     /// The stream's head, as far as the hub was told.
     pub head: u64,
     /// The failure that holds it; none where it only waited its turn.
-    pub held: Option<CodedError>,
+    pub held: Option<Hold>,
     /// Whether the next start goes on with it.
     pub saved: Saved,
 }
@@ -55,7 +54,7 @@ pub enum Saved {
 }
 
 /// What was told of a stream, and why it is held.
-type Told = HashMap<StreamKey, (u64, Option<CodedError>)>;
+type Told = HashMap<StreamKey, (u64, Option<Hold>)>;
 
 impl<H: Handler> Stopping<H> {
     /// How many of the handler's tasks the host's executor dropped before
@@ -107,8 +106,7 @@ impl<H: Handler> Stopping<H> {
         let mut told = Told::new();
         for behind in std::mem::take(&mut self.stopped.unhandled) {
             if let Ok(stream) = StreamKey::try_from(&behind.stream) {
-                let held = behind.hold.map(|hold| hold.error);
-                tell(&mut told, stream, behind.head, held);
+                tell(&mut told, stream, behind.head, behind.hold);
             }
         }
         let since = pin!(self.stopped.events.next());
@@ -127,12 +125,7 @@ impl<H: Handler> Stopping<H> {
 
     /// What is owed on `stream`, if anything; none of it saved yet but a mark
     /// that already stands.
-    async fn owed(
-        &self,
-        stream: StreamKey,
-        head: u64,
-        held: Option<CodedError>,
-    ) -> Option<Unhandled> {
+    async fn owed(&self, stream: StreamKey, head: u64, held: Option<Hold>) -> Option<Unhandled> {
         let position = self.positions.position(&stream).await.ok();
         let marked = position.as_ref().is_some_and(|at| at.waiting.is_some());
         let from = position.map(|at| at.next);
@@ -192,7 +185,7 @@ impl<H: Handler> Stopping<H> {
 }
 
 /// `stream` told of at `head`, the highest kept, held by `held`.
-fn tell(told: &mut Told, stream: StreamKey, head: u64, held: Option<CodedError>) {
+fn tell(told: &mut Told, stream: StreamKey, head: u64, held: Option<Hold>) {
     let (at, why) = told.entry(stream).or_default();
     *at = (*at).max(head);
     *why = why.take().or(held);
@@ -207,8 +200,8 @@ fn mark_of(one: &Unhandled) -> Option<Mark<'_>> {
         stream: one.stream.at(),
         expected: from,
         next: from,
-        waiting: Some(held.map_or(Waiting::Unfinished, |error| {
-            Waiting::Failed(error.key.clone())
+        waiting: Some(held.map_or(Waiting::Unfinished, |hold| {
+            Waiting::of(&hold.error.key, None)
         })),
     })
 }

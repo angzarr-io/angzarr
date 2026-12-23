@@ -79,7 +79,7 @@ where
             failed: (waiting.into_iter())
                 .filter_map(|(stream, position, _)| match position.waiting? {
                     Waiting::Failed(code) => Some((stream, code)),
-                    Waiting::Unfinished => None,
+                    Waiting::Unfinished | Waiting::Target { .. } => None,
                 })
                 .collect(),
         })

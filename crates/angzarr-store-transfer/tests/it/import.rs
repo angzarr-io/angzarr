@@ -1022,7 +1022,8 @@ async fn a_park_mark_and_a_replays_warnings_preview_and_hold_cross_with_the_stor
 /// start of the store it became carries on with them: each position says
 /// what stopped its handler, by the failure's code, `""` for work owed with
 /// nothing wrong, and a handler that waits on nothing says nothing. One
-/// stopped at its first event crosses at 0.
+/// stopped at its first event crosses at 0, and one that waits for another
+/// aggregate names it (ruling 89).
 #[tokio::test]
 async fn what_a_handler_waits_on_crosses_with_its_position() {
     let source = MemoryStore::new();
@@ -1041,29 +1042,35 @@ async fn what_a_handler_waits_on_crosses_with_its_position() {
         mark(stream(), 0, Some(refused)),
         mark(second, 2, Some(Waiting::Unfinished)),
         mark(third, 3, None),
+        mark(
+            StreamRef::main("tasks", uuid(4)),
+            1,
+            Some(Waiting::of("shop-away", Some("shop"))),
+        ),
     ];
     source
         .write(Write::marks("projector", &marks))
         .await
         .unwrap();
     let original = exported(&source).await;
-    let said: Vec<(Value, Option<Value>)> = (lines(&original).iter())
+    let said: Vec<_> = (lines(&original).iter())
         .filter_map(|r| r.get("position"))
-        .map(|p| (p["next"].clone(), p.get("waiting").cloned()))
+        .map(|p| json!([p["next"], p.get("waiting"), p.get("target")]))
         .collect();
     assert_eq!(
         said,
         [
-            (json!("0"), Some(json!("shop-refused"))),
-            (json!("2"), Some(json!(""))),
-            (json!("3"), None),
+            json!(["0", "shop-refused", null]),
+            json!(["2", "", null]),
+            json!(["3", null, null]),
+            json!(["1", "shop-away", "shop"]),
         ]
     );
     let target = MemoryStore::new();
     import(&target, &pool(), original.as_slice()).await.unwrap();
     let waiting = target.waiting("projector").await;
     assert_eq!(waiting, source.waiting("projector").await);
-    assert_eq!(waiting.unwrap().len(), 2, "both that wait");
+    assert_eq!(waiting.unwrap().len(), 3, "all that wait");
     assert_eq!(exported(&target).await, original);
 }
 
@@ -1140,6 +1147,28 @@ async fn a_wait_in_a_version_7_file_is_refused() {
         matches!(&refused, ImportError::Unparsable { line, .. } if *line == named),
         "{refused:?}"
     );
+}
+
+/// WHY: a target is whose failure stopped the handler. A file that names one
+/// beside no failure says nothing a store can keep: it is refused, the line
+/// named, never landed with the name dropped.
+#[tokio::test]
+async fn a_target_beside_no_failure_is_refused() {
+    let whole = lines(&exported(&source().await).await);
+    let at = whole.iter().position(|r| r.get("position").is_some());
+    let line = at.unwrap();
+    for waiting in [json!(null), json!("")] {
+        let mut whole = whole.clone();
+        whole[line]["position"]["waiting"] = waiting;
+        check(file(&whole).as_slice(), &pool()).unwrap();
+        whole[line]["position"]["target"] = json!("shop");
+        let refused = check(file(&whole).as_slice(), &pool()).unwrap_err();
+        let named = u64::try_from(line).unwrap() + 1;
+        assert!(
+            matches!(&refused, ImportError::Unparsable { line, .. } if *line == named),
+            "{refused:?}"
+        );
+    }
 }
 
 /// The letter of an outbox entry whose bytes do not decode, written with
