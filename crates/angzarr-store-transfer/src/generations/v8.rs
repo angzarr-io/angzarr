@@ -15,7 +15,11 @@
 //! letters park it, as a store's own upgrade marks it (migration 0020); one
 //! with no position gets one at 0, at the line of the first letter that
 //! parks it, in its stream's place among the positions and counted by the
-//! end. Every other position waits on nothing.
+//! end. A file from before letters said `parks` (version 5 and before) shows
+//! a held stream only by its receiver's letter about the very event the
+//! position is at, 0 with none: each such stream not parked is marked
+//! unfinished in the same way, so that the first start tries it once more
+//! (that migration again). Every other position waits on nothing.
 //!
 //! A version 7 suspension of a root holds it in main and in every edition; a
 //! version 8 one holds one stream, in its edition (decision 14.180). So each
@@ -29,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{v7, Count, LeftOut, Lined};
+use super::{v7, At, Count, LeftOut, Lined};
 
 pub use super::v7::{
     Cover, DeadLetter, DeadLetterRecord, End, Outcome, PageRecord, ReactorStateRecord, Replay,
@@ -38,6 +42,10 @@ pub use super::v7::{
 
 /// What a position beside a parked stream waits on: the code a park saves.
 const DEAD_LETTERED: &str = "dead-lettered";
+
+/// What a position beside a stream held, but not parked, waits on: work not
+/// finished.
+const UNFINISHED: &str = "";
 
 /// A file of this version: its records, each with its line, and what the
 /// steps to it left out.
@@ -97,32 +105,58 @@ fn place(cover: &Cover, handler: &str) -> Place {
     (cover, handler.to_string())
 }
 
-/// Each stream a letter of `records` parks, for whom, with the line of the
-/// first letter that does.
-fn parked(records: &[Lined<v7::Record>]) -> BTreeMap<Place, (u64, Cover)> {
-    let mut parked = BTreeMap::new();
-    for Lined { line, record } in records {
-        if let v7::Record::DeadLetter(letter) = record {
-            if let Some(cover) = &letter.parks {
-                (parked.entry(place(cover, &letter.letter.source_component)))
-                    .or_insert((*line, cover.clone()));
-            }
-        }
-    }
-    parked
+/// What a stream's receiver waits on there, with the line of the first
+/// letter that says so.
+struct Waits {
+    line: u64,
+    cover: Cover,
+    on: &'static str,
 }
 
-fn record(r: v7::Record, parked: &mut BTreeMap<Place, (u64, Cover)>) -> Record {
+/// Each stream a letter of `records` parks, and each one not parked that a
+/// letter holds (one about the event its receiver's position is at), for
+/// whom.
+fn waiting(records: &[Lined<v7::Record>]) -> BTreeMap<Place, Waits> {
+    let next: BTreeMap<Place, u64> = (records.iter())
+        .filter_map(|lined| match &lined.record {
+            v7::Record::Position(p) => Some((place(&p.cover, &p.handler), p.next.0)),
+            _ => None,
+        })
+        .collect();
+    let (mut parked, mut held) = (BTreeMap::new(), BTreeMap::new());
+    for Lined { line, record } in records {
+        let v7::Record::DeadLetter(letter) = record else {
+            continue;
+        };
+        let (into, cover, on) = match &letter.parks {
+            Some(cover) => (&mut parked, cover, DEAD_LETTERED),
+            None => (&mut held, &letter.cover, UNFINISHED),
+        };
+        let at = place(cover, &letter.letter.source_component);
+        let position = next.get(&at).copied().unwrap_or_default();
+        if letter.parks.is_some() || letter.at == At::Sequence(Count(position)) {
+            into.entry(at).or_insert_with(|| Waits {
+                line: *line,
+                cover: cover.clone(),
+                on,
+            });
+        }
+    }
+    held.extend(parked);
+    held
+}
+
+fn record(r: v7::Record, waiting: &mut BTreeMap<Place, Waits>) -> Record {
     match r {
         v7::Record::Page(p) => Record::Page(p),
         v7::Record::Snapshot(s) => Record::Snapshot(s),
         v7::Record::Position(p) => {
-            let waits = parked.remove(&place(&p.cover, &p.handler)).is_some();
+            let waits = waiting.remove(&place(&p.cover, &p.handler));
             Record::Position(PositionRecord {
                 cover: p.cover,
                 handler: p.handler,
                 next: p.next,
-                waiting: waits.then(|| DEAD_LETTERED.to_string()),
+                waiting: waits.map(|waits| waits.on.to_string()),
             })
         }
         v7::Record::ReactorState(s) => Record::ReactorState(s),
@@ -234,19 +268,19 @@ fn suspend_editions(records: &mut Vec<Lined<Record>>) {
     }
 }
 
-/// Version 7 to 8: each parked stream marked beside its receiver's
+/// Version 7 to 8: each parked or held stream marked beside its receiver's
 /// position, each suspended root suspended in each of its editions, and
 /// every other record as it was.
 impl From<v7::Export> for Export {
     fn from(old: v7::Export) -> Export {
-        let mut parked = parked(&old.records);
+        let mut waiting = waiting(&old.records);
         let mut records: Vec<Lined<Record>> = (old.records.into_iter())
             .map(|Lined { line, record: r }| Lined {
                 line,
-                record: record(r, &mut parked),
+                record: record(r, &mut waiting),
             })
             .collect();
-        for ((_, handler), (line, cover)) in parked {
+        for ((_, handler), Waits { line, cover, on }) in waiting {
             for lined in &mut records {
                 if let Record::End(end) = &mut lined.record {
                     count_position(end, &cover);
@@ -257,7 +291,7 @@ impl From<v7::Export> for Export {
                 cover,
                 handler,
                 next: Count(0),
-                waiting: Some(DEAD_LETTERED.to_string()),
+                waiting: Some(on.to_string()),
             });
             records.insert(
                 at,

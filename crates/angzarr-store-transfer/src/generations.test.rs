@@ -433,7 +433,7 @@ fn version_4_steps_to_5_giving_each_letter_an_id_in_file_order() {
     };
     let given = [
         json!({"page": {"cover": cover, "page": {"event": {"@type": "/app.E"}, "sequence": {}}}}),
-        letter(&cover, "0"),
+        letter(&cover, "2"),
         letter(&other, "3"),
         json!({"suspension": {"aggregate": "tasks"}}),
         letter(&cover, "1"),
@@ -509,7 +509,7 @@ fn version_5_steps_to_6_with_every_record_and_replay_as_it_was() {
     let cover = json!({"aggregate": "tasks", "root": uuid(1)});
     let given = [
         json!({"page": {"cover": cover, "page": {"event": {"@type": "/app.E"}, "sequence": {}}}}),
-        json!({"deadLetter": {"cover": cover, "at": {"sequence": "0"},
+        json!({"deadLetter": {"cover": cover, "at": {"sequence": "1"},
             "letter": {"reason": {"code": "X"}, "sourceComponent": "c"}, "id": "3",
             "replays": [{"replayedAt": "1970-01-01T00:00:01Z",
                 "outcome": "REPLAY_OUTCOME_FAILED", "reason": {"code": "Y"}}]}}),
