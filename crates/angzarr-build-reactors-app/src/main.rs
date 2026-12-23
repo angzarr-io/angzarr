@@ -26,7 +26,7 @@ fn cover(aggregate: &str, root: Uuid) -> Cover {
 }
 
 /// `command` to the orders stream at root `n`, the `n`th command of the
-/// run; panics if the command, or a step it sets off, fails.
+/// run, and everything its events set off done; panics if the command fails.
 async fn place(app: &App, n: u8, command: PlaceOrder) {
     let book = CommandBook::command(
         cover("orders", Uuid::from_bytes([n; 16])),
@@ -43,6 +43,7 @@ async fn place(app: &App, n: u8, command: PlaceOrder) {
     app.handle(book, &sampled)
         .await
         .expect("the command is handled");
+    app.quiet().await;
 }
 
 /// The events of `aggregate`'s stream at `root`, by type, as one line.

@@ -34,8 +34,8 @@ fn command_id(n: u8) -> Uuid {
     Uuid::from_bytes([0xc0 | n; 16])
 }
 
-/// `command` to the `D` stream at `root`, the `n`th command of the run;
-/// panics if the command, or a step it sets off, fails.
+/// `command` to the `D` stream at `root`, the `n`th command of the run, and
+/// everything its events set off done; panics if the command fails.
 async fn send<D: Aggregate, C: DomainMessage>(app: &App, n: u8, root: Uuid, command: C) {
     let book =
         CommandBook::command(cover::<D>(root), pack(&command.to_wire())).with_id(command_id(n));
@@ -49,6 +49,7 @@ async fn send<D: Aggregate, C: DomainMessage>(app: &App, n: u8, root: Uuid, comm
     app.handle(book, &sampled)
         .await
         .expect("the command is handled");
+    app.quiet().await;
 }
 
 /// The state of the `D` stream at `root`: its events, folded.

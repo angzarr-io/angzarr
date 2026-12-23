@@ -33,6 +33,7 @@ async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
     app.handle(book, &sampled)
         .await
         .expect("the command is handled");
+    app.quiet().await;
 }
 
 /// The events of `aggregate`'s stream at root `n`, by type, as one line.
