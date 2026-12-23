@@ -12,14 +12,14 @@ angzarr is a CQRS and event-sourcing framework: the base that applications are b
 
 It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The interfaces are the same gRPC services in both.
 
-The application writes small pieces of business logic. angzarr stores their events, routes messages between them, and delivers each root's events in order.
+The application writes small pieces of business logic. angzarr stores their events, routes messages between them, and delivers each stream's events in order.
 
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader touches the write side, and no command writes a read model.
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
 - **Components pass messages.** Handlers are told of events and react with commands and facts. Direct calls, through the coordinator, are the exception.
 - **Business logic sits behind gRPC.** angzarr drives all of it by calling gRPC services, so it can be written in any language and run in angzarr's process or its own.
-- **The system is eventually consistent.** A handler that missed something catches up on one root when that root's next event arrives, or when a person asks for it.
+- **The system is eventually consistent.** A handler that missed something catches up on one stream when that stream's next event arrives, or when a person asks for it.
 
 ## Target Users
 
@@ -31,11 +31,16 @@ The application writes small pieces of business logic. angzarr stores their even
 What angzarr promises those who build on it:
 
 1. **You write only business logic**: accept or refuse, what happened, and what to send. In any language.
-2. **What is recorded is never lost or changed.** A mistake is corrected by a later event.
-3. **Order holds.** No handler is given one root's events out of order.
-4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The one exception: after a crash, an event may wait unannounced until its root's next event or a backfill.
+2. **What is recorded is never lost or changed.\*** A mistake is corrected by a later event.
+3. **Order holds.** No handler is given one stream's events out of order.
+4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it. The one exception: after a crash, an event may wait unannounced until its stream's next event or a backfill.
 5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
 6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day.
+
+\* Unless someone deliberately erases it:
+
+- **Personal data** can always be erased, in every build: it is shredded, by destroying the key it was encrypted with. In a purge build, the unreadable remains are then deleted too.
+- **A whole aggregate root** can be wiped, in a purge build only.
 
 ## Non-Goals
 
@@ -51,7 +56,7 @@ What angzarr promises those who build on it:
 
 - **Small enough to hold in one head.** One person can know the whole design: this document and one short design for each part.
 - **Less mechanism over more coverage.** A rare loss that is documented and that a person can repair is better than another moving part.
-- **Order over progress.** A root waits rather than skip an event.
+- **Order over progress.** A stream waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
 - **Standards over our own.** `[inferred]`
 
@@ -59,7 +64,7 @@ What angzarr promises those who build on it:
 
 ### The words
 
-A **stream** is the events of one thing, such as one order, in order. Its **root** is its identity.
+A **stream** is the events of one thing, such as one order, in order. A **Cover** names it: its aggregate, its **root** (which order), and its edition, when it is a fork of the main history.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
@@ -125,20 +130,20 @@ Every bus passes one shared set of tests, and so does every store.
 |---|---|---|
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors, process managers) | Business reactions; choosing where their messages go | Delivery, order, retry |
-| **Bus** | Who wants an event, order for each root, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
+| **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
 | **Transports** (in process, gRPC, NATS) | Moving events, and answering "done" or "again later" | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
 | **Management** | What a person does: look, replay, delete, backfill, purge | Anything automatic |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
-| **Sealing** | Personal data that can be erased by destroying a key | Holding the keys |
+| **Sealing** | Encrypting personal data, so that destroying its key erases it | Holding the keys |
 
 ## Key Design Decisions
 
 ### Nothing sweeps the store
-No start, connection or read lists or replays the store. The alternative, comparing every root at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet root waits for its next event or for a person.
+No start, connection or read lists or replays the store. The alternative, comparing every stream at a start or on connecting, floods the system exactly when it is weakest. The cost: after a crash, a quiet stream waits for its next event or for a person.
 
 ### A reader reads what is there
-A reader never asks for a read model to be brought up to date. A read model that lists many roots is kept in files or a database, so it is whole after a restart. One used to look up a single root may be a bounded cache in memory: when an event arrives, that root alone catches up. A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
+A reader never asks for a read model to be brought up to date. A read model that lists many things is kept in files or a database, so it is whole after a restart. One used to look up a single thing may be a bounded cache in memory: when an event arrives, its stream alone catches up. A caller that must see its own write uses the synchronous command, whose answer carries the projector's result.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
@@ -146,8 +151,8 @@ No component decides from a read model something that would be wrong if the mode
 ### One bus, with transports beneath it
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
-### A stuck root waits, and says so
-When a handler cannot handle an event, that root alone waits for that handler. It is saved with its cause and target, retried without limit unless the host sets one, and shown in readiness. Skipping is not offered, because later events would then be handled out of order.
+### A stuck stream waits, and says so
+When a handler cannot handle an event, that stream alone waits for that handler. It is saved with its cause and target, retried without limit unless the host sets one, and shown in readiness. Skipping is not offered, because later events would then be handled out of order.
 
 ### Components communicate by passing messages
 Commands, facts and events, carried by the bus, are the way components communicate. Two things are direct gRPC calls to the coordinator instead, because someone is waiting for the answer: a synchronous call, and an exception callback, such as the one that tells a sender its command was refused. Components never call each other. Using calls throughout was the alternative; it ties a component to others being up at the same moment.
