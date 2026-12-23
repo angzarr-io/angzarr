@@ -408,8 +408,9 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
 
 /// Why: the owner's ruling (2026-12-12): angzarr starts no task of its
 /// own. The App's bus is served on one task handed to the host's spawner,
-/// which the host counts; the App drains that task at shutdown and spawns
-/// nothing more.
+/// which the host counts, beside the one its store's medium is tested on
+/// while it refuses writes (decision 14.200); the App ends both at shutdown
+/// and spawns nothing more.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
     let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
@@ -420,10 +421,14 @@ async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
         .start()
         .await
         .expect("the bus serves");
-    assert_eq!(counting.spawned(), 1, "the bus's serve");
+    assert_eq!(
+        counting.spawned(),
+        2,
+        "the bus's serve, and the medium's tests"
+    );
     let stopped = app.shutdown().await;
     assert!(stopped.bus.expect("its bus").is_ok());
-    assert_eq!(counting.spawned(), 1, "stopping spawns nothing");
+    assert_eq!(counting.spawned(), 2, "stopping spawns nothing");
 }
 
 /// Why: a host keeps the App's standing ([`App::standing`]) to ask a

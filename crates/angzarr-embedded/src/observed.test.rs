@@ -5,6 +5,7 @@ use angzarr_ports::{Cause, EventStore, SnapshotStore, StoreError, StreamRef, Uui
 use angzarr_proto::v1::RuntimeCondition;
 
 use super::Observed;
+use crate::medium::Landed;
 use crate::DiagnosticToWire;
 
 fn cause() -> Cause {
@@ -86,8 +87,8 @@ fn a_race_lost_on_a_full_disk_leaves_unwritable_as_it_stood() {
     for lost in races_lost() {
         let (store, conditions) = observed();
         let full = StoreError::unwritable(cause());
-        assert!(store.wrote::<()>(Err(full.clone())).is_err());
-        assert!(store.wrote::<()>(Err(lost.clone())).is_err());
+        assert!(store.landed::<()>(Err(full.clone()), Landed::Work).is_err());
+        assert!(store.landed::<()>(Err(lost.clone()), Landed::Work).is_err());
         assert_eq!(
             conditions.readiness().conditions,
             vec![RuntimeCondition::Unwritable as i32],
@@ -188,8 +189,8 @@ fn a_read_sets_unreadable_and_a_lost_or_damaged_store_stays_so() {
     let lost: Result<(), StoreError> = Err(StoreError::Lost { cause: cause() });
     assert!(store.answered(lost).is_err());
     let damaged: Result<(), StoreError> = Err(StoreError::Damaged { cause: cause() });
-    assert!(store.wrote(damaged).is_err());
-    assert!(store.wrote(Ok(())).is_ok());
+    assert!(store.landed(damaged, Landed::Work).is_err());
+    assert!(store.landed(Ok(()), Landed::Work).is_ok());
     assert!(store.answered(Ok(())).is_ok());
     assert_eq!(
         conditions.readiness().conditions,
@@ -243,7 +244,7 @@ fn conflict_then(rollback: StoreError) -> StoreError {
 fn a_cascade_sets_the_condition_of_every_error_it_holds() {
     let (store, conditions) = observed();
     let lost = conflict_then(StoreError::Lost { cause: cause() });
-    assert!(store.wrote::<()>(Err(lost.clone())).is_err());
+    assert!(store.landed::<()>(Err(lost.clone()), Landed::Work).is_err());
     assert!(conditions.holds(RuntimeCondition::StoreLost));
     assert!(!conditions.statuses().liveness, "a lost store is liveness");
 
@@ -264,7 +265,7 @@ fn a_cascade_sets_the_condition_of_every_error_it_holds() {
 fn a_sure_refusal_whose_rollback_the_medium_refuses_sets_unwritable() {
     let (store, conditions) = observed();
     let refused = conflict_then(StoreError::unwritable(cause()));
-    assert!(store.wrote::<()>(Err(refused)).is_err());
+    assert!(store.landed::<()>(Err(refused), Landed::Work).is_err());
     assert!(conditions.holds(RuntimeCondition::Unwritable));
 }
 

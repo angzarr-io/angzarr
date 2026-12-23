@@ -6,7 +6,7 @@
 //! | Outcome | Condition |
 //! |---|---|
 //! | a write fails in the unwritable class | UNWRITABLE set |
-//! | a write commits, or is refused for a race the store is sure of with no error in its wake the medium refusing | UNWRITABLE cleared |
+//! | a write of work lands, or a test write does ([`EventStore::probe`]) | UNWRITABLE cleared, for its store |
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
 //! | any call meets the store lost ([`StoreError::Lost`]) | STORE_LOST set (liveness) |
@@ -22,8 +22,17 @@
 //! STORE_DAMAGED are never cleared here: only a restart (and, for damage,
 //! an operator's repair) mends them.
 //!
-//! Watched ([`Observed::watched`]), each write is made with the runtime's
-//! [`WriteWatch`] as its write lock hook ([`EventStore::write_hooked`]), so
+//! **What clears UNWRITABLE** (decision 14.200) is a write that reached the
+//! medium, and nothing else. Not a race lost (a conflict, a position or a
+//! reactor's state moved, an entry no longer pending): the store refuses
+//! it on what it read, before it writes a byte. Nor a write that may have
+//! changed nothing (an append of no page, a clear of no entry, a feed's
+//! cursor kept again), which a store answers well on a full disk. So that
+//! a drained runtime, sent no work, still finds its disk has room, it
+//! tests it ([`Observed::recover`]).
+//!
+//! Each write is made with the store's
+//! [`WriteWatch`] (the runtime's, [`Observed::watched`]) as its write lock hook ([`EventStore::write_hooked`]), so
 //! a write holding the lock past the wedge bound sets WRITER_WEDGED; and
 //! the watch is told each write's outcome, so writes answering contention
 //! past the bound, none of this process's holding the lock, set
@@ -32,7 +41,8 @@
 //! The ports a bus is served on pass through, observed as the base ports
 //! are, so the bus's own writes and reads set and clear the conditions as
 //! a call's do: the relay's side of the outbox ([`Outbox`]: `pending` a
-//! read, `clear` a write), a one-moment read ([`ReadStore::begin_read`]
+//! read, `clear` a write), the feed's cursors ([`FeedCursors`]: kept, a
+//! write), a one-moment read ([`ReadStore::begin_read`]
 //! and every read made in the unit it begins, [`ObservedReads`]), the
 //! change token ([`Watch`]) and the change feed ([`Changes`]), each a
 //! read; the commit push ([`CommitNotify`]) passes through as it is. Each
@@ -55,29 +65,39 @@ use angzarr_ports::{
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
 use crate::diagnostic::DiagnosticToWire;
+use crate::medium::Landed;
 use crate::WriteWatch;
 
 /// `store`, its calls' outcomes setting and clearing `conditions`.
 pub struct Observed<S> {
     store: S,
     conditions: RuntimeConditions,
-    watch: Option<Arc<WriteWatch>>,
+    watch: Arc<WriteWatch>,
 }
 
 impl<S> Observed<S> {
-    /// `store`, observed for `conditions`.
+    /// `store`, observed for `conditions`: the one store of its runtime,
+    /// this its one handle, until it is given the store's watch
+    /// ([`Observed::watched`]).
     pub fn new(store: S, conditions: RuntimeConditions) -> Observed<S> {
+        let watch = WriteWatch::new(conditions.clone(), "store");
         Observed {
             store,
             conditions,
-            watch: None,
+            watch,
         }
     }
 
-    /// Each write made with `watch` as its write lock hook.
+    /// `watch` the store's, shared by every handle on it: each write made
+    /// with it as its write lock hook, and told it.
     pub fn watched(mut self, watch: Arc<WriteWatch>) -> Observed<S> {
-        self.watch = Some(watch);
+        self.watch = watch;
         self
+    }
+
+    /// The store's watch.
+    pub(crate) fn watch(&self) -> &WriteWatch {
+        &self.watch
     }
 
     /// The store observed.
@@ -85,25 +105,21 @@ impl<S> Observed<S> {
         &self.store
     }
 
-    /// `outcome`, a write's, seen: a commit, or a refusal the store is
-    /// sure of, clears UNWRITABLE (another writer committed meanwhile),
-    /// unless an error in its wake is the medium refusing; the medium
-    /// refusing sets it. The watch, if any, is told it.
-    fn wrote<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
-        if let Some(watch) = &self.watch {
-            match &outcome {
-                Ok(_) => watch.committed(),
-                Err(error) if contended(error) => watch.contended(error),
-                Err(_) => watch.answered(),
-            }
-        }
+    /// `outcome`, a write's, seen: answered well, it says `landed` of the
+    /// medium, which clears UNWRITABLE where the write reached it; failed,
+    /// the medium refusing sets it. The watch is told it.
+    fn landed<T>(&self, outcome: Result<T, StoreError>, landed: Landed) -> Result<T, StoreError> {
         match &outcome {
-            Ok(_) => self.conditions.clear(RuntimeCondition::Unwritable),
+            Ok(_) => {
+                self.watch.committed();
+                self.watch.landed(landed);
+            }
             Err(error) => {
-                let set = self.failed(error, RuntimeCondition::Unwritable);
-                if sure(error) && !set.contains(&RuntimeCondition::Unwritable) {
-                    self.conditions.clear(RuntimeCondition::Unwritable);
+                match contended(error) {
+                    true => self.watch.contended(error),
+                    false => self.watch.answered(),
                 }
+                self.failed(error, RuntimeCondition::Unwritable);
             }
         }
         outcome
@@ -125,9 +141,8 @@ impl<S> Observed<S> {
     /// medium refusing sets `unwritable` (UNWRITABLE on a write,
     /// STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
     /// STORE_DAMAGED and an alert; anything else nothing. Each condition
-    /// set carries the whole error, a cascade reported whole. The
-    /// conditions set.
-    fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) -> Vec<RuntimeCondition> {
+    /// set carries the whole error, a cascade reported whole.
+    fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) {
         let mut set = Vec::new();
         for condition in error
             .errors()
@@ -137,13 +152,24 @@ impl<S> Observed<S> {
             if set.contains(&condition) {
                 continue;
             }
-            if condition == RuntimeCondition::StoreDamaged {
-                crate::log::store_damaged(error);
-            }
-            self.conditions.set(condition, Some(error.to_wire()));
+            self.set(condition, error);
             set.push(condition);
         }
-        set
+    }
+
+    /// `condition` set with `error`: UNWRITABLE through the watch, which
+    /// holds it for this store alone; a store lost or damaged tested no
+    /// more.
+    fn set(&self, condition: RuntimeCondition, error: &StoreError) {
+        match condition {
+            RuntimeCondition::Unwritable => return self.watch.refused(error),
+            RuntimeCondition::StoreDamaged => crate::log::store_damaged(error),
+            _ => {}
+        }
+        if condition != RuntimeCondition::StoreUnreadable {
+            self.watch.medium().gone();
+        }
+        self.conditions.set(condition, Some(error.to_wire()));
     }
 }
 
@@ -175,25 +201,26 @@ fn contended(error: &StoreError) -> bool {
     })
 }
 
-/// Whether `error` (a cascade's first) is a refusal the store is sure of:
-/// a race lost, which another writer's commit made.
-fn sure(error: &StoreError) -> bool {
-    matches!(
-        error.first(),
-        StoreError::Conflict { .. }
-            | StoreError::PositionMoved { .. }
-            | StoreError::ReactorStateMoved { .. }
-            | StoreError::NotPending { .. }
-    )
+/// What `write` says of the medium once it lands: [`Landed::Work`] where it
+/// holds what no store can land without changing a row. The rest may
+/// change nothing: an entry cleared or a letter removed that was not
+/// there, a letter kept already.
+fn work(write: &Write<'_>) -> Landed {
+    let changes = write.events.is_some_and(|events| !events.pages.is_empty())
+        || write.marks.iter().any(|mark| mark.next != mark.expected)
+        || !write.claimed.is_empty()
+        || write.reactor_state.is_some();
+    match changes {
+        true => Landed::Work,
+        false => Landed::Nothing,
+    }
 }
 
 impl<S: EventStore> EventStore for Observed<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        let written = match &self.watch {
-            Some(watch) => self.store.write_hooked(write, &**watch).await,
-            None => self.store.write(write).await,
-        };
-        self.wrote(written)
+        let landed = work(&write);
+        let written = self.store.write_hooked(write, &*self.watch).await;
+        self.landed(written, landed)
     }
 
     fn lock_wait(&self) -> Option<std::time::Duration> {
@@ -222,7 +249,7 @@ impl<S: EventStore> EventStore for Observed<S> {
     }
 
     async fn probe(&self) -> Result<(), StoreError> {
-        self.store.probe().await
+        self.landed(self.store.probe().await, Landed::Test)
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
@@ -290,7 +317,12 @@ impl<S: Outbox> Outbox for Observed<S> {
     }
 
     async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.wrote(self.store.clear(owner, ids).await)
+        let cleared = self.store.clear(owner, ids).await;
+        let landed = match cleared {
+            Ok(0) => Landed::Nothing,
+            _ => Landed::Work,
+        };
+        self.landed(cleared, landed)
     }
 }
 
@@ -378,7 +410,9 @@ impl<S: FeedCursors> FeedCursors for Observed<S> {
     }
 
     async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
-        self.answered(self.store.keep_feed_cursor(key, cursor).await)
+        let kept = self.store.keep_feed_cursor(key, cursor).await;
+        // One already there may be kept again unchanged.
+        self.landed(kept, Landed::Nothing)
     }
 }
 

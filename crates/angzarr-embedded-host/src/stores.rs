@@ -28,8 +28,9 @@ pub trait Stores: Send + Sync {
     /// the policies' record of what they processed and lists its streams,
     /// so a resume tells a policy of a stream purged since (decision
     /// 14.68).
-    /// `'static`: a write its medium refused is retried on a task of the
-    /// host's spawner, which holds the store (decision 14.164).
+    /// `'static`: a medium that refused a write is tested, and what is owed
+    /// resent, on tasks of the host's spawner, which hold the store
+    /// (decision 14.200).
     type Store: Store
         + Processed
         + ListStreams
