@@ -68,9 +68,33 @@ where
         Box::pin(std::future::ready(Ok(false)))
     }
 
+    /// One event after another: what the broker took before one it refused is
+    /// kept by the position, and is not sent again with each attempt at that
+    /// one.
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled> {
-        let _ = (&self.to, &self.positions, book);
-        Box::pin(std::future::ready(Handled::Parked))
+        Box::pin(async move {
+            let stream = book.stream.cover();
+            let mut next = book.next();
+            for (sent, page) in book.pages.iter().enumerate() {
+                let published = self.to.publish(stream, std::slice::from_ref(page)).await;
+                match published {
+                    Ok(()) => {}
+                    Err(error) if sent == 0 => return Handled::Failed((self.coded)(&error)),
+                    // The next turn begins with this one, and says why.
+                    Err(_) => {
+                        next = page.plain_sequence();
+                        break;
+                    }
+                }
+            }
+            match self.positions.save(&[book.mark(next)]).await {
+                Ok(()) => Handled::To { next },
+                Err(error) => match error.first() {
+                    StoreError::PositionMoved { .. } => Handled::Moved,
+                    _ => Handled::Failed(self.coded(&error)),
+                },
+            }
+        })
     }
 
     fn coded(&self, error: &StoreError) -> CodedError {
