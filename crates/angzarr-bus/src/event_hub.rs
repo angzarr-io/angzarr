@@ -71,6 +71,12 @@
 //!
 //! [`Step::call`]: crate::component::Step::call
 //!
+//! # Publishing
+//!
+//! A store's events go to a broker through a handler like any other
+//! ([`Publisher`]), so a broker that is away is a failure like any other: the
+//! stream is held, marked, and gone on with in its place.
+//!
 //! # A stop
 //!
 //! In two steps, because the aggregates stop between them and may still
@@ -83,6 +89,7 @@ mod events;
 mod feed;
 mod key;
 mod positions;
+mod publisher;
 mod reader;
 mod roots;
 mod stopping;
@@ -108,6 +115,7 @@ pub use events::Events;
 pub use feed::{Answer, Feed, Notice};
 pub use key::StreamKey;
 pub use positions::{positions_of, Positions, WaitingStream};
+pub use publisher::Publisher;
 pub use stopping::{Saved, Stopping, Unhandled};
 
 use feed::{attached, Taker};

@@ -32,14 +32,30 @@ const STARTING: Duration = Duration::from_secs(20);
 pub struct NatsServer {
     child: Child,
     url: String,
-    _store: TestDir,
+    store: TestDir,
 }
 
 impl NatsServer {
     /// Start one. Panics, naming the recipe, if the pinned binary was not
     /// fetched.
     pub fn start() -> NatsServer {
-        let store = TestDir::new("nats");
+        NatsServer::on(TestDir::new("nats"))
+    }
+
+    /// Kill it, as a crash does.
+    pub fn stop(&mut self) {
+        drop(self.child.kill());
+        drop(self.child.wait());
+    }
+
+    /// Start one on what this one kept. Its address is another.
+    pub fn start_again(mut self) -> NatsServer {
+        self.stop();
+        let gone = TestDir::new("nats-gone");
+        NatsServer::on(std::mem::replace(&mut self.store, gone))
+    }
+
+    fn on(store: TestDir) -> NatsServer {
         let mut child = spawned(&store);
         let log = child.stderr.take().expect("its log is piped");
         let (said, address) = mpsc::channel();
@@ -65,7 +81,7 @@ impl NatsServer {
         NatsServer {
             child,
             url: format!("nats://{address}"),
-            _store: store,
+            store,
         }
     }
 
@@ -77,8 +93,7 @@ impl NatsServer {
 
 impl Drop for NatsServer {
     fn drop(&mut self) {
-        drop(self.child.kill());
-        drop(self.child.wait());
+        self.stop();
     }
 }
 
