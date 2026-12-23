@@ -111,6 +111,10 @@ enum Bug {
     ReleaseClearsTheWait,
     /// Any letter's leaving is taken for the last one's.
     AnyLetterReleases,
+    /// Another handler's letter on the stream is taken for its own.
+    ReleaseAwaitsEveryHandler,
+    /// A letter on the root's stream in another edition is taken for its own.
+    ReleaseAwaitsEveryEdition,
     /// A removed letter's release lands over the same write's mark.
     ReleaseOutranksTheMark,
     /// A mark written with a letter quotes why the letter was kept.
@@ -1731,6 +1735,8 @@ impl Broken {
             Bug::ReleaseKeepsTheCode
                 | Bug::ReleaseClearsTheWait
                 | Bug::AnyLetterReleases
+                | Bug::ReleaseAwaitsEveryHandler
+                | Bug::ReleaseAwaitsEveryEdition
                 | Bug::ReleaseOutranksTheMark
         )
     }
@@ -1759,14 +1765,37 @@ impl Broken {
         Ok(waits)
     }
 
+    /// Whether a letter that is another handler's on `stream`, or `owner`'s
+    /// on its root in another edition, as the bug has it, is taken for one
+    /// still parking `stream` for `owner`.
+    async fn awaits_another(&self, owner: &str, stream: StreamRef<'_>) -> Result<bool, StoreError> {
+        let kept = self.inner.kept_letters(None, usize::MAX).await?;
+        let mut parked = Vec::new();
+        for kept in &kept {
+            if let Some(parks) = &kept.parks {
+                let of = kept.letter.letter.source_component.as_str();
+                parked.push((of, StreamRef::try_from(parks)?));
+            }
+        }
+        Ok(parked.into_iter().any(|(of, on)| match self.bug {
+            Bug::ReleaseAwaitsEveryHandler => on == stream,
+            Bug::ReleaseAwaitsEveryEdition => {
+                of == owner && (on.aggregate, on.root) == (stream.aggregate, stream.root)
+            }
+            _ => false,
+        }))
+    }
+
     /// What the bug leaves beside the position of each stream `waited`
     /// lists, once a change has let letters of it go.
     async fn released(&self, waited: Vec<Waited>) -> Result<(), StoreError> {
         for (owner, cover, before, letters) in waited {
             let stream = StreamRef::try_from(&cover)?;
             let left = self.inner.park_mark(&owner, stream).await?.len();
+            let awaits = left == 0 && self.awaits_another(&owner, stream).await?;
             let waiting = match self.bug {
                 Bug::ReleaseKeepsTheCode if left == 0 => before.waiting,
+                _ if awaits => before.waiting,
                 Bug::ReleaseClearsTheWait if left == 0 => None,
                 Bug::ReleaseOutranksTheMark if left == 0 => Some(Waiting::Unfinished),
                 Bug::AnyLetterReleases if left < letters => Some(Waiting::Unfinished),
@@ -3496,6 +3525,18 @@ fn the_parked_stream_checks_catch_a_release_that_loses_the_stream() {
         ReleaseKeepsTheCode,
         ReleaseClearsTheWait,
         AnyLetterReleases,
+    );
+    catches!(
+        a_handler_is_released_whoever_else_is_parked_on_its_stream,
+        broken,
+        ReleaseAwaitsEveryHandler,
+        ReleaseKeepsTheCode,
+    );
+    catches!(
+        a_stream_is_released_whatever_parks_its_root_in_another_edition,
+        broken,
+        ReleaseAwaitsEveryEdition,
+        ReleaseKeepsTheCode,
     );
     catches!(
         a_removing_writes_own_mark_is_the_last_word,

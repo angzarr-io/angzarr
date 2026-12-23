@@ -5680,6 +5680,68 @@ where
     assert_eq!(found, covers(&roots), "a start finds every one");
 }
 
+/// `freed` and `held`, two handlers' streams or one handler's two, each
+/// parked by a letter of its own; `freed`'s letter removed: `freed` is left
+/// unfinished, and `held` parked as it was.
+async fn released_alone<S>(store: &S, freed: PositionKey<'_>, held: PositionKey<'_>)
+where
+    S: Store + DeadLetterStore,
+{
+    for k in [freed, held] {
+        put(store, k, 1).await.unwrap();
+        let letter = dead_letter(k.stream, DeadLetterAt::Sequence(1), k.handler, 1);
+        park_marked(store, k, 1, &[letter]).await;
+    }
+    let letter = store.park_mark(freed.handler, freed.stream).await.unwrap();
+    let removal = Write {
+        removed_letters: &letter,
+        ..Write::by(freed.handler)
+    };
+    store.write(removal).await.unwrap();
+    let left = store.position(freed).await;
+    assert_eq!(left, Ok(waits(1, Waiting::Unfinished)), "its last letter");
+    let parked = Waiting::Failed("dead-lettered".to_string());
+    assert_eq!(
+        store.position(held).await,
+        Ok(waits(1, parked)),
+        "the other"
+    );
+}
+
+/// Why: two handlers can be parked on one stream, each by its own letter.
+/// The one whose letter goes has nothing left to wait for a person on. Were
+/// the other's letter counted as its own, it would stay marked as parked
+/// with no letter to act on, and never be handled on.
+pub async fn a_handler_is_released_whoever_else_is_parked_on_its_stream<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    released_alone(&store, key("summary", s), key("mailer", s)).await;
+}
+
+/// Why: a handler can be parked on a root in main and in an edition, two
+/// streams with a letter each. Were one's letter counted as the other's,
+/// the stream let go would never be handled on. Each way about: main let go
+/// while the edition is parked, and the edition while main is.
+pub async fn a_stream_is_released_whatever_parks_its_root_in_another_edition<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    for n in [1, 2] {
+        let main = main_stream("order", n);
+        let forked = edition_stream("order", n, "what-if");
+        append(&store, main, 0, &[page(0, 1)]).await.unwrap();
+        fork(&store, forked).await;
+        let (freed, held) = if n == 1 {
+            (main, forked)
+        } else {
+            (forked, main)
+        };
+        released_alone(&store, key("summary", freed), key("summary", held)).await;
+    }
+}
+
 /// Why: a write that removes the last letter and moves the handler on to
 /// the end owes nothing, and must be able to say so: its mark is the last
 /// word on its own stream, whatever the letter's going would have left.
@@ -8242,6 +8304,8 @@ macro_rules! store_contract {
             a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
             a_stream_waited_on_names_the_letters_that_park_it,
             a_crash_after_the_last_letter_leaves_does_not_lose_the_root,
+            a_handler_is_released_whoever_else_is_parked_on_its_stream,
+            a_stream_is_released_whatever_parks_its_root_in_another_edition,
             a_removing_writes_own_mark_is_the_last_word,
             a_mark_holds_no_content_of_the_event,
             a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,

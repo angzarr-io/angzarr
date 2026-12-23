@@ -478,10 +478,10 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
 }
 
 /// The levels of the stores that consumers' builds, and the branches they
-/// may pin, have made: the oldest before a letter could park a stream
+/// may pin, have made: three from before a letter could park a stream
 /// (migration 0016), the newest the last before a position says what its
 /// handler waits on.
-const UNMARKED_LEVELS: [u64; 4] = [12, 16, 18, 19];
+const UNMARKED_LEVELS: [u64; 6] = [12, 14, 15, 16, 18, 19];
 
 /// The handler the stores [`seeded`] makes are of, and one that parks
 /// nothing.
@@ -514,9 +514,11 @@ async fn put_row(
 }
 
 /// A store at `path` as a build of `level` left it: stream 1's two events,
-/// both handlers' positions on it, and, from migration 0016 on, the letters
-/// the ledger keeps: two that park stream 1, one that parks stream 2, where
-/// it has no position, and one about stream 3 that parks nothing.
+/// both handlers' positions on it, and the letters the ledger keeps, of ids
+/// 1 to 4: two about stream 1, the first at its position there, which is
+/// how a build before migration 0016 held it; one about stream 2, where it
+/// has no position; and one about stream 3. From 0016 on the first three
+/// park their streams.
 async fn seeded(path: &std::path::Path, level: u64) {
     use angzarr_ports::contract::{dead_letter, page};
     use angzarr_ports::DeadLetterAt;
@@ -536,14 +538,14 @@ async fn seeded(path: &std::path::Path, level: u64) {
         put_row(&mut conn, sql, first, next, handler.into()).await;
     }
     let letters = [(1, 1, true), (2, 1, true), (3, 2, true), (4, 3, false)];
-    for (id, about, parks) in letters.into_iter().filter(|_| level >= 16) {
+    for (id, about, parks) in letters {
         let s = root("order", about);
         let letter = dead_letter(s, DeadLetterAt::Sequence(id), LEDGER, 1);
         let sql = "INSERT INTO dead_letters \
-                   (domain, edition, root, id, letter, at_kind, at, component) \
-                   VALUES (?1, ?2, ?3, ?4, ?5, 0, unhex(printf('%016x', ?4)), 'order-ledger')";
+                   (domain, edition, root, letter, at_kind, at, component) \
+                   VALUES (?1, ?2, ?3, ?5, 0, unhex(printf('%016x', ?4)), 'order-ledger')";
         put_row(&mut conn, sql, s, id as i64, letter.letter.encode_to_vec()).await;
-        if parks {
+        if parks && level >= 16 {
             let sql = "INSERT INTO park_marks (domain, edition, root, letter, component) \
                        VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
             put_row(&mut conn, sql, s, id as i64, LEDGER.into()).await;
@@ -606,12 +608,11 @@ async fn a_store_with_parks_is_upgraded_with_its_marks() {
 /// Why: a consumer's store is its history, and a schema change that lost or
 /// moved any of it could not be taken back. From each level a consumer's
 /// build made, the events, both handlers' positions and every letter read
-/// back as they were, the ledger is this build's, and a store no letter
-/// parks waits on nothing.
+/// back as they were, and the ledger is this build's.
 #[tokio::test]
 async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
-    use angzarr_ports::contract::page;
-    use angzarr_ports::{DeadLetterStore, EventStore, PositionKey, PositionStore};
+    use angzarr_ports::contract::{dead_letter, page};
+    use angzarr_ports::{DeadLetterAt, DeadLetterStore, EventStore, PositionKey, PositionStore};
     for level in UNMARKED_LEVELS {
         let path = database();
         seeded(&path, level).await;
@@ -626,11 +627,39 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
             let at = store.position(PositionKey { handler, stream }).await;
             assert_eq!(at.unwrap().next, next, "{handler} from {level}");
         }
-        let kept = store.kept_letters(None, 10).await.unwrap().len();
-        assert_eq!(kept, if level < 16 { 0 } else { 4 }, "from {level}");
-        if level < 16 {
-            assert_eq!(store.waiting(LEDGER).await, Ok(vec![]), "from {level}");
-        }
+        let kept = store.kept_letters(None, 10).await.unwrap();
+        let kept: Vec<_> = kept.into_iter().map(|k| (k.id.0, k.letter)).collect();
+        let letters = [(1, 1), (2, 1), (3, 2), (4, 3)].map(|(id, about)| {
+            let at = DeadLetterAt::Sequence(id);
+            (id, dead_letter(root("order", about), at, LEDGER, 1))
+        });
+        assert_eq!(kept, letters, "from {level}");
+    }
+}
+
+/// Why: this is OPEN, not a rule. A build before migration 0016 recorded no
+/// park: it held a stream whose handler's position is at a letter. The
+/// upgrade gives such a stream neither a park nor a mark, so nothing that
+/// reads what a handler waits on finds it. Whether it is to be tried again
+/// or parked is the owner's to decide; this states what is so until then,
+/// and changes with the decision.
+#[tokio::test]
+async fn a_stream_held_before_parks_were_recorded_has_no_mark_yet() {
+    use angzarr_ports::{DeadLetterAt, DeadLetterStore, PositionKey, PositionStore};
+    for level in UNMARKED_LEVELS.into_iter().filter(|level| *level < 16) {
+        let path = database();
+        seeded(&path, level).await;
+        let store = crate::test_database::open(&path).await.unwrap();
+        let stream = root("order", 1);
+        let of = PositionKey {
+            handler: LEDGER,
+            stream,
+        };
+        let at = store.position(of).await.unwrap().next;
+        let letters = store.dead_letters(stream).await.unwrap();
+        assert_eq!(letters[0].at, DeadLetterAt::Sequence(at), "held there");
+        assert_eq!(store.park_mark(LEDGER, stream).await, Ok(vec![]));
+        assert_eq!(store.waiting(LEDGER).await, Ok(vec![]), "from {level}");
     }
 }
 
@@ -712,6 +741,42 @@ async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
         let left = store.is_suspended(LEDGER, edition("afar")).await;
         assert_eq!(left, Ok(true), "from {level}");
     }
+}
+
+/// Why: an upgrade holds the write lock, so its cost is the time no command
+/// is taken. A search of the events, or the positions, by aggregate alone
+/// for each suspension reads the whole aggregate each time: seconds for a
+/// hundred suspensions of a large one. The step starts from the editions'
+/// streams, each read once whatever is suspended, the events by the index
+/// that holds the editions' alone.
+#[tokio::test]
+async fn an_upgrade_reads_the_edition_streams_once_whatever_is_suspended() {
+    use sqlx::Row;
+    let path = database();
+    let mut conn = shipped_to(&path, 19).await;
+    let made = (crate::sqlite::MIGRATOR.iter()).find(|m| m.version == 20);
+    let sql = made.unwrap().sql.as_str();
+    let statement = |start: &str| {
+        let from = &sql[sql.find(start).unwrap()..];
+        from[..from.find(';').unwrap()].to_string()
+    };
+    let table = statement("CREATE TABLE runtime_state_by_edition");
+    sqlx::query(sqlx::AssertSqlSafe(table))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let step = statement("INSERT INTO runtime_state_by_edition");
+    let explain = format!("EXPLAIN QUERY PLAN {step}");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(explain))
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    let plan: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+    let by_aggregate = plan.iter().any(|step| step.ends_with("(domain=?)"));
+    assert!(!by_aggregate, "an aggregate read per suspension: {plan:#?}");
+    let events: Vec<_> = plan.iter().filter(|s| s.contains(" events")).collect();
+    let by_index = |step: &&String| step.contains("events_of_editions");
+    assert!(events.iter().all(by_index), "main's events read: {plan:#?}");
 }
 
 /// The pinned checksum of `name`, which must be pinned.
