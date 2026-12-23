@@ -54,6 +54,9 @@ use crate::stream::{Head, PositionKey, Slice, StreamRef};
 /// component never moves a position it did not read. A reactor's state
 /// states the version it replaces the same way ([`StateWrite`],
 /// [`StoreError::ReactorStateMoved`]).
+///
+/// **Judged by one rule.** A write wrong in two ways is refused for the
+/// same one by every store: [`crate::admission`] says in what order.
 #[derive(Clone, Copy, Debug)]
 pub struct Write<'a> {
     /// The component whose rows these are: an aggregate's or a process

@@ -23,9 +23,10 @@
 //! long as a refusal undoes it.
 
 use angzarr_proto::uuid::Uuid;
+use angzarr_proto::v1::{EventPage, Sequence};
 
 use crate::error::StoreError;
-use crate::store::{Mark, StateWrite, Write};
+use crate::store::{is_fork, parent_of, Append, Mark, StateWrite, Write};
 use crate::stream::StreamRef;
 
 /// The fact the rule needs next, each with the [`Facts`] field its answer
@@ -94,8 +95,14 @@ pub struct Landing<'a> {
 }
 
 /// Judge `write`'s rows, claims, events and editions.
-pub fn lands<'a>(_write: &Write<'a>, _facts: &Facts) -> Result<Landing<'a>, Halt<'a>> {
-    todo!("one admission rule")
+pub fn lands<'a>(write: &Write<'a>, facts: &Facts) -> Result<Landing<'a>, Halt<'a>> {
+    write.foreign_row()?;
+    claims(write, facts)?;
+    if let Some(events) = write.events {
+        appends(events, facts)?;
+    }
+    editions(write, facts)?;
+    Ok(Landing { write: *write })
 }
 
 impl<'a> Landing<'a> {
@@ -107,9 +114,137 @@ impl<'a> Landing<'a> {
 
     /// Judge the write's marks, its reactor's state and its letters: all
     /// that is left to admit.
-    pub fn moves(&self, _facts: &Facts) -> Result<(), Halt<'a>> {
-        todo!("one admission rule")
+    pub fn moves(&self, facts: &Facts) -> Result<(), Halt<'a>> {
+        let owner = self.write.owner;
+        for (at, mark) in self.write.marks.iter().enumerate() {
+            let actual = known(facts.positions.get(at).copied(), Need::Position(mark))?;
+            if actual != mark.expected {
+                let (stream, expected) = (mark.stream, mark.expected);
+                return Err(StoreError::position_moved(owner, stream, expected, actual).into());
+            }
+        }
+        if let Some(kept) = self.write.reactor_state {
+            let actual = known(facts.state_version, Need::StateVersion(kept))?;
+            if actual != kept.expected {
+                let (stream, expected) = (kept.stream, kept.expected);
+                return Err(
+                    StoreError::reactor_state_moved(owner, stream, expected, actual).into(),
+                );
+            }
+        }
+        for letter in self.write.dead_letters {
+            letter.key()?;
+        }
+        Ok(())
     }
+}
+
+/// `fact`, or the need of it.
+fn known<'a, T>(fact: Option<T>, need: Need<'a>) -> Result<T, Halt<'a>> {
+    fact.ok_or(Halt::Needs(need))
+}
+
+/// Each entry `write` claims is pending, one claimed before in it no longer.
+fn claims<'a>(write: &Write<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
+    for (at, id) in write.claimed.iter().enumerate() {
+        let pending = !write.claimed[..at].contains(id)
+            && known(facts.pending.get(at).copied(), Need::Pending(*id))?;
+        if !pending {
+            return Err(Halt::Refused(StoreError::NotPending {
+                owner: write.owner.into(),
+                id: *id,
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// `events` run on from where their stream is, as its edition reads it.
+fn appends<'a>(events: Append<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
+    let Append {
+        stream,
+        expected,
+        pages,
+        ..
+    } = events;
+    let forks = pages.first().is_some_and(is_fork);
+    let read = match stream.edition {
+        None if pages.iter().any(is_fork) => return Err(StoreError::EditionNameRequired.into()),
+        None => stream,
+        Some(_) if pages.iter().skip(1).any(is_fork) => {
+            return Err(StoreError::edition_already_forked(stream).into())
+        }
+        Some(_) => match (known(facts.forked, Need::Forked(stream))?, forks) {
+            (true, true) => return Err(StoreError::edition_already_forked(stream).into()),
+            (true, false) if !pages.is_empty() && known(facts.ended, Need::Ended(stream))? => {
+                return Err(StoreError::edition_ended(stream).into())
+            }
+            (false, false) if !pages.is_empty() => {
+                return Err(StoreError::edition_not_forked(stream).into())
+            }
+            (false, true) => parent(events, facts)?,
+            _ => stream,
+        },
+    };
+    let actual = known(facts.length, Need::Length(read))?;
+    // A fork lands where it says, at or below its parent's head (14.36,
+    // decision 14.107); any other append at its stream's head.
+    if expected > actual || (expected < actual && !forks) {
+        return Err(StoreError::conflict(stream, expected, actual).into());
+    }
+    Ok(runs_on(stream, expected, pages)?)
+}
+
+/// The stream a fork's first page forks from: main's, or a parent
+/// edition's, which must hold the stream (decision 14.142).
+fn parent<'a>(fork: Append<'a>, facts: &Facts) -> Result<StreamRef<'a>, Halt<'a>> {
+    let parent = StreamRef {
+        edition: fork.pages.first().and_then(parent_of),
+        ..fork.stream
+    };
+    if parent.edition.is_some() && !known(facts.parent_forked, Need::ParentForked(parent))? {
+        return Err(StoreError::edition_not_forked(parent).into());
+    }
+    Ok(parent)
+}
+
+/// Refuse pages whose sequences do not run on from `expected`.
+fn runs_on(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<(), StoreError> {
+    for (due, page) in (expected..).zip(pages) {
+        if page.sequence != Some(Sequence::at(due)) {
+            return Err(StoreError::discontinuous(
+                stream,
+                due,
+                page.plain_sequence(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Each edition a mark names exists, then the one the reactor's state
+/// names: a row on a stream of it makes no edition, only a fork does. The
+/// stream the write appends to says so itself, forked or being forked;
+/// a fork beside it does not, since the edition is only then made.
+fn editions<'a>(write: &Write<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
+    let holding = (write.events)
+        .filter(|events| facts.forked == Some(true) || events.pages.first().is_some_and(is_fork))
+        .map(|events| events.stream);
+    let marked = write.marks.iter().map(|mark| mark.stream);
+    let named = (marked.chain(write.reactor_state.map(|kept| kept.stream)))
+        .filter(|stream| holding != Some(*stream))
+        .filter_map(|stream| stream.edition.map(|name| (name, stream)));
+    for (at, (name, stream)) in named.enumerate() {
+        if !known(
+            facts.editions.get(at).copied(),
+            Need::Edition { name, stream },
+        )? {
+            return Err(Halt::Refused(StoreError::EditionNotFound {
+                name: name.into(),
+            }));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

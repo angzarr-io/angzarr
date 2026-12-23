@@ -3125,7 +3125,9 @@ async fn a_handle_counts_the_statements_it_sends() {
 /// more in judging it is paid on each. What a step costs is what it holds:
 /// `BEGIN` and `COMMIT`; its claim, which clears it; its events' five as
 /// above, less those two; one a mark, which moves it; a state's version and
-/// itself. An edition stream's mark is one more (does its edition exist),
+/// itself. A fork asks whether the stream is forked already; a forked
+/// stream's events, that and whether it has ended. An edition stream's
+/// mark is one more (does its edition exist),
 /// or two where no fork of the stream itself says so.
 #[tokio::test]
 async fn a_step_is_judged_by_the_statements_that_land_it() {
@@ -3163,8 +3165,12 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
     };
     assert_eq!(cost(step).await, 10, "a whole step");
     let fork = [created_page(1)];
-    let forking = cost(Write::append("wallet", early, 1, &fork)).await;
-    assert!(forking <= 8, "a fork: {forking}");
+    let forking = Write::append("wallet", early, 1, &fork);
+    assert_eq!(
+        cost(forking).await,
+        7,
+        "a fork: whether it is one, and main's"
+    );
     let later = [page(2, 1)];
     let marks = [mark_of(early, 0)];
     let write = Write {
