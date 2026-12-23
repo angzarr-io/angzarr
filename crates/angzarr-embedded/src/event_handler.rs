@@ -192,7 +192,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             // Its business code saves the position itself.
             drop(book.mark(book.next()));
         }
-        match self.shortly(projector, &request, &handed).await {
+        match self.shortly(projector, &request, (&handed, book)).await {
             Ok(answer) => self.applied(projector, book, answer).await,
             Err((error, true)) => Handled::Failed(error),
             Err((error, false)) => self.given_up(projector, book, (events, error)).await,
@@ -206,13 +206,14 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         &self,
         projector: &Projector,
         request: &ProjectRequest,
-        handed: &Handed,
+        (handed, book): (&Handed, &Book),
     ) -> Result<ProjectResponse, (CodedError, bool)> {
         let retry = self.kernel.retryable();
         let mut retries = 0;
         loop {
             let service = projector.service();
-            let answered = guarded_dispatch(self.name(), service, request, handed.clone());
+            let at = (handed.clone(), book.left(self.kernel.time().now()));
+            let answered = guarded_dispatch(self.name(), service, request, at);
             let error = match answered.await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
@@ -450,8 +451,10 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
         })
     }
 
+    /// A projector declared to keep its position that has no call about it is
+    /// a bug, naming the call: no database is away.
     fn coded(&self, error: &StoreError) -> CodedError {
-        coded(&KernelError::Store(error.clone()))
+        super::kept::missing_of(error).unwrap_or_else(|| coded(&KernelError::Store(error.clone())))
     }
 }
 

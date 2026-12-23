@@ -1679,7 +1679,8 @@ pub(crate) async fn project_once(
     request: &cpb::ProjectRequest,
     handed: &Handed,
 ) -> Result<Option<angzarr_proto::Any>, (angzarr_router::error::CodedError, bool)> {
-    let dispatched = super::sync::guarded_dispatch(name, handler, request, handed.clone());
+    let at = (handed.clone(), Deadline::NONE);
+    let dispatched = super::sync::guarded_dispatch(name, handler, request, at);
     let error = match dispatched.await {
         Ok(answer) => return Ok(answer.preview),
         Err(error) => error,

@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_ports::{BoxFuture, EventRead, Mark, MaybeSend, Position, StoreError, Time, Waiting};
+use angzarr_ports::{
+    BoxFuture, EventRead, Mark, MaybeSend, Position, StoreError, Time, UnixTime, Waiting,
+};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, Cover, EventPage};
 use angzarr_proto::CodedError;
@@ -94,6 +96,8 @@ struct Task {
     /// The highest head told of.
     head: u64,
     hold: Option<Hold>,
+    /// The instant its caller stops waiting; none, nobody waits.
+    deadline: Option<UnixTime>,
     /// Closed before the turn writes anything.
     cancellation: Cancellation,
 }
@@ -210,6 +214,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             next,
             end,
             marked,
+            deadline: task.deadline,
             cancellation: task.cancellation.clone(),
         };
         let (next, answer) = if handed {
@@ -387,6 +392,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let task = Task {
                 head: behind.head,
                 hold: behind.hold,
+                deadline: None,
                 cancellation,
             };
             let (ended, _) = self.turn(&stream, &task, page).await;
@@ -400,8 +406,8 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 stream,
                 request: Through(head),
                 hold,
+                deadline,
                 cancellation,
-                ..
             } = asked;
             let stream = match StreamKey::try_from(&stream) {
                 Ok(stream) => stream,
@@ -416,6 +422,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let task = Task {
                 head,
                 hold,
+                deadline,
                 cancellation,
             };
             let (ended, answer) = self.through(&stream, head, task, page).await;

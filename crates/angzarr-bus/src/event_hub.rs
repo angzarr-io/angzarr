@@ -100,7 +100,7 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Page, Spawn, StoreError,
-    Time, Touched, Waiting,
+    Time, Touched, UnixTime, Waiting,
 };
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
@@ -225,11 +225,21 @@ pub struct Book {
     end: u64,
     /// The stream's waiting mark stands.
     marked: bool,
+    /// The instant the caller that waits for it stops waiting; none, nobody
+    /// does.
+    deadline: Option<UnixTime>,
     /// What a caller that leaves may still cut short.
     cancellation: Cancellation,
 }
 
 impl Book {
+    /// The time left at `now`, on the hub's own clock, until the caller that
+    /// waits for it stops waiting ([`Hub::call`]): what the step gives a
+    /// service it asks. No bound where nobody waits.
+    pub fn left(&self, now: UnixTime) -> Deadline {
+        component::left(self.deadline, now)
+    }
+
     /// The position once every page is handled. It can be past the last
     /// page's: a fork is handed to nobody, and counts as handled.
     pub fn next(&self) -> u64 {

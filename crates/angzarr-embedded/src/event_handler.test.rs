@@ -36,6 +36,8 @@ struct Scripted(Arc<Mutex<Script>>);
 struct Script {
     failures: VecDeque<CodedError>,
     handed: Vec<u64>,
+    /// How long each attempt was given.
+    given: Vec<Option<Duration>>,
 }
 
 impl Scripted {
@@ -66,8 +68,9 @@ impl cpb::ProjectorService for View {
     fn project<'a>(
         &'a self,
         request: &'a cpb::ProjectRequest,
-        _: Deadline,
+        deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        self.0 .0.lock().unwrap().given.push(deadline.span());
         let ran = self.0.ran(request.events.as_ref());
         let answered = ran.map(|_| cpb::ProjectResponse::default());
         Box::pin(std::future::ready(answered))
@@ -524,7 +527,66 @@ async fn one_that_keeps_its_position_is_parked_with_its_letter() {
     assert_eq!(viewed.view(&account()), [0]);
 }
 
+/// Why: a person may delete the letter of a stream the projector has gone past
+/// by itself since, its view rebuilt. The release still says that the stream
+/// waits, and with nothing to hand nothing else would ever clear it: it would
+/// be reported as waiting for good.
+#[tokio::test(start_paused = true)]
+async fn a_release_that_owes_a_self_positioned_projector_nothing_leaves_no_mark() {
+    let viewed = Viewed::default();
+    viewed.db().fails_on = Some(0);
+    let world = World::new(viewing(&viewed), |settings| settings);
+    let hub = world.hub(VIEW);
+    world.commit(1).await;
+    assert_eq!(hub.tell(&key(), 1).await, Turned::Paused);
+
+    let _rebuilt = viewed.clone().applied(&account(), &[0]);
+    world.delete(&world.letters()[0]).await;
+    hub.take_up().await.expect("the marks are read");
+    hub.quiet().await;
+    assert_eq!(world.row(VIEW), at_rest(0));
+    assert_eq!(viewed.view(&account()), [0], "handed nothing again");
+}
+
+/// Why: a projector said to keep its position that has no call for it will not
+/// have one in a minute. Reported as an outage, it sends a person to look at
+/// a database that is well; as a bug naming the call, to the code.
+#[tokio::test(start_paused = true)]
+async fn one_without_the_call_about_its_position_is_a_bug_naming_the_call() {
+    let call = cpb::projector_service_calls::POSITIONS;
+    let viewed = Viewed::default();
+    viewed.db().fault = Some(CodedError::missing(call));
+    let world = World::new(viewing(&viewed), |settings| settings);
+    let hub = world.hub(VIEW);
+    world.commit(1).await;
+    let Turned::Held(error) = hub.tell(&key(), 1).await else {
+        panic!("it is held");
+    };
+    assert_eq!(error.code, Code::Internal);
+    assert_eq!(error.missing_call(), Some(call));
+    assert!(viewed.handed().is_empty());
+}
+
 // --------------------------------------------------------------- a caller
+
+/// Why: a projector in another process works on for a caller that has gone,
+/// unless it is told how long the caller waits. The store's own notice has
+/// nobody waiting, and must not be cut short.
+#[tokio::test(start_paused = true)]
+async fn a_projector_is_given_the_time_its_caller_waits() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    world.commit(1).await;
+    // Started after the commit, the hub is told of it by the caller alone.
+    let hub = world.hub(PROJECTOR);
+    let within = Deadline::within(Duration::from_secs(5));
+    let called = hub.call(&key(), 1, within).await.expect("answered");
+    assert_eq!(called.turned, Turned::To { next: 1 });
+    world.commit(2).await;
+    hub.quiet().await;
+    let given = view.0.lock().unwrap().given.clone();
+    assert_eq!(given, [Some(Duration::from_secs(5)), None]);
+}
 
 /// Why: a caller that waits for its read model is given what the projector
 /// answered the events, through the one entry of the stream.

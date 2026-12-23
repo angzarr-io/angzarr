@@ -50,7 +50,7 @@ pub(crate) struct Db {
     cleared: Vec<Option<Vec<Vec<u8>>>>,
     /// A sequencing fault it answers every position ask and advance with
     /// (decision 14.172 as amended), instead of answering.
-    fault: Option<CodedError>,
+    pub(crate) fault: Option<CodedError>,
     /// Each Advance it was asked: the event moved past, and the position
     /// the runtime read.
     advanced: Vec<(u64, Option<u64>)>,
@@ -118,7 +118,7 @@ impl Viewed {
     }
 
     /// It already applied `sequences` of `stream` (a life before this one).
-    fn applied(self, stream: &Cover, sequences: &[u64]) -> Viewed {
+    pub(crate) fn applied(self, stream: &Cover, sequences: &[u64]) -> Viewed {
         {
             let mut db = self.db();
             db.view.insert(row(stream), sequences.to_vec());

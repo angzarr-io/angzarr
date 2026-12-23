@@ -434,6 +434,21 @@ fn unlisted(error: &CodedError) -> StoreError {
     StoreError::transient(Cause::new(UNLISTED, [code]))
 }
 
+/// The bug `error` tells of, if it is that a projector has no call about the
+/// position it declared to keep ([`PositionCallMissing`]): INTERNAL, naming
+/// the call.
+pub(crate) fn missing_of(error: &StoreError) -> Option<CodedError> {
+    let StoreError::Unavailable { cause, .. } = error.first() else {
+        return None;
+    };
+    let named = |(name, arg): &(&str, Arg)| match arg {
+        Arg::Str(call) if *name == "call" => Some(CodedError::missing(call).of_required(call)),
+        _ => None,
+    };
+    let missing = cause.code == CALL_MISSING;
+    cause.args.iter().find_map(named).filter(|_| missing)
+}
+
 /// The code of [`PositionsUnlisted`].
 const UNLISTED: &str = coded_diagnostic::code!("positions-unlisted");
 

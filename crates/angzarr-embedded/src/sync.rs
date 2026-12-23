@@ -181,7 +181,7 @@ pub(crate) async fn guarded_dispatch(
     name: &str,
     handler: &dyn ProjectorService,
     request: &angzarr_router::cpb::ProjectRequest,
-    handed: Handed,
+    (handed, deadline): (Handed, Deadline),
 ) -> Result<angzarr_router::cpb::ProjectResponse, CodedError> {
     let panicked = |payload: Box<dyn std::any::Any + Send>| {
         ProjectorPanicked {
@@ -190,7 +190,7 @@ pub(crate) async fn guarded_dispatch(
         }
         .coded()
     };
-    let dispatch = || super::route::handing(handed, || handler.project(request, Deadline::NONE));
+    let dispatch = || super::route::handing(handed, || handler.project(request, deadline));
     let mut work = match catch_unwind(AssertUnwindSafe(dispatch)) {
         Ok(work) => work,
         Err(payload) => return Err(panicked(payload)),
@@ -314,7 +314,12 @@ impl<'w> Waited<'w> {
             resequenced: false,
         };
         let cause = match self
-            .within(Box::pin(guarded_dispatch(name, handler, &request, handed)))
+            .within(Box::pin(guarded_dispatch(
+                name,
+                handler,
+                &request,
+                (handed, Deadline::NONE),
+            )))
             .await
         {
             Some(Ok(response)) if kept => {

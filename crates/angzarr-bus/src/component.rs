@@ -198,9 +198,14 @@ impl<Req> Asked<Req> {
     /// caller stops waiting: what the step gives a service it asks. No time
     /// once the instant has come; no bound where the caller set none.
     pub fn left(&self, now: UnixTime) -> Deadline {
-        let left = self.deadline.map(|fell| fell.duration_since(now));
-        left.map_or(Deadline::NONE, Deadline::within)
+        left(self.deadline, now)
     }
+}
+
+/// The time left at `now` until `deadline`; no bound where there is none.
+pub(crate) fn left(deadline: Option<UnixTime>, now: UnixTime) -> Deadline {
+    let left = deadline.map(|fell| fell.duration_since(now));
+    left.map_or(Deadline::NONE, Deadline::within)
 }
 
 /// Whether a call is still cancelled by its caller leaving.
