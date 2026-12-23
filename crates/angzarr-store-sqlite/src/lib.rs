@@ -88,9 +88,9 @@
 //! (decision 14.129: editions end, never deleted). An ended stream takes no
 //! more events (`StoreError::EditionEnded`); its positions still move. A
 //! read unit refuses a stream of an edition that does not exist
-//! (`StoreError::UnknownEdition`), and a step's position on a stream with no
-//! row of an edition that does not exist is refused
-//! (`StoreError::EditionNotFound`).
+//! (`StoreError::UnknownEdition`). A handler's position and a reactor's state
+//! only refer to a stream, which another store may hold, and are held to no
+//! edition of this one's.
 //!
 //! Every page, snapshot and reactor's state row records the wire package that wrote it
 //! (`wire`, decision 14.113) and the store a stamp of the oldest and newest

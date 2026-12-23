@@ -59,8 +59,9 @@ impl ImportPlan {
 ///   parent's head as imported ([`StoreError::Conflict`]), the parent an
 ///   edition that holds the stream (`EditionNotForked`, naming it) or main;
 ///   nothing but a tombstone follows its end ([`StoreError::EditionEnded`]);
-/// - a position or a reactor's state on a stream of an edition no imported
-///   stream is forked in is refused [`StoreError::EditionNotFound`];
+/// - a position or a reactor's state is its handler's record and only
+///   refers to a stream, which another store may hold: it is held to none
+///   of the pages, nor to an edition of them;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position on it, a reactor
 ///   one state, a dead letter's key one letter, a letter's id one letter, a suspension one
@@ -84,13 +85,6 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     let order = parents_first(&pages)?;
     below_heads(&snapshots, &pages)?;
     positions.retain(|_, position| position.says_anything());
-    for (k, _) in positions.keys().chain(reactor_states.keys()) {
-        if let Some(name) = &k.1 {
-            if !pages.keys().any(|p| p.1.as_ref() == Some(name)) {
-                return Err(StoreError::EditionNotFound { name: name.clone() });
-            }
-        }
-    }
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
     streams.extend(snapshots.keys());
     streams.extend(positions.keys().map(|(k, _)| k));

@@ -15,8 +15,6 @@
 //! | [`a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart`] | atomic with outputs implies its marks are listed again after a restart |
 //! | [`a_mark_moves_only_from_the_mark_it_was_read_at`] | a record is conditional on the mark it moves from |
 
-use std::future::Future;
-
 use angzarr_proto::v1::{Cover, Uuid};
 
 use crate::Positions;
@@ -38,14 +36,6 @@ pub trait PositionsHarness {
     /// lists them. The harness knows what it built; the checks hold the
     /// tracker to it.
     fn outlives_the_serve(&self) -> bool;
-
-    /// Make edition stream `stream` exist where the tracker keeps its marks,
-    /// if it must for a mark to be recorded on it (the store's: forked, as a
-    /// position on an edition with no rows is refused). Nothing, by default.
-    fn fork(&self, stream: &Cover) -> impl Future<Output = ()> {
-        let _ = stream;
-        std::future::ready(())
-    }
 }
 
 fn stream(n: u8) -> Cover {
@@ -182,7 +172,6 @@ pub async fn marks_are_per_edition_stream<H: PositionsHarness>(harness: H) {
         edition: Some("what-if".to_string()),
         ..stream(1)
     };
-    harness.fork(&edition).await;
     record(&tracker, "feed", &main, 3).await;
     record(&tracker, "feed", &edition, 1).await;
     assert_eq!(load(&tracker, "feed", &main).await, 3, "main's own");

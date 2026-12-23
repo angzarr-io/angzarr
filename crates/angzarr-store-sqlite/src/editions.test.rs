@@ -1,20 +1,19 @@
 //! What is particular to SQLite in the edition administration: the fork
-//! rules the suite does not reach (a fork page anywhere but first), the
-//! edition-exists guard on a step's positions, an end's change feed and
-//! push and the streams it leaves alone, `EditionKnown`, the plans of the
-//! lookups the partial index serves, and a database from before the edition
-//! tables.
+//! rules the suite does not reach (a fork page anywhere but first), an
+//! end's change feed and push, the streams it leaves alone, `EditionKnown`,
+//! the plans of the lookups the partial index serves, and a database from
+//! before the edition tables.
 
 use std::borrow::Cow;
 
 use angzarr_ports::angzarr_proto::v1::{EditionSummary, EventPage};
 use angzarr_ports::contract::{
     append, command, created_page, edition_stream, ended_meta, ended_page, entry_in, event_ref,
-    fork, main_stream, mark, page, put, put_snapshot,
+    fork, main_stream, page, put, put_snapshot,
 };
 use angzarr_ports::{
     Changed, Changes, CommitNotify, EditionKnown, Editions, EventStore, Outbox, PositionKey,
-    PositionStore, ReadStore, ReadUnit, SnapshotStore, StoreError, StreamRef, Write,
+    PositionStore, ReadStore, ReadUnit, SnapshotStore, StoreError, StreamRef,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -75,91 +74,6 @@ async fn pages_that_do_not_run_on_from_a_fork_are_discontinuous_and_land_nothing
         Err(StoreError::discontinuous(e, 0, 1))
     );
     assert_eq!(store.list_editions().await, Ok(vec![]));
-}
-
-/// Why: a position on a stream of an edition that does not exist, with no
-/// row of the stream's own, would re-create the edition without a fork;
-/// it is refused `EditionNotFound` and the whole write lands nothing. While
-/// any fork of the edition remains, it lands.
-#[tokio::test]
-async fn a_position_on_a_stream_of_a_missing_edition_is_refused_with_its_write() {
-    let store = open_in_memory().await.unwrap();
-    let (main, e) = (main_stream("tasks", 1), edition_stream("tasks", 1, "x"));
-    let other = edition_stream("tasks", 2, "x");
-    let missing = StoreError::EditionNotFound {
-        name: "x".to_string(),
-    };
-    let positions = [mark(key("a", e), 0, 1)];
-    let pages = [page(0, 1)];
-    let write = Write {
-        marks: &positions,
-        ..Write::append("a", main, 0, &pages)
-    };
-    assert_eq!(store.write(write).await, Err(missing.clone()));
-    assert_eq!(
-        store.head(main).await.unwrap().next_sequence,
-        0,
-        "the main event landed with nothing"
-    );
-    fork(&store, other).await;
-    assert_eq!(
-        store.write(write).await.map(|w| w.next_sequence),
-        Ok(Some(1))
-    );
-    assert_eq!(store.position(key("a", e)).await.map(|at| at.next), Ok(1));
-}
-
-/// Why: only the pre-write state counts: a fork landing in the write
-/// vouches for its own stream's position, never for another stream of the
-/// edition, which the fork has not yet made exist.
-#[tokio::test]
-async fn a_fork_in_the_write_vouches_for_its_own_streams_position_alone() {
-    let store = open_in_memory().await.unwrap();
-    let (e, other) = (
-        edition_stream("tasks", 1, "x"),
-        edition_stream("tasks", 2, "x"),
-    );
-    let fork_page = [created_page(0)];
-    let on_other = [mark(key("a", other), 0, 1)];
-    let refused = store
-        .write(Write {
-            marks: &on_other,
-            ..Write::append("a", e, 0, &fork_page)
-        })
-        .await;
-    assert_eq!(
-        refused,
-        Err(StoreError::EditionNotFound {
-            name: "x".to_string()
-        })
-    );
-    assert_eq!(store.list_editions().await, Ok(vec![]), "the fork too");
-    let on_own = [mark(key("a", e), 0, 1)];
-    store
-        .write(Write {
-            marks: &on_own,
-            ..Write::append("a", e, 0, &fork_page)
-        })
-        .await
-        .unwrap();
-    assert_eq!(store.position(key("a", e)).await.map(|at| at.next), Ok(1));
-}
-
-/// Why: a stream of its own rows needs no vouching: a position on a
-/// forked stream lands whatever else exists, and a position on a main
-/// stream is never asked about an edition.
-#[tokio::test]
-async fn a_position_on_a_forked_or_a_main_stream_lands() {
-    let store = open_in_memory().await.unwrap();
-    let (main, e) = (main_stream("tasks", 1), edition_stream("tasks", 1, "x"));
-    put(&store, key("a", main), 4).await.unwrap();
-    fork(&store, e).await;
-    put(&store, key("a", e), 2).await.unwrap();
-    assert_eq!(
-        store.position(key("a", main)).await.map(|at| at.next),
-        Ok(4)
-    );
-    assert_eq!(store.position(key("a", e)).await.map(|at| at.next), Ok(2));
 }
 
 /// Why: an end is a commit like a write: the change feed tells a follower

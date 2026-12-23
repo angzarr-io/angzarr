@@ -998,10 +998,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             Need::Length(stream) => {
                 facts.length = Some(self.head(stream).await?.next_sequence);
             }
-            Need::Edition { name, stream } => {
-                let exists = self.forked(stream).await? || self.edition_exists(name).await?;
-                facts.editions.push(exists);
-            }
             Need::Position(mark) => facts.positions.push(self.put_position(owner, mark).await?),
             Need::StateVersion(kept) => {
                 let of = PositionKey {
@@ -1019,7 +1015,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(self.own_first(stream).await?.is_some())
     }
 
-    /// `write`'s rows, claims, events and editions judged
+    /// `write`'s rows, claims and events judged
     /// ([`admission::lands`]), its claims cleared, nothing yet inserted.
     async fn admit<'w>(
         &mut self,
