@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
@@ -162,9 +163,9 @@ impl RunApp {
     /// [`App::shutdown`], then the store `run` opened closed and awaited
     /// (`SqliteStore::close`): the shutdown's `stores` is that close's
     /// outcome.
-    pub async fn shutdown(self) -> Shutdown {
+    pub async fn shutdown(self, within: Duration) -> Shutdown {
         let RunApp { app, store } = self;
-        let mut shutdown = app.shutdown().await;
+        let mut shutdown = app.shutdown(within).await;
         let closed = store.close().await;
         shutdown.stores = shutdown.stores.and(closed);
         shutdown

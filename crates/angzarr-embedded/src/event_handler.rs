@@ -28,22 +28,22 @@
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
+use angzarr_bus::{Anomalous, Anomaly, Failed, Fault, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{BoxFuture, Codec, Opaque, Outbox, Park, PositionKey, Write};
 use angzarr_proto::v1::{angzarr_dead_letter::Payload, Cover, EventBook, EventPage};
 use angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_router::error::{Code, CodedError};
-use coded_diagnostic::Report;
+use coded_diagnostic::{code, Diagnostic};
 
 use super::check::Sampled;
 use super::dead_letter::{self, CallLetters, Cause, Component};
 use super::driver::Driver;
-use super::error::{class, fault_of, Class, KernelError};
+use super::error::{class, fault_of, fault_of_kernel, Class, KernelError};
 use super::failures::OnHandlerFailure;
 use super::handle::{Kernel, OutboxOwner, Subscribed};
 use super::hatch::Projector;
 use super::kept::{KeptPositions, OwnPositions};
-use super::misconfigured::Misconfigured;
 use super::projector::project_request;
 use super::route::Handed;
 use super::store::{Stands, Store, StoreError};
@@ -54,6 +54,10 @@ use crate::DiagnosticToWire;
 /// waits for it; none from any other handler, and where nothing was handed.
 pub type Answered = Option<ProjectResponse>;
 
+/// What an event handler tells its host of ([`EventHandler::telling`]):
+/// [`Report::Failed`] and [`Report::Anomaly`].
+pub type Telling = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
+
 /// See the module.
 pub struct EventHandler<S> {
     kernel: Kernel,
@@ -62,6 +66,7 @@ pub struct EventHandler<S> {
     sources: Vec<String>,
     positions: Arc<dyn Positions>,
     unwritable: Option<RuntimeConditions>,
+    told: Option<Telling>,
 }
 
 /// What it runs.
@@ -94,12 +99,14 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             receives,
             sources,
             unwritable: None,
+            told: None,
         })
         .collect()
     }
 
     /// It, beginning no step while `conditions` hold UNWRITABLE (`health.md`
-    /// §4).
+    /// §4). Once they hold STOPPING too, a step that waits for them has
+    /// failed: a stop waits for no disk.
     #[must_use]
     pub fn paused_by(self, conditions: RuntimeConditions) -> EventHandler<S> {
         EventHandler {
@@ -108,34 +115,62 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         }
     }
 
+    /// It, telling `told` of each attempt that failed, and what became of it.
+    #[must_use]
+    pub fn telling(self, told: Telling) -> EventHandler<S> {
+        EventHandler {
+            told: Some(told),
+            ..self
+        }
+    }
+
+    /// The host told that `book`'s events failed for `why`, and `outcome`.
+    fn failed(&self, book: &Book, why: Fault, outcome: Outcome) {
+        let Some(told) = &self.told else {
+            return;
+        };
+        told(&Report::Failed(&Failed {
+            subscription: self.name().to_string(),
+            stream: book.stream.cover().clone(),
+            sequence: book.pages.first().map(|page| page.plain_sequence()),
+            cause: why.cause,
+            status: why.status,
+            outcome,
+        }));
+    }
+
+    /// The host told that the projector answered `book` applied, and its
+    /// position is `mark` still.
+    fn unmoved(&self, book: &Book, mark: u64) {
+        let Some(told) = &self.told else {
+            return;
+        };
+        told(&Report::Anomaly(&Anomaly {
+            subscription: self.name().to_string(),
+            stream: book.stream.cover().clone(),
+            kind: Anomalous::Unmoved {
+                sequence: book.next().saturating_sub(1),
+                mark,
+            },
+        }));
+    }
+
+    /// Its halt gauged as the park marks have it: a run that starts halted is
+    /// told of by no letter.
+    pub(crate) async fn gauge_halt(&self) -> Result<(), StoreError> {
+        let none = CallLetters::new(self.kernel.settings().dead_letters(), None);
+        let mut port = self.kernel.port(&*self.store, &none);
+        let parked = port.held_streams(self.name(), &self.sources).await?;
+        if !parked.is_empty() && cfg!(any()) {
+            let halted = self.kernel.halted(self.name(), parked.len());
+            (self.kernel.measured_by()).handler_halted(self.name(), halted);
+        }
+        Ok(())
+    }
+
     /// Its registered name.
     pub fn name(&self) -> &str {
         self.receives.name()
-    }
-
-    /// Whether it can run here.
-    ///
-    /// # Errors
-    ///
-    /// It has nothing to handle, or handles the events of another
-    /// application's aggregate, which this store never holds.
-    pub(crate) fn admitted(&self) -> Result<(), Misconfigured> {
-        let catalog = self.kernel.registry().catalog();
-        let component = || self.name().to_string();
-        if let (true, Some(owner)) = (self.sources.is_empty(), self.receives.owner()) {
-            return Err(Misconfigured::NoInputAggregate {
-                component: component(),
-                kind: owner.component().kind.as_str_name().to_string(),
-            });
-        }
-        let remote = self.sources.iter().find(|source| catalog.is_remote(source));
-        match remote {
-            Some(aggregate) => Err(Misconfigured::RemoteSource {
-                aggregate: aggregate.clone(),
-                component: component(),
-            }),
-            None => Ok(()),
-        }
     }
 
     /// The aggregates whose events it handles.
@@ -148,15 +183,21 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         Arc::clone(&self.positions)
     }
 
-    /// Resolves once nothing pauses a step ([`Self::paused_by`]).
-    async fn writable(&self) {
+    /// Resolves once nothing pauses a step ([`Self::paused_by`]): an error
+    /// where the runtime stops first.
+    async fn writable(&self) -> Result<(), StoreError> {
+        use crate::v1::RuntimeCondition::{Stopping, Unwritable};
         let Some(conditions) = &self.unwritable else {
-            return;
+            return Ok(());
         };
         loop {
             let seen = conditions.version();
-            if !conditions.holds(crate::v1::RuntimeCondition::Unwritable) {
-                return;
+            if !conditions.holds(Unwritable) {
+                return Ok(());
+            }
+            if conditions.holds(Stopping) && cfg!(any()) {
+                let cause = angzarr_ports::Cause::new(StoppedUnwritable.code(), []);
+                return Err(StoreError::unwritable(cause));
             }
             conditions.changed(seen).await;
         }
@@ -166,7 +207,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
     fn encoded(&self, page: &angzarr_ports::Page) -> Result<EventPage, CodedError> {
         let codec: &dyn Codec = self.kernel.registry().decoder().unwrap_or(&Opaque);
         let encoded = page.encoded(codec);
-        encoded.map_err(|error| coded_report(&Report::of(&error)))
+        encoded.map_err(|error| coded_report(&coded_diagnostic::Report::of(&error)))
     }
 
     /// The position saved past `book`, with nothing else in the write.
@@ -220,7 +261,11 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         }
         match self.shortly(projector, &request, (&handed, book)).await {
             Ok(answer) => self.applied(projector, book, answer).await,
-            Err((error, true)) => Handled::Failed(error),
+            Err((error, true)) => {
+                let why = fault_of_kernel(&KernelError::Router(error.clone()));
+                self.failed(book, why, Outcome::Held);
+                Handled::Failed(error)
+            }
             Err((error, false)) => self.given_up(projector, book, (events, error)).await,
         }
     }
@@ -268,7 +313,10 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         }
         match self.positions.position(&book.stream).await {
             Err(error) => Handled::Failed(self.coded(&error)),
-            Ok(at) if at.next < book.next() => Handled::Failed(CodedError::unhandled()),
+            Ok(at) if at.next < book.next() => {
+                self.unmoved(book, at.next);
+                Handled::Failed(CodedError::unhandled())
+            }
             Ok(at) if at.waiting.is_none() => Handled::To {
                 next: book.next(),
                 answer: Some(answer),
@@ -327,6 +375,11 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             parks: &parks,
             ..Write::by(name)
         };
+        let outcome = match passes {
+            true => Outcome::Passed,
+            false => Outcome::DeadLettered,
+        };
+        self.failed(book, fault_of_kernel(&error), outcome);
         let mut wrote = self.store.write(write).await.map(drop);
         if keeps && wrote.is_ok() {
             wrote = self.positions.save(&own).await;
@@ -376,12 +429,16 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         let Err(failure) = stepped else {
             return Handled::To { next, answer: None };
         };
-        let error = coded_fault(&fault_of(&failure));
-        match self.left(&book.stream, next).await {
-            Ok(Some(how)) => how,
-            Ok(None) => Handled::Failed(error),
-            Err(unread) => Handled::Failed(self.coded(&unread)),
-        }
+        let why = fault_of(&failure);
+        let error = coded_fault(&why);
+        let (how, outcome) = match self.left(&book.stream, next).await {
+            Ok(Some(Handled::Parked)) => (Handled::Parked, Outcome::DeadLettered),
+            Ok(Some(past)) => (past, Outcome::Passed),
+            Ok(None) => (Handled::Failed(error), Outcome::Held),
+            Err(unread) => (Handled::Failed(self.coded(&unread)), Outcome::Held),
+        };
+        self.failed(book, why, outcome);
+        how
     }
 
     /// How a step that failed left `stream`, if it saved anything: past the
@@ -469,7 +526,9 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {
         Box::pin(async move {
-            self.writable().await;
+            if let Err(full) = self.writable().await {
+                return Handled::Failed(self.coded(&full));
+            }
             match &self.receives {
                 Receives::Projector(projector) => self.projected(projector, &book).await,
                 Receives::Reacts(subscribed) => self.reacted(subscribed, &book).await,
@@ -484,20 +543,41 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
     }
 }
 
+/// Why a step that waited for its store to take writes again did not begin:
+/// the runtime stopped first.
+#[derive(Debug)]
+pub(crate) struct StoppedUnwritable;
+
+impl std::fmt::Display for StoppedUnwritable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for StoppedUnwritable {
+    fn code(&self) -> &str {
+        code!("stopped-unwritable")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        Vec::new()
+    }
+}
+
 /// `error` as a coordinator answers it, else under its own code.
 fn coded(error: &KernelError) -> CodedError {
-    let own = || coded_fault(&super::error::fault_of_kernel(error));
+    let own = || coded_fault(&fault_of_kernel(error));
     error.as_coded().unwrap_or_else(own)
 }
 
 /// `fault`, its reason under its status.
-fn coded_fault(fault: &angzarr_bus::Fault) -> CodedError {
+fn coded_fault(fault: &Fault) -> CodedError {
     let status = fault.status.unwrap_or(Code::Internal);
     CodedError::from_diagnostic(status, &fault.cause.to_wire())
 }
 
 /// `report`, no status of whose is known.
-fn coded_report(report: &Report) -> CodedError {
+fn coded_report(report: &coded_diagnostic::Report) -> CodedError {
     CodedError::from_diagnostic(Code::Internal, &report.to_wire())
 }
 

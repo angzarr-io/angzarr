@@ -99,7 +99,6 @@ mod builder;
 pub mod bus;
 pub mod config;
 pub mod coordinator;
-mod driven;
 pub mod error;
 pub mod host;
 mod open;

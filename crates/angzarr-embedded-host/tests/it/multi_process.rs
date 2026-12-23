@@ -1031,7 +1031,7 @@ async fn a_bus_from_the_store_delivers_what_another_process_commits() {
     let sequence = within(handed.recv()).await.expect("B's projector is told");
 
     assert_eq!(sequence, 0, "A's Seated, delivered by B's bus");
-    let stopped = b.shutdown().await;
+    let stopped = b.shutdown(std::time::Duration::ZERO).await;
     assert!(stopped.bus.expect("B's bus").is_ok());
 }
 
@@ -1111,6 +1111,7 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
 
     seat(&b, 1).await;
     seat(&a, 2).await;
+    a.caught_up(&[PROJECTOR]).await.expect("caught up");
     assert_eq!(seen.handed(), [0, 1], "B's event first, then A's own");
 
     seat(&b, 3).await;

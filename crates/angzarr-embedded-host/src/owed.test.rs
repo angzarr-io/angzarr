@@ -155,6 +155,7 @@ async fn a_quiet_policys_owed_output_is_sent_on_the_hosts_clock() {
     let seat = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     seat.await.expect("the caller's answer is its decision");
     let inner = app.store().inner();
+    app.quiet().await;
     assert_eq!(ledger_pages(inner), 0, "the fact owed, not recorded");
     let owed = Outbox::pending(inner, 10).await.unwrap();
     assert_eq!(owed.len(), 1, "owed in the outbox: {owed:?}");
@@ -164,7 +165,7 @@ async fn a_quiet_policys_owed_output_is_sent_on_the_hosts_clock() {
 
     timer.open();
     resent(inner).await;
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// `inner`'s ledger recorded once and nothing owed, waited for commit by
@@ -255,6 +256,6 @@ async fn a_quiet_bus_served_policys_owed_output_is_sent_on_the_hosts_clock() {
 
     timer.open();
     resent(&store).await;
-    app.shutdown().await;
-    writer.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
+    writer.shutdown(std::time::Duration::ZERO).await;
 }

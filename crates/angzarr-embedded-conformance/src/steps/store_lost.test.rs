@@ -186,7 +186,10 @@ async fn lost_while_handed(w: &mut Coordinator, name: String) {
             conditions.holds(RuntimeCondition::StoreLost)
         })
         .await;
-        app.shutdown().await.bus.expect("the App serves a bus")
+        app.shutdown(std::time::Duration::ZERO)
+            .await
+            .bus
+            .expect("the App serves a bus")
     });
     assert_eq!(projector.all(), [(stream.clone(), 0)], "handed it, once");
     let ended = ended.expect_err("the serve ended on the lost store");
@@ -225,7 +228,7 @@ fn handed_again(w: &mut Coordinator) {
         let caught = app.catch_up(&(), &name, scope, &sampled).await;
         caught.expect("the catch-up is answered");
         until("handed again", || !projector.all().is_empty()).await;
-        app.shutdown().await;
+        app.shutdown(std::time::Duration::ZERO).await;
     });
     assert_eq!(projector.all(), [(stream, 0)], "handed again");
 }

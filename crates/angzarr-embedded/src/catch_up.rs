@@ -52,7 +52,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{StreamKey, Turned};
+use angzarr_bus::event_hub::StreamKey;
 use angzarr_ports::{Changes, FeedCursors, ListStreams, Processed};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -619,8 +619,8 @@ impl Kernel {
     /// `name`, which runs on tasks of its own, told of `cover`'s stream up to
     /// the head read, and waited for: its turns on the stream are the ones an
     /// event of it brings, so it is handed nothing beside them. Its failure is
-    /// in the outcome. A stream this parks was parked by one letter.
-    async fn told(&self, name: &str, cover: &Cover, mut ran: Ran) -> Result<Ran, CatchUpError> {
+    /// in the outcome.
+    async fn told(&self, name: &str, cover: &Cover, ran: Ran) -> Result<Ran, CatchUpError> {
         let stream = StreamKey::try_from(cover).map_err(unavailable)?;
         let Some(runs) = self.memory().on_tasks(name) else {
             return Ok(ran);
@@ -628,9 +628,8 @@ impl Kernel {
         if ran.from >= ran.head {
             return Ok(ran);
         }
-        let before = runs.is_paused(&stream).await.map_err(unavailable)?;
-        let turned = runs.tell(&stream, ran.head).await;
-        ran.lettered = u32::from(!before && turned == Turned::Paused);
+        // Where it stands afterwards says how that went.
+        let _turned = runs.tell(&stream, ran.head).await;
         Ok(ran)
     }
 

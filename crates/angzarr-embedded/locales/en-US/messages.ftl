@@ -86,4 +86,6 @@ dead-letter-not-replayable = dead letter { $id } holding { $payload } is ahead o
 
 positions-unlisted = the projector, which keeps its own position, could not list it: { $code }
 handler-not-caught-up = { $component } did not come to the end of { $stream }: { $cause }
+stopped-unwritable = the runtime stopped while its store took no writes
+unfinished-at-shutdown = { $component } stopped with { $count } streams still owed, { $saved } of them kept for the next start. The first: { $streams }
 position-call-missing = the projector is declared to keep its own position but does not implement { $call }

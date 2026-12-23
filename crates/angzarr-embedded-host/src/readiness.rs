@@ -35,13 +35,12 @@ where
         // settle is the kernel's to log: the letters are read as they are.
         let (store, sampled) = (self.store.inner(), Sampled::at(self.kernel.time()));
         let _unsettled = self.kernel.settle_replays(store, component, &sampled).await;
-        // A receiver of a served bus stands as the bus says; an aggregate,
-        // and a receiver of a driven one, as the store and memory say.
+        // A receiver of a served bus stands as the bus says; any other
+        // component, as the store says.
         let receiver = kind != ComponentKind::Aggregate;
         let Some(standing) = self.standing.get().filter(|_| receiver) else {
             let marks = self.marks(component).await?;
-            let mut held = marks.parked.clone();
-            join(&mut held, self.kernel.held_in_memory(component));
+            let held = marks.parked.clone();
             return Ok(Some(marks.readiness(component, kind, held)));
         };
         loop {
@@ -62,9 +61,14 @@ where
     async fn marks(&self, component: &str) -> Result<Marks, StoreError> {
         let store = self.store.inner();
         let letters = store.letter_counts().await?.of(component);
-        let aggregates = self.kernel.registry().catalog().aggregates();
-        let parked = held_at_failure(store, component, aggregates).await?;
+        let catalog = self.kernel.registry().catalog();
         let waiting = store.waiting(component).await?;
+        let parks = waiting.iter().filter(|(_, _, letters)| !letters.is_empty());
+        let mut parked: Vec<Cover> = parks.map(|(stream, ..)| stream.clone()).collect();
+        // One parked by the failure of an output its step had already written
+        // waits on nothing, its position being past the event.
+        let parks = held_at_failure(store, component, catalog.aggregates()).await?;
+        join(&mut parked, parks);
         Ok(Marks {
             letters,
             halted: self.kernel.halted(component, parked.len()),

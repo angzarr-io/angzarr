@@ -28,8 +28,9 @@ impl World {
             spawn: &Tasks,
             retry: RETRY,
             conditions: &self.unwritable,
+            told: Arc::new(|_: &angzarr_bus::Report<'_>| {}),
         };
-        let handlers = EventHandlers::start(&self.kernel, &self.store, &on).expect("admitted");
+        let handlers = EventHandlers::start(&self.kernel, &self.store, &on);
         handlers.take_up().await.expect("the marks are read");
         handlers
     }
@@ -328,4 +329,54 @@ async fn nothing_holds_the_store_after_a_shutdown() {
     assert!(world.kernel.memory().on_tasks(PROJECTOR).is_none());
     assert_eq!(world.row(PROJECTOR), failed(0));
     assert_eq!(key().cover(), &account());
+}
+
+/// Why: a step waits for the store to take writes, and a stop waits for the
+/// step: on a full disk a stop would never end. The step has failed instead.
+/// Its mark cannot be saved either, which is what the host is told.
+#[tokio::test(start_paused = true)]
+async fn a_stop_waits_for_no_disk() {
+    use crate::v1::RuntimeCondition::{Stopping, Unwritable};
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let handlers = world.running().await;
+    world.unwritable.set(Unwritable, None);
+    world.commit(1).await;
+    // The clock moves once every task waits: the step waits for the disk.
+    tokio::time::sleep(HOUR).await;
+    assert!(view.handed().is_empty());
+
+    world.unwritable.set(Stopping, None);
+    let stopped = tokio::time::timeout(HOUR, handlers.shutdown(Duration::ZERO)).await;
+    let pending = stopped.expect("it ends");
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert!(view.handed().is_empty());
+}
+
+/// Why: a halt is told of when it begins, by a letter written then. A process
+/// that starts with its handler halted writes none, and an alert on the gauge
+/// would clear at every restart though nothing goes on.
+#[tokio::test(start_paused = true)]
+async fn a_run_that_starts_halted_gauges_it() {
+    let recorder = Arc::new(angzarr_ports::metrics::Recorder::new());
+    let view = Scripted::failing([bug()]);
+    let metrics = Arc::clone(&recorder);
+    let world = World::projecting_so(&view, |settings| {
+        settings
+            .on_handler_failure(OnHandlerFailure::Halt)
+            .metrics(metrics)
+    });
+    let handlers = world.running().await;
+    world.commit(1).await;
+    handlers.quiet().await;
+    handlers.shutdown(Duration::ZERO).await;
+    let gauged = recorder.measures().len();
+
+    let _again = world.running().await;
+    let since = recorder.measures().split_off(gauged);
+    let halted = angzarr_ports::metrics::Measure::HandlerHalted {
+        component: PROJECTOR.to_string(),
+        halted: true,
+    };
+    assert_eq!(since, [halted]);
 }

@@ -279,7 +279,7 @@ pub use error::{
     class, Class, Downstream, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
     StepError, UpcastError, UpcasterUndescribed,
 };
-pub use event_handler::{Answered, EventHandler};
+pub use event_handler::{Answered, EventHandler, Telling};
 pub use event_handlers::{EventHandlers, OnTasks, Pending};
 pub use failures::{
     FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
@@ -429,6 +429,13 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         command: "toy.v1.Restock".to_string(),
     }));
     samples.extend(boxed(wire_samples()));
+    samples.push(Box::new(event_handler::StoppedUnwritable));
+    samples.push(Box::new(event_handlers::UnfinishedAtShutdown {
+        component: "order-summary".to_string(),
+        streams: "order/1".to_string(),
+        count: 2,
+        saved: 1,
+    }));
     samples
 }
 

@@ -373,7 +373,7 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
         assert!(standing.is(name), "{name} served");
     }
 
-    let stopped = app.shutdown().await;
+    let stopped = app.shutdown(std::time::Duration::ZERO).await;
     stopped.bus.expect("its bus").expect("served");
     assert!(told.failures().is_empty(), "{told:?}");
     assert!(stopped.stores.is_ok());
@@ -399,7 +399,7 @@ async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
         2,
         "the bus's serve, and the medium's tests"
     );
-    let stopped = app.shutdown().await;
+    let stopped = app.shutdown(std::time::Duration::ZERO).await;
     assert!(stopped.bus.expect("its bus").is_ok());
     assert_eq!(counting.spawned(), 2, "stopping spawns nothing");
 }
@@ -421,7 +421,7 @@ async fn a_catch_up_asked_after_the_app_shut_down_is_answered_at_once_stopped() 
         .await
         .expect("the bus serves");
     let standing = app.standing().expect("it serves a bus");
-    drop(app.shutdown().await);
+    drop(app.shutdown(std::time::Duration::ZERO).await);
     let mut asked = std::pin::pin!(standing.catch_up("projector-table-seen", cover("table"), 2));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     let std::task::Poll::Ready(answered) = std::future::Future::poll(asked.as_mut(), &mut cx)
@@ -572,7 +572,7 @@ async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
         after > before,
         "the commit was learned from the store's change feed ({before} asks before it, {after} after)"
     );
-    let stopped = app.shutdown().await;
+    let stopped = app.shutdown(std::time::Duration::ZERO).await;
     assert!(stopped.bus.expect("its bus").is_ok());
 }
 
@@ -660,7 +660,7 @@ async fn a_bus_handlers_halt_lifts_in_its_stores_readiness_once_within_the_bound
             .any(|c| c == ReadinessCondition::Degraded),
         "the table still parked: {ready:?}"
     );
-    drop(app.shutdown().await);
+    drop(app.shutdown(std::time::Duration::ZERO).await);
 }
 
 /// The host's spawner on the test's runtime, each task it is handed
@@ -704,35 +704,33 @@ async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
     assert_eq!(failed[0].field("subscription"), Some(BROKEN));
     assert_eq!(failed[0].field("outcome"), Some("passed"));
     assert!(failed[0].field("reason").is_some(), "{failed:?}");
-    drop(app.shutdown().await);
+    drop(app.shutdown(std::time::Duration::ZERO).await);
 }
 
-/// Why (silent-error audit F1, the driven side): an App given no bus
-/// drives its receivers at each call, and what the drive reports of an
-/// item that failed went only to the host's report callback, as a serve's
-/// did. It is logged under the bus's target too, whatever the callback.
+/// Why (silent-error audit F1): what a handler that runs beside its store
+/// fails on, no call answers. It is logged under the bus's target, whatever
+/// the host's report callback, or a host that gave none hears nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_item_a_driven_handler_failed_is_logged_with_no_report_callback() {
+async fn an_event_a_handler_failed_is_logged_with_no_report_callback() {
     let store = MemoryStore::new();
+    let logged = angzarr_embedded::testing::Logged::new();
     let projector = Broken;
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(store.clone()), registered)
-        .spawn_on(crate::counted::current())
+        .spawn_on(Arc::new(crate::counted::Logging(logged.clone())))
         .start()
         .await
         .expect("the App starts");
-    let logged = angzarr_embedded::testing::Logged::new();
     let at = sampled(1);
     let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
-    logged
-        .during(call)
-        .await
-        .expect("the call's own decision stands");
+    call.await.expect("the call's own decision stands");
+    let stuck = app.caught_up(&[BROKEN]).await;
+    assert!(stuck.is_err(), "{stuck:?}");
 
     let failed = logged.of(angzarr_embedded::log::BUS);
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0].field("subscription"), Some(BROKEN));
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// A self-positioned projector (decision 14.172) over the table that
@@ -805,13 +803,14 @@ impl Named for Unmoved {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sequencing_anomaly_is_logged_counted_and_told_to_the_host() {
     let store = MemoryStore::new();
+    let logged = angzarr_embedded::testing::Logged::new();
     let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
     let told = Arc::new(Mutex::new(Vec::new()));
     let telling = told.clone();
     let projector = Unmoved;
     let registered = projecting(projector, Scope::aggregate("table"));
     let app = App::builder(Arc::new(store.clone()), registered)
-        .spawn_on(crate::counted::current())
+        .spawn_on(Arc::new(crate::counted::Logging(logged.clone())))
         .metrics(metrics.clone())
         .on_serve_report(move |report| {
             if let crate::bus::Report::Served(angzarr_embedded::angzarr_bus::Report::Anomaly(
@@ -825,13 +824,11 @@ async fn a_sequencing_anomaly_is_logged_counted_and_told_to_the_host() {
         .start()
         .await
         .expect("the App starts");
-    let logged = angzarr_embedded::testing::Logged::new();
     let at = sampled(1);
     let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
-    logged
-        .during(call)
-        .await
-        .expect("the call's own decision stands");
+    call.await.expect("the call's own decision stands");
+    let stuck = app.caught_up(&[UNMOVED]).await;
+    assert!(stuck.is_err(), "{stuck:?}");
 
     let unmoved = "angzarr-bus-mark-unmoved";
     let sequencing = logged.of(angzarr_embedded::log::SEQUENCING);
@@ -840,7 +837,7 @@ async fn a_sequencing_anomaly_is_logged_counted_and_told_to_the_host() {
     assert_eq!(sequencing[0].field("reason"), Some(unmoved));
     assert_eq!(metrics.serve_failures(UNMOVED, unmoved), 1);
     assert_eq!(*told.lock().unwrap(), [unmoved]);
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// The store's own transport, polled on the runtime's timer: what
@@ -1023,7 +1020,7 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         "1 s, then 1.6 s, each less a tenth (a draw of 0.25 of 0.2's jitter, either side)"
     );
     assert_eq!(metrics.serve_failures("projector-table-seen", &reason), 2);
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// Decision 14.164 (`health.md` §6): the rejoin's backoff is the host's to
@@ -1057,7 +1054,7 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
         .await
         .expect("handled");
     until(|| !seen.pages().is_empty()).await;
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// What a host's serve report callback was told, as text the test reads.
@@ -1073,6 +1070,7 @@ impl Reports {
                 ..
             }) => format!("handled {subscription} {sequence}"),
             crate::bus::Report::Served(_) => "served".to_string(),
+            crate::bus::Report::Unfinished(pending) => format!("unfinished {}", pending.len()),
             crate::bus::Report::ServeFailed {
                 subscriptions,
                 failure,
@@ -1129,7 +1127,7 @@ async fn the_hosts_serve_report_callback_is_told_each_failure_and_each_item() {
     until(|| !seen.pages().is_empty()).await;
     until(|| reports.all().len() == 2).await;
     assert_eq!(reports.all()[1], "handled projector-table-seen 0");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// A feed that counts how often it is asked for a delivery, and has none.
@@ -1229,8 +1227,8 @@ async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
     assert!(seen.pages().is_empty(), "handed nothing while unwritable");
     app.runtime_conditions().clear(RuntimeCondition::Unwritable);
     until(|| !seen.pages().is_empty()).await;
-    app.shutdown().await;
-    writer.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
+    writer.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// Decision 14.164 (`health.md` §4): UNWRITABLE is over this process's
@@ -1276,8 +1274,8 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
         pages(&store, &cover("player")).is_empty(),
         "nothing written"
     );
-    app.shutdown().await;
-    writer.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
+    writer.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// Why (decision 14.200; `health.md` §4): the bus pauses while the store's
@@ -1330,8 +1328,8 @@ async fn a_bus_that_met_a_full_disk_goes_on_after_it_with_no_call() {
     faulty.refuse_writes(None);
     until(|| !pages(&store, &cover("player")).is_empty()).await;
     assert!(app.runtime_readiness().conditions.is_empty());
-    app.shutdown().await;
-    writer.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
+    writer.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// Why (silent-error audit F2): the App's bus is served under its
@@ -1359,71 +1357,6 @@ async fn a_failed_read_of_the_stores_identity_refuses_the_buss_start() {
     };
     let code = coded_diagnostic::Diagnostic::code(&cause);
     assert_eq!(code, "angzarr-ports-store-unavailable", "{cause:?}");
-}
-
-/// Why (silent-error audit F2): an App given no bus drives its receivers
-/// at each call under the store's identity. A failed read of it was taken
-/// as "no identity" and the drive run under none, silently. The drive
-/// fails instead: logged as a serve's failure, its work left owed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_read_of_the_stores_identity_fails_a_calls_drive_logged() {
-    use angzarr_ports::faulty::FaultyStore;
-    let store = MemoryStore::new();
-    let faulty = FaultyStore::new(store.clone());
-    let seen = Seen::default();
-    let projector = seen.clone();
-    let registered = projecting(projector, Scope::aggregate("table"));
-    let app = App::builder(Arc::new(faulty.clone()), registered)
-        .spawn_on(crate::counted::current())
-        .start()
-        .await
-        .expect("the App starts");
-    faulty.fail_identity(1);
-    let logged = angzarr_embedded::testing::Logged::new();
-    let at = sampled(1);
-    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
-    logged
-        .during(call)
-        .await
-        .expect("the call's own decision stands");
-
-    let failed = logged.of(angzarr_embedded::log::SERVE);
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(seen.pages().is_empty(), "nothing driven under no identity");
-    app.shutdown().await;
-}
-
-/// Why (silent-error audit F11): a serve's failure is logged and counted
-/// (`angzarr.serve_failed`), so an operator's alert on the count fires; a
-/// sync-inline drive's failure, told to the same report callback and the
-/// same log, was not counted, so the alert never fired for an App given
-/// no bus. It is counted once, under the drive's subscription name.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_drive_is_counted_as_a_serve_failure() {
-    use angzarr_ports::faulty::FaultyStore;
-    let store = MemoryStore::new();
-    let faulty = FaultyStore::new(store.clone());
-    let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
-    let projector = Seen::default();
-    let registered = projecting(projector, Scope::aggregate("table"));
-    let app = App::builder(Arc::new(faulty.clone()), registered)
-        .spawn_on(crate::counted::current())
-        .metrics(metrics.clone())
-        .start()
-        .await
-        .expect("the App starts");
-    faulty.fail_identity(1);
-    let at = sampled(1);
-    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
-    call.await.expect("the call's own decision stands");
-
-    let unavailable =
-        angzarr_embedded::KernelError::Store(angzarr_embedded::StoreError::transient(
-            angzarr_embedded::angzarr_ports::Cause::new(angzarr_ports::faulty::INJECTED, []),
-        ));
-    let reason = coded_diagnostic::Diagnostic::code(&unavailable).to_string();
-    assert_eq!(metrics.serve_failures("sync-inline", &reason), 1);
-    app.shutdown().await;
 }
 
 /// What the App's bus over `store` (faulty, for the App alone) hands its
@@ -1503,7 +1436,11 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
     assert_eq!(*held.waits.lock().unwrap(), [], "never rejoined");
     assert_eq!(seen.pages().len(), 1, "handed once");
     assert!(letters(&store, &cover("table")).is_empty(), "no letter");
-    let ended = app.shutdown().await.bus.expect("it served a bus");
+    let ended = app
+        .shutdown(std::time::Duration::ZERO)
+        .await
+        .bus
+        .expect("it served a bus");
     assert!(ended.is_err(), "the serve ended on the lost store");
 
     let again = Seen::default();
@@ -1524,8 +1461,8 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
         1,
         "handed again after the restart, once"
     );
-    restarted.shutdown().await;
-    writer.shutdown().await;
+    restarted.shutdown(std::time::Duration::ZERO).await;
+    writer.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// Decision 14.164 (`health.md` §2 and §5): what a start does before it
@@ -1605,7 +1542,11 @@ async fn a_store_lost_under_a_starts_lift_ends_the_start_with_liveness_down() {
     assert!(conditions.holds(RuntimeCondition::StoreLost));
     assert!(!conditions.statuses().liveness, "liveness down");
     assert_eq!(seen.pages().len(), 1, "handed until the loss");
-    let ended = app.shutdown().await.bus.expect("it served a bus");
+    let ended = app
+        .shutdown(std::time::Duration::ZERO)
+        .await
+        .bus
+        .expect("it served a bus");
     assert!(ended.is_err(), "the serve ended on the lost store");
-    writer.shutdown().await;
+    writer.shutdown(std::time::Duration::ZERO).await;
 }

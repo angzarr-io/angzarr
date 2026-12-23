@@ -193,7 +193,7 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
         .expect("the app starts");
     let (book, sampled) = seat(1);
     before.handle(book, &sampled).await.expect("handled");
-    before.shutdown().await;
+    before.shutdown(std::time::Duration::ZERO).await;
 
     let seen = Seen::default();
     let told = Tally::new();
@@ -212,7 +212,7 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     app.handle(book, &sampled).await.expect("handled");
     until(|| seen.sequences() == [0, 1]).await;
 
-    let stopped = app.shutdown().await;
+    let stopped = app.shutdown(std::time::Duration::ZERO).await;
     stopped.bus.expect("its bus").expect("served");
     assert!(told.failures().is_empty(), "{told:?}");
     assert_eq!(seen.sequences(), [0, 1], "each once");
@@ -279,7 +279,7 @@ async fn an_event_never_published_reaches_the_bus_over_jetstream_at_its_next_sta
     let seen = Seen::default();
     let first = served_over(nats.clone(), &store, (&seen, &Tally::new())).await;
     cursor_kept(&store, "projector-table-seen").await;
-    first.shutdown().await;
+    first.shutdown(std::time::Duration::ZERO).await;
 
     let unpublished = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(Arc::new(TokioSpawn::current()))
@@ -288,13 +288,13 @@ async fn an_event_never_published_reaches_the_bus_over_jetstream_at_its_next_sta
         .expect("the app starts");
     let (book, sampled) = seat(1);
     unpublished.handle(book, &sampled).await.expect("handled");
-    unpublished.shutdown().await;
+    unpublished.shutdown(std::time::Duration::ZERO).await;
     assert!(seen.sequences().is_empty(), "nothing handed while down");
 
     let told = Tally::new();
     let app = served_over(nats, &store, (&seen, &told)).await;
     until(|| seen.sequences() == [0]).await;
-    let stopped = app.shutdown().await;
+    let stopped = app.shutdown(std::time::Duration::ZERO).await;
     stopped.bus.expect("its bus").expect("served");
     assert!(told.failures().is_empty(), "{told:?}");
     assert_eq!(seen.sequences(), [0], "handed once");

@@ -9,8 +9,8 @@ use angzarr_embedded::angzarr_bus::{Publish, PullTransport};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, DeadLetterLog, HandlerFailures, Misconfigured, OnHandlerFailure, OnRetryable,
-    Publishes, Settings, SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
+    Backoff, DeadLetterLog, EventHandlers, HandlerFailures, Misconfigured, OnHandlerFailure,
+    OnRetryable, Publishes, Settings, SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
 };
 use angzarr_proto::v1::RuntimeCondition;
 use coded_diagnostic::Report;
@@ -302,9 +302,8 @@ impl<R: Stores> AppBuilder<R> {
         let mut app = App {
             host: self.host,
             bus: None,
-            driven: self.bus.is_none(),
             may_block: self.may_block,
-            serve_report: self.serve_report,
+            serve_report: Arc::clone(&self.serve_report),
             opening: Opening {
                 settings: Arc::new(self.settings),
                 watches: WriteWatches::new(self.conditions.clone()),
@@ -312,6 +311,9 @@ impl<R: Stores> AppBuilder<R> {
                 wedged_write_factor: self.wedged_write_factor,
                 backoff: self.rejoin,
                 spawn,
+                report: self.serve_report,
+                in_process: self.bus.is_none(),
+                may_block: self.may_block,
             },
             stores: self.stores,
             exposure: self.exposure,
@@ -319,8 +321,14 @@ impl<R: Stores> AppBuilder<R> {
             lifted: Vec::new(),
             opened: Mutex::new(Vec::new()),
         };
+        if let Err(refused) = EventHandlers::admitted(app.registry()) {
+            app.shutdown(Duration::ZERO).await;
+            return Err(HostError::Register {
+                cause: Report::of(&refused),
+            });
+        }
         if let Err(cause) = app.opened_at_start(&at_start).await {
-            app.shutdown().await;
+            app.shutdown(Duration::ZERO).await;
             return Err(HostError::Store {
                 cause: Report::of(&cause),
             });
@@ -333,17 +341,11 @@ impl<R: Stores> AppBuilder<R> {
             }
         }
         app.resumed = failed;
-        if let Err(refused) = app.drive_at_start(&at_start).await {
-            app.shutdown().await;
-            return Err(HostError::Register {
-                cause: Report::of(&refused),
-            });
-        }
         if let Some((key, planned)) = self.bus {
             let open = match app.open_in(&key).await {
                 Ok(open) => open,
                 Err(cause) => {
-                    app.shutdown().await;
+                    app.shutdown(Duration::ZERO).await;
                     return Err(HostError::Store {
                         cause: Report::of(&cause),
                     });
@@ -363,12 +365,14 @@ impl<R: Stores> AppBuilder<R> {
                 }
                 crate::bus::Started::Refused(refused) => {
                     drop(open);
-                    app.shutdown().await;
+                    app.shutdown(Duration::ZERO).await;
                     return Err(refused);
                 }
             }
         }
-        app.lift_at_start(&at_start, &sampled).await;
+        if app.bus.is_some() {
+            app.lift_at_start(&at_start, &sampled).await;
+        }
         app.opening.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
     }
@@ -380,6 +384,7 @@ impl<R: Stores> AppBuilder<R> {
 impl<S> AppBuilder<Arc<S>>
 where
     S: angzarr_embedded::Store
+        + angzarr_embedded::CommitNotify
         + angzarr_embedded::Outbox
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams
@@ -419,7 +424,7 @@ where
     ///     .bus_over(nats)
     ///     .start()
     ///     .await?; // the bus served on a task the host's spawner runs, or refused; app.readiness(name) each component's readiness
-    /// app.shutdown().await; // the bus drained first
+    /// app.shutdown(within).await; // the bus drained first
     /// ```
     pub fn bus_over<P>(mut self, transport: P) -> AppBuilder<Arc<S>>
     where

@@ -264,6 +264,9 @@ pub enum Report<'a> {
         subscriptions: &'a [String],
         failure: &'a KernelError,
     },
+    /// The application stopped, and its event handlers still owed these
+    /// streams something ([`Shutdown::pending`](crate::Shutdown::pending)).
+    Unfinished(&'a [angzarr_embedded::Pending]),
 }
 
 /// The host's report callback, as the App holds it.
@@ -293,7 +296,9 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
             Report::Served(angzarr_bus::Report::Anomaly(anomaly)) => {
                 angzarr_embedded::log::anomaly(anomaly);
             }
-            Report::Served(angzarr_bus::Report::Handled { .. }) | Report::ServeFailed { .. } => {}
+            Report::Served(angzarr_bus::Report::Handled { .. })
+            | Report::ServeFailed { .. }
+            | Report::Unfinished(_) => {}
         }
         host(report);
     })
@@ -307,6 +312,16 @@ pub(crate) fn counted(report: &angzarr_bus::Report<'_>, metrics: &dyn Metrics) {
     if let angzarr_bus::Report::Anomaly(anomaly) = report {
         metrics.serve_failed(&anomaly.subscription, anomaly.code());
     }
+}
+
+/// What an event handler that runs beside its store tells, counted on
+/// `metrics` and told to `host`, the host's report callback.
+pub(crate) fn telling(host: &OnReport, metrics: &Arc<dyn Metrics>) -> angzarr_embedded::Telling {
+    let (host, metrics) = (Arc::clone(host), Arc::clone(metrics));
+    Arc::new(move |report: &angzarr_bus::Report<'_>| {
+        counted(report, &*metrics);
+        host(&Report::Served(report));
+    })
 }
 
 /// What a bus's serve ends with: drained, or why it stopped.

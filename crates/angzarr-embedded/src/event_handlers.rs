@@ -32,13 +32,14 @@ use angzarr_ports::{
 use angzarr_proto::v1::Cover;
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
-use coded_diagnostic::Report;
+use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
-use super::error::KernelError;
-use super::event_handler::{Answered, EventHandler};
+use super::error::{cover_text, KernelError};
+use super::event_handler::{Answered, EventHandler, Telling};
 use super::handle::catch_up::CatchUpError;
-use super::handle::Kernel;
+use super::handle::{Kernel, OutboxOwner};
 use super::misconfigured::Misconfigured;
+use super::registry::Registry;
 
 /// How many streams one handler works on at once.
 const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
@@ -65,12 +66,12 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
 
-    /// Whether a letter or a halt keeps it from `stream`.
-    fn is_paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
-
     /// What it left owed in the outbox before this run, sent
     /// ([`EventHandler::send_owed`]).
     fn send_owed(&self) -> BoxFuture<'_, ()>;
+
+    /// Its halt gauged as the marks have it.
+    fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>>;
 
     /// Its tasks ended: a step that runs finishes, and no other begins. What
     /// it owes is then to be marked. Nothing, once it was stopped.
@@ -125,16 +126,16 @@ impl<S: Store + Outbox + 'static> Runs for Running<S> {
         self.hub(|hub| Box::pin(hub.quiet()), now(0))
     }
 
-    fn is_paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        event_hub::Handler::paused(&*self.handler, stream)
-    }
-
     fn send_owed(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
             // What could not be sent stays owed, and is sent again on the
             // host's clock (`crate::failures`).
             let _owed = self.handler.send_owed().await;
         })
+    }
+
+    fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.handler.gauge_halt())
     }
 
     fn stop(&self) -> BoxFuture<'static, Option<Marking>> {
@@ -156,8 +157,12 @@ pub struct OnTasks<'a> {
     pub spawn: &'a dyn Spawn,
     /// The delays between the attempts on a stream that is held.
     pub retry: Backoff,
-    /// While these hold UNWRITABLE, no step begins.
+    /// While these hold UNWRITABLE, no step begins; the host sets STOPPING
+    /// before it stops them ([`EventHandler::paused_by`]).
     pub conditions: &'a RuntimeConditions,
+    /// Told of each attempt that failed and what became of it, and of each
+    /// position that did not move as its projector said ([`Telling`]).
+    pub told: Telling,
 }
 
 /// A store's event handlers, running on tasks of their own. See the module.
@@ -205,26 +210,98 @@ impl Pending {
     }
 }
 
+/// How many streams the line about a stop names.
+const NAMED: usize = 10;
+
+/// An event handler stopped with work left on `count` streams, `saved` of them
+/// marked for the next start: the line about it, with the first streams' names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnfinishedAtShutdown {
+    pub(crate) component: String,
+    pub(crate) streams: String,
+    pub(crate) count: usize,
+    pub(crate) saved: usize,
+}
+
+impl UnfinishedAtShutdown {
+    pub(crate) fn of(component: &str, pending: &[&Pending]) -> UnfinishedAtShutdown {
+        let first = pending.iter().take(NAMED);
+        let first: Vec<String> = first.map(|one| cover_text(&one.stream)).collect();
+        UnfinishedAtShutdown {
+            component: component.to_string(),
+            streams: first.join(", "),
+            count: pending.len(),
+            saved: pending.iter().filter(|one| one.saved).count(),
+        }
+    }
+}
+
+impl std::fmt::Display for UnfinishedAtShutdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for UnfinishedAtShutdown {
+    fn code(&self) -> &str {
+        code!("unfinished-at-shutdown")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX).into();
+        vec![
+            ("component", self.component.as_str().into()),
+            ("streams", self.streams.as_str().into()),
+            ("count", count(self.count)),
+            ("saved", count(self.saved)),
+        ]
+    }
+}
+
 impl EventHandlers {
-    /// Every event handler of `kernel`'s registry started over `store`, and
-    /// told of what commits there from here on. `kernel`'s memory knows of
-    /// them, so a call on it that names a handler reaches it here.
+    /// Whether every event handler of `registry` can run over a store of its
+    /// application: asked before any store is opened.
     ///
     /// # Errors
     ///
-    /// A handler with nothing to handle ([`Misconfigured::NoInputAggregate`]),
-    /// or that handles an aggregate of another application
-    /// ([`Misconfigured::RemoteSource`]). Nothing is started.
-    pub fn start<S>(
-        kernel: &Kernel,
-        store: &Arc<S>,
-        on: &OnTasks<'_>,
-    ) -> Result<EventHandlers, Misconfigured>
+    /// A policy or a process manager with nothing to handle
+    /// ([`Misconfigured::NoInputAggregate`]), or a handler of an aggregate of
+    /// another application, whose events no store here holds
+    /// ([`Misconfigured::RemoteSource`]).
+    pub fn admitted(registry: &Registry) -> Result<(), Misconfigured> {
+        let policies = registry.all_policies().map(OutboxOwner::Policy);
+        let managers = registry.all_managers().map(OutboxOwner::Manager);
+        let owners: Vec<OutboxOwner<'_>> = policies.chain(managers).collect();
+        if let Some(owner) = owners.iter().find(|owner| owner.sources().is_empty()) {
+            return Err(Misconfigured::NoInputAggregate {
+                component: owner.name().to_string(),
+                kind: owner.component().kind.as_str_name().to_string(),
+            });
+        }
+        let reacting = owners.iter().map(|owner| (owner.name(), owner.sources()));
+        let projecting = (registry.projectors().iter()).map(|one| (&*one.name, &one.sources[..]));
+        let catalog = registry.catalog();
+        for (name, sources) in reacting.chain(projecting) {
+            if let Some(remote) = sources.iter().find(|source| catalog.is_remote(source)) {
+                return Err(Misconfigured::RemoteSource {
+                    aggregate: remote.clone(),
+                    component: name.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Every event handler of `kernel`'s registry started over `store`, and
+    /// told of what commits there from here on. `kernel`'s memory knows of
+    /// them, so a call on it that names a handler reaches it here. The registry
+    /// is one that is [`admitted`](Self::admitted): a handler of another
+    /// application's events would hear of none.
+    pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
         S: Store + Outbox + CommitNotify + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
-        handlers.iter().try_for_each(|one| one.admitted())?;
         let codec = kernel.registry().shared_decoder();
         let codec = codec.unwrap_or_else(|| Arc::new(Opaque));
         let events = Arc::new(Events::new(Arc::clone(store), codec));
@@ -232,7 +309,11 @@ impl EventHandlers {
         let mut running = Vec::with_capacity(handlers.len());
         for handler in handlers {
             let name = handler.name().to_string();
-            let handler = Arc::new(handler.paused_by(on.conditions.clone()));
+            let handler = Arc::new(
+                handler
+                    .paused_by(on.conditions.clone())
+                    .telling(Arc::clone(&on.told)),
+            );
             let parts = Parts {
                 handler: Arc::clone(&handler),
                 positions: handler.positions(),
@@ -247,22 +328,24 @@ impl EventHandlers {
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));
         }
-        Ok(EventHandlers {
+        EventHandlers {
             running,
             time,
             kernel: kernel.clone(),
-        })
+        }
     }
 
     /// Every handler going on with the streams its waiting marks name: at the
     /// start, and after whatever let handlers go on that no commit tells of.
-    /// It waits for none of them.
+    /// It waits for none of them. A handler whose marks halt it goes on with
+    /// none, and its halt is gauged (`angzarr.handler_halted`).
     ///
     /// # Errors
     ///
     /// The marks cannot be read; the handlers before the failure have gone on.
     pub async fn take_up(&self) -> Result<(), StoreError> {
         for (_, runs) in &self.running {
+            runs.gauge_halt().await?;
             runs.take_up().await?;
         }
         Ok(())

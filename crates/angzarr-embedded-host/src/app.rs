@@ -76,22 +76,22 @@
 //! the stores.
 
 use std::convert::Infallible;
-use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
+use std::time::Duration;
 
 use angzarr_coordinator::angzarr_coordinator_base::UpcastPages;
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_bus::Standing;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes as _};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
-use angzarr_embedded::{Answer, HandledSync, Misconfigured};
+use angzarr_embedded::{Answer, HandledSync, Pending};
 use angzarr_embedded::{CatchUpError, Lifted};
 use angzarr_embedded::{
     EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, Sampled, Settings,
-    StateCache, StoreError, StreamRef, Undriven,
+    StateCache, StoreError, StreamRef,
 };
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -102,29 +102,9 @@ use tokio::sync::OnceCell;
 pub use crate::builder::AppBuilder;
 use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
+use crate::spawn::off_worker;
 use crate::stores::Stores;
 use crate::time::TokioTime;
-
-/// `work` awaited, each poll of it, when business code `may_block`, on a
-/// multi-threaded runtime's worker made with the worker's other tasks
-/// handed on (`tokio::task::block_in_place`). The kernel runs business
-/// code (an aggregate's decide, a policy) synchronously as it is polled,
-/// and business code may block; a task the worker held next (in its slot
-/// that no other worker takes) would wait out the block, so commands for
-/// other streams, which share nothing, would not run at once. On a
-/// current-thread runtime, which has no other worker to hand on to, or
-/// when business code never blocks, it is polled as is.
-async fn off_worker<F: Future>(may_block: bool, work: F) -> F::Output {
-    let threaded = may_block
-        && tokio::runtime::Handle::try_current()
-            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    let mut work = std::pin::pin!(work);
-    std::future::poll_fn(|cx| match threaded {
-        true => tokio::task::block_in_place(|| work.as_mut().poll(cx)),
-        false => work.as_mut().poll(cx),
-    })
-    .await
-}
 
 /// An application's stores by key, each from the first call that names it.
 type Opened<R> = Mutex<Vec<(<R as Stores>::Key, Arc<Slot<<R as Stores>::Store>>)>>;
@@ -139,9 +119,6 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     pub(crate) host: Host,
     /// Its bus, while it serves one.
     pub(crate) bus: Option<crate::bus::Hosted>,
-    /// Whether each call drives its bus: no bus served (decision 14.171,
-    /// [`crate::driven`]).
-    pub(crate) driven: bool,
     /// Whether business code may block its thread
     /// ([`AppBuilder::business_may_block`]).
     pub(crate) may_block: bool,
@@ -254,94 +231,14 @@ impl<R: Stores> App<R> {
         let opened = slot.open.get_or_try_init(|| async {
             let store = self.stores.store(key).await?;
             let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
-            Ok(Arc::new(self.opening.open(&name, kernel, store)))
+            let open = self.opening.open(&name, kernel, store);
+            // What its handlers were left waiting on, they go on with.
+            if let Some(handlers) = &open.handlers {
+                handlers.take_up().await?;
+            }
+            Ok(Arc::new(open))
         });
         opened.await.map(Arc::clone)
-    }
-
-    /// `call`, over `open`, off the worker when business code may block it,
-    /// and then, with no bus served, the bus driven from the change feed's
-    /// cursor read before it (its commit), until every reaction has run
-    /// ([`crate::driven`]); `excused` the projectors a SIMPLE call waited
-    /// for and its stream. Every call that writes a stream is made so.
-    async fn driving<T>(
-        &self,
-        open: &Open<R::Store>,
-        excused: Option<(&[String], &Cover)>,
-        call: impl Future<Output = T>,
-    ) -> T {
-        let cursor = self.drive_cursor(open).await;
-        let answered = off_worker(self.may_block, call).await;
-        if let Some(cursor) = cursor {
-            let _undriven = self.drive(open, Some(&cursor), excused).await;
-        }
-        answered
-    }
-
-    /// The start's drive of an App with no bus served
-    /// ([`crate::driven`]): the restart read of each store it opens at
-    /// start, its bus refusing a receiver failing the start. A failure of
-    /// the drive itself is reported, as a call's is.
-    pub(crate) async fn drive_at_start(&self, at_start: &[R::Key]) -> Result<(), Misconfigured> {
-        for key in at_start {
-            let open = match self.open_in(key).await {
-                Ok(open) => open,
-                Err(_) => continue,
-            };
-            if let Some(Undriven::Refused(refused)) = self.drive(&open, None, None).await {
-                return Err(refused);
-            }
-        }
-        Ok(())
-    }
-
-    /// The change feed's cursor of `open` a call's drive starts after, read
-    /// before its commit, when no bus is served: `None` else, or when the
-    /// store cannot say (the work then runs at its stream's next event).
-    async fn drive_cursor(&self, open: &Open<R::Store>) -> Option<ChangeCursor> {
-        if !self.driven {
-            return None;
-        }
-        let read = open.store.changes_cursor().await;
-        read.map_err(|failure| self.drive_failed(open, &KernelError::Store(failure)))
-            .ok()
-    }
-
-    /// The bus over `open` driven from `since` (the restart read, when
-    /// `None`) until it is quiet, when no bus is served: why it did not
-    /// run, if it did not. A failure is reported, never the caller's
-    /// ([`crate::driven`]).
-    async fn drive(
-        &self,
-        open: &Open<R::Store>,
-        since: Option<&ChangeCursor>,
-        excused: Option<(&[String], &Cover)>,
-    ) -> Option<Undriven> {
-        if !self.driven {
-            return None;
-        }
-        let report = &*self.serve_report;
-        let driven = crate::driven::drive(&open.kernel, report, &open.store, since, excused);
-        let undriven = driven.await.err()?;
-        if let Undriven::Failed(failure) = &undriven {
-            self.drive_failed(open, failure);
-        }
-        Some(undriven)
-    }
-
-    /// A drive's own failure over `open`, logged, counted
-    /// (`angzarr.serve_failed`, through the kernel's metrics) and told to
-    /// the host's report callback as a serve's is.
-    fn drive_failed(&self, open: &Open<R::Store>, failure: &KernelError) {
-        let subscriptions = [String::from("sync-inline")];
-        angzarr_embedded::log::serve_failed(&subscriptions[0], failure);
-        let reason = coded_diagnostic::Diagnostic::code(failure).to_string();
-        let metrics = open.kernel.measured_by();
-        metrics.serve_failed(&subscriptions[0], &reason);
-        (self.serve_report)(&crate::bus::Report::ServeFailed {
-            subscriptions: &subscriptions,
-            failure,
-        });
     }
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
@@ -407,6 +304,45 @@ impl<R: Stores> App<R> {
     /// restart, by the key of their store ([`AppBuilder::start`]).
     pub fn lifted(&self) -> &[(R::Key, Lifted)] {
         &self.lifted
+    }
+
+    /// Wait until each of `handlers`, by registered name, has handled every
+    /// event committed so far to the store of `key`: what a caller asks
+    /// before it reads something they keep. A call's answer is its own commit;
+    /// its handlers run beside it.
+    ///
+    /// # Errors
+    ///
+    /// The first stream one of them does not come to the end of, and why
+    /// ([`CatchUpError::Stuck`]); a handler that is not registered; the store.
+    pub async fn caught_up_in(&self, key: &R::Key, handlers: &[&str]) -> Result<(), CatchUpError> {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
+        match &open.handlers {
+            Some(running) => running.caught_up(&*open.store, handlers).await,
+            // A bus over a transport feeds them: none runs here.
+            None => match handlers.first() {
+                Some(name) => Err(CatchUpError::ComponentNotFound {
+                    component: name.to_string(),
+                }),
+                None => Ok(()),
+            },
+        }
+    }
+
+    /// Wait until no event handler of any open store owes anything: every
+    /// event is handled, and every event that led to. One that waits on
+    /// something away is waited for, so how long is the caller's to bound.
+    pub async fn quiet(&self) {
+        let opened: Vec<_> = {
+            let opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+            opened.iter().map(|(_, slot)| Arc::clone(slot)).collect()
+        };
+        for slot in opened {
+            if let Some(handlers) = slot.open.get().and_then(|open| open.handlers.as_ref()) {
+                handlers.quiet().await;
+            }
+        }
     }
 
     /// ListBehindStreams, in process (decision 14.167): each stream of
@@ -516,7 +452,7 @@ impl<R: Stores> App<R> {
     ) -> Result<Answer, Failure<Infallible>> {
         let open = self.open_in(key).await.map_err(unopened)?;
         let call = open.kernel.handle_any(&*open.store, book, sampled);
-        self.driving(&open, None, call).await
+        off_worker(self.may_block, call).await
     }
 
     /// Records one fact in the store of `key`, for any aggregate, and every
@@ -530,7 +466,7 @@ impl<R: Stores> App<R> {
     ) -> Result<Handled, Failure<Infallible>> {
         let open = self.open_in(key).await.map_err(unopened)?;
         let call = open.kernel.record_any(&*open.store, book, sampled);
-        self.driving(&open, None, call).await
+        off_worker(self.may_block, call).await
     }
 
     /// [`App::handle_in`], answered once each projector `projectors` names
@@ -544,9 +480,8 @@ impl<R: Stores> App<R> {
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
         let open = self.open_in(key).await.map_err(unopened)?;
-        let stream = book.cover.clone().unwrap_or_default();
         let call = (open.kernel).handle_sync(&*open.store, book, projectors, sampled);
-        (self.driving(&open, Some((projectors, &stream)), call)).await
+        off_worker(self.may_block, call).await
     }
 
     /// [`App::record_in`], answered once each projector `projectors` names
@@ -559,9 +494,8 @@ impl<R: Stores> App<R> {
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
         let open = self.open_in(key).await.map_err(unopened)?;
-        let stream = book.cover.clone().unwrap_or_default();
         let call = (open.kernel).record_sync(&*open.store, book, projectors, sampled);
-        (self.driving(&open, Some((projectors, &stream)), call)).await
+        off_worker(self.may_block, call).await
     }
 
     /// **Enabled by the `purge` feature, visible in every build.** Without
@@ -609,7 +543,7 @@ impl<R: Stores> App<R> {
         let open = self.open_in(key).await.map_err(unopened)?;
         let store = open.store.inner();
         let call = open.kernel.purge(store, stream, expected, sampled);
-        self.driving(&open, None, call).await
+        off_worker(self.may_block, call).await
     }
 
     /// [`App::purge_in`] where purge is not enabled: refused at once, no
@@ -695,7 +629,11 @@ impl<R: Stores> App<R> {
 
     /// Stops the application in order: its bus first, if it serves one
     /// (told to stop, and its drain awaited: what is in flight settled,
-    /// positions recorded, its transport closed), then the remote
+    /// positions recorded, its transport closed); else its event handlers.
+    /// Those are handed what is pending, and what it leads to, for no longer
+    /// than `within` (zero: nothing more is begun), and finish the steps they
+    /// are in; what they still owe is marked in the stores, so that the next
+    /// start goes on with it, and named ([`Shutdown::pending`]). Then the remote
     /// components' children ([`Host::shutdown`], each awaited), then the
     /// stores its [`Stores`] opened itself, closed and awaited
     /// ([`Stores::close_opened`]), so a caller that goes on (to close its own
@@ -703,7 +641,7 @@ impl<R: Stores> App<R> {
     /// (an `Arc` of one store) is never closed here: the host closes it
     /// after this returns. How the bus's serve ended, how each child
     /// ended, and whether the stores closed.
-    pub async fn shutdown(self) -> Shutdown {
+    pub async fn shutdown(self, within: Duration) -> Shutdown {
         self.opening
             .conditions
             .set(RuntimeCondition::Stopping, None);
@@ -712,6 +650,7 @@ impl<R: Stores> App<R> {
             stores,
             bus,
             opened,
+            serve_report,
             ..
         } = self;
         let bus = match bus {
@@ -719,21 +658,65 @@ impl<R: Stores> App<R> {
             None => None,
         };
         let opened = opened.into_inner().unwrap_or_else(PoisonError::into_inner);
-        for (_, slot) in opened {
-            // No call is left to hold either: each borrowed the App.
-            let open = Arc::into_inner(slot).and_then(|slot| slot.open.into_inner());
-            if let Some(open) = open.and_then(Arc::into_inner) {
-                open.stopped().await;
-            }
-        }
+        // No call is left to hold either: each borrowed the App.
+        let opened = (opened.into_iter())
+            .filter_map(|(_, slot)| Arc::into_inner(slot)?.open.into_inner())
+            .filter_map(Arc::into_inner);
+        // At once: `within` is the whole App's.
+        let stopping = opened.map(|open| -> BoxFuture<'_, _> { Box::pin(open.stopped(within)) });
+        let pending: Vec<Pending> = all(stopping.collect()).await.concat();
         let children = host.shutdown().await;
         let stores = stores.close_opened().await;
+        reported(&pending, &serve_report);
         Shutdown {
+            pending,
             bus,
             children,
             stores,
         }
     }
+}
+
+/// What a stop left undone, told: one warning for each component of the
+/// streams the stop itself marked or could not mark, and all of it to the
+/// host's report callback. Readiness has been naming the rest.
+fn reported(pending: &[Pending], host: &crate::bus::OnReport) {
+    let mut components: Vec<&str> = Vec::new();
+    for one in pending.iter().filter(|one| !one.known) {
+        if !components.contains(&one.component.as_str()) {
+            components.push(&one.component);
+        }
+    }
+    for component in components {
+        let ours = |one: &&Pending| !one.known && one.component == component;
+        let streams: Vec<&Pending> = pending.iter().filter(ours).collect();
+        angzarr_embedded::log::unfinished_at_shutdown(component, &streams);
+    }
+    if !pending.is_empty() {
+        host(&crate::bus::Report::Unfinished(pending));
+    }
+}
+
+/// Every one of `running`, at once: what each came to, in their order.
+async fn all<T: Send>(running: Vec<BoxFuture<'_, T>>) -> Vec<T> {
+    let mut running: Vec<_> = running.into_iter().map(|one| (one, None)).collect();
+    std::future::poll_fn(move |cx| {
+        for (one, ended) in running.iter_mut().filter(|(_, ended)| ended.is_none()) {
+            if let Poll::Ready(output) = one.as_mut().poll(cx) {
+                *ended = Some(output);
+            }
+        }
+        match running.iter().all(|(_, ended)| ended.is_some()) {
+            true => Poll::Ready(
+                running
+                    .iter_mut()
+                    .filter_map(|(_, end)| end.take())
+                    .collect(),
+            ),
+            false => Poll::Pending,
+        }
+    })
+    .await
 }
 
 /// A store that could not be opened, as a call answers it.
@@ -746,6 +729,9 @@ fn unopened(failure: StoreError) -> Failure<Infallible> {
 /// name in the config's order, and whether its stores closed.
 #[derive(Debug)]
 pub struct Shutdown {
+    /// Every stream an event handler still owed something, with why, and
+    /// whether the next start goes on with it by itself.
+    pub pending: Vec<Pending>,
     pub bus: Option<Result<(), KernelError>>,
     pub children: Vec<(String, ChildExit)>,
     pub stores: Result<(), StoreError>,
@@ -841,6 +827,15 @@ impl<R: Stores<Key = ()>> App<R> {
         self.end_edition_in(&(), name, sampled).await
     }
 
+    /// [`App::caught_up_in`] the one store.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::caught_up_in`]'s.
+    pub async fn caught_up(&self, handlers: &[&str]) -> Result<(), CatchUpError> {
+        self.caught_up_in(&(), handlers).await
+    }
+
     /// [`App::events_in`] the one store.
     pub async fn events(&self, cover: &Cover) -> Result<Vec<EventPage>, KernelError> {
         self.events_in(&(), cover).await
@@ -859,6 +854,7 @@ impl<R: Stores<Key = ()>> App<R> {
 impl<S> App<Arc<S>>
 where
     S: angzarr_embedded::Store
+        + angzarr_embedded::CommitNotify
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams
         + angzarr_embedded::Outbox
@@ -877,6 +873,10 @@ where
 #[cfg(test)]
 #[path = "app.test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "handlers.test.rs"]
+mod handlers_tests;
 
 #[cfg(test)]
 #[path = "runtime_health.test.rs"]

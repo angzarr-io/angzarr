@@ -935,7 +935,7 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
         for projector in &readied.projectors {
             projector.gate.open();
         }
-        let stopped = app.shutdown().await;
+        let stopped = app.shutdown(std::time::Duration::ZERO).await;
         let serving = stopped.bus.is_none_or(|served| served.is_ok());
         (read, serving)
     });
@@ -1032,7 +1032,7 @@ pub(crate) async fn arrives_served(w: &mut Coordinator, name: &str, sequence: u6
             .await
             .expect("read")
             .expect("a component");
-        let stopped = app.shutdown().await;
+        let stopped = app.shutdown(std::time::Duration::ZERO).await;
         (read, stopped.bus.is_none_or(|served| served.is_ok()))
     });
     w.readied.read = Some(read);

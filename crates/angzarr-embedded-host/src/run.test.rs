@@ -110,7 +110,7 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
     let socket = sockets.join(&found[0].name);
     let answer = app.handle(sit_down(1), &sampled(1)).await;
     assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
     assert_eq!(rooted.read_dir(sockets).unwrap().len(), 0, "and removed");
     let removed = Call::RemoveFile(socket);
     assert_eq!(fs.calls(), [removed.clone(), removed]);
@@ -998,7 +998,7 @@ mod hosted {
             app.stores().named(&()),
             dir.join("named.db").display().to_string()
         );
-        app.shutdown().await;
+        app.shutdown(std::time::Duration::ZERO).await;
     }
 
     /// F18: `run`'s SQLite store is closed by the shutdown, not dropped:
@@ -1017,7 +1017,7 @@ mod hosted {
             crate::disk::exists(dir.join("app.db-wal")),
             "the store writes ahead"
         );
-        let shutdown = app.shutdown().await;
+        let shutdown = app.shutdown(std::time::Duration::ZERO).await;
         assert_eq!(shutdown.stores, Ok(()));
         assert!(
             !crate::disk::exists(dir.join("app.db-wal")),

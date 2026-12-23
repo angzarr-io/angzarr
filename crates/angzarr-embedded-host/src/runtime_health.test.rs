@@ -224,7 +224,7 @@ async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
         conditions.statuses().overall,
         "the host's handle is the App's"
     );
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
     assert_eq!(
         conditions.readiness().conditions,
         vec![RuntimeCondition::Stopping as i32]
@@ -363,7 +363,7 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
     app.handle(seat(2), &sampled(2)).await.unwrap();
     assert!(conditions_of(&app).is_empty());
     timer.open();
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// C-1189 (`health.md` §4): lock contention never drains the application.
@@ -375,7 +375,7 @@ async fn contention_never_drains_the_app() {
     assert!(app.handle(seat(1), &sampled(1)).await.is_err());
     assert!(conditions_of(&app).is_empty());
     assert!(app.runtime_conditions().statuses().readiness);
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// C-1191 (`health.md` §5): a store lost for good is answered
@@ -411,7 +411,7 @@ async fn a_lost_store_takes_liveness_down_and_a_damaged_one_drains() {
         assert_eq!(refused.as_coded().unwrap().key, key);
         assert_eq!(conditions_of(&app), vec![condition as i32]);
         assert_eq!(app.runtime_conditions().statuses().liveness, live);
-        app.shutdown().await;
+        app.shutdown(std::time::Duration::ZERO).await;
     }
 }
 
