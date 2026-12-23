@@ -268,7 +268,9 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 
 /// What decision 14.164 asks of an App beyond reporting its conditions
 /// that is built: the test write that finds a refused write's store takes
-/// writes again (C-1188: `Observed::recover`, a task of the App's), no new
+/// writes again (C-1188: `Observed::recover`, a task of the App's), which
+/// leaves nothing in the store (C-1502: angzarr-store-sqlite's
+/// `probe_write.test.rs`) and backs off until work lands (C-1503), no new
 /// delivery while unwritable (C-1190: the App's bus), the gauge of
 /// halted handlers (C-1195), and a store damaged alerted and conditioned
 /// by the App's store (`Observed`) and never dead-lettered for, its step
@@ -476,13 +478,6 @@ const PENDING_OWN_POSITION: Tag = Tag {
 const PENDING_PURGE: Tag = Tag {
     name: "pending_purge",
     why: "piece C4 (purge, ending a stream, GetPurgeReach): a purge still leaves its tombstone at the head of a stream that may be written again, and no operation ends one stream",
-};
-
-/// Finding out whether the store can be written without leaving a trace in
-/// it (`EventStore::probe`), and how long to wait between tries.
-const PENDING_DISK_PROBE: Tag = Tag {
-    name: "pending_disk_probe",
-    why: "piece A5 (the disk probe): the runtime retries the write that failed instead of probing its store",
 };
 
 /// An operator's suspension of a stream in one edition. The stored
@@ -840,10 +835,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1199", UNBOUND_RUNTIME_HEALTH),
     ("C-1200", UNBOUND_RUNTIME_HEALTH),
-    ("C-1502#1", PENDING_DISK_PROBE),
-    ("C-1502#2", PENDING_DISK_PROBE),
-    ("C-1502#3", PENDING_DISK_PROBE),
-    ("C-1503", PENDING_DISK_PROBE),
+    ("C-1502#1", UNBOUND_APP_RUNTIME_HEALTH),
+    ("C-1502#2", UNBOUND_APP_RUNTIME_HEALTH),
+    ("C-1502#3", UNBOUND_APP_RUNTIME_HEALTH),
+    ("C-1503", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1504", PENDING_HANDLERS_ON_TASKS),
     ("C-1505", PENDING_HANDLERS_ON_TASKS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
