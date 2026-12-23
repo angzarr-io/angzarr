@@ -432,8 +432,8 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// - It reaches the medium as a write does: a store that would answer
     ///   without asking it (one whose bytes would not change) has answered
     ///   nothing.
-    /// - It leaves nothing: what the store holds, and what its change feed
-    ///   and its followers tell, is the same after it, landed or failed.
+    /// - It leaves nothing: what the store holds, and what its followers
+    ///   are told, is the same after it, landed or failed.
     /// - It never makes a store that is not there.
     ///
     /// A small write may land where a larger one is refused, so one that
@@ -1543,8 +1543,7 @@ pub struct Imported {
 ///   reactor's state, dead letter, suspension or outbox entry is refused
 ///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
-///   still empty. Watchers see one commit, and the change feed one touch
-///   per stream.
+///   still empty. Watchers see one commit, and each stream once.
 /// - **As given.** Each page lands at its own sequence with its own meta;
 ///   nothing is restamped and no expected length is checked.
 /// - **The store's shape, judged whole** ([`crate::import::plan`]): every

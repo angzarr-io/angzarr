@@ -32,13 +32,12 @@ use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
-    DeadLetter, DeadLetterKey, DeadLetterStore, EditionKnown, Editions, EventStore, Export,
-    ExportRow, Follower, Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId,
-    ListStreams, Mark, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
-    ReactorState, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, Slice,
-    SnapshotStore, StateWrite, StoreError, StreamChange, StreamRef, Touched, Unlanded, Uuid,
-    Waiting, Watch, Write, Written,
+    Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
+    DeadLetterStore, EditionKnown, Editions, EventStore, Export, ExportRow, Follower, Head, Import,
+    ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
+    OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation,
+    ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError,
+    StreamRef, Touched, Unlanded, Uuid, Waiting, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -164,47 +163,6 @@ enum Bug {
     ReactorStateUnconditional,
     /// Ending an edition takes the reactors' states.
     EndTakesReactorStates,
-    // ---- the change feed
-    /// It misses the first stream of an answer.
-    ChangesMissesWrite,
-    /// It reports a stream that did not change.
-    ChangesReportsUnchanged,
-    #[cfg(feature = "purge")]
-    /// It drops a purge from its answer.
-    ChangesDropsPurge,
-    #[cfg(feature = "purge")]
-    /// It reports a purged and rewritten stream as only written to.
-    ChangesDropsRewrite,
-    /// It reports a stream twice.
-    ChangesReportsTwice,
-    /// Its next cursor skips a change when it answers a page of one.
-    ChangesLosesBetweenReads,
-    /// It answers an empty list to a cursor it does not understand.
-    ChangesEmptyForOld,
-    /// It refuses a cursor it does not understand, where it must overflow.
-    ChangesRefusesUnknown,
-    /// It reads a cursor's position and not whose feed it names, so it
-    /// takes another store's.
-    ChangesIgnoresIdentity,
-    /// It reports a write it refused.
-    ChangesReportsRefusedWrite,
-    /// It reports a write that landed no event.
-    ChangesReportsPositionWrite,
-    /// It loses its feed when reopened, and answers nothing changed.
-    ChangesLosesStateAtReopen,
-    /// It reports a stream's head one short.
-    ChangesStaleHead,
-    /// It reports streams last touched first.
-    ChangesMisorders,
-    /// Each handle keeps a feed of its own commits alone.
-    ChangesPerHandle,
-    #[cfg(feature = "purge")]
-    /// A stream once purged is reported purged for ever.
-    ChangesPurgedForever,
-    /// Its cursor now is one behind where its answers end.
-    ChangesCursorBehind,
-    /// It leaves the streams an `EndEdition` ended out of its answer.
-    ChangesMissesEnd,
     // ---- the write
     /// A refused write still lands its positions.
     ConflictLandsPositions,
@@ -574,10 +532,6 @@ struct Local {
     signal: CommitSignal,
     /// Reads of the change token.
     token_reads: AtomicU64,
-    /// What this handle committed, for a feed of its own.
-    touched: Mutex<Vec<(Cover, bool)>>,
-    /// This handle was opened again.
-    reopened: std::sync::atomic::AtomicBool,
 }
 
 /// What every handle on one broken store shares.
@@ -594,8 +548,6 @@ struct Shared {
     /// Every stream ever purged.
     #[cfg(feature = "purge")]
     purged_ever: Mutex<Vec<Cover>>,
-    /// Streams a feed reports that did not change: refused writes, positions.
-    phantoms: Mutex<Vec<Cover>>,
     /// Every letter removed or drained.
     removed: Mutex<Vec<DeadLetter>>,
     /// Every reactor's state, for the bugs that keep them otherwise than
@@ -1101,11 +1053,6 @@ impl Broken {
                 if let Some(landed) = self.landed_despite(bent) {
                     self.inner.write(landed).await?;
                 }
-                if let (true, Some((stream, _))) =
-                    (self.is(Bug::ChangesReportsRefusedWrite), bent.stream)
-                {
-                    self.shared.phantoms.lock().unwrap().push(stream.to_cover());
-                }
                 Err(refused)
             }
             StoreError::EditionEnded { .. } if self.is(Bug::EndedTakesEvents) => {
@@ -1445,23 +1392,6 @@ impl Broken {
         }
         if bent.stream.is_some() && !bent.pages.is_empty() {
             self.local.commits.fetch_add(1, Ordering::SeqCst);
-        }
-        if let Some((stream, _)) = bent.stream {
-            if !bent.pages.is_empty() {
-                self.local
-                    .touched
-                    .lock()
-                    .unwrap()
-                    .push((stream.to_cover(), false));
-            }
-        } else if self.is(Bug::ChangesReportsPositionWrite) {
-            for mark in &bent.positions {
-                self.shared
-                    .phantoms
-                    .lock()
-                    .unwrap()
-                    .push(mark.stream.to_cover());
-            }
         }
     }
 }
@@ -1964,11 +1894,6 @@ impl Purge for Broken {
             .lock()
             .unwrap()
             .push(stream.to_cover());
-        self.local
-            .touched
-            .lock()
-            .unwrap()
-            .push((stream.to_cover(), true));
         if let (Bug::PurgeKeepsSnapshot, Some(s)) = (self.bug, snapshot) {
             contract::put_snapshot(&self.inner, stream, &s).await?;
         }
@@ -2006,189 +1931,6 @@ impl Purge for Broken {
             _ => {}
         }
         self.inner.purge(stream, expected).await
-    }
-}
-
-impl Changes for Broken {
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        if self.is(Bug::ChangesPerHandle) {
-            return Ok(ChangeCursor::at(
-                1,
-                self.local.touched.lock().unwrap().len() as u64,
-            ));
-        }
-        let cursor = self.inner.changes_cursor().await?;
-        match (self.is(Bug::ChangesCursorBehind), cursor.parts()) {
-            (true, Some((identity, position))) => {
-                Ok(ChangeCursor::at(identity, position.saturating_sub(1)))
-            }
-            _ => Ok(cursor),
-        }
-    }
-
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        if self.is(Bug::ChangesPerHandle) {
-            return self.own_changes(since, limit).await;
-        }
-        if self.is(Bug::ChangesLosesStateAtReopen) && self.local.reopened.load(Ordering::SeqCst) {
-            return Ok(Changed::Streams {
-                changes: Vec::new(),
-                next: since.clone(),
-            });
-        }
-        let since = self.as_own(since).await?;
-        match self.inner.changed_since(&since, limit).await? {
-            Changed::Overflow { next } if self.is(Bug::ChangesEmptyForOld) => {
-                Ok(Changed::Streams {
-                    changes: Vec::new(),
-                    next,
-                })
-            }
-            Changed::Overflow { .. } if self.is(Bug::ChangesRefusesUnknown) => {
-                Err(StoreError::transient(angzarr_ports::Cause::new(
-                    angzarr_ports::faulty::INJECTED,
-                    [],
-                )))
-            }
-            overflow @ Changed::Overflow { .. } => Ok(overflow),
-            Changed::Streams { changes, next } => Ok(self.bent_changes(changes, next, limit)),
-        }
-    }
-}
-
-impl Broken {
-    /// `since`, as the feed reads it: with [`Bug::ChangesIgnoresIdentity`],
-    /// any well-formed cursor is taken as this store's, at its position.
-    async fn as_own(&self, since: &ChangeCursor) -> Result<ChangeCursor, StoreError> {
-        let own = self.inner.changes_cursor().await?.parts();
-        Ok(match (self.bug, since.parts(), own) {
-            (Bug::ChangesIgnoresIdentity, Some((_, position)), Some((identity, _))) => {
-                ChangeCursor::at(identity, position)
-            }
-            _ => since.clone(),
-        })
-    }
-
-    /// A handle's own commits as a feed: what only it wrote.
-    async fn own_changes(&self, since: &ChangeCursor, limit: usize) -> Result<Changed, StoreError> {
-        let touched = self.local.touched.lock().unwrap().clone();
-        let at = match since.parts() {
-            Some((1, position)) if position as usize <= touched.len() => position as usize,
-            _ => {
-                return Ok(Changed::Overflow {
-                    next: ChangeCursor::at(1, touched.len() as u64),
-                })
-            }
-        };
-        let taken: Vec<_> = touched
-            .iter()
-            .skip(at)
-            .take(limit.max(1))
-            .cloned()
-            .collect();
-        let mut changes: Vec<StreamChange> = Vec::new();
-        for (stream, purged) in &taken {
-            if changes.iter().any(|c| &c.stream == stream) {
-                continue;
-            }
-            let head = self
-                .inner
-                .head(StreamRef::try_from(stream)?)
-                .await?
-                .next_sequence;
-            changes.push(StreamChange {
-                stream: stream.clone(),
-                head,
-                purged: *purged,
-            });
-        }
-        Ok(Changed::Streams {
-            changes,
-            next: ChangeCursor::at(1, (at + taken.len()) as u64),
-        })
-    }
-
-    /// An honest answer, as the bug bends it.
-    fn bent_changes(
-        &self,
-        mut changes: Vec<StreamChange>,
-        mut next: ChangeCursor,
-        limit: usize,
-    ) -> Changed {
-        if self.is(Bug::ChangesMissesWrite) && !changes.is_empty() {
-            changes.remove(0);
-        }
-        if self.is(Bug::ChangesReportsUnchanged) {
-            let bogus = StreamRef::main("feed", Uuid::from_bytes([1; 16])).to_cover();
-            if !changes.iter().any(|c| c.stream == bogus) {
-                changes.push(StreamChange {
-                    stream: bogus,
-                    head: 1,
-                    purged: false,
-                });
-            }
-        }
-        if self.is(Bug::ChangesReportsTwice) {
-            changes = changes
-                .iter()
-                .flat_map(|c| [c.clone(), c.clone()])
-                .collect();
-        }
-        #[cfg(feature = "purge")]
-        if self.is(Bug::ChangesDropsPurge) {
-            changes.retain(|c| !c.purged);
-        }
-        #[cfg(feature = "purge")]
-        if self.is(Bug::ChangesDropsRewrite) {
-            for change in &mut changes {
-                if change.head > 0 {
-                    change.purged = false;
-                }
-            }
-        }
-        #[cfg(feature = "purge")]
-        if self.is(Bug::ChangesPurgedForever) {
-            let purged = self.shared.purged_ever.lock().unwrap();
-            for change in &mut changes {
-                change.purged |= purged.contains(&change.stream);
-            }
-        }
-        if self.is(Bug::ChangesStaleHead) {
-            for change in &mut changes {
-                change.head = change.head.saturating_sub(1);
-            }
-        }
-        if self.is(Bug::ChangesMisorders) {
-            changes.reverse();
-        }
-        if self.is(Bug::ChangesMissesEnd) {
-            let ended = self.shared.ended.lock().unwrap().clone();
-            changes.retain(|change| !ended.contains(&change.stream));
-        }
-        if self.is(Bug::ChangesReportsRefusedWrite) || self.is(Bug::ChangesReportsPositionWrite) {
-            for phantom in self.shared.phantoms.lock().unwrap().iter() {
-                if !changes.iter().any(|c| &c.stream == phantom) {
-                    changes.push(StreamChange {
-                        stream: phantom.clone(),
-                        head: 1,
-                        purged: false,
-                    });
-                }
-            }
-        }
-        if let (true, 1, false, Some((identity, position))) = (
-            self.is(Bug::ChangesLosesBetweenReads),
-            limit,
-            changes.is_empty(),
-            next.parts(),
-        ) {
-            next = ChangeCursor::at(identity, position + 1);
-        }
-        Changed::Streams { changes, next }
     }
 }
 
@@ -4601,9 +4343,8 @@ mod migrations {
     use angzarr_ports::memory::{BackupSlot, MemoryStore};
     use angzarr_ports::migrate::{latest, plan_run, plan_undo, validate};
     use angzarr_ports::{
-        AppliedMigration, Backup, ChangeCursor, Changed, Changes, EventStore, Migration,
-        Migrations, Position, PositionKey, PositionStore, Slice, SnapshotStore, StoreError,
-        StreamRef, Uuid, Write, Written,
+        AppliedMigration, Backup, EventStore, Migration, Migrations, Position, PositionKey,
+        PositionStore, Slice, SnapshotStore, StoreError, StreamRef, Uuid, Write, Written,
     };
     use prost_types::Timestamp;
 
@@ -4628,9 +4369,6 @@ mod migrations {
         BackupDropsLedger,
         /// A backup overwrites what is at its target.
         BackupOverwrites,
-        /// A backup keeps the change feed of the store it copies, so it
-        /// takes that store's cursors as its own.
-        BackupKeepsFeed,
         // ---- opens
         /// An open leaves the last pending migration unapplied.
         OpenLeavesOnePending,
@@ -4696,9 +4434,6 @@ mod migrations {
         data: MemoryStore,
         /// The places of the backups taken of it, oldest first.
         backups: Vec<usize>,
-        /// The change feed its cursors name, when not its own place's:
-        /// the store's a backup kept ([`MBug::BackupKeepsFeed`]).
-        feed: Option<u64>,
     }
 
     /// The simulated backend: its places, and a clock for install times.
@@ -4760,7 +4495,6 @@ mod migrations {
                     ledger,
                     data,
                     backups: Vec::new(),
-                    feed: None,
                 });
                 dbs.len() - 1
             })
@@ -4772,12 +4506,6 @@ mod migrations {
 
         fn data_at(&self, at: usize) -> MemoryStore {
             self.with(|dbs| dbs[at].data.clone())
-        }
-
-        /// The change feed the cursors of the store at `at` name: its
-        /// place's own, unless a backup kept another's.
-        fn feed_of(&self, at: usize) -> u64 {
-            self.with(|dbs| dbs[at].feed.unwrap_or(at as u64 + 1))
         }
 
         /// Copy the store at `at` to `target`, as [`Backup`] does.
@@ -4801,14 +4529,12 @@ mod migrations {
             } else {
                 self.ledger_at(at)
             };
-            let feed = self.is(MBug::BackupKeepsFeed).then(|| self.feed_of(at));
             self.with(|dbs| {
                 dbs[target] = Db {
                     filled: true,
                     ledger,
                     data,
                     backups: Vec::new(),
-                    feed,
                 }
             });
             Ok(())
@@ -5083,48 +4809,6 @@ mod migrations {
         }
     }
 
-    /// The data's feed, its cursors naming the place's feed
-    /// ([`Sim::feed_of`]): a cursor naming another is not understood.
-    impl Changes for SimStore {
-        async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-            let inner = self.data.changes_cursor().await?;
-            Ok(self.outer(&inner))
-        }
-
-        async fn changed_since(
-            &self,
-            since: &ChangeCursor,
-            limit: usize,
-        ) -> Result<Changed, StoreError> {
-            let own = self.data.changes_cursor().await?.parts();
-            let inner = match (since.parts(), own) {
-                (Some((feed, position)), Some((identity, _)))
-                    if feed == self.sim.feed_of(self.at) =>
-                {
-                    ChangeCursor::at(identity, position)
-                }
-                _ => ChangeCursor::default(),
-            };
-            Ok(match self.data.changed_since(&inner, limit).await? {
-                Changed::Streams { changes, next } => Changed::Streams {
-                    changes,
-                    next: self.outer(&next),
-                },
-                Changed::Overflow { next } => Changed::Overflow {
-                    next: self.outer(&next),
-                },
-            })
-        }
-    }
-
-    impl SimStore {
-        /// The data's cursor `inner`, naming the place's feed.
-        fn outer(&self, inner: &ChangeCursor) -> ChangeCursor {
-            let position = inner.parts().map_or(0, |(_, position)| position);
-            ChangeCursor::at(self.sim.feed_of(self.at), position)
-        }
-    }
-
     impl Backup for SimStore {
         type Target = usize;
 
@@ -5215,7 +4899,6 @@ mod migrations {
                 ledger,
                 data: data.clone(),
                 backups: Vec::new(),
-                feed: None,
             });
             dbs.len() - 1
         });
@@ -5265,18 +4948,6 @@ mod migrations {
             BackupDropsLedger
         );
         catches!(a_backup_never_overwrites, sim, BackupOverwrites);
-    }
-
-    /// Why: a backup copies the store's change feed, so unless it is given
-    /// one of its own it takes the store's cursors, and a follower of the
-    /// store handed its restore is told a part of what changed, silently.
-    #[test]
-    fn the_backup_feed_check_catches_a_backup_keeping_its_stores_feed() {
-        catches!(
-            a_backup_understands_no_cursor_of_the_store_it_was_taken_from,
-            sim,
-            BackupKeepsFeed
-        );
     }
 
     #[test]
@@ -5770,225 +5441,6 @@ fn the_imported_rows_checks_catch_rows_dropped() {
     );
 }
 
-// -------------------------------------------------- the change feed's kit
-
-/// A broken store as the change feed's checks drive it.
-struct BrokenFeed {
-    broken: Broken,
-}
-
-fn feed(bug: Bug) -> BrokenFeed {
-    BrokenFeed {
-        broken: broken(bug),
-    }
-}
-
-impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
-    type Store = Broken;
-
-    async fn handle(&self) -> Broken {
-        Broken {
-            local: Arc::default(),
-            ..self.broken.clone()
-        }
-    }
-
-    async fn another(&self) -> Broken {
-        broken(self.broken.bug)
-    }
-
-    async fn expire(&self) {
-        use angzarr_ports::contract::{main_stream, page};
-        let stream = main_stream("aging", 1);
-        for sequence in 0..=65_536u64 {
-            let pages = [page(sequence, 255)];
-            self.broken
-                .inner
-                .write(Write::append(stream.aggregate, stream, sequence, &pages))
-                .await
-                .unwrap();
-        }
-    }
-
-    async fn reopen(&self) -> Broken {
-        let local = Local::default();
-        local.reopened.store(true, Ordering::SeqCst);
-        Broken {
-            local: Arc::new(local),
-            ..self.broken.clone()
-        }
-    }
-}
-
-/// A feed its fixture never ages (`ChangesFixture::expire` left as it is):
-/// the retention check must fail on it, never pass unrun.
-struct Unaged(BrokenFeed);
-
-impl angzarr_ports::contract::changes::ChangesFixture for Unaged {
-    type Store = Broken;
-
-    async fn handle(&self) -> Broken {
-        self.0.handle().await
-    }
-
-    async fn another(&self) -> Broken {
-        self.0.another().await
-    }
-
-    async fn reopen(&self) -> Broken {
-        self.0.reopen().await
-    }
-}
-
-/// Why: a fixture that does not age its feed has the retention check
-/// pass without running, and a feed that answers an old cursor with a
-/// part is never caught.
-#[test]
-fn the_retention_check_never_passes_a_feed_it_did_not_age() {
-    let outcome = run(
-        angzarr_ports::contract::changes::a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_continues_correctly(
-            Unaged(feed(Bug::Honest)),
-        ),
-    );
-    assert!(outcome.is_err(), "the retention check passed, unrun");
-}
-
-/// A store with no persistence: a restart leaves a new, empty store.
-struct Volatile(BrokenFeed);
-
-impl angzarr_ports::contract::changes::ChangesFixture for Volatile {
-    type Store = Broken;
-
-    async fn handle(&self) -> Broken {
-        self.0.handle().await
-    }
-
-    async fn another(&self) -> Broken {
-        self.0.another().await
-    }
-
-    async fn expire(&self) {
-        self.0.expire().await
-    }
-
-    async fn reopen(&self) -> Broken {
-        broken(self.0.broken.bug)
-    }
-}
-
-/// Why: a store with no persistence has a restart too, and what it leaves
-/// (a new, empty store) must not take a cursor of the store before it: the
-/// reopen check runs on it, and catches a feed that does.
-#[test]
-fn the_reopen_check_runs_on_a_store_with_no_persistence() {
-    use angzarr_ports::contract::changes::the_feed_survives_a_reopen_or_overflows as check;
-    honest_passed(
-        "the_feed_survives_a_reopen_or_overflows",
-        run(check(Volatile(feed(Bug::Honest)))),
-    );
-    bug_caught(
-        "the_feed_survives_a_reopen_or_overflows",
-        Bug::ChangesIgnoresIdentity,
-        caught(check(Volatile(feed(Bug::ChangesIgnoresIdentity)))),
-    );
-}
-
-macro_rules! catches_feed {
-    ($check:ident, $($bug:ident),+ $(,)?) => {
-        honest_passed(
-            stringify!($check),
-            run(angzarr_ports::contract::changes::$check(feed(Bug::Honest))),
-        );
-        $(
-            bug_caught(
-                stringify!($check),
-                Bug::$bug,
-                caught(angzarr_ports::contract::changes::$check(feed(Bug::$bug))),
-            );
-        )+
-    };
-}
-
-#[test]
-fn the_change_feed_checks_catch_a_feed_that_misses_invents_or_misreports() {
-    use angzarr_ports::contract::changes as kit;
-    catches_feed!(
-        a_commit_to_one_stream_is_reported_as_that_stream_and_no_other,
-        ChangesMissesWrite,
-        ChangesReportsUnchanged,
-        ChangesStaleHead
-    );
-    catches_feed!(
-        many_commits_to_one_stream_are_reported_once_at_its_latest_head,
-        ChangesReportsTwice,
-        ChangesStaleHead
-    );
-    catches_feed!(
-        streams_are_reported_in_the_order_first_touched,
-        ChangesMisorders
-    );
-    catches_feed!(
-        commits_to_several_streams_are_all_reported_none_dropped_none_invented,
-        ChangesMissesWrite
-    );
-    catches_feed!(
-        a_stream_that_did_not_change_is_not_reported,
-        ChangesReportsUnchanged
-    );
-    #[cfg(feature = "purge")]
-    catches_feed!(
-        a_purge_is_reported_purged_at_its_tombstones_head,
-        ChangesDropsPurge
-    );
-    #[cfg(feature = "purge")]
-    catches_feed!(
-        a_purge_then_rewrite_is_reported_purged_with_its_new_head,
-        ChangesDropsRewrite
-    );
-    #[cfg(feature = "purge")]
-    catches_feed!(
-        a_write_after_a_purge_is_not_reported_purged_by_a_later_cursor,
-        ChangesPurgedForever
-    );
-    catches_feed!(
-        a_cursor_taken_now_reports_nothing_until_the_next_commit,
-        ChangesReportsUnchanged
-    );
-    catches_feed!(
-        the_next_cursor_neither_skips_nor_repeats_a_change_used_back_to_back,
-        ChangesLosesBetweenReads
-    );
-    catches_feed!(two_writers_racing_lose_no_change, ChangesPerHandle);
-    catches_feed!(
-        a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_continues_correctly,
-        ChangesEmptyForOld
-    );
-    catches_feed!(
-        an_unknown_cursor_is_an_overflow_never_nothing_changed,
-        ChangesEmptyForOld,
-        ChangesRefusesUnknown,
-        ChangesIgnoresIdentity,
-    );
-    catches_feed!(
-        a_write_that_lands_no_event_reports_nothing,
-        ChangesReportsPositionWrite
-    );
-    catches_feed!(a_refused_write_reports_nothing, ChangesReportsRefusedWrite);
-    catches_feed!(
-        the_cursor_now_is_consistent_with_changed_since,
-        ChangesCursorBehind
-    );
-    catches_feed!(
-        the_feed_survives_a_reopen_or_overflows,
-        ChangesLosesStateAtReopen
-    );
-    catches_feed!(
-        an_ended_edition_stream_is_reported_at_its_end,
-        ChangesMissesEnd
-    );
-    let _ = kit::CHECKS;
-}
-
 /// The checks the arms of the macro `name` in `source` run: every
 /// identifier listed after `$f;`.
 fn section_checks(source: &str, name: &str) -> Vec<String> {
@@ -6080,30 +5532,6 @@ fn the_suites_table_names_every_section() {
         missing.is_empty(),
         "sections the module does not name: {missing:?}"
     );
-}
-
-#[test]
-fn every_change_feed_check_has_a_broken_feed_that_fails_it() {
-    let kit = include_str!("../../src/changes_contract.rs");
-    let listed = angzarr_ports::contract::changes::CHECKS;
-    let unlisted: Vec<String> = (section_checks(kit, "changes_contract").into_iter())
-        .filter(|c| !listed.contains(&c.as_str()))
-        .collect();
-    // `CHECKS` names the purge arm's checks in the purge build only.
-    if cfg!(feature = "purge") {
-        assert!(
-            unlisted.is_empty(),
-            "checks `CHECKS` does not name: {unlisted:?}"
-        );
-    }
-    let source = include_str!("meta.rs");
-    for check in listed {
-        assert!(
-            source.contains(&format!("catches_feed!({check},"))
-                || source.contains(&format!("catches_feed!(\n        {check},")),
-            "{check} has no broken feed"
-        );
-    }
 }
 
 /// Why: a correlation read in an edition forked from an edition is

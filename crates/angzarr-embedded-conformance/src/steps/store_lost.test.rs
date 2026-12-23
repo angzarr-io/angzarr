@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::faulty::{Fault, FaultyStore};
-use angzarr_embedded::angzarr_ports::{Cause, Changes, CommitNotify};
+use angzarr_embedded::angzarr_ports::{Cause, CommitNotify};
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -118,8 +118,6 @@ where
         + angzarr_embedded::ReadStore
         + angzarr_embedded::Watch
         + CommitNotify
-        + Changes
-        + angzarr_embedded::angzarr_ports::FeedCursors
         + Send
         + Sync
         + 'static,

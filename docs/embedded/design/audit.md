@@ -1549,20 +1549,6 @@ impl<D: Aggregate> Stream<D> {
     pub fn replay(cover: Cover, pages: &[EventPage], registry: &Registry) -> Result<Stream<D>, KernelError>;
     pub fn decode_book(book: &EventBook, registry: &Registry) -> Result<Vec<Envelope<D::Event>>, KernelError>;
 }
-// a projector caught up from the store
-impl<P: ProjectorService> CatchUp<P> {
-    pub fn new(name: impl Into<String>, sources: &[&str], projector: P)
-        -> Result<CatchUp<P>, Misconfigured>;    // positions held in memory
-    pub fn tracked(name: impl Into<String>, sources: &[&str], projector: P, tracker: ..)
-        -> Result<CatchUp<P>, Misconfigured>;    // positions where the tracker keeps them
-    pub async fn step<S: ReadStore + Store + Processed>(&mut self, store: &S, catalog: &Catalog)
-        -> Result<Caught, KernelError>;
-    pub async fn step_if_changed<S: ReadStore + Store + Changes>(&mut self, store: &S,
-        catalog: &Catalog) -> Result<Option<Caught>, KernelError>;
-    pub async fn follow<S: ReadStore + Store + Changes>(&mut self, store: &S, catalog: &Catalog,
-        wait: &dyn Time, every: Duration, more: impl FnMut(Option<&Caught>) -> bool)
-        -> Result<(), KernelError>;
-}
 // registration
 impl Registry {
     pub fn aggregate<D: Aggregate<State = D> + Routed>(&mut self, descriptor: ComponentDescriptor,

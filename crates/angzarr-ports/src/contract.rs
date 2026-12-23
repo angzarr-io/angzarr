@@ -68,7 +68,6 @@
 //! | `export_import` | [`Import`], [`Export`], [`DeadLetterStore`] | a store |
 //! | `migrations` | [`Migrations`] | an opened store |
 //! | `backup` | [`Migrations`], [`Backup`] | a [`BackupFixture`] |
-//! | `backup_changes` | [`Migrations`], [`Backup`], [`Changes`] | a [`BackupFixture`] |
 //! | `migrate_on_open` | [`Migrations`] | an [`OpenFixture`] |
 //! | `migrate_to` | [`Migrations`], a build whose top migrations are reversible above one that is not | an [`OpenFixture`] |
 //! | `migrate_on_open_backup` | [`Migrations`], [`Backup`] | an [`OpenBackupFixture`] |
@@ -131,7 +130,6 @@ use angzarr_proto::Any;
 use prost::Message;
 use prost_types::Timestamp;
 
-use crate::changes::{Changed, Changes};
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::{CommitNotify, Follower, Touched};
@@ -148,12 +146,6 @@ use crate::store::{
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
 use crate::tombstone;
-
-#[path = "changes_contract.rs"]
-pub mod changes;
-
-#[path = "cursors_contract.rs"]
-pub mod cursors;
 
 #[path = "runtime_store_contract.rs"]
 pub mod runtime_store;
@@ -3792,7 +3784,8 @@ where
 /// Why: the store writes a purge's tombstone and an edition's end itself;
 /// no aggregate does. Were only commands' writes handed over, every handler
 /// of a purged stream would go on holding what it was told to forget: a
-/// purged stream may get no other event.
+/// purged stream may get no other event. A purge that deleted nothing wrote
+/// nothing, and wakes nobody.
 pub async fn a_purge_and_an_edition_ended_are_handed_over<S>(store: S)
 where
     S: Store + CommitNotify + Editions + Purge,
@@ -3812,6 +3805,8 @@ where
         &[(main, 2..3)],
         "a purge, past its tombstone",
     );
+    assert_eq!(store.purge(main, 3).await, Ok(0));
+    assert_handed(&mut follower, &[], "a purge that deleted no event");
     store.end_edition("what-if", &ended_meta()).await.unwrap();
     assert_handed(&mut follower, &[(forked, 1..2)], "an edition ended");
 }
@@ -6604,46 +6599,6 @@ pub async fn a_backup_never_overwrites<F: BackupFixture>(fixture: F) {
     }
 }
 
-/// A backup is a store of its own, its change feed too: a cursor of the
-/// store it was taken from is not understood by it, however far each has
-/// moved on since, so it is an overflow (the `changes` module's contract).
-/// A follower that read the store and is handed a restore of the backup
-/// then reads everything once, and never a part: told only what the copy
-/// wrote past the store's position, it would miss what the copy wrote
-/// before it and keep what the restore rolled back.
-pub async fn a_backup_understands_no_cursor_of_the_store_it_was_taken_from<F>(fixture: F)
-where
-    F: BackupFixture,
-    F::Store: Changes,
-{
-    let store = fixture.store().await;
-    let target = fixture.vacant();
-    assert_eq!(
-        store.backup(&target).await,
-        Ok(()),
-        "a backup to a vacant target"
-    );
-    for n in 1..=2 {
-        append(&store, main_stream("followed", n), 0, &[page(0, n)])
-            .await
-            .expect("the store takes writes after its backup");
-    }
-    let cursor = store.changes_cursor().await.expect("the store's cursor");
-    let copy = match fixture.open_backup(&target).await {
-        Ok(copy) => copy,
-        Err(e) => panic!("the backup does not open: {e}"),
-    };
-    for n in 3..=5 {
-        append(&copy, main_stream("followed", n), 0, &[page(0, n)])
-            .await
-            .expect("the backup takes writes");
-    }
-    match copy.changed_since(&cursor, 4096).await {
-        Ok(Changed::Overflow { .. }) => {}
-        other => panic!("the store's cursor, handed to its backup: {other:?}, not an overflow"),
-    }
-}
-
 /// What a backend with a schema gives the `migrate_on_open` section:
 /// stores other builds made, at places of its own, each holding
 /// [`migration_content`]; one of its opens (a backend runs the section
@@ -8509,11 +8464,6 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_backup_is_the_store_as_it_stood,
             a_backup_never_overwrites,
-        );
-    };
-    (backup_changes, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_backup_understands_no_cursor_of_the_store_it_was_taken_from,
         );
     };
     (migrate_on_open, $(#[$t:meta])+, $f:expr) => {

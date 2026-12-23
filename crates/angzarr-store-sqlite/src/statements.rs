@@ -36,10 +36,9 @@ use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, Chain, Changes, DeadLetterReplays, DeadLetters, Events, Feed, FeedCursors,
-    FeedParkMarks, KeepsSnapshots, Keyed, Outbox, ParkMarks, Positions, PragmaDataVersion,
-    PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations,
-    StoreIdentity, WireStamp,
+    Backfills, BulkLoad, Chain, DeadLetterReplays, DeadLetters, Events, FeedParkMarks,
+    KeepsSnapshots, Keyed, Outbox, ParkMarks, Positions, PragmaDataVersion, PragmaIntegrityCheck,
+    ReactorStates, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations, StoreIdentity, WireStamp,
 };
 use crate::Dialect;
 
@@ -1387,24 +1386,6 @@ pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStateme
         .to_owned()
 }
 
-/// The sequence of the feed's last change, NULL while it has none.
-fn last_change() -> SelectStatement {
-    Query::select()
-        .expr(Func::max(Expr::col(Changes::Seq)))
-        .from(Changes::Table)
-        .to_owned()
-}
-
-/// Row `(identity, head)`: the feed's identity and the sequence of its
-/// last change (0 if none).
-pub(crate) fn feed() -> SelectStatement {
-    Query::select()
-        .column(Feed::Identity)
-        .expr(Func::coalesce([scalar(last_change()), literal(0)]))
-        .from(Feed::Table)
-        .to_owned()
-}
-
 /// Row `(identity)`: the store's identity (migration 0017).
 pub(crate) fn store_identity() -> SelectStatement {
     Query::select()
@@ -1428,81 +1409,6 @@ pub(crate) fn remint_identity() -> UpdateStatement {
     Query::update()
         .table(StoreIdentity::Table)
         .value(StoreIdentity::Identity, Expr::cust("randomblob(16)"))
-        .to_owned()
-}
-
-/// Rows `(seq, domain, edition, root, purged)` of the changes after `at`,
-/// at most `count`, in the order they landed.
-pub(crate) fn changes_after(at: u64, count: usize) -> SelectStatement {
-    Query::select()
-        .columns([
-            Changes::Seq,
-            Changes::Domain,
-            Changes::Edition,
-            Changes::Root,
-            Changes::Purged,
-        ])
-        .from(Changes::Table)
-        .cond_where(Expr::col(Changes::Seq).gt(at as i64))
-        .order_by(Changes::Seq, Order::Asc)
-        .limit(limit(count))
-        .to_owned()
-}
-
-/// A change: `stream` was written to, or purged.
-pub(crate) fn touch(stream: StreamRef<'_>, purged: bool) -> Result<InsertStatement, StoreError> {
-    let (aggregate, edition, root) = stream_key(stream);
-    Ok(Query::insert()
-        .into_table(Changes::Table)
-        .columns([
-            Changes::Domain,
-            Changes::Edition,
-            Changes::Root,
-            Changes::Purged,
-        ])
-        .values([
-            aggregate.into(),
-            edition.into(),
-            root.into(),
-            i64::from(purged).into(),
-        ])
-        .map_err(unavailable)?
-        .to_owned())
-}
-
-/// Row `(cursor)` of the cursor kept under `key`, if one is.
-pub(crate) fn feed_cursor(key: &str) -> SelectStatement {
-    Query::select()
-        .column(FeedCursors::Cursor)
-        .from(FeedCursors::Table)
-        .cond_where(Expr::col(FeedCursors::Key).eq(key))
-        .to_owned()
-}
-
-/// Keep `cursor` under `key`, in place of the last.
-pub(crate) fn keep_feed_cursor(key: &str, cursor: &[u8]) -> Result<InsertStatement, StoreError> {
-    Ok(Query::insert()
-        .into_table(FeedCursors::Table)
-        .columns([FeedCursors::Key, FeedCursors::Cursor])
-        .values([key.into(), cursor.to_vec().into()])
-        .map_err(unavailable)?
-        .on_conflict(
-            OnConflict::column(FeedCursors::Key)
-                .update_column(FeedCursors::Cursor)
-                .to_owned(),
-        )
-        .to_owned())
-}
-
-/// How many changes the feed keeps.
-pub(crate) const CHANGES_KEPT: i64 = 65_536;
-
-/// Forget the changes before the last [`CHANGES_KEPT`].
-pub(crate) fn trim() -> DeleteStatement {
-    let kept_from = scalar(last_change()).sub(literal(CHANGES_KEPT));
-    Query::delete()
-        .from_table(Changes::Table)
-        .cond_where(Expr::col(Changes::Seq).lte(kept_from))
         .to_owned()
 }
 

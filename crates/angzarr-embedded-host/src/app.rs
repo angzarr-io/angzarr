@@ -761,8 +761,6 @@ where
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams
         + angzarr_embedded::Outbox
-        + angzarr_embedded::angzarr_ports::Changes
-        + angzarr_embedded::angzarr_ports::FeedCursors
         + Send
         + Sync
         + 'static,

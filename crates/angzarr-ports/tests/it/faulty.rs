@@ -968,19 +968,15 @@ async fn an_interleaving_at_a_replay_record_runs_just_before_it_and_not_at_any()
 /// by it, as a small write may land where a larger one did not.
 #[tokio::test]
 async fn a_medium_that_refuses_fails_every_write_and_the_probe_until_it_takes_them() {
-    use angzarr_ports::{Changes, FeedCursors, Outbox};
+    use angzarr_ports::Outbox;
     let store = holding(1).await;
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
-    let cursor = store.changes_cursor().await.unwrap();
     store.refuse_writes(Some(full.clone()));
     assert_eq!(append(&store, stream(), 1).await, Err(full.clone()));
     assert_eq!(store.probe().await, Err(full.clone()));
     assert_eq!(store.clear("ledger", &[]).await, Err(full.clone()));
-    let kept = store.keep_feed_cursor("bus", &cursor).await;
-    assert_eq!(kept, Err(full.clone()));
     assert_eq!(store.purge(stream(), 1).await, Err(full));
     assert_eq!(length(store.inner(), stream()).await, 1);
-    assert_eq!(store.inner().feed_cursor("bus").await, Ok(None));
 
     store.refuse_writes(None);
     assert_eq!(append(&store, stream(), 1).await, Ok(()));

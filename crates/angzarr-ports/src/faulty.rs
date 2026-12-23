@@ -32,7 +32,7 @@
 //! store has it, passed through: the base ones ([`EventStore`],
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
 //! and lock wait among them), [`Purge`](crate::Purge),
-//! [`Changes`], [`FeedCursors`], [`CommitNotify`], [`Watch`], [`ListStreams`],
+//! [`CommitNotify`], [`Watch`], [`ListStreams`],
 //! [`Processed`], [`Outbox`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
 //! [`Editions`](crate::Editions) (nor so
@@ -56,7 +56,7 @@ use crate::store::{
     SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
-use crate::{Cause, ChangeCursor, Changed, Changes, FeedCursors, StoreError, Uuid};
+use crate::{Cause, StoreError, Uuid};
 
 /// How one write (or purge) goes wrong.
 #[derive(Clone, PartialEq, Debug)]
@@ -181,10 +181,6 @@ struct Script<S> {
     /// Outbox clears made, and which fail.
     clears: u32,
     failing_clears: BTreeSet<u32>,
-    /// Calls of the change feed made, and which fail or overflow.
-    changes: u32,
-    failing_changes: BTreeSet<u32>,
-    overflowing_changes: BTreeSet<u32>,
     /// Reads of the store's identity made, and which fail.
     identities: u32,
     failing_identities: BTreeSet<u32>,
@@ -218,9 +214,6 @@ impl<S> Default for Script<S> {
             failing_reads: BTreeMap::new(),
             clears: 0,
             failing_clears: BTreeSet::new(),
-            changes: 0,
-            failing_changes: BTreeSet::new(),
-            overflowing_changes: BTreeSet::new(),
             identities: 0,
             failing_identities: BTreeSet::new(),
             replay_records: 0,
@@ -300,7 +293,7 @@ impl<S> FaultyStore<S> {
 
     /// The medium refuses every write from now with `refusal` (a full disk,
     /// say), or takes them again (`None`): a write, a purge, an outbox
-    /// clear, a feed cursor kept and a test write ([`EventStore::probe`])
+    /// clear and a test write ([`EventStore::probe`])
     /// each fail with it, landing nothing. The faults still due wait.
     pub fn refuse_writes(&self, refusal: Option<StoreError>) {
         self.script().refusing = refusal;
@@ -335,23 +328,6 @@ impl<S> FaultyStore<S> {
         let mut script = self.script();
         let at = script.clears + nth.max(1) - 1;
         script.failing_clears.insert(at);
-    }
-
-    /// The `nth` call of the change feed from now (1: the next) fails: the
-    /// store could not say.
-    pub fn fail_changes(&self, nth: u32) {
-        let mut script = self.script();
-        let at = script.changes + nth.max(1) - 1;
-        script.failing_changes.insert(at);
-    }
-
-    /// The `nth` call of the change feed from now (1: the next) answers an
-    /// overflow: the feed has lost what it kept, and a follower must read
-    /// everything.
-    pub fn overflow_changes(&self, nth: u32) {
-        let mut script = self.script();
-        let at = script.changes + nth.max(1) - 1;
-        script.overflowing_changes.insert(at);
     }
 
     /// The `nth` read of the store's identity from now (1: the next)
@@ -752,59 +728,6 @@ impl<S: crate::Purge> crate::Purge for FaultyStore<S> {
             true => Err(unavailable()),
             false => Ok(purged),
         }
-    }
-}
-
-/// The cursors underneath, forwarded: a scripted fault is a write's, a
-/// read's or the feed's, so only a medium that refuses writes
-/// ([`FaultyStore::refuse_writes`]) refuses to keep one.
-impl<S: FeedCursors> FeedCursors for FaultyStore<S> {
-    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
-        self.inner.feed_cursor(key).await
-    }
-
-    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
-        self.medium_takes_writes()?;
-        self.inner.keep_feed_cursor(key, cursor).await
-    }
-}
-
-impl<S: Changes> Changes for FaultyStore<S> {
-    /// The feed underneath, forwarded; it fails when
-    /// [`FaultyStore::fail_changes`] says.
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        self.changes_call()?;
-        self.inner.changes_cursor().await
-    }
-
-    /// The feed underneath, forwarded, failing or answering an overflow when
-    /// [`FaultyStore::fail_changes`] or [`FaultyStore::overflow_changes`]
-    /// say.
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        let overflow = self.changes_call()?;
-        if overflow {
-            return Ok(Changed::Overflow {
-                next: self.inner.changes_cursor().await?,
-            });
-        }
-        self.inner.changed_since(since, limit).await
-    }
-}
-
-impl<S> FaultyStore<S> {
-    /// One call of the change feed: whether it overflows, or its failure.
-    fn changes_call(&self) -> Result<bool, StoreError> {
-        let mut script = self.script();
-        let made = script.changes;
-        script.changes += 1;
-        if script.failing_changes.remove(&made) {
-            return Err(unavailable());
-        }
-        Ok(script.overflowing_changes.remove(&made))
     }
 }
 

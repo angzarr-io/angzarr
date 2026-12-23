@@ -1,7 +1,6 @@
 //! What is particular to SQLite in the edition administration: the fork
-//! rules the suite does not reach (a fork page anywhere but first), an
-//! end's change feed and push, the streams it leaves alone, `EditionKnown`,
-//! the plans of the lookups the partial index serves, and a database from
+//! rules the suite does not reach (a fork page anywhere but first), the
+//! streams an end leaves alone, `EditionKnown`, the plans of the lookups the partial index serves, and a database from
 //! before the edition tables.
 
 use std::borrow::Cow;
@@ -12,8 +11,8 @@ use angzarr_ports::contract::{
     fork, main_stream, page, put, put_snapshot,
 };
 use angzarr_ports::{
-    Changed, Changes, CommitNotify, EditionKnown, Editions, EventStore, Outbox, PositionKey,
-    PositionStore, ReadStore, ReadUnit, SnapshotStore, StoreError, StreamRef,
+    EditionKnown, Editions, EventStore, Outbox, PositionKey, PositionStore, ReadStore, ReadUnit,
+    SnapshotStore, StoreError, StreamRef,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -74,43 +73,6 @@ async fn pages_that_do_not_run_on_from_a_fork_are_discontinuous_and_land_nothing
         Err(StoreError::discontinuous(e, 0, 1))
     );
     assert_eq!(store.list_editions().await, Ok(vec![]));
-}
-
-/// Why: an end is a commit like a write: the change feed tells a follower
-/// each stream it ended, written to (not purged) at the head past its
-/// `EditionEnded`, and the push wakes a wait armed before it; a refusal (an
-/// empty name) does neither.
-#[tokio::test]
-async fn an_end_is_a_write_to_the_feed_and_a_commit_to_the_push() {
-    let store = open_in_memory().await.unwrap();
-    let main = main_stream("tasks", 1);
-    append(&store, main, 0, &[page(0, 1), page(1, 1)])
-        .await
-        .unwrap();
-    let e = edition_stream("tasks", 1, "x");
-    fork(&store, e).await;
-    let cursor = store.changes_cursor().await.unwrap();
-    let mut wait = store.next_commit();
-    assert_eq!(
-        store.end_edition("", &ended_meta()).await,
-        Err(StoreError::EditionNameRequired)
-    );
-    let Changed::Streams { changes, .. } = store.changed_since(&cursor, 10).await.unwrap() else {
-        panic!("not an overflow");
-    };
-    assert_eq!(changes, vec![], "a refusal changes nothing");
-    assert_eq!(store.end_edition("x", &ended_meta()).await, Ok(1));
-    let Changed::Streams { changes, .. } = store.changed_since(&cursor, 10).await.unwrap() else {
-        panic!("not an overflow");
-    };
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].stream, e.to_cover());
-    assert!(!changes[0].purged, "ended, nothing removed");
-    assert_eq!(changes[0].head, 4, "its fork at 2, its end at 3");
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
-    let woke = std::pin::Pin::new(&mut wait).poll(&mut Context::from_waker(Waker::noop()));
-    assert_eq!(woke, Poll::Ready(()));
 }
 
 /// Why: an end takes only its edition's streams: the same root in another
@@ -326,92 +288,4 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_editi
         Ok(3),
         "every entry still pending"
     );
-}
-
-/// Why: the feed tells each stream once, however many of its commits the
-/// window holds, and a stream that was only written is not told as purged.
-/// A stream's repeated commits fold into one entry (matched by its own
-/// cover, not another's), and the fold keeps `purged` false when no commit
-/// of it was a purge. `next` is where the window ended.
-#[tokio::test]
-async fn a_streams_repeated_writes_fold_into_one_unpurged_change() {
-    let store = open_in_memory().await.unwrap();
-    let (first, second) = (main_stream("tasks", 1), main_stream("tasks", 2));
-    let cursor = store.changes_cursor().await.unwrap();
-    append(&store, first, 0, &[page(0, 1)]).await.unwrap();
-    append(&store, second, 0, &[page(0, 1)]).await.unwrap();
-    append(&store, first, 1, &[page(1, 1)]).await.unwrap();
-    let Changed::Streams { changes, next } = store.changed_since(&cursor, 10).await.unwrap() else {
-        panic!("not an overflow");
-    };
-    let told: Vec<_> = changes
-        .iter()
-        .map(|change| (change.stream.clone(), change.head, change.purged))
-        .collect();
-    assert_eq!(
-        told,
-        vec![(first.to_cover(), 2, false), (second.to_cover(), 1, false)],
-        "each stream once, in the order first touched, neither purged"
-    );
-    assert_eq!(
-        next,
-        store.changes_cursor().await.unwrap(),
-        "the window's end"
-    );
-}
-
-/// Why: a stream written and then purged inside one window is told once,
-/// as purged: the purge is not lost to the fold of its earlier write
-/// (`purged` accumulates over the stream's commits, it is not the last or
-/// the first commit's alone).
-#[cfg(feature = "purge")]
-#[tokio::test]
-async fn a_write_then_a_purge_in_one_window_is_one_purged_change() {
-    use angzarr_ports::Purge;
-    let store = open_in_memory().await.unwrap();
-    let s = main_stream("tasks", 1);
-    let cursor = store.changes_cursor().await.unwrap();
-    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
-    assert_eq!(store.purge(s, 1).await, Ok(1));
-    let Changed::Streams { changes, next } = store.changed_since(&cursor, 10).await.unwrap() else {
-        panic!("not an overflow");
-    };
-    assert_eq!(changes.len(), 1, "one stream, told once");
-    assert_eq!(changes[0].stream, s.to_cover());
-    assert!(changes[0].purged, "its purge is not lost to its write");
-    assert_eq!(
-        next,
-        store.changes_cursor().await.unwrap(),
-        "the window's end"
-    );
-}
-
-/// Why: the change feed tells a follower of a purge only when the purge
-/// removed events: a purge that deleted nothing (an empty stream) changes
-/// nothing a follower holds, so it is not told, while one that deleted is
-/// told as purged at the head past its tombstone.
-#[cfg(feature = "purge")]
-#[tokio::test]
-async fn a_purge_is_told_to_the_feed_only_when_it_deleted_events() {
-    use angzarr_ports::Purge;
-    let store = open_in_memory().await.unwrap();
-    let (empty, held) = (main_stream("tasks", 1), main_stream("tasks", 2));
-    let cursor = store.changes_cursor().await.unwrap();
-    assert_eq!(store.purge(empty, 0).await, Ok(0), "nothing to delete");
-    let Changed::Streams { changes, .. } = store.changed_since(&cursor, 10).await.unwrap() else {
-        panic!("not an overflow");
-    };
-    assert_eq!(changes, vec![], "a purge that deleted nothing is not told");
-    append(&store, held, 0, &[page(0, 1), page(1, 1)])
-        .await
-        .unwrap();
-    let cursor = store.changes_cursor().await.unwrap();
-    assert_eq!(store.purge(held, 2).await, Ok(2));
-    let Changed::Streams { changes, .. } = store.changed_since(&cursor, 10).await.unwrap() else {
-        panic!("not an overflow");
-    };
-    assert_eq!(changes.len(), 1, "the purge is told once");
-    assert_eq!(changes[0].stream, held.to_cover());
-    assert!(changes[0].purged, "as a purge");
-    assert_eq!(changes[0].head, 3, "at the head past its tombstone");
 }

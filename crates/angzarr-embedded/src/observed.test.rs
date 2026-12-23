@@ -126,12 +126,12 @@ async fn a_probe_sets_and_clears_unwritable_as_a_write_does() {
 
 /// Why: a write that changes nothing asks nothing of the disk, and a store
 /// answers it well on a full one: an append of no page, a clear of entries
-/// already cleared, a feed's cursor kept where it already stood. Read as a
+/// already cleared. Read as a
 /// landed write, any of them would report a full disk writable, a clear at
 /// every turn of the relay.
 #[tokio::test]
 async fn a_write_that_changes_nothing_leaves_unwritable_as_it_stood() {
-    use angzarr_ports::{Changes, FeedCursors, Outbox};
+    use angzarr_ports::Outbox;
     let (store, conditions) = observed();
     store
         .inner()
@@ -145,28 +145,6 @@ async fn a_write_that_changes_nothing_leaves_unwritable_as_it_stood() {
     let empty = Write::append("order", stream, 0, &[]);
     assert!(store.write(empty).await.is_ok());
     assert!(conditions.holds(RuntimeCondition::Unwritable), "an append");
-    let cursor = store.changes_cursor().await.unwrap();
-    assert_eq!(store.keep_feed_cursor("bus", &cursor).await, Ok(()));
-    assert!(conditions.holds(RuntimeCondition::Unwritable), "a cursor");
-}
-
-/// Why: keeping a feed's cursor is a write. A full disk refusing it, taken
-/// for a read the medium refused, would report a store unreadable that
-/// answers every read, and leave UNWRITABLE unset, so the bus would not
-/// pause and the disk would not be tested.
-#[tokio::test]
-async fn a_feed_cursor_the_medium_refuses_to_keep_sets_unwritable() {
-    use angzarr_ports::{Changes, FeedCursors};
-    let (store, conditions) = observed();
-    let cursor = store.changes_cursor().await.unwrap();
-    store
-        .inner()
-        .refuse_writes(Some(StoreError::unwritable(cause())));
-    assert!(store.keep_feed_cursor("bus", &cursor).await.is_err());
-    assert_eq!(
-        conditions.readiness().conditions,
-        vec![RuntimeCondition::Unwritable as i32]
-    );
 }
 
 /// `health.md` §3 and §5: a read the medium refuses is STORE_UNREADABLE,
@@ -426,22 +404,6 @@ impl angzarr_ports::Watch for Refusing {
     }
 }
 
-impl angzarr_ports::Changes for Refusing {
-    async fn changes_cursor(&self) -> Result<angzarr_ports::ChangeCursor, StoreError> {
-        self.refused()?;
-        self.store.changes_cursor().await
-    }
-
-    async fn changed_since(
-        &self,
-        since: &angzarr_ports::ChangeCursor,
-        limit: usize,
-    ) -> Result<angzarr_ports::Changed, StoreError> {
-        self.refused()?;
-        self.store.changed_since(since, limit).await
-    }
-}
-
 impl angzarr_ports::CommitNotify for Refusing {
     fn next_commit(&self) -> angzarr_ports::CommitWait {
         self.store.next_commit()
@@ -465,40 +427,26 @@ enum BusRead {
     Pending,
     BeginRead,
     ChangeToken,
-    ChangesCursor,
-    ChangedSince,
 }
 
 /// `read` made on `store`: whether it was answered.
 async fn bus_read(store: &Observed<std::sync::Arc<Refusing>>, read: BusRead) -> bool {
-    use angzarr_ports::{Changes, Outbox, ReadStore, Watch};
+    use angzarr_ports::{Outbox, ReadStore, Watch};
     match read {
         BusRead::Pending => store.pending(8).await.is_ok(),
         BusRead::BeginRead => store.begin_read().await.is_ok(),
         BusRead::ChangeToken => store.change_token().await.is_ok(),
-        BusRead::ChangesCursor => store.changes_cursor().await.is_ok(),
-        BusRead::ChangedSince => {
-            let since = store.inner().store.changes_cursor().await.unwrap();
-            store.changed_since(&since, 8).await.is_ok()
-        }
     }
 }
 
 /// Decision 14.164 (`health.md` §4): handlers run on their store
 /// observed, so the reads it makes beyond the base ports (the outbox's
-/// pending entries, a one-moment read's start, the change token and the
-/// change feed) set STORE_UNREADABLE when the medium refuses them and
+/// pending entries, a one-moment read's start and the change token) set STORE_UNREADABLE when the medium refuses them and
 /// clear it when answered, as a call's reads do. Unobserved, a runtime
 /// whose handlers could not read its store would report ready.
 #[tokio::test]
 async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
-    let reads = [
-        BusRead::Pending,
-        BusRead::BeginRead,
-        BusRead::ChangeToken,
-        BusRead::ChangesCursor,
-        BusRead::ChangedSince,
-    ];
+    let reads = [BusRead::Pending, BusRead::BeginRead, BusRead::ChangeToken];
     for read in reads {
         let (store, conditions) = observed_shared();
         let refusal = StoreError::unwritable(cause());

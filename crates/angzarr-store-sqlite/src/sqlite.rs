@@ -36,14 +36,13 @@ use angzarr_ports::import::ImportPlan;
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    edition_ended, is_ended, Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify,
-    CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore,
-    Export, ExportRow, FeedCursors, FeedParkMark, Follower, Head, Import, ImportRow, Imported,
-    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
-    PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StateWrite,
-    StoreError, StreamChange, StreamRef, Suspension, Touched, Unlanded, Uuid, Waiting, Watch,
-    WireStamp, Write, Written,
+    edition_ended, is_ended, Append, ChangeToken, CommitNotify, CommitSignal, CommitWait,
+    DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow,
+    FeedParkMark, Follower, Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId,
+    ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position, PositionKey, PositionStore,
+    Processed, ReactorState, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
+    ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef,
+    Suspension, Touched, Unlanded, Uuid, Waiting, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -1058,8 +1057,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 .await?;
         }
         if !append.pages.is_empty() {
-            self.touch(append.stream, false, append.expected..next)
-                .await?;
+            self.touch(append.stream, append.expected..next);
         }
         Ok(())
     }
@@ -1100,22 +1098,14 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(())
     }
 
-    /// The change feed and the store's followers learn `stream` was written
-    /// to, or purged, in this transaction: the events `written`, up to its
-    /// head; the feed keeps the last [`statements::CHANGES_KEPT`].
-    async fn touch(
-        &mut self,
-        stream: StreamRef<'_>,
-        purged: bool,
-        written: Range<u64>,
-    ) -> Result<(), StoreError> {
+    /// The store's followers learn `stream` was written to, or purged, in
+    /// this transaction: the events `written`, up to its head.
+    fn touch(&mut self, stream: StreamRef<'_>, written: Range<u64>) {
         self.touched.push(Touched {
             stream: stream.to_cover(),
             from: written.start,
             head: written.end,
         });
-        self.execute(statements::touch(stream, purged)?).await?;
-        self.execute(statements::trim()).await.map(drop)
     }
 
     /// The store's followers learn that the events of the streams `held`
@@ -1145,15 +1135,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         self.released(statements::parked_by(letters.clone()))
             .await?;
         self.execute(statements::delete_letters(letters)).await
-    }
-
-    /// The feed's identity and the sequence of its last change.
-    async fn feed(&mut self) -> Result<(u64, u64), StoreError> {
-        let rows = self.rows(statements::feed()).await?;
-        let row = rows.first().ok_or_else(no_data_version)?;
-        let identity: i64 = row.try_get(0).map_err(unavailable)?;
-        let head: i64 = row.try_get(1).map_err(unavailable)?;
-        Ok((identity as u64, head as u64))
     }
 
     /// `owner`'s `mark`, landed only over the position it expects: the
@@ -1412,7 +1393,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             let head = head_after(last.as_ref()).next_sequence;
             self.insert(stream, head, &[edition_ended(head, meta)])
                 .await?;
-            self.touch(stream, false, head..head + 1).await?;
+            self.touch(stream, head..head + 1);
             ended += 1;
         }
         Ok(ended)
@@ -1733,7 +1714,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 // their handlers processed, which a purge never touches (14.68).
                 ex.remove_letters(statements::letters_about(stream)).await?;
                 if deleted > 0 {
-                    ex.touch(stream, true, actual..actual + 1).await?;
+                    ex.touch(stream, actual..actual + 1);
                 }
                 self.midway(Point::Purge).await;
                 Ok(deleted)
@@ -2178,87 +2159,6 @@ impl CommitNotify for SqliteStore {
     }
 }
 
-/// Each follower's place in the feed, in table `feed_cursors` (migration
-/// 0015): one statement each, pushed to no follower (a cursor kept touches
-/// no stream, so a commit's doorbell has nothing to ring for).
-impl FeedCursors for SqliteStore {
-    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let found = ex.rows(statements::feed_cursor(key)).await?;
-        let Some(row) = found.into_iter().next() else {
-            return Ok(None);
-        };
-        let cursor: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-        Ok(Some(ChangeCursor::from_bytes(cursor)))
-    }
-
-    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
-        let mut ex = self.conn.exec().await?;
-        ex.execute(statements::keep_feed_cursor(key, cursor.as_bytes())?)
-            .await?;
-        Ok(())
-    }
-}
-
-impl Changes for SqliteStore {
-    /// The feed kept in the database, in the transactions of the commits it
-    /// tells of: it survives a reopen and is the same to every process.
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        let (identity, head) = self.conn.exec().await?.feed().await?;
-        Ok(ChangeCursor::at(identity, head))
-    }
-
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let (identity, head) = ex.feed().await?;
-        let floor = head.saturating_sub(statements::CHANGES_KEPT as u64);
-        let at = match since.parts() {
-            Some((same, position)) if same == identity && (floor..=head).contains(&position) => {
-                position
-            }
-            _ => {
-                return Ok(Changed::Overflow {
-                    next: ChangeCursor::at(identity, head),
-                })
-            }
-        };
-        let taken = ex.rows(statements::changes_after(at, limit.max(1))).await?;
-        let mut next = at;
-        let mut changes: Vec<StreamChange> = Vec::new();
-        for row in taken {
-            let seq: i64 = row.try_get(0).map_err(unavailable)?;
-            let aggregate: String = row.try_get(1).map_err(unavailable)?;
-            let edition: String = row.try_get(2).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-            let purged: i64 = row.try_get(4).map_err(unavailable)?;
-            next = seq as u64;
-            let stream = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
-            match changes.iter_mut().find(|change| change.stream == stream) {
-                Some(seen) => seen.purged |= purged != 0,
-                None => changes.push(StreamChange {
-                    stream,
-                    head: 0,
-                    purged: purged != 0,
-                }),
-            }
-        }
-        for change in &mut changes {
-            change.head = ex
-                .head(StreamRef::try_from(&change.stream)?)
-                .await?
-                .next_sequence;
-        }
-        Ok(Changed::Streams {
-            changes,
-            next: ChangeCursor::at(identity, next),
-        })
-    }
-}
-
 impl Watch for SqliteStore {
     /// The watch connection's `PRAGMA data_version` and its
     /// `total_changes()`, read in one statement: `data_version` changes
@@ -2495,7 +2395,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             let stream = StreamRef::try_from(&planned.stream)?;
             let head = head_after(planned.pages.last()).next_sequence;
             let from = (planned.pages.first()).map_or(head, EventPage::plain_sequence);
-            self.touch(stream, false, from..head).await?;
+            self.touch(stream, from..head);
         }
         self.execute(statements::bulk_load_end()).await?;
         for (stream, snapshot) in &plan.snapshots {
@@ -2667,10 +2567,6 @@ mod probe_write_tests;
 #[cfg(test)]
 #[path = "runtime_state.test.rs"]
 mod runtime_state_tests;
-
-#[cfg(test)]
-#[path = "feed_cursors.test.rs"]
-mod feed_cursors_tests;
 
 #[cfg(all(test, feature = "purge"))]
 #[path = "purged_bytes.test.rs"]

@@ -142,37 +142,11 @@ pub(crate) enum RuntimeState {
     Component,
 }
 
-/// The change feed (migration 0007): a row per stream written or purged.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Changes {
-    Table,
-    Seq,
-    Domain,
-    Edition,
-    Root,
-    Purged,
-}
-
-/// The change feed's identity, one row.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Feed {
-    Table,
-    Identity,
-}
-
 /// The store's identity (migration 0017), one row.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum StoreIdentity {
     Table,
     Identity,
-}
-
-/// Each follower's place in the change feed (migration 0015), by key.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum FeedCursors {
-    Table,
-    Key,
-    Cursor,
 }
 
 /// An import's mark (migration 0011), a row while its rows land.

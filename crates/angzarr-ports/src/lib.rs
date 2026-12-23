@@ -53,8 +53,8 @@
 //!   host sharing one store holds through one (the base ports,
 //!   [`ListStreams`], [`Processed`], [`ReadByCorrelation`],
 //!   [`ReadUntilTime`], [`Watch`], [`EditionKnown`], [`CommitNotify`],
-//!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`], [`Outbox`],
-//!   [`Changes`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
+//!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`], [`Outbox`]),
+//!   and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
 //!
 //! # Features
@@ -113,7 +113,6 @@
 //! runtime that sets them and the server that serves them.
 
 pub mod admission;
-mod changes;
 mod error;
 pub mod import;
 pub mod jitter;
@@ -142,7 +141,6 @@ pub mod faulty;
 #[cfg(feature = "memory")]
 pub mod memory;
 
-pub use changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange, CHANGES_PAGE};
 pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
 pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
 pub use message::{Codec, CodecError, Message, Typed};

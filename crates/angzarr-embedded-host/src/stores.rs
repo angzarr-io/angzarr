@@ -10,7 +10,6 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_ports::{Changes, FeedCursors};
 use angzarr_embedded::{
     CommitNotify, EventStore, ListStreams, Outbox, Processed, Store, StoreError,
 };
@@ -33,16 +32,7 @@ pub trait Stores: Send + Sync {
     /// `'static`: a medium that refused a write is tested, and what is owed
     /// resent, on tasks of the host's spawner, which hold the store
     /// (decision 14.200).
-    type Store: Store
-        + Processed
-        + ListStreams
-        + Outbox
-        + CommitNotify
-        + Changes
-        + FeedCursors
-        + Send
-        + Sync
-        + 'static;
+    type Store: Store + Processed + ListStreams + Outbox + CommitNotify + Send + Sync + 'static;
 
     /// The store of `key`, opened (and migrated, backed up first, as every
     /// open of a store does) if it is not open already. Asked once per key:
@@ -90,16 +80,7 @@ pub trait Stores: Send + Sync {
 /// [`App::shutdown`](crate::App::shutdown)).
 impl<S> Stores for Arc<S>
 where
-    S: Store
-        + Processed
-        + ListStreams
-        + Outbox
-        + CommitNotify
-        + Changes
-        + FeedCursors
-        + Send
-        + Sync
-        + 'static,
+    S: Store + Processed + ListStreams + Outbox + CommitNotify + Send + Sync + 'static,
 {
     type Key = ();
     type Store = Arc<S>;

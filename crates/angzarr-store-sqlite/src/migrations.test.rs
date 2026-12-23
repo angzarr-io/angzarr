@@ -175,7 +175,7 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// applied it records this checksum and refuses a build whose file differs
 /// (`angzarr-ports-store-migration-changed`). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 20] = [
+const PINNED: [(&str, &str); 21] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -254,6 +254,10 @@ const PINNED: [(&str, &str); 20] = [
     (
         "0020_waiting_positions.sql",
         "41c3a0701d3802c9ddf3f9d20e75f0ed416961e18319db930dd9a1c12cde5031ea4449eb8d18d16df3a129b0c40c57c7",
+    ),
+    (
+        "0021_no_change_feed.sql",
+        "e0f7fc0745547f50d7fbcb2cbfc8bf2e32a21ae892c40e48804668dc07b2684386e872cefaa5522ddab8ddf051bbcbbf",
     ),
 ];
 
@@ -641,7 +645,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
         let store = crate::test_database::open(&path).await.unwrap();
         let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
         let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
-        assert_eq!(levels, (1..=20).collect::<Vec<_>>(), "from {level}");
+        assert_eq!(levels, (1..=21).collect::<Vec<_>>(), "from {level}");
         let stream = root("order", 1);
         let events = store.read(stream, 0, None).await.unwrap();
         assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
@@ -657,6 +661,37 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
         });
         assert_eq!(kept, letters, "from {level}");
     }
+}
+
+/// Why: every store a build of 0007 to 0020 wrote holds a list of its recent
+/// changes, a row for each commit, and a bus's place in it. Nothing reads
+/// them, so an upgrade takes them, and takes nothing of the events they name.
+#[tokio::test]
+async fn an_upgrade_takes_the_change_feed_and_leaves_the_events() {
+    use angzarr_ports::contract::page;
+    use angzarr_ports::EventStore;
+    use sqlx::{ConnectOptions, Connection};
+    let path = database();
+    seeded(&path, 20).await;
+    let connect = || {
+        let options = sqlx::sqlite::SqliteConnectOptions::new();
+        async { options.filename(&path).connect().await.unwrap() }
+    };
+    let mut conn = connect().await;
+    let told = "INSERT INTO changes (domain, edition, root, purged) \
+                SELECT domain, edition, root, 0 FROM events; \
+                INSERT INTO feed_cursors (key, cursor) VALUES ('bus', x'01')";
+    sqlx::raw_sql(told).execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+
+    let store = crate::test_database::open(&path).await.unwrap();
+
+    let events = store.read(root("order", 1), 0, None).await.unwrap();
+    assert_eq!(events.pages, [page(0, 1), page(1, 1)]);
+    let mut conn = connect().await;
+    let left = "SELECT name FROM sqlite_master WHERE name IN ('changes', 'feed', 'feed_cursors')";
+    let left: Vec<String> = sqlx::query_scalar(left).fetch_all(&mut conn).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// `conn`, of a build of `level`, given what its builds leave of the ledger

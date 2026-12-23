@@ -44,7 +44,6 @@ use prost::Message;
 use prost_types::Timestamp;
 
 use crate::admission::{self, Facts, Halt, Landing, Need};
-use crate::changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
@@ -732,106 +731,16 @@ fn find_in(commands: &Commands, view: &View<'_>, id: Uuid) -> Vec<EventPage> {
 struct State {
     data: Arc<Data>,
     commands: Commands,
-    /// The streams recently written or purged, for [`Changes`].
-    changes: ChangeLog,
     /// The streams the commit under way hands to the store's followers, each
     /// with the first event it wrote, or none where it wrote none: taken as it
     /// ends ([`MemoryStore::committed`]).
     touched: Vec<(Cover, Option<u64>)>,
-    /// Each follower's place in the feed, by key ([`FeedCursors`]).
-    cursors: std::collections::BTreeMap<String, ChangeCursor>,
-}
-
-/// How many touches of streams a store keeps for [`Changes`]; a cursor
-/// older than that is an overflow.
-const CHANGES_KEPT: usize = 65_536;
-
-/// The streams touched, oldest first, bounded.
-#[derive(Clone)]
-struct ChangeLog {
-    /// Which store's feed this is: a cursor of another's is an overflow.
-    /// Each store has its own, a backup's copy included ([`feed_identity`]).
-    identity: u64,
-    /// The position of the first entry kept.
-    oldest: u64,
-    /// Each touch: the stream, and whether it was a purge.
-    entries: std::collections::VecDeque<(Cover, bool)>,
-}
-
-/// A feed identity no other store in the process has: a new store's, or a
-/// backup's copy's.
-fn feed_identity() -> u64 {
-    static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-impl Default for ChangeLog {
-    fn default() -> Self {
-        ChangeLog {
-            identity: feed_identity(),
-            oldest: 0,
-            entries: std::collections::VecDeque::new(),
-        }
-    }
-}
-
-impl ChangeLog {
-    /// The position after the last entry.
-    fn head(&self) -> u64 {
-        self.oldest + self.entries.len() as u64
-    }
-
-    fn cursor(&self, position: u64) -> ChangeCursor {
-        ChangeCursor::at(self.identity, position)
-    }
-
-    fn record(&mut self, stream: Cover, purged: bool) {
-        self.entries.push_back((stream, purged));
-        if self.entries.len() > CHANGES_KEPT {
-            self.entries.pop_front();
-            self.oldest += 1;
-        }
-    }
-
-    /// The streams touched by the `limit` entries after `since` (each once,
-    /// in the order first touched, purged if any touch was) and the cursor
-    /// after them; `None` if `since` is not this feed's, or is older than
-    /// what it keeps.
-    fn since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Option<(Vec<(Cover, bool)>, ChangeCursor)> {
-        let (identity, position) = since.parts()?;
-        if identity != self.identity || position < self.oldest || position > self.head() {
-            return None;
-        }
-        let skip = usize::try_from(position - self.oldest).unwrap_or(usize::MAX);
-        let taken = self.entries.iter().skip(skip).take(limit.max(1));
-        let mut streams: Vec<(Cover, bool)> = Vec::new();
-        let mut at: std::collections::BTreeMap<Vec<u8>, usize> = std::collections::BTreeMap::new();
-        let mut counted = 0;
-        for (stream, purged) in taken {
-            counted += 1;
-            match at.entry(stream.encode_to_vec()) {
-                std::collections::btree_map::Entry::Occupied(seen) => {
-                    streams[*seen.get()].1 |= *purged
-                }
-                std::collections::btree_map::Entry::Vacant(vacant) => {
-                    vacant.insert(streams.len());
-                    streams.push((stream.clone(), *purged));
-                }
-            }
-        }
-        Some((streams, self.cursor(position + counted)))
-    }
 }
 
 impl State {
-    /// `stream` written, or purged, `first` its first new event: the change
-    /// feed's, and the followers'.
-    fn touch(&mut self, stream: Cover, purged: bool, first: Option<u64>) {
-        self.changes.record(stream.clone(), purged);
+    /// `stream` written, `first` its first new event: the followers' to hear
+    /// of.
+    fn touch(&mut self, stream: Cover, first: Option<u64>) {
         self.touched.push((stream, first));
     }
 
@@ -881,7 +790,7 @@ impl State {
     /// Land `pages` on `k`'s own log, and index their commands.
     fn land(&mut self, k: Key, pages: &[EventPage]) {
         let first = pages.first().map(EventPage::plain_sequence);
-        self.touch(cover(&k), false, first);
+        self.touch(cover(&k), first);
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
@@ -899,10 +808,10 @@ impl State {
 
     /// Land an import's stream `k`: its own log from `base` (main's 0, an
     /// edition stream's fork), each page at its sequence and a hole where
-    /// a purge left one; its commands indexed; one touch of the feed.
+    /// a purge left one; its commands indexed; one touch.
     fn land_imported(&mut self, k: Key, base: u64, pages: &[EventPage]) {
         let first = pages.first().map(EventPage::plain_sequence);
-        self.touch(cover(&k), false, first);
+        self.touch(cover(&k), first);
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
@@ -942,7 +851,7 @@ impl State {
         if removed > 0 {
             let purged = cover(k);
             let tombstone = self.data.head_of(&purged) - 1;
-            self.touch(purged, true, Some(tombstone));
+            self.touch(purged, Some(tombstone));
         }
         removed
     }
@@ -1337,52 +1246,6 @@ impl CommitNotify for MemoryStore {
     }
 }
 
-impl Changes for MemoryStore {
-    /// The streams written or purged, kept for the last 65,536 touches.
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        let state = self.lock();
-        Ok(state.changes.cursor(state.changes.head()))
-    }
-
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        let state = self.lock();
-        let Some((touched, next)) = state.changes.since(since, limit) else {
-            return Ok(Changed::Overflow {
-                next: state.changes.cursor(state.changes.head()),
-            });
-        };
-        let changes = (touched.into_iter())
-            .map(|(stream, purged)| {
-                let head = state.data.head_of(&stream);
-                StreamChange {
-                    stream,
-                    head,
-                    purged,
-                }
-            })
-            .collect();
-        Ok(Changed::Streams { changes, next })
-    }
-}
-
-impl FeedCursors for MemoryStore {
-    /// Kept beside the feed, in memory: as non-durable as the feed it
-    /// names, gone with it.
-    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
-        Ok(self.lock().cursors.get(key).cloned())
-    }
-
-    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
-        let mut state = self.lock();
-        state.cursors.insert(key.to_string(), cursor.clone());
-        Ok(())
-    }
-}
-
 impl Watch for MemoryStore {
     /// How many commits of anything: equal between two reads only if
     /// nothing was committed between.
@@ -1458,11 +1321,7 @@ impl Backup for MemoryStore {
         // The data is copy-on-write: the copy shares it until either side
         // writes, and then neither sees the other's write. The index of
         // commands is never shared: the copy gets its own.
-        let mut copy = self.lock().clone();
-        // Its feed keeps the touches under an identity of its own, so a
-        // cursor of this store is an overflow on it, never a part of what
-        // changed (the `changes` module).
-        copy.changes.identity = feed_identity();
+        let copy = self.lock().clone();
         // A store of its own: its commits are not this one's to push.
         *slot = Some(MemoryStore {
             state: Arc::new(Mutex::new(copy)),

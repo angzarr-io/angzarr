@@ -522,12 +522,3 @@ mod backup {
         MemoryBackups
     );
 }
-
-mod backup_changes {
-    use super::*;
-    angzarr_ports::store_contract!(
-        backup_changes,
-        #[tokio::test],
-        MemoryBackups
-    );
-}

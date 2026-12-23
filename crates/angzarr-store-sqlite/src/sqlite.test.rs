@@ -28,9 +28,9 @@ use angzarr_ports::contract::{
 use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Arg, ChangeCursor, Changed, Changes, CommitNotify, CommitWait, EventStore, Export, ExportRow,
-    Mark, Migrations, Outbox, PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Watch, Write,
+    Arg, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations, Outbox,
+    PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
+    SnapshotStore, StateWrite, StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -530,36 +530,6 @@ fn beside(path: &Path, suffix: &str) -> u64 {
     real()
         .metadata(&PathBuf::from(name))
         .map_or(0, |meta| meta.len)
-}
-
-/// Why: the change feed's cursor names the feed it was taken from (its
-/// identity) and where it stood; a cursor of another feed, or of a position
-/// the feed does not hold, is told to start over (`Overflow`) rather than
-/// served as if it were this feed's, whatever position it names.
-#[tokio::test]
-async fn a_cursor_of_another_feed_overflows_and_this_feeds_own_is_served() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    let mine = store.changes_cursor().await.unwrap();
-    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
-    let Changed::Streams { changes, .. } = store.changed_since(&mine, 10).await.unwrap() else {
-        panic!("a cursor of this feed is served");
-    };
-    assert_eq!(changes.len(), 1);
-    let (identity, head) = store.conn.exec().await.unwrap().feed().await.unwrap();
-    for foreign in [
-        ChangeCursor::at(identity.wrapping_add(1), head),
-        ChangeCursor::at(0, 1),
-        ChangeCursor::at(1, 1),
-    ] {
-        assert!(
-            matches!(
-                store.changed_since(&foreign, 10).await.unwrap(),
-                Changed::Overflow { .. }
-            ),
-            "a cursor of another feed is never served as this one's"
-        );
-    }
 }
 
 /// Why: a read unit's own connection is read-only, and a read-only close
@@ -1417,7 +1387,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -3107,23 +3077,22 @@ async fn a_fork_lands_at_or_below_mains_head_once() {
 }
 
 /// Every statement a handle sends is counted, `BEGIN` and `COMMIT`
-/// included: a write of one event to a stream is six (`BEGIN`, its head,
-/// the insert, the change feed's row and its trim, `COMMIT`); a read of it
-/// from 0 is one. There is no
+/// included: a write of one event to a stream is four (`BEGIN`, its head,
+/// the insert, `COMMIT`); a read of it from 0 is one. There is no
 /// store-wide position to raise (decision 14.35).
 #[tokio::test]
 async fn a_handle_counts_the_statements_it_sends() {
     let store = open_in_memory().await.unwrap();
     assert_eq!(store.round_trips(), 0);
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
-    assert_eq!(store.round_trips(), 6);
+    assert_eq!(store.round_trips(), 4);
     store.read(stream(1), 0, None).await.unwrap();
-    assert_eq!(store.round_trips(), 7);
+    assert_eq!(store.round_trips(), 5);
 }
 
 /// Why: every command and every handled event is one write, so a statement
 /// more in judging it is paid on each. What a step costs is what it holds:
-/// `BEGIN` and `COMMIT`; one a claim, which clears it; four for its events,
+/// `BEGIN` and `COMMIT`; one a claim, which clears it; two for its events,
 /// as above; one a mark, which moves it; two for a state, its version and
 /// itself. A fork asks also whether the stream is forked already, and a
 /// forked stream's events that and whether it has ended. A mark on an
@@ -3162,12 +3131,12 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
         }),
         ..Write::append("wallet", own, 0, &first)
     };
-    assert_eq!(cost(step).await, 10, "a whole step");
+    assert_eq!(cost(step).await, 8, "a whole step");
     let fork = [created_page(1)];
     let forking = Write::append("wallet", early, 1, &fork);
     assert_eq!(
         cost(forking).await,
-        7,
+        5,
         "a fork: whether it is one, and main's"
     );
     let later = [page(2, 1)];
@@ -3176,7 +3145,7 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
         marks: &marks,
         ..Write::append("wallet", early, 2, &later)
     };
-    assert_eq!(cost(write).await, 9, "in an edition, its own stream marked");
+    assert_eq!(cost(write).await, 7, "in an edition, its own stream marked");
     let marks = [mark_of(early, 1)];
     assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "forked");
     let marks = [mark_of(unforked, 0)];
@@ -4202,79 +4171,6 @@ async fn every_file_the_store_touches_is_on_the_filesystem_the_host_gives() {
     assert_eq!(fs.calls(), [Call::Create(copy.clone())]);
     assert!(rooted.exists(&copy).unwrap(), "on the host's filesystem");
     assert!(!exists(&copy), "and not on the real disk");
-}
-
-#[cfg(feature = "purge")]
-mod changes {
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-
-    use angzarr_ports::contract::changes::ChangesFixture;
-
-    use super::*;
-
-    /// A database file of its own, its handles connections to it, reopened
-    /// from the file; and the files of the other stores it made.
-    struct File {
-        path: crate::test_database::Database,
-        _held: Mutex<Vec<SqliteStore>>,
-        others: Mutex<Vec<crate::test_database::Database>>,
-    }
-
-    impl File {
-        fn new() -> File {
-            File {
-                path: database(),
-                _held: Mutex::new(Vec::new()),
-                others: Mutex::new(Vec::new()),
-            }
-        }
-
-        fn at(&self) -> PathBuf {
-            self.path.to_path_buf()
-        }
-    }
-
-    impl ChangesFixture for File {
-        type Store = SqliteStore;
-
-        async fn handle(&self) -> SqliteStore {
-            open(&self.at()).await.expect("the database opens")
-        }
-
-        async fn another(&self) -> SqliteStore {
-            let other = database();
-            let store = open(&other).await.expect("another database opens");
-            self.others.lock().unwrap().push(other);
-            store
-        }
-
-        async fn expire(&self) {
-            // Seventy thousand touches in one statement: past what the
-            // feed keeps.
-            let store = self.handle().await;
-            let aged = "INSERT INTO changes (domain, edition, root, purged) \
-                 SELECT 'aging', '', x'01010101010101010101010101010101', 0 FROM \
-                 (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70000) \
-                  SELECT i FROM n)";
-            let mut ex = store.conn.exec().await.unwrap();
-            sqlx::query(aged)
-                .execute(&mut *ex.conn)
-                .await
-                .expect("the feed is aged");
-            ex.execute(crate::statements::trim())
-                .await
-                .expect("and trimmed");
-        }
-
-        async fn reopen(&self) -> SqliteStore {
-            self.handle().await
-        }
-    }
-
-    angzarr_ports::changes_contract!(#[tokio::test], File::new());
-    angzarr_ports::changes_contract!(retention, #[tokio::test], File::new());
-    angzarr_ports::changes_contract!(editions, #[tokio::test], File::new());
 }
 
 /// Why: readiness counts every component's letters in one call

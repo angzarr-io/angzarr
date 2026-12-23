@@ -48,12 +48,13 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0012 | An outbox entry's trigger. |
 | 0013 | The runtime's operational state (`runtime_state`): suspensions. |
 | 0014 | A dead letter's id and its replays (`dead_letter_replays`). |
-| 0015 | Each follower's place in the change feed (`feed_cursors`): the bus's restart cursor. |
+| 0015 | Each follower's place in the change feed (`feed_cursors`). |
 | 0016 | The park marks (`park_marks`): the letters that park a receiver's stream, beside its position. |
 | 0017 | The store's identity (`store_identity`), made again by an import. |
 | 0018 | The feed park marks (`feed_park_marks`): the letters that park an ingester's feed, with where it holds the feed and the position past the failing record. |
 | 0019 | Each reactor's state on each stream it reacts to (`reactor_states`), with the version its next write expects, stamped with its wire version as `snapshots` rows are. |
 | 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
+| 0021 | No change feed: its table, its identity and its followers' places. |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in

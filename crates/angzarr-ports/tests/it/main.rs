@@ -3,9 +3,7 @@
 //! wasm-bindgen-test-runner, which runs [`wasm`]'s tests alone.
 
 mod capabilities;
-mod changes;
 mod contract;
-mod cursors;
 mod dyn_adapter;
 mod error;
 mod faulty;

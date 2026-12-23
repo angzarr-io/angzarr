@@ -234,7 +234,6 @@ pub(crate) const PURGE_STEPS: &[Binding<Coordinator>] = &[given(
 #[derive(Default)]
 pub(crate) struct OwnPosition {
     projectors: Vec<Def>,
-    /// The change-feed cursor taken before any event was written.
     /// The stream the scenario speaks of.
     stream: Option<Cover>,
     /// What the operator's listing of streams behind answered.

@@ -41,11 +41,9 @@
 //! The ports beside the base ones pass through, observed as the base ports
 //! are, so their writes and reads set and clear the conditions as
 //! a call's do: the relay's side of the outbox ([`Outbox`]: `pending` a
-//! read, `clear` a write), the feed's cursors ([`FeedCursors`]: kept, a
-//! write), a one-moment read ([`ReadStore::begin_read`]
-//! and every read made in the unit it begins, [`ObservedReads`]), the
-//! change token ([`Watch`]) and the change feed ([`Changes`]), each a
-//! read; the commit push ([`CommitNotify`]) passes through as it is. Each
+//! read, `clear` a write), a one-moment read ([`ReadStore::begin_read`]
+//! and every read made in the unit it begins, [`ObservedReads`]), and the
+//! change token ([`Watch`]), each a read; the commit push ([`CommitNotify`]) passes through as it is. Each
 //! is where the store underneath has it, a shared store (an `Arc`, as
 //! handlers hold it) included: angzarr-ports' `Arc<T>` forwards them.
 //!
@@ -57,10 +55,9 @@ use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, FeedCursors,
-    Follower, Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore,
-    Processed, ReadStore, ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability,
-    Uuid, Watch, Write, Written,
+    ChangeToken, CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, Outbox,
+    OutboxEntry, Position, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice,
+    SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -394,32 +391,6 @@ impl<S: CommitNotify> CommitNotify for Observed<S> {
 
     fn follow(&self) -> Follower {
         self.store.follow()
-    }
-}
-
-impl<S: Changes> Changes for Observed<S> {
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        self.answered(self.store.changes_cursor().await)
-    }
-
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        self.answered(self.store.changed_since(since, limit).await)
-    }
-}
-
-impl<S: FeedCursors> FeedCursors for Observed<S> {
-    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
-        self.answered(self.store.feed_cursor(key).await)
-    }
-
-    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
-        let kept = self.store.keep_feed_cursor(key, cursor).await;
-        // One already there may be kept again unchanged.
-        self.landed(kept, Landed::Nothing)
     }
 }
 
