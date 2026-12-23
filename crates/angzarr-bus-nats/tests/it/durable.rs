@@ -12,7 +12,7 @@ use async_nats::jetstream::consumer::{pull, AckPolicy};
 use async_nats::jetstream::AckKind;
 use futures_util::StreamExt as _;
 
-use crate::world::{ended, ledger, soon, World, CONSUMER, HELD, LEDGER};
+use crate::world::{ended, ledger, soon, stream_of, World, CONSUMER, HELD, LEDGER};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -308,6 +308,71 @@ async fn a_durable_consumer_is_given_what_it_missed() {
         .await;
     assert_eq!(seen.books_of(1), [0, 1]);
     assert_eq!(seen.books_of(2), [0, 1]);
+}
+
+/// Why: what the retention means for a handler that is attached and slow, which
+/// the crate says and nothing reports. Its window is full, so the server has yet
+/// to bring it root 2's event when that goes: here by a purge, as by age. It is
+/// never told of it, and nobody is; the stream's next event brings both. This
+/// holds the text to what happens.
+#[tokio::test]
+async fn what_ages_out_unread_waits_for_its_streams_next_event() {
+    let settings = Settings {
+        window: 1,
+        ..Settings::default()
+    };
+    let world = World::new(settings).await;
+    let (_process, mut attached) = world.attached(HELD).await;
+    let gate = world.waits_on(1);
+    world.write(1, 1).await;
+    world.until(|seen| !seen.books.is_empty()).await;
+    world.write(2, 1).await;
+    let name = &world.transport.settings().stream;
+    let stream = world.operator().get_stream(name).await;
+    stream.expect("there").purge().await.expect("purged");
+    drop(gate);
+    world.write(3, 1).await;
+    let seen = world.until(|seen| seen.done(3) == [1]).await;
+    assert_eq!(seen.came_of(2), 0);
+    assert_eq!(world.position(2).await, at(0));
+    assert!(attached.try_recv().is_err(), "it goes on");
+
+    world.write(2, 1).await;
+    let seen = world.until(|seen| seen.done(2) == [2]).await;
+    assert_eq!(seen.books_of(2), [0, 1]);
+}
+
+/// Why: a handler of two aggregates is brought both, and neither it nor the wire
+/// is given a third's: that one is published first, and would come first.
+#[tokio::test]
+async fn a_feed_brings_every_aggregate_of_its_scope_and_no_other() {
+    let world = World::new(Settings::default()).await;
+    let streams = ["other", LEDGER, "till"].map(|aggregate| stream_of(aggregate, 1));
+    for stream in &streams {
+        let sent = world.try_publish(stream, 0..1).await;
+        sent.expect("published");
+    }
+    let scope = Scope::of(LEDGER, &["till"]);
+    let feed = world.transport.feed("two", &scope).await;
+    let feed = feed.map_err(|error| error.to_string()).expect("opened");
+    for stream in &streams[1..] {
+        let told = soon(feed.next()).await.expect("told");
+        assert_eq!(told.stream.cover(), stream);
+    }
+}
+
+/// Why: a host that is told a consumer is removed forgets it. When the server
+/// did not answer the consumer may be there still, and the host must hear so.
+#[tokio::test]
+async fn a_removal_the_server_did_not_answer_is_an_error() {
+    let mut world = World::new(Settings::default()).await;
+    drop(world.feed().await);
+    world.server_dies().await;
+    let removed = world.transport.remove_consumer(CONSUMER).await;
+    assert!(
+        matches!(&removed, Err(NatsError::Close { subscription, .. }) if subscription == CONSUMER),
+        "{removed:?}"
+    );
 }
 
 /// Why: ruling 43. The host removes a session's consumer when it ends. Removed

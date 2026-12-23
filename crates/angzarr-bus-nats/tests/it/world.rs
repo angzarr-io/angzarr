@@ -64,8 +64,13 @@ pub type Disk = FaultyStore<MemoryStore>;
 
 /// The stream of `root`.
 pub fn ledger(root: u8) -> Cover {
+    stream_of(LEDGER, root)
+}
+
+/// The stream of `root` of any aggregate.
+pub fn stream_of(aggregate: &str, root: u8) -> Cover {
     Cover {
-        aggregate: LEDGER.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([root; 16])),
         edition: None,
     }
@@ -234,12 +239,17 @@ async fn connected(url: &str) -> (async_nats::Client, watch::Receiver<bool>) {
 
 impl World {
     pub async fn new(settings: Settings) -> World {
+        // A publish that is not answered fails soon.
+        World::answered_within(Duration::from_millis(500), settings).await
+    }
+
+    /// The same, a publish waiting `answer` for the server's answer.
+    pub async fn answered_within(answer: Duration, settings: Settings) -> World {
         let server = NatsServer::start();
         let door = Door::to(&server).await;
         let (client, is_up) = connected(&door.url).await;
-        // A publish to a server that is away fails soon.
         let context = jetstream::context::ContextBuilder::new()
-            .timeout(Duration::from_millis(500))
+            .timeout(answer)
             .build(client.clone());
         let transport = NatsTransport::with_context(context, settings, Arc::new(Notes));
         transport.ensure_stream().await.expect("the stream");
@@ -302,11 +312,21 @@ impl World {
 
     /// The events of `root` at `sequences`, put on the server.
     pub async fn publish(&self, root: u8, sequences: std::ops::Range<u64>) {
+        let sent = self.try_publish(&ledger(root), sequences).await;
+        sent.expect("published");
+    }
+
+    /// The events of `stream` at `sequences`, put on the server if it takes
+    /// them.
+    pub async fn try_publish(
+        &self,
+        stream: &Cover,
+        sequences: std::ops::Range<u64>,
+    ) -> Result<(), NatsError> {
         let pages: Vec<Page> = sequences
             .map(|sequence| Page::decoded(page(NOTED, sequence), &Notes))
             .collect();
-        let sent = self.transport.publish(&ledger(root), &pages).await;
-        sent.expect("published");
+        self.transport.publish(stream, &pages).await
     }
 
     /// `count` more events on the stream of `root`, committed and put on the
