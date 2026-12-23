@@ -5,80 +5,18 @@
 use std::pin::Pin;
 use std::slice::from_ref;
 
-use angzarr_coordinator::{Exposure, Gate, ReadOp, Served, Session};
-use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
-use angzarr_proto::v1::{Cover, EventBook, Sequence};
+use angzarr_coordinator::{Gate, Queries, ReadOp, Session};
+use angzarr_proto::v1::{EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
 use angzarr_proto_transport_distributed::v1::{
     query, CorrelationQuery, ListStreamsRequest, Query, StreamHead,
 };
-use angzarr_reads::{Query as ReadQuery, ReadError, ReadPorts, Reads, Select};
+use angzarr_reads::{Query as ReadQuery, Select};
 use tonic::{Request, Response, Status};
 
 use crate::edge::{read_denied, unimplemented, Presented};
 use crate::{status_of, Edge};
-
-/// The read half a coordinator serves: the aggregates it reaches and the
-/// engine that answers `GetEvents`.
-pub trait Queries: Served + MaybeSend + MaybeSync {
-    /// The books of `query`, chunked under the engine's limits.
-    fn events<'a>(
-        &'a self,
-        query: &'a ReadQuery,
-    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>>;
-
-    /// Every stream of `aggregate` (every aggregate when `None`) the store holds,
-    /// one cover each with its head, for `ListStreams` (decision 14.166).
-    fn streams<'a>(
-        &'a self,
-        aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>>;
-
-    /// Whether some stream is forked into edition `name`.
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>>;
-}
-
-/// A [`Reads`] engine and who may reach which aggregate through it.
-pub struct ServedReads<S> {
-    pub(crate) reads: Reads<S>,
-    exposure: Exposure,
-}
-
-impl<S: ReadPorts> ServedReads<S> {
-    /// `reads`, serving each aggregate as far as `exposure` says.
-    pub fn new(reads: Reads<S>, exposure: Exposure) -> ServedReads<S> {
-        ServedReads { reads, exposure }
-    }
-}
-
-impl<S> Served for ServedReads<S> {
-    fn exposure(&self) -> &Exposure {
-        &self.exposure
-    }
-}
-
-impl<S: ReadPorts + MaybeSend + MaybeSync> Queries for ServedReads<S> {
-    fn events<'a>(
-        &'a self,
-        query: &'a ReadQuery,
-    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        Box::pin(async move { self.reads.events(query).await })
-    }
-
-    fn streams<'a>(
-        &'a self,
-        aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
-        Box::pin(async move { self.reads.list_streams(aggregate).await })
-    }
-
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        Box::pin(async move {
-            Ok(angzarr_ports::EditionKnown::edition_known(self.reads.store(), name).await?)
-        })
-    }
-}
 
 type Books =
     Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<EventBook, Status>> + Send>>;

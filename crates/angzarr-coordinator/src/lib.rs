@@ -5,14 +5,15 @@
 //! - Who may reach an aggregate: [`Exposure`], the one decision every edge
 //!   asks, of an [`Arrival`] (where a request came from) and the [`Reach`]
 //!   the host gave the aggregate (how far it is served); [`Served`] (what
-//!   holds one: each half) and [`Hidden`] (why an aggregate was answered as an unknown one:
-//!   the log's, never the caller's).
+//!   holds one: each half) and [`Hidden`] (why an aggregate was answered as
+//!   an unknown one: the log's, never the caller's).
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
 //!   to take commands through `Handle`, `HandleAsync` and `HandleSync`,
 //!   facts through `Record` and `RecordSync`, and `EndEdition`), [`Synced`],
 //!   [`NoCommands`].
-//! - With the `reads` feature: [`NoReads`], the typed absent read half, and
-//!   the reads engine (`angzarr_reads`).
+//! - With the `reads` feature: [`Queries`] (the read half a [`Session`] reads
+//!   through), [`ServedReads`] (the reads engine as one, `angzarr_reads`)
+//!   and [`NoReads`], the typed absent read half.
 //! - The gate, in every build: [`Gate`] (what the application implements:
 //!   `identify`, `owns`, an optional `stamp`, a defaulted `still_valid`),
 //!   [`Credential`], [`Principal`] with its closed [`Allowlist`] (bodies,
@@ -56,7 +57,7 @@ pub use routing::{Arrival, Exposure, Hidden, Reach, Served};
 #[cfg(feature = "commands")]
 pub use commands::{Commands, NoCommands, Synced, COMMANDS_NOT_SERVED};
 #[cfg(feature = "reads")]
-pub use reads::NoReads;
+pub use reads::{NoReads, Queries, ServedReads};
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,

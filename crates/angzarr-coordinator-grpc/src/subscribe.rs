@@ -54,11 +54,11 @@ where
     S: ReadPorts + Watch + CommitNotify + MaybeSend + MaybeSync,
 {
     fn next_commit(&self) -> Option<CommitWait> {
-        Some(self.reads.store().next_commit())
+        Some(self.reads().store().next_commit())
     }
 
     fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
-        Box::pin(async move { Ok(Watch::change_token(self.reads.store()).await?) })
+        Box::pin(async move { Ok(Watch::change_token(self.reads().store()).await?) })
     }
 }
 
