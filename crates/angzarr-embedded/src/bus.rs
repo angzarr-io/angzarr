@@ -96,7 +96,7 @@ use super::store::{
 /// by and it waits on, and the push. See [`Bus::new`].
 pub struct Host<'h, S> {
     store: &'h S,
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     time: &'h dyn Time,
     every: Duration,
     push: Option<&'h dyn CommitNotify>,
@@ -137,7 +137,7 @@ impl<'h, S> Host<'h, S> {
     /// another ([`Bus::over`]), `every` unused.
     pub fn new(
         store: &'h S,
-        kernel: &'h Kernel<'h>,
+        kernel: &'h Kernel,
         time: &'h dyn Time,
         every: Duration,
         following: angzarr_bus::Following<'h>,
@@ -229,7 +229,7 @@ pub type StoreFed<'h, S> = Pumped<StoreTransport<'h, S, dyn Time + 'h>>;
 /// How the generic bus reaches the kernel's handlers.
 pub struct KernelDispatch<'h, S> {
     store: &'h S,
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     time: &'h dyn Time,
     /// The application's codec, else none: what an event the bus hands in
     /// memory is put back into bytes with, for a handler's request.
@@ -266,7 +266,7 @@ pub struct Bus<'h, S: Store + Outbox, T = StoreFed<'h, S>> {
     /// The kernel's memory, which knows this bus's standing (numbered
     /// `served`) while it lives: a triggered catch-up of a handler it
     /// serves is asked through it ([`Kernel::catch_up`](super::Kernel::catch_up)).
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     served: u64,
     /// Its store's identity, what a self-positioned projector is asked
     /// under ([`Host::identified`]).

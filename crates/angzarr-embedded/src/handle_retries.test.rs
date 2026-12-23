@@ -10,6 +10,7 @@
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
+use crate::Settings;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,15 +28,17 @@ use crate::{Failure, Kernel, KernelError, MemoryDeadLetters, OnRetryable, Payloa
 /// `registry`'s kernel on a served bus, retrying as `retry` says, waiting
 /// on `waits`, its letters in `log`, its failures told to `reports`.
 fn served<'k>(
-    registry: &'k crate::Registry,
-    (log, waits): (&'k MemoryDeadLetters, &'k Waits),
+    registry: &'k Arc<crate::Registry>,
+    (log, waits): (&'k Arc<MemoryDeadLetters>, &'k Arc<Waits>),
     retry: OnRetryable,
     reports: &'k Reports,
 ) -> Driven<'k> {
-    let kernel = Kernel::new(registry)
-        .log_with(log)
-        .on_retryable(retry)
-        .time_with(waits);
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(retry)
+            .time_with(waits.clone()),
+    );
     Driven::serving(kernel).told(reports.told())
 }
 
@@ -164,7 +167,7 @@ fn through_projector(
     Vec<Duration>,
     Vec<crate::v1::AngzarrDeadLetter>,
 ) {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
@@ -176,7 +179,12 @@ fn through_projector(
             },
         )
         .unwrap();
-    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
+    let registry = Arc::new(registry);
+    let (log, waits, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Reports::new(),
+    );
     let kernel = served(&registry, (&log, &waits), retry, &reports);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
@@ -316,7 +324,7 @@ fn through_policy(
     fail_first: usize,
     retry: OnRetryable,
 ) -> (Vec<angzarr_bus::Failed>, usize, usize, Vec<Duration>) {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
@@ -326,7 +334,12 @@ fn through_policy(
             translates: Arc::default(),
         })
         .unwrap();
-    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
+    let registry = Arc::new(registry);
+    let (log, waits, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Reports::new(),
+    );
     let kernel = served(&registry, (&log, &waits), retry, &reports);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
@@ -507,9 +520,10 @@ fn a_retryable_bug_is_run_again_for_any_caller_aborted_for_the_kernel() {
 #[test]
 fn a_kernel_answers_the_snapshot_policy_it_was_given() {
     let registry = registry();
-    let policy = crate::SnapshotPolicy::every_write();
-    let kernel = Kernel::new(&registry).snapshot_policy(&policy);
-    assert!(std::ptr::eq(kernel.snapshots(), &policy));
+    let policy = crate::SnapshotPolicy::every(std::num::NonZeroU64::new(7).unwrap());
+    let kernel = Kernel::new(Settings::new(registry).snapshot_policy(policy.clone()));
+    assert_ne!(policy, crate::SnapshotPolicy::default());
+    assert_eq!(kernel.snapshots(), &policy);
 }
 
 /// A policy answering the first account's events with a fact the account
@@ -568,16 +582,17 @@ impl crate::toys::Named for NegativePayment {
 /// position moves past the trigger, which is not dead-lettered.
 #[test]
 fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_policy_moves_on() {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.component_policy(NegativePayment).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
     crate::toys::caught_up(&store, &registry, &account);
     let trigger = crate::toys::slice(&store, &account).next_sequence;
-    let (waits, reports) = (Waits::default(), Reports::new());
-    let log = crate::MemoryDeadLetters::new();
+    let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
+    let log = Arc::new(crate::MemoryDeadLetters::new());
     let handled = served(&registry, (&log, &waits), two_retries(), &reports)
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready();
@@ -694,10 +709,11 @@ fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
         )
         .unwrap();
     registry.component_policy(FactToLedger).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let account = cover("account", 1);
-    let (waits, reports) = (Waits::default(), Reports::new());
-    let log = crate::MemoryDeadLetters::new();
+    let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
+    let log = Arc::new(crate::MemoryDeadLetters::new());
     let _ = served(&registry, (&log, &waits), two_retries(), &reports)
         .handle::<Account, _>(
             &store,
@@ -777,10 +793,15 @@ fn against_ledger_answering(
             translates: translates.clone(),
         })
         .unwrap();
-    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
+    let registry = Arc::new(registry);
+    let (log, waits, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Reports::new(),
+    );
     let kernel = served(&registry, (&log, &waits), retry, &reports);
     let store = MemoryStore::new();
-    opened(&store, &self::registry(), 1, 0);
+    opened(&store, &Arc::new(self::registry()), 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let answered = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
@@ -935,7 +956,7 @@ fn through_refusal(
     Vec<crate::v1::AngzarrDeadLetter>,
     usize,
 ) {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
@@ -944,7 +965,12 @@ fn through_refusal(
             calls: calls.clone(),
         })
         .unwrap();
-    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
+    let registry = Arc::new(registry);
+    let (log, waits, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Reports::new(),
+    );
     let kernel = served(&registry, (&log, &waits), retry, &reports);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
@@ -1036,7 +1062,7 @@ struct MidStep {
 /// retrying as [`two_retries`] says.
 async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
     use angzarr_ports::faulty::{Fault, FaultyStore};
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry
         .component_policy(FlakyPolicy {
@@ -1045,7 +1071,12 @@ async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
             translates: Arc::default(),
         })
         .unwrap();
-    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
+    let registry = Arc::new(registry);
+    let (log, waits, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        Arc::new(Waits::default()),
+        Reports::new(),
+    );
     let kernel = served(&registry, (&log, &waits), two_retries(), &reports);
     let store = FaultyStore::new(MemoryStore::new());
     opened(store.inner(), &plain, 1, 0);
@@ -1175,12 +1206,17 @@ async fn a_driven_policys_transient_failure_is_owed_and_never_lettered() {
     let away = AwayPolicy::default();
     let handed = Arc::clone(&away.handed);
     registry.declared_policy(away).unwrap();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
     let retry = OnRetryable {
         max_retries: 3,
         ..OnRetryable::default()
     };
-    let driven = Driven::new(Kernel::new(&registry).log_with(&log).on_retryable(retry));
+    let driven = Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(retry),
+    ));
     let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     let answered = driven.handle::<Account, _>(&store, book, &at(10)).await;
     assert!(answered.is_ok(), "the call's own answer");

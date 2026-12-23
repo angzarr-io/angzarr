@@ -16,6 +16,7 @@
 //! Both run on one thread (`tokio::join!` in one task), so the order is the
 //! test's, every run.
 
+use angzarr_embedded::Settings;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -578,7 +579,7 @@ async fn serving(dir: &TestDir, registry: Registry, ticks: Ticks) -> App<Arc<Sql
 /// then it stops. What it reported.
 async fn drain(app: &App<Arc<SqliteStore>>, (name, served): Named) -> Tally {
     let store = app.store();
-    let kernel = Kernel::new(&served);
+    let kernel = Kernel::new(Settings::new(served));
     let host = Host::new(
         store,
         &kernel,

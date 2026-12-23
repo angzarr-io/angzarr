@@ -34,7 +34,7 @@ use crate::{
 
 /// A kernel fed by the bus, driven after each call. See the module.
 pub struct Driven<'k> {
-    kernel: Kernel<'k>,
+    kernel: Kernel,
     served: bool,
     told: Option<&'k Observer<'k>>,
 }
@@ -84,7 +84,7 @@ impl coded_diagnostic::Diagnostic for Undriven {
 
 impl<'k> Driven<'k> {
     /// `kernel`, each call through it driven.
-    pub fn new(kernel: Kernel<'k>) -> Driven<'k> {
+    pub fn new(kernel: Kernel) -> Driven<'k> {
         Driven {
             kernel,
             served: false,
@@ -95,7 +95,7 @@ impl<'k> Driven<'k> {
     /// `kernel`, each call through it driven with a served bus's
     /// semantics. See the module.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn serving(kernel: Kernel<'k>) -> Driven<'k> {
+    pub fn serving(kernel: Kernel) -> Driven<'k> {
         Driven {
             kernel,
             served: true,
@@ -110,7 +110,7 @@ impl<'k> Driven<'k> {
     }
 
     /// The kernel it drives.
-    pub fn kernel(&self) -> &Kernel<'k> {
+    pub fn kernel(&self) -> &Kernel {
         &self.kernel
     }
 
@@ -297,9 +297,9 @@ impl<'k> Driven<'k> {
 }
 
 impl<'k> std::ops::Deref for Driven<'k> {
-    type Target = Kernel<'k>;
+    type Target = Kernel;
 
-    fn deref(&self) -> &Kernel<'k> {
+    fn deref(&self) -> &Kernel {
         &self.kernel
     }
 }

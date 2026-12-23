@@ -102,14 +102,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
-    CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef, ReferenceBook, Sequence,
-    TargetMoved,
+    CommandBook, Cover, EventBook, EventPage, EventRef, ReferenceBook, Sequence, TargetMoved,
 };
 use angzarr_router::cpb;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload;
 
 use super::aggregate::Aggregate;
+use super::answer::{answer, lettered, recorded, unrefused, Answer, Handled, Recorded};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Identified, Input, Sampled};
@@ -118,25 +118,26 @@ use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::error::{class, Class};
 use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
-use super::failures::{FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory};
+use super::failures::{FailureSetting, OnHandlerFailure, RuntimeMemory};
+use super::halts::{alert_if_halted, halt_sources};
 use super::log;
 use super::policy::{
     addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, Order, Returned,
 };
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
 use super::route::{self, Handed, Rejected};
-use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
+use super::settings::Settings;
+use super::snapshot_policy::SnapshotPolicy;
 use super::state_cache::StateCache;
 use super::store::StreamRef;
-use super::store::{Advance, DeadLetter, Parking, Store, StoreError, StorePort};
-use super::stream::{Envelope, Stream};
+use super::store::{Advance, Parking, Store, StoreError, StorePort};
+use super::stream::Stream;
 use super::sync::Waited;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::time::Inert;
 use angzarr_ports::{Backoff, Editions, Time};
 use angzarr_router::cpb::ProjectorService;
 use angzarr_router::Deadline;
@@ -146,48 +147,14 @@ use coded_diagnostic::Report;
 /// ([`angzarr_coordinator_base::rules`]).
 pub use angzarr_coordinator_base::rules::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP};
 
-/// No handler set apart: every one follows the application's setting.
-static NO_OWN_SETTINGS: HandlerFailures = HandlerFailures::new();
-
-/// What the application builds once and handles every command through: the
-/// registry, where dead letters go, and how its steps are retried.
-pub struct Kernel<'k> {
-    registry: &'k Registry,
-    dead_letters: &'k dyn DeadLetterLog,
-    /// The application's failure setting, which every event handler
-    /// follows but one `failures` names.
-    failure: FailureSetting,
-    failures: &'k HandlerFailures,
-    memory: Arc<RuntimeMemory>,
-    retry: OnRetryable,
-    /// The host's time ([`Kernel::time_with`]), else [`Inert`].
-    time: &'k dyn Time,
-    /// A SIMPLE call's deadline as set ([`Kernel::sync_within`]); unset,
-    /// the default for its time ([`Kernel::sync_deadline`]).
-    sync_deadline: Option<Option<std::time::Duration>>,
-    /// Whether the host gave its time: only a time that waits can time a
-    /// SIMPLE call.
-    timed: bool,
-    snapshots: &'k SnapshotPolicy,
-    /// The streams' latest states, when the host keeps them
-    /// ([`Kernel::state_cache`]).
-    cache: Option<StateCache>,
-    publish: Option<&'k dyn crate::Publishes>,
-    window_cap: u64,
-    metrics: &'k dyn Metrics,
-    /// The one letter a replay re-delivers past ([`Replaying`]): none
-    /// but in a replay's own run.
-    replaying: Option<Replaying>,
-}
-
 /// The letter a replay re-delivers (docs/design/dlq-admin.md): its
 /// handler, handed the event its stream is parked at once more, the park
 /// and a halt notwithstanding, that one step alone.
 #[derive(Clone, PartialEq, Debug)]
-struct Replaying {
-    handler: String,
-    stream: Cover,
-    position: u64,
+pub(crate) struct Replaying {
+    pub(crate) handler: String,
+    pub(crate) stream: Cover,
+    pub(crate) position: u64,
 }
 
 /// What the kernel does with a step's retryable failure (decision 14.37:
@@ -208,7 +175,7 @@ struct Replaying {
 /// is not dead-lettered.
 ///
 /// A publish of a step's committed events that fails
-/// ([`Kernel::publish_to`]) is tried again the same way: up to
+/// ([`Settings::publish_to`]) is tried again the same way: up to
 /// `max_retries` more times, each after its backoff (by default three,
 /// after about 0.1, 0.2 and 0.4 s, each a fifth either side), the step's
 /// answer waiting; then given up and reported, never dead-lettered, the
@@ -262,157 +229,19 @@ pub use angzarr_ports::jitter::hasher_draw;
 #[path = "handle_wasm.test.rs"]
 mod wasm_contract;
 
-/// What a command's handling answers (decision 14.124): accepted, with
-/// what its acceptance came to (`A`: a [`Handled`], or a SIMPLE call's
-/// [`HandledSync`](super::HandledSync)), or refused with one of its typed
-/// refusals. A status is no answer: it is the call's [`Failure`].
-pub enum Answer<A = Handled> {
-    Accepted(A),
-    Refused(Rejected),
-}
-
-impl<A> std::fmt::Debug for Answer<A> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Answer::Accepted(_) => f.write_str("Accepted(..)"),
-            Answer::Refused(rejected) => f.debug_tuple("Refused").field(rejected).finish(),
-        }
-    }
-}
-
-impl<A> Answer<A> {
-    /// The acceptance, if the command was accepted.
-    pub fn accepted(self) -> Option<A> {
-        match self {
-            Answer::Accepted(accepted) => Some(accepted),
-            Answer::Refused(_) => None,
-        }
-    }
-
-    /// The refusal, if the command was refused.
-    pub fn refused(&self) -> Option<&Rejected> {
-        match self {
-            Answer::Accepted(_) => None,
-            Answer::Refused(rejected) => Some(rejected),
-        }
-    }
-}
-
-/// The kernel's internal outcome `outcome` of a command, as its caller is
-/// answered: its refusal the answer's refused arm, every other failure the
-/// call's.
-fn answer<A>(outcome: Result<A, Failure<Rejected>>) -> Result<Answer<A>, Failure<Infallible>> {
-    match outcome {
-        Ok(accepted) => Ok(Answer::Accepted(accepted)),
-        Err(Failure::Rejected(rejected)) => Ok(Answer::Refused(rejected)),
-        Err(failure) => Err(unrefused(failure)),
-    }
-}
-
-/// The kernel's internal outcome `outcome` of a fact, as its sender is
-/// answered: accepted, or the call's failure. A fact cannot be refused
-/// (decision 14.121): a refusal reaching one (a remote coordinator's
-/// answer) is a bug, `ANGZARR_REASON_UNDECLARED_REFUSAL`.
-fn recorded<A>(outcome: Result<A, Failure<Rejected>>) -> Result<A, Failure<Infallible>> {
-    match outcome {
-        Ok(accepted) => Ok(accepted),
-        Err(Failure::Rejected(rejected)) => {
-            Err(Failure::Kernel(KernelError::Router(route::spec_coded(
-                angzarr_proto::v1::AngzarrReason::UndeclaredRefusal,
-                [(
-                    angzarr_proto::v1::reason_args::REFUSAL_TYPE.to_string(),
-                    super::payload::type_name(&rejected.refusal_object().type_url).to_string(),
-                )],
-            ))))
-        }
-        Err(failure) => Err(unrefused(failure)),
-    }
-}
-
-/// `failure`, any but a refusal, as the call's.
-fn unrefused<R, Q>(failure: Failure<R>) -> Failure<Q> {
-    match failure {
-        Failure::Rejected(_) => unreachable!("a refusal is an answer, never the call's failure"),
-        Failure::Kernel(error) => Failure::Kernel(error),
-        Failure::Downstream(downstream) => Failure::Downstream(downstream),
-        Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        } => Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        },
-    }
-}
-
-/// What an accepted input came to (angzarr's `DeliveryOutcome`).
-pub enum Handled {
-    /// Business code ran, and the chain committed: everything it recorded
-    /// (possibly nothing: a decision with no events).
-    Applied(Recorded),
-    /// Step 3 found the command's events already on its stream: these, in
-    /// sequence order. No business code of it ran and none of its events
-    /// was written; the policy steps its stream still owed ran, and these
-    /// are the dead letters they wrote.
-    Duplicate(EventBook, Vec<DeadLetter>),
-}
-
-impl Handled {
-    /// As angzarr's `DeliveryOutcome`: APPLIED or DUPLICATE. A projector's
-    /// failure is the call's [`Failure::Projection`], never an applied
-    /// outcome's.
-    pub fn delivery(&self) -> DeliveryOutcome {
-        match self {
-            Handled::Applied(_) => DeliveryOutcome::Applied,
-            Handled::Duplicate(..) => DeliveryOutcome::Duplicate,
-        }
-    }
-
-    /// The events to answer with: every stream the chain appended to, or
-    /// the duplicate's.
-    pub fn books(&self) -> Vec<EventBook> {
-        match self {
-            Handled::Applied(recorded) => recorded.books.clone(),
-            Handled::Duplicate(book, _) => vec![book.clone()],
-        }
-    }
-
-    /// The state of the `D` stream `stream` as the call left it
-    /// ([`Recorded::state`]): from the commit itself, never read after it.
-    /// `None` for a duplicate, which recorded nothing (a duplicate's stream
-    /// is the caller's to [`Kernel::load`]).
-    pub fn state<D: Aggregate>(
-        &self,
-        stream: &Cover,
-        registry: &Registry,
-    ) -> Result<Option<D::State>, KernelError> {
-        match self {
-            Handled::Applied(recorded) => recorded.state::<D>(stream, registry),
-            Handled::Duplicate(..) => Ok(None),
-        }
-    }
-
-    /// The dead letters the call wrote, whole and keyed as the store keeps
-    /// them (owner ruling Q5): what its steps with no caller left gave up
-    /// on.
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        match self {
-            Handled::Applied(recorded) => recorded.dead_letters(),
-            Handled::Duplicate(_, letters) => letters,
-        }
-    }
-}
-
-/// The kernel's log when it is given none: it keeps nothing, since the
-/// store keeps each dead letter and the call answers it.
-struct Unlogged;
-
-impl DeadLetterLog for Unlogged {
-    fn write(&self, _line: &str) {}
-
-    fn letter(&self, _letter: &angzarr_proto::v1::AngzarrDeadLetter) {}
+/// What handles an application's commands, and its receivers' steps, over
+/// one store: the application's [`Settings`], shared, and what this runtime
+/// remembers of that store. It owns what it uses, so it is cloned into a
+/// task; every clone shares the settings and the memory.
+#[derive(Clone)]
+pub struct Kernel {
+    pub(crate) settings: Arc<Settings>,
+    pub(crate) memory: Arc<RuntimeMemory>,
+    /// This store's view of the settings' cache ([`Kernel::of_store`]).
+    cache: Option<StateCache>,
+    /// The one letter a replay re-delivers past ([`Replaying`]): none
+    /// but in a replay's own run.
+    pub(crate) replaying: Option<Replaying>,
 }
 
 /// What the kernel measures through until told: the global OpenTelemetry
@@ -423,124 +252,57 @@ pub const DEFAULT_METRICS: &dyn Metrics = &GlobalOpenTelemetry;
 #[cfg(not(feature = "opentelemetry"))]
 pub const DEFAULT_METRICS: &dyn Metrics = &Unmeasured;
 
-impl<'k> Kernel<'k> {
-    /// With no dead-letter log: each letter
-    /// is kept by the store and answered by the call that wrote it
-    /// ([`Handled::dead_letters`], [`Failure::dead_letters`]).
-    pub fn new(registry: &'k Registry) -> Kernel<'k> {
+impl Kernel {
+    /// Over `settings`, with a memory of its own ([`Kernel::remember_in`])
+    /// and the settings' state cache as it is.
+    pub fn new(settings: impl Into<Arc<Settings>>) -> Kernel {
+        let settings = settings.into();
         Kernel {
-            registry,
-            dead_letters: &Unlogged,
-            failure: FailureSetting::default(),
-            failures: &NO_OWN_SETTINGS,
             memory: Arc::new(RuntimeMemory::new()),
-            retry: OnRetryable::default(),
-            time: &Inert,
-            sync_deadline: None,
-            timed: false,
-            snapshots: &EVERY_WRITE,
-            cache: None,
-            publish: None,
-            window_cap: DEFAULT_WINDOW_CAP,
-            metrics: DEFAULT_METRICS,
+            cache: settings.cache().cloned(),
             replaying: None,
+            settings,
         }
     }
 
-    /// Measures through `metrics` (angzarr-ports' metrics port): each
-    /// input's causation depth for the aggregate that takes it, each
-    /// refusal per command and refusal type, and each publish given up per
-    /// aggregate and failure code. By default, with the
-    /// `opentelemetry` feature, the global OpenTelemetry meter provider's
-    /// (`angzarr_ports::metrics::GlobalOpenTelemetry`): an application
-    /// installs its provider (and so its exporter), or every measure is a
-    /// no-op; without the feature, nothing
-    /// (`angzarr_ports::metrics::Unmeasured`). A host holding its own
-    /// provider hands `angzarr_ports::metrics::OpenTelemetry::of(&provider)`.
-    pub fn metrics(mut self, metrics: &'k dyn Metrics) -> Kernel<'k> {
-        self.metrics = metrics;
-        self
+    /// The kernel of the store named `store` over `settings`: its own
+    /// memory, and its own view of the settings' state cache
+    /// ([`StateCache::for_store`]), so two stores' streams of the same
+    /// cover are never one entry.
+    pub fn of_store(settings: &Arc<Settings>, store: &str) -> Kernel {
+        let kernel = Kernel::new(Arc::clone(settings));
+        let cache = settings.cache().map(|cache| cache.for_store(store));
+        Kernel { cache, ..kernel }
     }
 
-    /// What it measures through ([`Kernel::metrics`], or its default): what
+    /// What it runs on.
+    pub fn settings(&self) -> &Arc<Settings> {
+        &self.settings
+    }
+
+    /// What it measures through ([`Settings::metrics`], or its default): what
     /// a bus served beside it measures through too.
-    pub fn measured_by(&self) -> &'k dyn Metrics {
-        self.metrics
-    }
-
-    /// Judges a stale command's window against `cap` events: a window
-    /// longer is the mismatch in every conflict mode (pipeline.md §5).
-    /// [`DEFAULT_WINDOW_CAP`] unless told otherwise.
-    pub fn window_cap(mut self, cap: u64) -> Kernel<'k> {
-        self.window_cap = cap;
-        self
+    pub fn measured_by(&self) -> &dyn Metrics {
+        &**self.settings.measured_by()
     }
 
     /// How many events long a stale command's window may be before it is
-    /// the mismatch ([`Kernel::window_cap`]).
+    /// the mismatch ([`Settings::window_cap`]).
     pub fn window_capped_at(&self) -> u64 {
-        self.window_cap
-    }
-
-    /// Writes each dead letter's line to `log` as well
-    /// ([`DeadLetterLog`]): an operator's alert, beside the store, which
-    /// keeps the letter, and the call, which answers it.
-    pub fn log_with(mut self, log: &'k dyn DeadLetterLog) -> Kernel<'k> {
-        self.dead_letters = log;
-        self
-    }
-
-    /// Publishes each step's committed events to `publish`, right after
-    /// the step's write lands ([`crate::Publishes`]): the live feed a bus
-    /// delivers. A publish that fails is tried again as the kernel retries
-    /// ([`Kernel::on_retryable`]), then given up and reported
-    /// ([`crate::log::PUBLISH`], [`Kernel::metrics`]); the commit stands.
-    /// None by default.
-    pub fn publish_to(mut self, publish: &'k dyn crate::Publishes) -> Kernel<'k> {
-        self.publish = Some(publish);
-        self
+        self.settings.window_capped_at()
     }
 
     /// Where and how this kernel publishes a step's committed events, if it
-    /// publishes ([`Kernel::publish_to`]): retried with its retry settings
+    /// publishes ([`Settings::publish_to`]): retried with its retry settings
     /// on its timer, a publish given up counted by its metrics.
-    pub(crate) fn publishing(&self) -> Option<crate::publish::Publishing<'k>> {
-        let to = self.publish?;
+    pub(crate) fn publishing(&self) -> Option<crate::publish::Publishing<'_>> {
+        let to = self.settings.publishes()?;
         Some(crate::publish::Publishing {
             to,
-            retry: self.retry,
-            time: self.time,
-            metrics: self.metrics,
+            retry: self.retryable(),
+            time: self.time(),
+            metrics: self.measured_by(),
         })
-    }
-
-    /// Retries a step's retryable failure as `retry` says, then
-    /// dead-letters it ([`OnRetryable::default`] unless told otherwise;
-    /// `max_retries = 0` turns it off). A failed publish of a step's
-    /// committed events is retried the same way, then reported
-    /// ([`Kernel::publish_to`]).
-    pub fn on_retryable(mut self, retry: OnRetryable) -> Kernel<'k> {
-        self.retry = retry;
-        self
-    }
-
-    /// Stores the snapshots each aggregate's state offers as `policy` says
-    /// (docs/design/snapshots.md §1): how many events a stream gains
-    /// between them, per aggregate ([`SnapshotPolicy::every_write`] unless
-    /// told otherwise).
-    pub fn snapshot_policy(mut self, policy: &'k SnapshotPolicy) -> Kernel<'k> {
-        self.snapshots = policy;
-        self
-    }
-
-    /// Holds the latest state of each aggregate and process manager stream
-    /// it steps in `cache`, in snapshot form, so the next step on the
-    /// stream reads only the events after it ([`StateCache`]; decision
-    /// 14.166): filled on demand, within the byte budget the host gave it.
-    /// None unless given.
-    pub fn state_cache(mut self, cache: StateCache) -> Kernel<'k> {
-        self.cache = Some(cache);
-        self
     }
 
     /// The store port of a call on `store`, its letters `letters`: where
@@ -552,7 +314,7 @@ impl<'k> Kernel<'k> {
     ) -> StorePort<'s, S> {
         StorePort::new(store, letters, self.publishing())
             .cached(self.cache.as_ref())
-            .decoding(self.registry.decoder())
+            .decoding(self.registry().decoder())
     }
 
     /// Keep the dead letter of `fact`, which `component` could not take for
@@ -569,7 +331,7 @@ impl<'k> Kernel<'k> {
         (error, retries): (&KernelError, u32),
         (now, park): (prost_types::Timestamp, Option<angzarr_ports::FeedPark<'_>>),
     ) -> Result<(), StoreError> {
-        let letters = CallLetters::new(self.dead_letters, Some(now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(now));
         let payload = Payload::RejectedFact(fact);
         let owner = component.name;
         write_at_cap(&letters, payload, component, Cause::Kernel(error), retries);
@@ -582,80 +344,29 @@ impl<'k> Kernel<'k> {
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
     pub fn snapshots(&self) -> &SnapshotPolicy {
-        self.snapshots
+        self.settings.snapshots()
     }
 
-    /// Waits out each backoff, times a SIMPLE call's deadline and draws
-    /// each jitter on `time`, the host's ([`Time`]). Until given, the
-    /// kernel runs on [`Inert`]: it waits for nothing (a retry runs at
-    /// once, no SIMPLE call is timed out) and never starts a thread, reads
-    /// the wall clock or keys a random source, so a kernel with no host
-    /// time is the same on every target and every run.
-    pub fn time_with(mut self, time: &'k dyn Time) -> Kernel<'k> {
-        self.time = time;
-        self.timed = true;
-        self
-    }
-
-    /// The time it waits and draws on ([`Kernel::time_with`]).
-    pub fn time(&self) -> &'k dyn Time {
-        self.time
+    /// The time it waits and draws on ([`Settings::time_with`]).
+    pub fn time(&self) -> &dyn Time {
+        &**self.settings.time()
     }
 
     /// How this kernel retries a step's retryable failure.
     pub fn retryable(&self) -> OnRetryable {
-        self.retry
-    }
-
-    /// Bounds a SIMPLE call's wait for the projectors it names
-    /// ([`Kernel::handle_sync`]) by `deadline`, timed on the kernel's
-    /// time; `None` waits for as long as they take. Unset, it is
-    /// [`DEFAULT_SYNC_DEADLINE`](super::DEFAULT_SYNC_DEADLINE) once the
-    /// host gives its time ([`Kernel::time_with`]), and `None` without one,
-    /// whose sleeps end at once and would time out every projector that
-    /// does not answer at once.
-    pub fn sync_within(mut self, deadline: Option<std::time::Duration>) -> Kernel<'k> {
-        self.sync_deadline = Some(deadline);
-        self
+        self.settings.retryable()
     }
 
     /// How long a SIMPLE call waits for the projectors it names
-    /// ([`Kernel::sync_within`]).
+    /// ([`Settings::sync_within`]).
     pub fn sync_deadline(&self) -> Option<std::time::Duration> {
-        self.sync_deadline
-            .unwrap_or_else(|| self.timed.then_some(super::sync::DEFAULT_SYNC_DEADLINE))
-    }
-
-    /// Does `mode` once an event handler's own failure is dead-lettered,
-    /// for every handler [`Kernel::handler_failures`] does not set apart
-    /// ([`OnHandlerFailure::Park`] unless told otherwise; decision 14.163).
-    pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> Kernel<'k> {
-        self.failure.mode = mode;
-        self
-    }
-
-    /// Parks at most `bound` streams of one handler, for every handler
-    /// [`Kernel::handler_failures`] does not set apart: a failure that
-    /// would park one more halts the handler instead
-    /// ([`DEFAULT_PARK_BOUND`](crate::DEFAULT_PARK_BOUND) unless told
-    /// otherwise).
-    pub fn park_bound(mut self, bound: NonZeroU32) -> Kernel<'k> {
-        self.failure.park_bound = bound;
-        self
-    }
-
-    /// Each handler `failures` names follows its own setting there, in
-    /// place of the application's (decision 14.163: every event handler
-    /// has its own). None by default.
-    pub fn handler_failures(mut self, failures: &'k HandlerFailures) -> Kernel<'k> {
-        self.failures = failures;
-        self
+        self.settings.sync_deadline()
     }
 
     /// The failure setting event handler `component` follows: its own, or
     /// the application's.
     pub fn failure_setting(&self, component: &str) -> FailureSetting {
-        self.failures.of(component).unwrap_or(self.failure)
+        self.settings.failure_setting(component)
     }
 
     /// Holds what the runtime keeps of its handlers' failures in `memory`
@@ -663,75 +374,15 @@ impl<'k> Kernel<'k> {
     /// failure it did not retry. One per store, shared
     /// by every kernel built over it; by default the kernel's own, gone
     /// with it.
-    pub fn remember_in(mut self, memory: Arc<RuntimeMemory>) -> Kernel<'k> {
+    pub fn remember_in(mut self, memory: Arc<RuntimeMemory>) -> Kernel {
         self.memory = memory;
         self
     }
 
     /// What the runtime keeps in memory, this kernel's or the one it was
     /// given ([`Kernel::remember_in`]).
-    pub(crate) fn memory(&self) -> &RuntimeMemory {
+    pub fn memory(&self) -> &Arc<RuntimeMemory> {
         &self.memory
-    }
-
-    /// Whether event handler `handler`, its position at `position` on
-    /// `stream`, is handed nothing there (decision 14.163): its stream
-    /// parked, or the handler halted, under its failure setting. What a
-    /// bus serving it asks before each step.
-    pub(crate) async fn stopped<S: Store>(
-        &self,
-        store: &S,
-        handler: &str,
-        stream: &Cover,
-        position: u64,
-    ) -> Result<bool, StoreError> {
-        let letters = CallLetters::new(self.dead_letters, None);
-        let mut port = self.port(store, &letters);
-        self.stopped_in(&mut port, (handler, stream, position))
-            .await
-    }
-
-    /// Whether `handler`, at `position` on `stream`, is handed nothing
-    /// there, as `port`'s store says ([`Kernel::stopped`]): never at the
-    /// letter a replay re-delivers; its stream parked (its park mark names
-    /// a letter, whatever the setting now: decision 14.168); or the
-    /// handler halted ([`Kernel::halted_in`]).
-    async fn stopped_in<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        (handler, stream, position): (&str, &Cover, u64),
-    ) -> Result<bool, StoreError> {
-        let replays = (self.replaying.as_ref())
-            .is_some_and(|r| r.handler == handler && &r.stream == stream && r.position == position);
-        if replays {
-            return Ok(false);
-        }
-        if port.parked(handler, stream).await? {
-            return Ok(true);
-        }
-        self.halted_in(port, handler).await
-    }
-
-    /// Whether event handler `handler` is halted now (decisions 14.163 and
-    /// 14.176): its streams parked, as the park marks in `port`'s store
-    /// stand, call for a halt under its failure setting. Read, never
-    /// remembered: running and restarted alike.
-    pub(crate) async fn halted_in<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        handler: &str,
-    ) -> Result<bool, StoreError> {
-        let sources = halt_sources(self.registry, &self.memory, handler);
-        let setting = self.failure_setting(handler);
-        halted_by_marks(port, handler, (setting, &sources)).await
-    }
-
-    /// The halt alerted and gauged when the write that has just parked a
-    /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
-    async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        let sources = halt_sources(self.registry, &self.memory, handler);
-        let setting = self.failure_setting(handler);
-        alert_if_halted(port, handler, (setting, &sources), self.metrics).await;
     }
 
     /// Whether projector `name`'s failure `failure`, dead-lettered, moves
@@ -744,44 +395,8 @@ impl<'k> Kernel<'k> {
             || super::route::is_unparseable_report(failure)
     }
 
-    /// Projector `name`'s stream `stream` held at its letter (decisions
-    /// 14.163 and 14.168): the letter kept, where its run starts, parking
-    /// the stream in the same write, then the halt alerted when the letter
-    /// halts it; the position is not moved. A letter not kept leaves the
-    /// run owed, handed again, and halts nothing.
-    async fn held_at_letter<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        name: &str,
-        stream: &Cover,
-    ) -> Result<(), StoreError> {
-        let park = Parking {
-            handler: name,
-            stream,
-        };
-        port.park_letters(None, Some(park)).await?;
-        self.alert_halted(port, name).await;
-        Ok(())
-    }
-
-    /// Whether event handler `component`, `held` of its streams parked (its
-    /// park marks), is halted (decisions 14.163, 14.168 and 14.176): under
-    /// HALT if any is, under PARK if more are than its park bound. What a
-    /// host reports as HALTED: a function of the marks alone, running or
-    /// restarted.
-    pub fn halted(&self, component: &str, held: usize) -> bool {
-        self.failure_setting(component).halts_at(held)
-    }
-
-    /// The streams event handler `component`, run inline, holds in memory
-    /// at a retryable failure it did not retry (decision 14.165): no
-    /// letter records them. What a host names among its held streams.
-    pub fn held_in_memory(&self, component: &str) -> Vec<Cover> {
-        self.memory.held_streams(component)
-    }
-
-    pub fn registry(&self) -> &'k Registry {
-        self.registry
+    pub fn registry(&self) -> &Registry {
+        self.settings.registry()
     }
 
     /// Handle one command for the `D` stream it names, then every policy
@@ -887,9 +502,9 @@ impl<'k> Kernel<'k> {
                 expected: D::NAME,
             });
         }
-        let letters = CallLetters::new(self.dead_letters, None);
+        let letters = CallLetters::new(self.settings.dead_letters(), None);
         let mut port = self.port(store, &letters);
-        let registry = self.registry;
+        let registry = self.registry();
         let usable =
             |snapshot: &angzarr_proto::v1::Snapshot| registry.snapshot_usable(D::NAME, snapshot);
         let snapshotted = registry.catalog().snapshotted(D::NAME);
@@ -1004,10 +619,12 @@ impl<'k> Kernel<'k> {
             if error.recovery() != angzarr_ports::Recovery::Retry {
                 return Err(KernelError::Store(error));
             }
-            if retries >= self.retry.max_retries {
+            if retries >= self.retryable().max_retries {
                 return Err(KernelError::Store(unended(error)));
             }
-            self.time.backoff(&self.retry.backoff, retries).await;
+            self.time()
+                .backoff(&self.retryable().backoff, retries)
+                .await;
             retries += 1;
         }
     }
@@ -1021,10 +638,12 @@ impl<'k> Kernel<'k> {
         tries: &mut Tries,
     ) -> Result<(), Failure<Rejected>> {
         let retryable = failure_class(&failure) == Some(Class::BugRetryable);
-        if !retryable || tries.retries >= self.retry.max_retries {
+        if !retryable || tries.retries >= self.retryable().max_retries {
             return Err(failure);
         }
-        self.time.backoff(&self.retry.backoff, tries.retries).await;
+        self.time()
+            .backoff(&self.retryable().backoff, tries.retries)
+            .await;
         tries.retries += 1;
         Ok(())
     }
@@ -1034,7 +653,7 @@ impl<'k> Kernel<'k> {
     /// backoff is waited out, `Ok`, under the race re-run cap; at the cap,
     /// [`KernelError::RetryCapExhausted`].
     async fn rerun(&self, stream: &Cover, tries: &mut Tries) -> Result<(), Failure<Rejected>> {
-        let cap = self.retry.max_race_runs.get();
+        let cap = self.retryable().max_race_runs.get();
         tries.races += 1;
         if tries.races >= cap {
             return Err(Failure::Kernel(KernelError::RetryCapExhausted {
@@ -1043,8 +662,8 @@ impl<'k> Kernel<'k> {
                 cap,
             }));
         }
-        self.time
-            .backoff(&self.retry.backoff, tries.races - 1)
+        self.time()
+            .backoff(&self.retryable().backoff, tries.races - 1)
             .await;
         Ok(())
     }
@@ -1081,7 +700,7 @@ impl<'k> Kernel<'k> {
         input: Input,
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Rejected>> {
-        let checked = check(input, self.registry.catalog())
+        let checked = check(input, self.registry().catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         self.handle_checked(store, checked, sampled, None).await
     }
@@ -1097,7 +716,7 @@ impl<'k> Kernel<'k> {
     /// events of the book's aggregate, an unknown name included
     /// ([`KernelError::SyncProjectorNotSubscribed`]); a malformed book is
     /// refused as [`Kernel::handle_any`] refuses it. A named projector that
-    /// fails, or outlasts the deadline ([`Kernel::sync_within`]), fails the
+    /// fails, or outlasts the deadline ([`Settings::sync_within`]), fails the
     /// call [`KernelError::SyncProjectionFailed`] with its decision
     /// committed; resent with the same command id, the call is a DUPLICATE
     /// whose named projectors are handed the command's events from their
@@ -1134,12 +753,12 @@ impl<'k> Kernel<'k> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<super::HandledSync, Failure<Rejected>> {
-        let checked = check(input, self.registry.catalog())
+        let checked = check(input, self.registry().catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
-        let names = super::sync::named(projectors, checked.aggregate(), self.registry)
+        let names = super::sync::named(projectors, checked.aggregate(), self.registry())
             .map_err(Failure::Kernel)?;
         let stream = checked.cover().clone();
-        let mut waited = Waited::new(names, self.sync_deadline(), self.time);
+        let mut waited = Waited::new(names, self.sync_deadline(), self.time());
         let handled = self
             .handle_checked(store, checked, sampled, Some(&mut waited))
             .await;
@@ -1166,7 +785,7 @@ impl<'k> Kernel<'k> {
         waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<Rejected>> {
         self.outbox_kept(store).map_err(Failure::Kernel)?;
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         let handled = self
             .chain(&mut port, &letters, checked, sampled, waited)
@@ -1179,7 +798,7 @@ impl<'k> Kernel<'k> {
     /// ([`KernelError::ProcessManagerWithoutOutbox`]): its outputs are
     /// written there with its events and position (decision 14.118).
     fn outbox_kept<S: Store>(&self, store: &S) -> Result<(), KernelError> {
-        match (self.registry.all_managers().next(), store.outbox()) {
+        match (self.registry().all_managers().next(), store.outbox()) {
             (Some(manager), None) => Err(KernelError::ProcessManagerWithoutOutbox {
                 process_manager: manager.name.clone(),
             }),
@@ -1269,7 +888,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         self.outbox_kept(store).map_err(Failure::Kernel)?;
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         let resumed = self.resume_on(&mut port, &letters, sampled).await;
         match lettered(resumed.map(Handled::Applied), letters.take())? {
@@ -1400,7 +1019,7 @@ impl<'k> Kernel<'k> {
         let Some(waited) = waited else {
             return;
         };
-        for entry in self.registry.projectors() {
+        for entry in self.registry().projectors() {
             if !waited.waits_for(&entry.name) {
                 continue;
             }
@@ -1614,7 +1233,7 @@ impl<'k> Kernel<'k> {
         };
         let next = last.plain_sequence() + 1;
         let request =
-            super::projector::project_request(self.registry.catalog(), cover, pages, next)
+            super::projector::project_request(self.registry().catalog(), cover, pages, next)
                 .await
                 .map_err(|error| Report::of(&error))?;
         let book = request.events.unwrap_or_default();
@@ -1738,10 +1357,10 @@ impl<'k> Kernel<'k> {
                 );
                 return Err(Report::of(&error));
             }
-            if self.retry.max_retries == 0 {
+            if self.retryable().max_retries == 0 {
                 return Err(Report::of(&error));
             }
-            if retries >= self.retry.max_retries {
+            if retries >= self.retryable().max_retries {
                 write_at_cap(
                     letters,
                     Payload::RejectedEvents(book.clone()),
@@ -1751,14 +1370,16 @@ impl<'k> Kernel<'k> {
                 );
                 return Err(Report::of(&error));
             }
-            self.time.backoff(&self.retry.backoff, retries).await;
+            self.time()
+                .backoff(&self.retryable().backoff, retries)
+                .await;
             retries += 1;
         }
     }
 
     /// Step 1 for a `D` stream: the input checked, and naming a `D` stream.
     fn check<D: Aggregate>(&self, input: Input) -> Result<Checked, Failure<Rejected>> {
-        let checked = check(input, self.registry.catalog())
+        let checked = check(input, self.registry().catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         if checked.aggregate() != D::NAME {
             return Err(Failure::Kernel(KernelError::WrongAggregate {
@@ -1903,38 +1524,6 @@ fn downstream<R>((path, error): (Vec<Step>, StepError)) -> Failure<R> {
     }))
 }
 
-/// `handled`, answering `letters`, the dead letters the call wrote: in
-/// what it recorded or its duplicate, or its failure further down the chain
-/// or at a projector. A command that failed itself ([`Failure::Rejected`],
-/// [`Failure::Kernel`]) answers none: its own are its caller's, never kept,
-/// but for a dead-lettered fact's, which the store keeps.
-fn lettered<R>(
-    handled: Result<Handled, Failure<R>>,
-    letters: Vec<DeadLetter>,
-) -> Result<Handled, Failure<R>> {
-    match handled {
-        Ok(Handled::Applied(mut recorded)) => {
-            recorded.dead_letters = letters;
-            Ok(Handled::Applied(recorded))
-        }
-        Ok(Handled::Duplicate(events, _)) => Ok(Handled::Duplicate(events, letters)),
-        Err(Failure::Downstream(mut downstream)) => {
-            downstream.dead_letters = letters;
-            Err(Failure::Downstream(downstream))
-        }
-        Err(Failure::Projection {
-            committed,
-            failures,
-            ..
-        }) => Err(Failure::Projection {
-            committed,
-            failures,
-            dead_letters: letters,
-        }),
-        failed @ Err(Failure::Rejected(_) | Failure::Kernel(_)) => failed,
-    }
-}
-
 /// The path to a failing step, and why it failed.
 type Failed = (Vec<Step>, StepError);
 
@@ -1989,25 +1578,15 @@ enum Caller {
 /// application sampled for the whole chain (one instant; one minted
 /// command id, for the originating command only); and what it recorded.
 struct Run<'k> {
-    registry: &'k Registry,
+    /// The kernel it runs on: its settings, and what it remembers.
+    kernel: &'k Kernel,
     sampled: &'k Sampled,
     /// The call's dead letters, the log's lines among them.
     letters: &'k CallLetters<'k>,
-    /// The application's failure setting, and each handler's own.
-    failure: FailureSetting,
-    failures: &'k HandlerFailures,
-    /// What the runtime holds of its handlers' failures in memory.
-    memory: Arc<RuntimeMemory>,
     recorded: Recorded,
-    /// How a step's retryable failure is retried, and the timer.
+    /// How a step's retryable failure is retried in this run: the kernel's
+    /// way, or never ([`Run::driven_by`]).
     retry: OnRetryable,
-    time: &'k dyn Time,
-    /// Which of the snapshots the steps' states offer are written.
-    snapshots: &'k SnapshotPolicy,
-    /// The longest window a stale command is judged on.
-    window_cap: u64,
-    /// What each decision measures.
-    metrics: &'k dyn Metrics,
     /// Who handed the step: a failure follows its setting only when
     /// served ([`Driver`](super::driver::Driver)).
     driver: super::driver::Driver,
@@ -2253,20 +1832,13 @@ enum Stepped {
 }
 
 impl<'k> Run<'k> {
-    fn new(kernel: &Kernel<'k>, sampled: &'k Sampled, letters: &'k CallLetters<'k>) -> Run<'k> {
+    fn new(kernel: &'k Kernel, sampled: &'k Sampled, letters: &'k CallLetters<'k>) -> Run<'k> {
         Run {
-            registry: kernel.registry,
+            kernel,
             sampled,
             letters,
-            failure: kernel.failure,
-            failures: kernel.failures,
-            memory: Arc::clone(&kernel.memory),
             recorded: Recorded::default(),
-            retry: kernel.retry,
-            time: kernel.time,
-            snapshots: kernel.snapshots,
-            window_cap: kernel.window_cap,
-            metrics: kernel.metrics,
+            retry: kernel.retryable(),
             driver: super::driver::Driver::Served,
             owed_to: Vec::new(),
         }
@@ -2282,12 +1854,6 @@ impl<'k> Run<'k> {
         self
     }
 
-    /// The failure setting event handler `handler` follows: its own, or
-    /// the application's.
-    fn failure_of(&self, handler: &str) -> FailureSetting {
-        self.failures.of(handler).unwrap_or(self.failure)
-    }
-
     /// [`decide`], measured: the input's causation depth for the aggregate
     /// taking it (rule A21: no chain is capped, a runaway shows here), and
     /// its refusal per command and refusal type (rule A13: a refusal is an
@@ -2295,13 +1861,22 @@ impl<'k> Run<'k> {
     /// kernel makes is measured; a forwarded input is its coordinator's.
     async fn decided(&self, contextual: &Contextual) -> Result<Decided, Failure<Rejected>> {
         let input = &contextual.command;
-        self.metrics
+        self.kernel
+            .measured_by()
             .causation_depth(input.aggregate(), input.depth());
-        let decided = decide(contextual, self.sampled, self.registry, self.letters).await;
+        let decided = decide(
+            contextual,
+            self.sampled,
+            self.kernel.registry(),
+            self.letters,
+        )
+        .await;
         if let Err(Failure::Rejected(rejected)) = &decided {
             let command_type = super::payload::type_name(&contextual.current.type_url);
             let refusal_type = super::payload::type_name(&rejected.refusal_object().type_url);
-            self.metrics.refused(command_type, refusal_type);
+            self.kernel
+                .measured_by()
+                .refused(command_type, refusal_type);
         }
         decided
     }
@@ -2355,7 +1930,7 @@ impl<'k> Run<'k> {
             if Self::callerless(caller, command) {
                 dead_letter::write_command(
                     self.letters,
-                    self.registry.catalog(),
+                    self.kernel.registry().catalog(),
                     command,
                     &given_up,
                 );
@@ -2363,7 +1938,8 @@ impl<'k> Run<'k> {
             return Err(Failure::Kernel(given_up));
         }
         log::contention(command.aggregate(), refused, log::Lost::Rerun);
-        self.time
+        self.kernel
+            .time()
             .backoff(&self.retry.backoff, tries.races - 1)
             .await;
         Ok(true)
@@ -2414,14 +1990,17 @@ impl<'k> Run<'k> {
                 write_at_cap(
                     self.letters,
                     payload,
-                    Component::aggregate(self.registry.catalog(), command.aggregate()),
+                    Component::aggregate(self.kernel.registry().catalog(), command.aggregate()),
                     Cause::Kernel(error),
                     tries.retries,
                 );
             }
             return Ok(false);
         }
-        self.time.backoff(&self.retry.backoff, tries.retries).await;
+        self.kernel
+            .time()
+            .backoff(&self.retry.backoff, tries.retries)
+            .await;
         tries.retries += 1;
         Ok(true)
     }
@@ -2449,7 +2028,7 @@ impl<'k> Run<'k> {
         write_at_cap(
             self.letters,
             Payload::RejectedFact(book),
-            Component::aggregate(self.registry.catalog(), fact.aggregate()),
+            Component::aggregate(self.kernel.registry().catalog(), fact.aggregate()),
             Cause::Kernel(error),
             retries,
         );
@@ -2470,23 +2049,37 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         identified: Identified,
     ) -> Result<Origin, Failure<Rejected>> {
-        if let Some(remote) = self.registry.remote_coordinator(identified.aggregate()) {
+        if let Some(remote) = self
+            .kernel
+            .registry()
+            .remote_coordinator(identified.aggregate())
+        {
             let forwarded = forward(remote, &identified, self.letters).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
         let cover = identified.cover().clone();
-        let novel = match deduplicate(port, self.registry, identified).await? {
+        let novel = match deduplicate(port, self.kernel.registry(), identified).await? {
             Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(*events)),
             Deduplicated::Novel(novel) => novel,
         };
-        let contextual = load(port, *novel, self.registry, self.window_cap).await?;
+        let contextual = load(
+            port,
+            *novel,
+            self.kernel.registry(),
+            self.kernel.window_capped_at(),
+        )
+        .await?;
         let head = contextual.head();
         let decided = self.decided(&contextual).await?;
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
             port.typing(&decided.typed);
             let since = contextual.snapshot_sequence();
-            let state = (self.snapshots).judged(&cover.aggregate, since, decided.snapshot.as_ref());
+            let state = (self.kernel.snapshots()).judged(
+                &cover.aggregate,
+                since,
+                decided.snapshot.as_ref(),
+            );
             port.write(&cover, head, (&pages, state), &[])
                 .await
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
@@ -2506,7 +2099,7 @@ impl<'k> Run<'k> {
         page: &EventPage,
         path: &[Step],
     ) -> Result<Vec<EventPage>, Failed> {
-        (self.registry.catalog())
+        (self.kernel.registry().catalog())
             .upcast_pages(&source.aggregate, vec![page.clone()])
             .await
             .map_err(|error| {
@@ -2622,7 +2215,7 @@ impl<'k> Run<'k> {
         path: &[Step],
     ) -> Result<(), (StepError, Moves)> {
         let logged = (self.letters as &dyn DeadLetterLog, event, policy.kind);
-        let checked = match order.check_logged(self.registry.catalog(), logged) {
+        let checked = match order.check_logged(self.kernel.registry().catalog(), logged) {
             Ok(checked) => checked,
             Err(m) => {
                 let error = StepError::Kernel(KernelError::Malformed(m));
@@ -2678,7 +2271,7 @@ impl<'k> Run<'k> {
         let component = policy.component();
         let react = move || policy.react(request);
         let reacted = self.reacted(port, react, (event, component), position);
-        let catalog = self.registry.catalog();
+        let catalog = self.kernel.registry().catalog();
         let orders = match checked_orders(policy, catalog, event, reacted.await?.outputs) {
             Ok(orders) => orders,
             Err(error) => {
@@ -2689,7 +2282,7 @@ impl<'k> Run<'k> {
                 return Err(StepError::Kernel(error));
             }
         };
-        let catalog = self.registry.catalog();
+        let catalog = self.kernel.registry().catalog();
         let malformed = (orders.iter()).find_map(|order| {
             let logged = (self.letters as &dyn DeadLetterLog, event, policy.kind);
             order.check_logged(catalog, logged).err()
@@ -2775,7 +2368,10 @@ impl<'k> Run<'k> {
             let answered = call().await.map_err(route::from_handler);
             match &answered {
                 Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
-                    self.time.backoff(&self.retry.backoff, retries).await;
+                    self.kernel
+                        .time()
+                        .backoff(&self.retry.backoff, retries)
+                        .await;
                     retries += 1;
                 }
                 _ => return (answered, retries),
@@ -2823,7 +2419,12 @@ impl<'k> Run<'k> {
             && class(coded.code as i32) == Class::BusinessFatal
             && !senders_own(error);
         if refused && self.letters.count() == raised {
-            dead_letter::write_command(self.letters, self.registry.catalog(), delivered, error);
+            dead_letter::write_command(
+                self.letters,
+                self.kernel.registry().catalog(),
+                delivered,
+                error,
+            );
         }
         refused
     }
@@ -2871,7 +2472,9 @@ impl<'k> Run<'k> {
             return Ok(());
         }
         let store = |e| StepError::Kernel(KernelError::Store(e));
-        let skips = |a: &&Advance<'_>| self.failure_of(a.handler).mode == OnHandlerFailure::Skip;
+        let skips = |a: &&Advance<'_>| {
+            self.kernel.failure_setting(a.handler).mode == OnHandlerFailure::Skip
+        };
         let (past, held): (Vec<&Advance<'_>>, Vec<&Advance<'_>>) =
             positions.iter().partition(skips);
         if !past.is_empty() {
@@ -2902,9 +2505,15 @@ impl<'k> Run<'k> {
     /// The halt alerted and gauged when the write that has just parked a
     /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
     pub(super) async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        let sources = halt_sources(self.registry, &self.memory, handler);
-        let setting = self.failure_of(handler);
-        alert_if_halted(port, handler, (setting, &sources), self.metrics).await;
+        let sources = halt_sources(self.kernel.registry(), &self.kernel.memory, handler);
+        let setting = self.kernel.failure_setting(handler);
+        alert_if_halted(
+            port,
+            handler,
+            (setting, &sources),
+            self.kernel.measured_by(),
+        )
+        .await;
     }
 
     /// The stream `handler`'s failure found after its outbox write parks,
@@ -2919,7 +2528,7 @@ impl<'k> Run<'k> {
         at: Option<(&'c Cover, u64)>,
     ) -> Option<&'c Cover> {
         let (stream, _) = at?;
-        if self.failure_of(handler).mode == OnHandlerFailure::Skip {
+        if self.kernel.failure_setting(handler).mode == OnHandlerFailure::Skip {
             return None;
         }
         Some(stream)
@@ -2991,7 +2600,7 @@ impl<'k> Run<'k> {
                 if self.letters.count() == raised {
                     dead_letter::write_command(
                         self.letters,
-                        self.registry.catalog(),
+                        self.kernel.registry().catalog(),
                         delivered,
                         &error,
                     );
@@ -3111,7 +2720,7 @@ impl<'k> Run<'k> {
     /// ([`Order::check`]): a refusal callback's answer holding it is its
     /// bug, dead-lettered rejected_refusal before anything is sent.
     fn malformed(&self, orders: &[Order]) -> Option<crate::Malformed> {
-        let catalog = self.registry.catalog();
+        let catalog = self.kernel.registry().catalog();
         orders.iter().find_map(|order| order.check(catalog).err())
     }
 
@@ -3164,7 +2773,7 @@ impl<'k> Run<'k> {
     ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
         let trigger = delivered.causation().cloned().unwrap_or_default();
         let source = trigger.stream.clone().unwrap_or_default();
-        let catalog = self.registry.catalog();
+        let catalog = self.kernel.registry().catalog();
         // Each output names the triggering event by its page of the handed
         // book (decision 14.141).
         for output in &answer.outputs {
@@ -3238,7 +2847,11 @@ impl<'k> Run<'k> {
     ) -> Result<Stepped, Failure<Rejected>> {
         let kernel = Failure::Kernel;
         let store = |e| kernel(KernelError::Store(e));
-        if let Some(remote) = self.registry.remote_coordinator(command.aggregate()) {
+        if let Some(remote) = self
+            .kernel
+            .registry()
+            .remote_coordinator(command.aggregate())
+        {
             let forwarded = forward(remote, &command, self.letters).await?;
             if !positions.is_empty() {
                 port.write_positions(positions).await.map_err(store)?;
@@ -3249,7 +2862,7 @@ impl<'k> Run<'k> {
             return Ok(Stepped::Nothing);
         }
         let cover = command.cover().clone();
-        let novel = match deduplicate(port, self.registry, command).await? {
+        let novel = match deduplicate(port, self.kernel.registry(), command).await? {
             Deduplicated::Duplicate { events } => {
                 if !positions.is_empty() {
                     port.write_positions(positions).await.map_err(store)?;
@@ -3261,7 +2874,13 @@ impl<'k> Run<'k> {
             }
             Deduplicated::Novel(novel) => novel,
         };
-        let contextual = load(port, *novel, self.registry, self.window_cap).await?;
+        let contextual = load(
+            port,
+            *novel,
+            self.kernel.registry(),
+            self.kernel.window_capped_at(),
+        )
+        .await?;
         let head = contextual.head();
         let decided = self.decided(&contextual).await?;
         let (pages, snapshot, history) = (decided.pages, decided.snapshot, decided.history);
@@ -3273,7 +2892,7 @@ impl<'k> Run<'k> {
         }
         port.typing(&decided.typed);
         let since = contextual.snapshot_sequence();
-        let state = (self.snapshots).judged(&cover.aggregate, since, snapshot.as_ref());
+        let state = (self.kernel.snapshots()).judged(&cover.aggregate, since, snapshot.as_ref());
         port.write(&cover, head, (&pages, state), positions)
             .await
             .map_err(store)?;
@@ -3339,59 +2958,6 @@ fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
     matches!(failure, Failure::Kernel(error) if senders_own(error) || unparsed_output(error))
 }
 
-/// The aggregates event handler `handler` reads, over which its park
-/// marks are counted: the registry's, else those of the bus `memory`
-/// holds that serves it; none when neither knows it.
-fn halt_sources(registry: &Registry, memory: &RuntimeMemory, handler: &str) -> Vec<String> {
-    match registry.sources_of(handler) {
-        sources if !sources.is_empty() => sources,
-        _ => (memory.served_by(handler))
-            .and_then(|standing| standing.sources(handler))
-            .unwrap_or_default(),
-    }
-}
-
-/// Whether `handler`, under `setting`, is halted now (decision 14.176):
-/// its streams of `sources` that the park marks `port` reads hold call
-/// for a halt. Under SKIP nothing is read: SKIP never halts.
-async fn halted_by_marks<S: Store>(
-    port: &mut StorePort<'_, S>,
-    handler: &str,
-    (setting, sources): (FailureSetting, &[String]),
-) -> Result<bool, StoreError> {
-    if setting.mode == OnHandlerFailure::Skip {
-        return Ok(false);
-    }
-    let held = port.held_streams(handler, sources).await?;
-    Ok(setting.halts_at(held.len()))
-}
-
-/// `handler`'s halt alerted (decision 14.163) and gauged on `metrics`
-/// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt)
-/// when the write that has just parked one of its streams leaves it
-/// halted under `setting`: its parked streams of `sources`, read after
-/// the write, call for it (decision 14.176). A release landing before the
-/// read may leave it within its bound: then it is not halted, and nothing
-/// is alerted. A store that cannot be read alerts nothing; its failure is
-/// the next read's.
-async fn alert_if_halted<S: Store>(
-    port: &mut StorePort<'_, S>,
-    handler: &str,
-    (setting, sources): (FailureSetting, &[String]),
-    metrics: &dyn Metrics,
-) {
-    if setting.mode == OnHandlerFailure::Skip {
-        return;
-    }
-    let Ok(held) = port.held_streams(handler, sources).await else {
-        return;
-    };
-    if setting.halts_at(held.len()) {
-        log::halted(handler, setting.park_bound.get(), held.len());
-        metrics.handler_halted(handler, true);
-    }
-}
-
 /// Whether `error`, a destination's answer to an event handler's output,
 /// rejects it as the sender's own failure (decision 14.163;
 /// command-handling.md §3): malformed (INVALID_ARGUMENT from its
@@ -3441,95 +3007,6 @@ fn edition_ended(failure: &Failure<Rejected>) -> bool {
         _ => return false,
     };
     angzarr_coordinator_base::rules::skips_fact(reason)
-}
-
-/// Everything a call or a step recorded, every stream, after commit:
-/// angzarr's `CommandResponse.events`, one `EventBook` per stream here,
-/// since a step's outputs touch several. It holds the pages as written, and each stream's
-/// history as its last step loaded it; their typed events and states are
-/// decoded only when asked for ([`Recorded::events`], [`Recorded::state`]).
-#[derive(Default)]
-pub struct Recorded {
-    /// Each stream a step decided on, as that stream's last step left it:
-    /// the history it loaded, then what it wrote.
-    histories: Vec<(Cover, History)>,
-    /// One book per stream touched, in the order first touched: the pages
-    /// appended, `next_sequence` the new length.
-    books: Vec<EventBook>,
-    /// Each step's events, one book per step that wrote any, in the order
-    /// written.
-    steps: Vec<EventBook>,
-    /// The dead letters the chain's steps and its projectors wrote.
-    dead_letters: Vec<DeadLetter>,
-}
-
-impl Recorded {
-    /// Each committed step's events, one book per step (a step that wrote
-    /// no event is not listed), in the order written: a call's, its
-    /// command's alone (its receivers are the bus's, decision 14.171); a
-    /// step the bus ran, each output's and refusal fact's it sent.
-    pub fn steps(&self) -> &[EventBook] {
-        &self.steps
-    }
-
-    /// What the chain appended, as `EventBook`s: every page with its
-    /// `EventMeta`.
-    pub fn books(&self) -> &[EventBook] {
-        &self.books
-    }
-
-    /// The events the chain recorded in `stream`, decoded as `D`'s
-    /// ([`Stream::decode_book`]), when asked: none for a stream the chain
-    /// did not touch; [`KernelError::Replay`] for one that is not a `D`
-    /// stream.
-    pub fn events<D: Aggregate>(
-        &self,
-        stream: &Cover,
-        registry: &Registry,
-    ) -> Result<Vec<Envelope<D::Event>>, KernelError> {
-        match self.books.iter().find(|b| b.cover.as_ref() == Some(stream)) {
-            Some(book) => Stream::<D>::decode_book(book, registry),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    /// The dead letters the chain's steps and its projectors wrote, whole
-    /// and keyed as the store keeps them (owner ruling Q5).
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        &self.dead_letters
-    }
-
-    /// The state of the `D` stream `stream` as the chain left it: the
-    /// history its last step in the chain was decided on, then what that
-    /// step wrote, folded as replay folds it ([`Stream::resume`],
-    /// [`Stream::replay`]), the history as its aggregate's upcast port
-    /// answered it for that step (a sidecar's answer included). From the commit itself: never read after it, so
-    /// a write landing after the commit is not in it. `None` for a stream
-    /// no step of the chain decided on (one of an aggregate in another
-    /// process included); [`KernelError::Replay`] for a stream that is not
-    /// a `D` stream. The originating command's stream has a state even
-    /// when its decision recorded no event.
-    pub fn state<D: Aggregate>(
-        &self,
-        stream: &Cover,
-        registry: &Registry,
-    ) -> Result<Option<D::State>, KernelError> {
-        let Some((cover, history)) = self.histories.iter().find(|(cover, _)| cover == stream)
-        else {
-            return Ok(None);
-        };
-        let (_, _, state) = history.stream::<D>(cover.clone(), registry)?.into_parts();
-        Ok(Some(state))
-    }
-
-    /// `history`, the stream `cover` as a step left it, in place of any
-    /// earlier step's.
-    fn keep(&mut self, cover: &Cover, history: History) {
-        match self.histories.iter_mut().find(|(kept, _)| kept == cover) {
-            Some((_, kept)) => *kept = history,
-            None => self.histories.push((cover.clone(), history)),
-        }
-    }
 }
 
 // A bus's handlers through the kernel: a served projector's item, and a

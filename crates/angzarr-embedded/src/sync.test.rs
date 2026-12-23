@@ -8,6 +8,7 @@
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
+use crate::Settings;
 use std::future::Future;
 use std::pin::{pin, Pin};
 use std::sync::{Arc, Mutex};
@@ -179,7 +180,7 @@ fn with_views(views: &[&View]) -> Registry {
 /// A store holding account 1, opened (sequences 0 and 1).
 fn store() -> MemoryStore {
     let store = MemoryStore::new();
-    opened(&store, &registry(), 1, 0);
+    opened(&store, &Arc::new(registry()), 1, 0);
     store
 }
 
@@ -241,9 +242,11 @@ impl crate::Time for Timer {
 fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     let barrier = Barrier::default();
     let view = View::held("balances", &barrier);
-    let registry = with_views(&[&view]);
-    let timer = Timer::never();
-    let kernel = crate::Driven::new(Kernel::new(&registry).time_with(&timer));
+    let registry = Arc::new(with_views(&[&view]));
+    let timer = Arc::new(Timer::never());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).time_with(timer.clone()),
+    ));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -285,8 +288,8 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
 #[test]
 fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_once() {
     let (balances, audit) = (View::named("balances"), View::named("audit"));
-    let registry = with_views(&[&audit, &balances]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&audit, &balances]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances", "audit", "balances"]);
@@ -309,8 +312,8 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
 #[test]
 fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
     let (balances, other) = (View::named("balances"), View::named("other"));
-    let registry = with_views(&[&balances, &other]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&balances, &other]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -327,9 +330,11 @@ fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
 #[test]
 fn a_projector_that_answers_at_once_starts_no_timer() {
     let view = View::named("balances");
-    let registry = with_views(&[&view]);
-    let timer = Timer::firing();
-    let kernel = crate::Driven::new(Kernel::new(&registry).time_with(&timer));
+    let registry = Arc::new(with_views(&[&view]));
+    let timer = Arc::new(Timer::firing());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).time_with(timer.clone()),
+    ));
     let store = store();
 
     kernel
@@ -350,8 +355,8 @@ fn a_projector_that_answers_at_once_starts_no_timer() {
 #[test]
 fn a_duplicate_redelivery_answers_the_same_events_and_a_projection_covering_them_by_position() {
     let view = View::named("balances");
-    let registry = with_views(&[&view]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&view]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -403,15 +408,15 @@ fn a_duplicate_redelivery_answers_the_same_events_and_a_projection_covering_them
 #[test]
 fn a_named_projector_a_concurrent_drive_handed_the_event_first_is_not_handed_it_again() {
     let view = View::named("balances");
-    let registry: &'static Registry = Box::leak(Box::new(with_views(&[&view])));
-    let kernel = crate::Driven::new(Kernel::new(registry));
+    let registry = Arc::new(with_views(&[&view]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = crate::testing::FaultyStore::new(store());
-    crate::toys::caught_up(&store, registry, &cover("account", 1));
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let since = angzarr_ports::Changes::changes_cursor(store.inner())
         .ready()
         .ok();
     store.before(crate::testing::At::Position, move |inner: &MemoryStore| {
-        let other = crate::Driven::new(Kernel::new(registry));
+        let other = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
         other
             .drive(inner, since.as_ref(), None)
             .ready()
@@ -439,8 +444,8 @@ fn a_named_projector_a_concurrent_drive_handed_the_event_first_is_not_handed_it_
 #[test]
 fn a_handle_duplicate_still_runs_no_projector() {
     let view = View::named("balances");
-    let registry = with_views(&[&view]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&view]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -481,8 +486,8 @@ fn refused(
 #[test]
 fn naming_no_projector_is_refused_before_anything_runs() {
     let view = View::named("balances");
-    let registry = with_views(&[&view]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&view]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
 
     let failure = kernel
@@ -507,7 +512,8 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
     registry
         .handler_projector(&["ledger"], ledger_view.clone())
         .unwrap();
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(registry);
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
 
     for name in ["ledger-totals", "nobody"] {
@@ -534,8 +540,8 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
 
 #[test]
 fn a_malformed_book_is_refused_as_handle_refuses_it() {
-    let registry = with_views(&[&View::named("balances")]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&View::named("balances")]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     let failure = kernel
         .handle_sync(
@@ -569,9 +575,11 @@ fn view_store_down() -> CodedError {
 fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_resend_waits_again() {
     let view = View::named("balances");
     view.fail_with(Some(view_store_down()));
-    let registry = with_views(&[&view]);
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
+    let registry = Arc::new(with_views(&[&view]));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -640,9 +648,9 @@ fn a_later_named_projectors_own_failure_never_displaces_the_first() {
     let second = View::named("statements");
     second.fail_with(Some(CodedError::bug("toy-statements-down", [])));
     let third = View::named("audit");
-    let registry = with_views(&[&first, &second, &third]);
+    let registry = Arc::new(with_views(&[&first, &second, &third]));
     let named = names(&["balances", "statements", "audit"]);
-    let failure = Kernel::new(&registry)
+    let failure = Kernel::new(Settings::new(registry.clone()))
         .handle_sync(&store(), deposit(3, 25), &named, &at(30))
         .ready()
         .err();
@@ -710,8 +718,11 @@ fn a_named_projector_that_fails_is_tried_once() {
     };
     let mut registry = registry();
     registry.handler_projector(&["account"], counting).unwrap();
-    let timer = Timer::firing();
-    let kernel = crate::Driven::new(Kernel::new(&registry).time_with(&timer));
+    let registry = Arc::new(registry);
+    let timer = Arc::new(Timer::firing());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).time_with(timer.clone()),
+    ));
     let store = store();
     kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
@@ -756,16 +767,16 @@ impl crate::toys::Named for Counting {
 fn a_named_projector_still_running_at_the_deadline_fails_the_call_its_decision_committed() {
     let barrier = Barrier::default();
     let view = View::held("balances", &barrier);
-    let registry = with_views(&[&view]);
-    let log = MemoryDeadLetters::new();
-    let timer = Timer::firing();
+    let registry = Arc::new(with_views(&[&view]));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let timer = Arc::new(Timer::firing());
     let deadline = Duration::from_millis(250);
-    let kernel = crate::Driven::new(
-        Kernel::new(&registry)
-            .log_with(&log)
-            .time_with(&timer)
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .time_with(timer.clone())
             .sync_within(Some(deadline)),
-    );
+    ));
     let store = store();
 
     let (names, sampled) = (names(&["balances"]), at(30));
@@ -792,9 +803,13 @@ fn a_named_projector_still_running_at_the_deadline_fails_the_call_its_decision_c
 fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     let barrier = Barrier::default();
     let view = View::held("balances", &barrier);
-    let registry = with_views(&[&view]);
-    let timer = Timer::firing();
-    let kernel = crate::Driven::new(Kernel::new(&registry).time_with(&timer).sync_within(None));
+    let registry = Arc::new(with_views(&[&view]));
+    let timer = Arc::new(Timer::firing());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone())
+            .time_with(timer.clone())
+            .sync_within(None),
+    ));
     let store = store();
 
     let (names, sampled) = (names(&["balances"]), at(30));
@@ -817,30 +832,33 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
 /// and a deadline set is the one set, whichever is given first.
 #[test]
 fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
-    let registry = registry();
-    let timer = Timer::never();
+    let registry = Arc::new(registry());
+    let timer = Arc::new(Timer::never());
     assert_eq!(DEFAULT_SYNC_DEADLINE, Duration::from_secs(30));
     assert_eq!(
-        Kernel::new(&registry).time_with(&timer).sync_deadline(),
+        Kernel::new(Settings::new(registry.clone()).time_with(timer.clone())).sync_deadline(),
         Some(DEFAULT_SYNC_DEADLINE)
     );
     assert_eq!(
-        Kernel::new(&registry).sync_deadline(),
+        Kernel::new(Settings::new(registry.clone())).sync_deadline(),
         None,
         "without the host's time the kernel times nothing"
     );
-    let set = crate::Driven::new(Kernel::new(&registry).sync_within(Some(Duration::from_secs(2))));
+    let set = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).sync_within(Some(Duration::from_secs(2))),
+    ));
     assert_eq!(set.sync_deadline(), Some(Duration::from_secs(2)));
-    let set_first =
-        crate::Driven::new((Kernel::new(&registry).sync_within(None)).time_with(&timer));
+    let set_first = crate::Driven::new(Kernel::new(
+        Settings::new(registry).sync_within(None).time_with(timer),
+    ));
     assert_eq!(set_first.sync_deadline(), None);
 }
 
 #[test]
 fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
     let view = View::named("balances");
-    let registry = with_views(&[&view]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&view]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     let nothing = command(cover("account", 1), AccountCmd::Sweep.to_any()).id(3);
 
@@ -869,8 +887,8 @@ fn handle_sync_is_a_send_future_over_a_send_store() {
     fn send<T: Send>(t: T) -> T {
         t
     }
-    let registry = with_views(&[&View::named("balances")]);
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(with_views(&[&View::named("balances")]));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     let names = names(&["balances"]);
     let synced = send(kernel.handle_sync(&store, deposit(3, 25), &names, &at(30)))
@@ -907,10 +925,13 @@ fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
         code: Code::Internal,
         ..view_store_down()
     }));
-    let registry = with_views(&[&balances, &other]);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(with_views(&[&balances, &other]));
+    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -950,7 +971,8 @@ impl crate::toys::Named for Panicking {
 fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     let mut registry = registry();
     registry.handler_projector(&["account"], Panicking).unwrap();
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let registry = Arc::new(registry);
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
 
     let failure = kernel

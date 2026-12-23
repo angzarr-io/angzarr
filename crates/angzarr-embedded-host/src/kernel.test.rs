@@ -14,11 +14,13 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandPage, ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
 };
+use angzarr_embedded::Settings;
 use angzarr_embedded::{
     Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
     Misconfigured, Recovery, Registry, Sampled, StreamRef, Timestamp, DEAD_LETTER_PREFIX,
 };
 use angzarr_ports::memory::MemoryStore;
+use std::sync::Arc;
 
 use super::Host;
 use crate::fake_child::{aggregate, config, mode, noted};
@@ -167,9 +169,10 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let rules_version = host
         .handler("player")
         .unwrap()
@@ -223,9 +226,12 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
                 }),
         )
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = angzarr_embedded::Driven::new(Kernel::new(&registry).log_with(&log));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = angzarr_embedded::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -253,9 +259,10 @@ fn a_remote_refusal_is_the_refused_answer() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let answer = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Refuse")),
@@ -286,9 +293,10 @@ fn a_remote_internal_failure_under_its_own_code_is_a_dead_lettered_bug() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let failed = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Break")),
@@ -364,6 +372,7 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let handler = host.handler("player").unwrap();
     let first = registry
         .catalog()
@@ -401,8 +410,8 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     );
 
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.SitDown")),

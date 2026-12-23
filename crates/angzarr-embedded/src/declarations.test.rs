@@ -12,11 +12,13 @@
 //! answering what each test scripts, against a descriptor each test writes
 //! as angzarr-build would generate it.
 
+use crate::Settings;
 use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
+use std::sync::Arc;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, coded, command, cover, fact, Edit};
@@ -206,10 +208,10 @@ fn assert_undeclared_event(coded: &CodedError, component: &str, input: &str, eve
 #[test]
 fn an_aggregate_answered_with_an_output_is_a_bug() {
     let order = Order::answering(Scripted::Sends(CANCEL_ORDER), REGISTERED);
-    let registry = registry_of(order, aggregate_descriptor());
+    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let book = command(stream(), any(ADD_ITEM)).id(1);
     let failure = kernel
         .handle_any(&store, book, &at(10))
@@ -231,10 +233,10 @@ fn an_aggregate_answered_with_an_output_is_a_bug() {
 #[test]
 fn an_aggregates_event_naming_a_cause_is_a_bug() {
     let order = Order::answering(Scripted::Caused(0), REGISTERED);
-    let registry = registry_of(order, aggregate_descriptor());
+    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let book = command(stream(), any(ADD_ITEM)).id(1);
     let failure = kernel
         .handle_any(&store, book, &at(10))
@@ -255,10 +257,10 @@ fn an_aggregates_event_naming_a_cause_is_a_bug() {
 #[test]
 fn a_command_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
     let order = Order::answering(Scripted::Events(vec![ITEM_ADDED, ORDER_CLOSED]), REGISTERED);
-    let registry = registry_of(order, aggregate_descriptor());
+    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let book = command(stream(), any(ADD_ITEM)).id(1);
     let failure = kernel
         .handle_any(&store, book, &at(10))
@@ -278,10 +280,10 @@ fn a_command_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
 #[test]
 fn a_fact_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
     let order = Order::answering(Scripted::Events(vec![ORDER_CLOSED]), REGISTERED);
-    let registry = registry_of(order, aggregate_descriptor());
+    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let book = fact(stream(), any(PAYMENT_NOTED), "payment-1");
     let Err(failure) = kernel.record_any(&store, book, &at(10)).ready() else {
         panic!("a failure, not a recorded fact");
@@ -295,10 +297,10 @@ fn a_fact_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
 #[test]
 fn a_fact_answered_with_the_events_its_emits_lists_is_recorded() {
     let order = Order::answering(Scripted::Events(vec![PAYMENT_RECORDED]), REGISTERED);
-    let registry = registry_of(order, aggregate_descriptor());
+    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let book = fact(stream(), any(PAYMENT_NOTED), "payment-1");
     kernel
         .record_any(&store, book, &at(10))
@@ -312,10 +314,10 @@ fn a_fact_answered_with_the_events_its_emits_lists_is_recorded() {
 #[test]
 fn an_empty_emits_accepts_an_answer_of_no_events() {
     let order = Order::answering(Scripted::Events(Vec::new()), REGISTERED);
-    let registry = registry_of(order, aggregate_descriptor());
+    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let book = command(stream(), any(NOTE_SEEN)).id(1);
     kernel
         .handle_any(&store, book, &at(10))
@@ -329,10 +331,10 @@ fn an_empty_emits_accepts_an_answer_of_no_events() {
 #[test]
 fn an_empty_emits_refuses_any_event_as_undeclared() {
     let order = Order::answering(Scripted::Events(vec![ITEM_ADDED]), REGISTERED);
-    let registry = registry_of(order, aggregate_descriptor());
+    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
     let book = command(stream(), any(NOTE_SEEN)).id(1);
     let failure = kernel
         .handle_any(&store, book, &at(10))
@@ -352,10 +354,10 @@ fn an_answer_from_another_build_is_a_version_mismatch_not_an_undeclared_answer()
         Scripted::Events(vec!["toy.order.v1.OrderArchived"]),
     ] {
         let order = Order::answering(answer, "1.5.0+build.9");
-        let registry = registry_of(order, aggregate_descriptor());
+        let registry = Arc::new(registry_of(order, aggregate_descriptor()));
         let store = MemoryStore::new();
-        let log = MemoryDeadLetters::new();
-        let kernel = Kernel::new(&registry).log_with(&log);
+        let log = Arc::new(MemoryDeadLetters::new());
+        let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
         let book = command(stream(), any(CANCEL_ORDER)).id(1);
         let failure = kernel
             .handle_any(&store, book, &at(10))

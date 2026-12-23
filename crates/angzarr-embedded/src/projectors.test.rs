@@ -7,6 +7,7 @@
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
+use crate::Settings;
 use std::sync::{Arc, Mutex};
 
 use coded_diagnostic::Diagnostic as _;
@@ -82,25 +83,30 @@ impl crate::toys::Named for Books {
 /// driven bus: what the call answered, and the failures the bus reported.
 fn reported<D: Aggregate>(
     store: &MemoryStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     seconds: i64,
 ) -> (
     Result<Answer, Failure<std::convert::Infallible>>,
     Vec<angzarr_bus::Failed>,
 ) {
-    let (log, reports) = (MemoryDeadLetters::new(), crate::toys::Reports::new());
-    let answered = crate::Driven::new(Kernel::new(registry).log_with(&log))
-        .told(reports.told())
-        .handle::<D, _>(store, book, &at(seconds))
-        .ready();
+    let (log, reports) = (
+        Arc::new(MemoryDeadLetters::new()),
+        crate::toys::Reports::new(),
+    );
+    let answered = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told())
+    .handle::<D, _>(store, book, &at(seconds))
+    .ready();
     (answered, reports.failed())
 }
 
 /// [`reported`]'s answer alone.
 fn handled<D: Aggregate>(
     store: &MemoryStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     seconds: i64,
 ) -> Result<Answer, Failure<std::convert::Infallible>> {
@@ -122,6 +128,7 @@ fn a_projectors_failure_is_reported_and_the_events_stay_committed() {
     registry
         .handler_projector(&["account"], Books::failing("balances"))
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let (answered, failures) = reported::<Account>(&store, &registry, open(), 1);
     assert_eq!(failures.len(), 1, "{failures:?}");
@@ -155,6 +162,7 @@ fn a_projectors_failure_does_not_stop_the_others() {
         .unwrap()
         .handler_projector(&["account"], trail.clone())
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let (answered, failures) = reported::<Account>(&store, &registry, open(), 1);
     assert!(answered.is_ok(), "the call's own answer: {answered:?}");
@@ -175,6 +183,7 @@ fn a_hand_written_projector_projects_the_aggregates_it_is_registered_for() {
     registry
         .handler_projector(&["account", "ledger"], books.clone())
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     handled::<Account>(&store, &registry, open(), 1).unwrap();
     let record = ledger::Record {
@@ -264,6 +273,7 @@ fn every_projector_of_a_book_shares_its_payloads_allocation() {
     registry
         .handler_projector(&["account"], second.clone())
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     handled::<Account>(&store, &registry, open(), 1).unwrap();
     let deposit = command(cover("account", 1), AccountCmd::Deposit(70).to_any()).id(2);

@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -22,7 +23,7 @@ const READER: &str = "reader";
 /// `at`, as another instance left it.
 fn store_at(at: u64) -> MemoryStore {
     let store = MemoryStore::new();
-    opened(&store, &registry(), 1, 0);
+    opened(&store, &Arc::new(registry()), 1, 0);
     let account = cover("account", 1);
     let stream = StreamRef::try_from(&account).unwrap();
     let marks = [Mark {
@@ -558,7 +559,7 @@ fn publishing<'a>(
 /// commit to it.
 fn committing() -> (MemoryStore, Cover, Vec<EventPage>) {
     let opened_elsewhere = MemoryStore::new();
-    opened(&opened_elsewhere, &registry(), 1, 0);
+    opened(&opened_elsewhere, &Arc::new(registry()), 1, 0);
     let account = cover("account", 1);
     let pages = crate::toys::pages(&opened_elsewhere, &account);
     (MemoryStore::new(), account, pages)

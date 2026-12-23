@@ -71,7 +71,7 @@ sqlite = ["dep:angzarr-store-sqlite"]
 # SDK, no exporter; the application installs its provider); the one
 # dependency it adds is `opentelemetry`. OFF by default: the host opts in,
 # and without it the kernel measures through what the host hands it
-# (`Kernel::metrics`), else nothing, so a host that brings its own measures
+# (`Settings::metrics`), else nothing, so a host that brings its own measures
 # (a browser's) links no metrics API.
 opentelemetry = ["angzarr-ports/opentelemetry"]
 # The kernel's test support (`angzarr_embedded::testing`), for an

@@ -5,7 +5,9 @@ mod dedup {
     //! costs. No claims, no fingerprints, no commands table.
     use crate::toys::prelude::*;
     use crate::v1::DeliveryOutcome;
+    use crate::Settings;
     use crate::{Handled, Payload};
+    use std::sync::Arc;
 
     use crate::toys::{
         accepted, at, command, cover, fact, handle, opened, payloads, record, registry, AccountCmd,
@@ -18,7 +20,7 @@ mod dedup {
 
     #[test]
     fn a_retried_command_is_a_duplicate_answered_with_its_events() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
 
@@ -50,7 +52,7 @@ mod dedup {
 
     #[test]
     fn a_zero_event_decision_is_decided_again() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
 
@@ -85,7 +87,7 @@ mod dedup {
     #[cfg(feature = "purge")]
     #[test]
     fn a_creating_command_redelivered_after_a_purge_creates_its_stream_again() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let stream = cover("account", 1);
         let open = || command(stream.clone(), AccountCmd::Open.to_any()).id(5);
@@ -116,7 +118,7 @@ mod dedup {
 
     #[test]
     fn a_reused_command_id_with_another_payload_is_answered_with_the_first() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
 
@@ -139,7 +141,7 @@ mod dedup {
 
     #[test]
     fn the_same_command_id_to_another_stream_is_another_command() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         opened(&store, &registry, 2, 100);
@@ -155,7 +157,7 @@ mod dedup {
 
     #[test]
     fn a_redelivered_fact_is_a_duplicate() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
         let payment = || {
@@ -182,7 +184,7 @@ mod dedup {
 
     #[test]
     fn a_rejection_leaves_nothing_and_a_retry_runs_again() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let early = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(4);
 
@@ -310,7 +312,7 @@ mod dedup {
         // that commits between the retry's two reads is seen by the lookup.
         // (Looked up first, the retry would find nothing, then load the head
         // after the original's events and append again.)
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let before = pages(&store, &cover("account", 1)).len() as u64;
@@ -318,8 +320,8 @@ mod dedup {
             handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap(),
         );
 
-        let log = crate::MemoryDeadLetters::new();
-        let kernel = crate::Kernel::new(&registry).log_with(&log);
+        let log = Arc::new(crate::MemoryDeadLetters::new());
+        let kernel = crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
         let racing = CommitLandsAfterFirstRead {
             store: store.clone(),
             before,
@@ -344,6 +346,7 @@ mod pipeline {
     //! boundary by sending something that two adjacent steps would answer
     //! differently.
     use crate::toys::prelude::*;
+    use std::sync::Arc;
 
     use super::super::{steps::Coordinator, Deduplicated};
     use crate::v1::DeliveryOutcome;
@@ -366,7 +369,7 @@ mod pipeline {
 
     #[test]
     fn an_applied_retry_is_a_duplicate_whatever_its_expected_sequence() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
 
@@ -393,7 +396,7 @@ mod pipeline {
 
     #[test]
     fn a_malformed_retry_of_an_applied_command_is_still_malformed() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         accepted(handle::<Account>(&store, &registry, deposit(3), &at(20)).unwrap());
@@ -417,7 +420,7 @@ mod pipeline {
 
     #[test]
     fn an_unknown_command_type_is_refused_at_decode() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let unknown = || command(cover("account", 1), pack(&account::v9::Bonus { cents: 1 }));
@@ -462,7 +465,7 @@ mod pipeline {
 
     #[test]
     fn the_coordinator_runs_dedup_then_load_then_decode() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let mut coordinator = Coordinator::new(&store, &registry);
@@ -501,7 +504,7 @@ mod pipeline {
 
     #[test]
     fn the_coordinator_refuses_an_expected_sequence_not_the_head_at_load() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let mut coordinator = Coordinator::new(&store, &registry);
@@ -528,7 +531,7 @@ mod pipeline {
 
     #[test]
     fn the_coordinators_decision_commits_to_its_stream() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let log = crate::MemoryDeadLetters::new();
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
@@ -597,6 +600,8 @@ mod snapshot {
     //! Snapshots: a framework optimisation, never business data. Used only
     //! under the current rules version and state type.
     use crate::toys::prelude::*;
+    use crate::Settings;
+    use std::sync::Arc;
 
     use super::super::{steps::Coordinator, Deduplicated};
     use crate::v1::Snapshot;
@@ -643,8 +648,8 @@ mod snapshot {
 
     /// Account 1's cents as a kernel keeping states in `cache` loads it.
     fn cents_cached(store: &MemoryStore, cache: &crate::StateCache) -> i64 {
-        let registry = registry();
-        let kernel = crate::Kernel::new(&registry).state_cache(cache.clone());
+        let registry = Arc::new(registry());
+        let kernel = crate::Kernel::new(Settings::new(registry.clone()).state_cache(cache.clone()));
         let loaded = kernel
             .load::<Account, _>(store, &cover("account", 1))
             .ready();
@@ -658,7 +663,7 @@ mod snapshot {
     #[test]
     fn a_cached_state_is_used_before_the_stores_snapshot_under_its_checks() {
         let store = MemoryStore::new();
-        opened(&store, &registry(), 1, 100);
+        opened(&store, &Arc::new(registry()), 1, 100);
         let stream = cover("account", 1);
         angzarr_ports::contract::put_snapshot(&store, sref(&stream), &poisoned("v2", 999))
             .ready()
@@ -682,7 +687,7 @@ mod snapshot {
     #[test]
     fn a_cached_state_past_the_head_is_forgotten() {
         let store = MemoryStore::new();
-        opened(&store, &registry(), 1, 100);
+        opened(&store, &Arc::new(registry()), 1, 100);
         let stream = cover("account", 1);
         let cache = crate::StateCache::new(64 * 1024);
         let ahead = Snapshot {
@@ -699,14 +704,16 @@ mod snapshot {
     /// Guards a cache the policy gates.
     #[test]
     fn a_committed_state_is_cached_whatever_the_policy() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let cache = crate::StateCache::new(64 * 1024);
         let rarely = crate::SnapshotPolicy::every(std::num::NonZeroU64::new(100).unwrap());
-        let kernel = crate::Kernel::new(&registry)
-            .on_retryable(crate::toys::no_retries())
-            .snapshot_policy(&rarely)
-            .state_cache(cache.clone());
+        let kernel = crate::Kernel::new(
+            Settings::new(registry.clone())
+                .on_retryable(crate::toys::no_retries())
+                .snapshot_policy(rarely.clone())
+                .state_cache(cache.clone()),
+        );
         let stream = cover("account", 1);
         for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(7))] {
             let book = command(stream.clone(), cmd.to_any()).id(id);
@@ -723,7 +730,7 @@ mod snapshot {
 
     #[test]
     fn a_snapshot_under_another_rules_version_is_discarded() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
 
@@ -756,7 +763,7 @@ mod snapshot {
 
     #[test]
     fn a_snapshot_of_another_state_type_is_discarded() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let foreign = Snapshot {
@@ -778,7 +785,7 @@ mod snapshot {
     #[test]
     fn a_snapshot_at_or_past_the_head_is_not_used() {
         use crate::toys::handle;
-        let registry = registry();
+        let registry = Arc::new(registry());
         for sequence in [2, 5] {
             let store = MemoryStore::new();
             opened(&store, &registry, 1, 100);
@@ -811,7 +818,7 @@ mod snapshot {
     #[test]
     fn the_state_a_command_returns_is_written_as_the_snapshot() {
         use crate::toys::handle;
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let stream = cover("account", 1);
         let stored = || store.read_snapshot(sref(&stream)).ready().unwrap();
@@ -902,7 +909,7 @@ mod snapshot {
     #[test]
     fn a_build_taking_no_snapshots_folds_the_whole_history_past_a_stored_one() {
         let store = MemoryStore::new();
-        opened(&store, &registry(), 1, 100);
+        opened(&store, &Arc::new(registry()), 1, 100);
         let stream = cover("account", 1);
         assert!(
             store
@@ -929,7 +936,8 @@ mod snapshot {
                 |table| table,
             )
             .unwrap();
-        let (loaded, head) = crate::Kernel::new(&plain)
+        let plain = Arc::new(plain);
+        let (loaded, head) = crate::Kernel::new(Settings::new(plain.clone()))
             .load::<UnsnapshottedAccount, _>(&store, &stream)
             .ready()
             .unwrap();
@@ -961,12 +969,14 @@ mod snapshot {
         store: &MemoryStore,
         books: impl IntoIterator<Item = (u128, AccountCmd)>,
     ) -> Vec<Option<u64>> {
-        let registry = registry();
-        let log = crate::MemoryDeadLetters::new();
-        let kernel = crate::Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(crate::toys::no_retries())
-            .snapshot_policy(policy);
+        let registry = Arc::new(registry());
+        let log = Arc::new(crate::MemoryDeadLetters::new());
+        let kernel = crate::Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(crate::toys::no_retries())
+                .snapshot_policy(policy.clone()),
+        );
         let stream = cover("account", 1);
         books
             .into_iter()
@@ -1017,12 +1027,14 @@ mod snapshot {
     /// one write that appends its events; one that is not due is in none.
     #[test]
     fn a_due_snapshot_is_in_the_write_of_its_events() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
         let policy = crate::SnapshotPolicy::every(every(2));
-        let kernel = crate::Kernel::new(&registry)
-            .on_retryable(crate::toys::no_retries())
-            .snapshot_policy(&policy);
+        let kernel = crate::Kernel::new(
+            Settings::new(registry.clone())
+                .on_retryable(crate::toys::no_retries())
+                .snapshot_policy(policy.clone()),
+        );
         for (id, cmd) in six_writes().into_iter().take(3) {
             let book = command(cover("account", 1), cmd.to_any()).id(id);
             let sampled = at(10 + id as i64);
@@ -1050,12 +1062,14 @@ mod snapshot {
     /// stream never got.
     #[test]
     fn a_snapshot_that_cannot_be_written_fails_its_command() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
         let cache = crate::StateCache::new(64 * 1024);
-        let kernel = crate::Kernel::new(&registry)
-            .on_retryable(crate::toys::no_retries())
-            .state_cache(cache.clone());
+        let kernel = crate::Kernel::new(
+            Settings::new(registry.clone())
+                .on_retryable(crate::toys::no_retries())
+                .state_cache(cache.clone()),
+        );
         let stream = cover("account", 1);
         let handled = |id: u128, cmd: AccountCmd| {
             let book = command(stream.clone(), cmd.to_any()).id(id);
@@ -1236,6 +1250,7 @@ mod upcasting {
     //! The kernel upcasts every incoming payload before dispatch, through
     //! the aggregate's upcaster port (decision 14.39): the router is handed the
     //! current type only.
+    use crate::Settings;
     use std::sync::{Arc, Mutex};
 
     use crate::angzarr_router::cpb::CommandHandlerService;
@@ -1347,22 +1362,25 @@ mod upcasting {
     /// aggregate, so a refusal panics.
     fn any(
         store: &MemoryStore,
-        registry: &Registry,
+        registry: &Arc<Registry>,
         book: crate::v1::CommandBook,
         seconds: i64,
     ) -> Result<crate::Handled, Failure<std::convert::Infallible>> {
-        let log = crate::MemoryDeadLetters::new();
-        let answer = crate::Kernel::new(registry)
-            .log_with(&log)
-            .on_retryable(crate::toys::no_retries())
-            .handle_any(store, book, &at(seconds))
-            .ready()?;
+        let log = Arc::new(crate::MemoryDeadLetters::new());
+        let answer = crate::Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(crate::toys::no_retries()),
+        )
+        .handle_any(store, book, &at(seconds))
+        .ready()?;
         Ok(crate::toys::accepted(answer))
     }
 
     #[test]
     fn an_old_command_reaches_the_router_as_the_current_type() {
         let (registry, seen) = seen_account(account_upcaster());
+        let registry = Arc::new(registry);
         let store = MemoryStore::new();
         let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
         any(&store, &registry, open, 10).unwrap();
@@ -1421,6 +1439,7 @@ mod upcasting {
     fn a_sidecar_that_is_down_is_retried_and_writes_nothing() {
         let (mut registry, seen) = seen_account(Upcaster::new("account-upcaster", "account"));
         let description = registry.upcast_sidecar("account", "down", Down).unwrap();
+        let registry = Arc::new(registry);
         let store = MemoryStore::new();
         let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
         let undescribed = any(&store, &registry, open, 10).err().unwrap();
@@ -1482,6 +1501,7 @@ mod upcasting {
             });
         let (registry, seen) =
             seen_described(upcaster, account_descriptor(&["toy.account.v9.Bonus"]));
+        let registry = Arc::new(registry);
         let store = MemoryStore::new();
         let old = command(
             cover("account", 1),
@@ -1508,6 +1528,7 @@ mod upcasting {
 
         // No rule applied: the two are the same.
         let (registry, _) = seen_account(Upcaster::new("account-upcaster", "account"));
+        let registry = Arc::new(registry);
         let bonus = command(cover("account", 1), pack(&account::v9::Bonus { cents: 1 })).id(3);
         let refused = any(&store, &registry, bonus, 12).err().unwrap();
         let Failure::Kernel(KernelError::Router(error)) = &refused else {
@@ -1626,6 +1647,7 @@ mod upcasting {
     #[test]
     fn a_handlers_stored_events_reach_it_as_the_current_types() {
         let (registry, seen) = handled_account(account_upcaster());
+        let registry = Arc::new(registry);
         let store = MemoryStore::new();
         old_history(&store);
         let deposit = command(cover("account", 1), AccountCmd::Deposit(1).to_any()).id(3);
@@ -1652,12 +1674,16 @@ mod upcasting {
         use crate::toys::{ledger, ledger_root, no_retries, Bookkeeping};
         let (mut registry, _) = handled_account(account_upcaster());
         registry.declared_policy(Bookkeeping).unwrap();
+        let registry = Arc::new(registry);
+        let registry = registry;
         let store = MemoryStore::new();
         old_history(&store);
-        let log = crate::MemoryDeadLetters::new();
-        let kernel = crate::Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(no_retries());
+        let log = Arc::new(crate::MemoryDeadLetters::new());
+        let kernel = crate::Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
+                .on_retryable(no_retries()),
+        );
         crate::toys::triggered(&kernel, &store, "bookkeeping", &at(30));
         let ledger = crate::v1::Cover {
             aggregate: "ledger".to_string(),
@@ -1728,8 +1754,10 @@ mod rules_version {
     use crate::angzarr_router::error::CodedError;
     use crate::toys::prelude::*;
     use crate::toys::{at, command, cover, Edit};
+    use crate::Settings;
     use crate::{Failure, Recovery, Registry};
     use angzarr_proto::v1 as pb;
+    use std::sync::Arc;
 
     /// A hand-written handler answering every command with one event,
     /// reporting `reported`, and a state of type `state` if any.
@@ -1837,11 +1865,10 @@ mod rules_version {
     /// C-0518: the version reported is stamped on every event, in full.
     #[test]
     fn every_event_records_the_reported_version_in_full() {
-        let registry = order("1.4.2+build.7");
+        let registry = Arc::new(order("1.4.2+build.7"));
         let store = MemoryStore::new();
-        let log = crate::MemoryDeadLetters::new();
-        crate::Kernel::new(&registry)
-            .log_with(&log)
+        let log = Arc::new(crate::MemoryDeadLetters::new());
+        crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
             .handle_any(&store, add_item(), &at(10))
             .ready()
             .expect("applied");
@@ -1858,11 +1885,10 @@ mod rules_version {
     #[test]
     fn an_answer_reporting_another_version_is_refused_and_persists_nothing() {
         for reported in ["1.5.0+build.9", "1.4.2+build.8", ""] {
-            let registry = order(reported);
+            let registry = Arc::new(order(reported));
             let store = MemoryStore::new();
-            let log = crate::MemoryDeadLetters::new();
-            let failure = crate::Kernel::new(&registry)
-                .log_with(&log)
+            let log = Arc::new(crate::MemoryDeadLetters::new());
+            let failure = crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
                 .handle_any(&store, add_item(), &at(10))
                 .ready()
                 .err()
@@ -1906,11 +1932,10 @@ mod rules_version {
             Some("/orders.v1.Other"),
             None,
         ] {
-            let registry = declaring("1.4.2+build.7", answered, None);
+            let registry = Arc::new(declaring("1.4.2+build.7", answered, None));
             let store = MemoryStore::new();
             let cache = crate::StateCache::new(64 * 1024);
-            crate::Kernel::new(&registry)
-                .state_cache(cache.clone())
+            crate::Kernel::new(Settings::new(registry.clone()).state_cache(cache.clone()))
                 .handle_any(&store, add_item(), &at(10))
                 .ready()
                 .unwrap_or_else(|failure| panic!("{answered:?} is accepted: {failure:?}"));
@@ -1933,9 +1958,9 @@ mod rules_version {
     /// that reads the stored snapshot and then discards it.
     #[test]
     fn an_aggregate_declaring_no_state_reads_no_snapshot() {
-        let registry = declaring("1.4.2+build.7", None, None);
+        let registry = Arc::new(declaring("1.4.2+build.7", None, None));
         let store = CountsSnapshotReads::default();
-        let kernel = crate::Kernel::new(&registry);
+        let kernel = crate::Kernel::new(Settings::new(registry.clone()));
         let item = |id| {
             command(
                 cover("order", 1),
@@ -1954,13 +1979,13 @@ mod rules_version {
         }
         assert_eq!(pages(&store.store, &cover("order", 1)).len(), 2);
         assert_eq!(store.reads(), 0, "no snapshot read");
-        let declared = declaring(
+        let declared = Arc::new(declaring(
             "1.4.2+build.7",
             Some("/orders.v1.OrderState"),
             Some("orders.v1.OrderState"),
-        );
+        ));
         let store = CountsSnapshotReads::default();
-        crate::Kernel::new(&declared)
+        crate::Kernel::new(Settings::new(declared.clone()))
             .handle_any(&store, add_item(), &at(10))
             .ready()
             .expect("accepted");
@@ -2067,11 +2092,13 @@ mod rules_version {
     /// type URL prefix, is kept.
     #[test]
     fn an_answer_stating_another_state_type_is_refused_and_persists_nothing() {
-        let registry = stating("1.4.2+build.7", Some("/orders.v1.LegacyOrderState"));
+        let registry = Arc::new(stating(
+            "1.4.2+build.7",
+            Some("/orders.v1.LegacyOrderState"),
+        ));
         let store = MemoryStore::new();
-        let log = crate::MemoryDeadLetters::new();
-        let failure = crate::Kernel::new(&registry)
-            .log_with(&log)
+        let log = Arc::new(crate::MemoryDeadLetters::new());
+        let failure = crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
             .handle_any(&store, add_item(), &at(10))
             .ready()
             .expect_err("refused");
@@ -2100,12 +2127,12 @@ mod rules_version {
         );
         assert_eq!(log.letters().len(), 1, "dead-lettered: {:?}", log.lines());
 
-        let registry = stating(
+        let registry = Arc::new(stating(
             "1.4.2+build.7",
             Some("type.googleapis.com/orders.v1.OrderState"),
-        );
+        ));
         let store = MemoryStore::new();
-        crate::Kernel::new(&registry)
+        crate::Kernel::new(Settings::new(registry.clone()))
             .handle_any(&store, add_item(), &at(10))
             .ready()
             .expect("its own state type");

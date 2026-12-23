@@ -24,8 +24,10 @@
 //! time.
 
 use crate::toys::Declares as _;
+use crate::Settings;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -297,16 +299,18 @@ fn backoffs(n: u32) -> Vec<Duration> {
 }
 
 /// A kernel retrying as `retry` says, waiting on `waits`.
-fn kernel<'k>(
-    registry: &'k Registry,
-    log: &'k MemoryDeadLetters,
-    waits: &'k Waits,
+fn kernel(
+    registry: &Arc<Registry>,
+    log: &Arc<MemoryDeadLetters>,
+    waits: &Arc<Waits>,
     retry: OnRetryable,
-) -> Kernel<'k> {
-    Kernel::new(registry)
-        .log_with(log)
-        .on_retryable(retry)
-        .time_with(waits)
+) -> Kernel {
+    Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(retry)
+            .time_with(waits.clone()),
+    )
 }
 
 /// `failure` is the kernel giving up on the order stream at a cap,
@@ -401,11 +405,10 @@ fn assert_mismatch(failure: &Failure<Infallible>, expected: u64, head: u64) {
 fn a_command_not_at_the_head_is_aborted_before_business_code() {
     for expected in [1, 2, 4, 7] {
         let orders = Orders::racing(None, 0);
-        let registry = registry_of(orders);
-        let log = MemoryDeadLetters::new();
+        let registry = Arc::new(registry_of(orders));
+        let log = Arc::new(MemoryDeadLetters::new());
         let store = store_at_three();
-        let failure = Kernel::new(&registry)
-            .log_with(&log)
+        let failure = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
             .handle_any(&store, add_item(1).expecting(expected), &at(1))
             .ready()
             .expect_err("aborted");
@@ -431,9 +434,9 @@ fn a_command_not_at_the_head_is_aborted_before_business_code() {
 fn a_command_with_an_expected_sequence_that_loses_the_race_is_aborted_on_its_rerun() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let failure = kernel(&registry, &log, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1).expecting(3), &at(1))
         .ready()
@@ -451,9 +454,9 @@ fn a_command_with_an_expected_sequence_that_loses_the_race_is_aborted_on_its_rer
 fn a_stamped_command_that_loses_the_race_runs_again_on_the_new_head() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), 1);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let handled = kernel(&registry, &log, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1), &at(1))
         .ready();
@@ -481,9 +484,9 @@ fn a_stamped_command_that_loses_the_race_runs_again_on_the_new_head() {
 fn a_stamped_command_runs_again_with_retrying_off() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), 1);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_retries: 0,
         ..OnRetryable::default()
@@ -510,9 +513,9 @@ fn a_stamped_command_runs_again_with_retrying_off() {
 fn a_stamped_command_losing_every_race_stops_at_the_race_rerun_cap() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_retries: 4,
         max_race_runs: runs(3),
@@ -535,9 +538,9 @@ fn the_race_rerun_cap_is_ten_runs_by_default() {
     assert_eq!(OnRetryable::default().max_race_runs, runs(10));
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let failure = kernel(&registry, &log, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1), &at(1))
         .ready()
@@ -555,9 +558,9 @@ fn the_race_rerun_cap_is_ten_runs_by_default() {
 fn a_fact_losing_every_race_until_the_cap_is_answered_and_never_dead_lettered() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_race_runs: runs(3),
         ..OnRetryable::default()
@@ -634,8 +637,9 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
                 }),
         )
         .unwrap();
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_race_runs: runs(3),
         ..OnRetryable::default()
@@ -686,9 +690,9 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
 fn a_race_lost_and_run_again_is_logged_at_warn() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), 1);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let logged = crate::testing::Logged::new();
     let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
         kernel(&registry, &log, &waits, OnRetryable::default())
@@ -713,9 +717,9 @@ fn a_race_lost_and_run_again_is_logged_at_warn() {
 fn a_race_given_up_at_the_cap_is_logged_at_error() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
-    let registry = registry_of(orders);
-    let log = MemoryDeadLetters::new();
-    let waits = Waits::default();
+    let registry = Arc::new(registry_of(orders));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_race_runs: runs(3),
         ..OnRetryable::default()

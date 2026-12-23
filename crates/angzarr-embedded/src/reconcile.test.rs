@@ -2,6 +2,7 @@
 //! lost to a crash, is settled from the projector's own position: recorded
 //! APPLIED, its park released, nothing handed again (C-1281).
 
+use crate::Settings;
 use std::sync::Arc;
 
 use angzarr_ports::faulty::{At, FaultyStore};
@@ -19,9 +20,9 @@ use crate::{DlqAdminError, Kernel, MemoryDeadLetters, OnHandlerFailure, Registry
 /// coordinator's).
 struct Crashed {
     viewed: Viewed,
-    registry: Registry,
+    registry: Arc<Registry>,
     store: MemoryStore,
-    log: MemoryDeadLetters,
+    log: Arc<MemoryDeadLetters>,
     memory: Arc<RuntimeMemory>,
 }
 
@@ -29,10 +30,10 @@ impl Crashed {
     fn new() -> Crashed {
         let viewed = Viewed::default();
         let crashed = Crashed {
-            registry: viewing(&viewed),
+            registry: Arc::new(viewing(&viewed)),
             viewed,
             store: MemoryStore::new(),
-            log: MemoryDeadLetters::new(),
+            log: Arc::new(MemoryDeadLetters::new()),
             memory: Arc::default(),
         };
         handled(&crashed.store, &crashed.registry, nth(1), 1);
@@ -68,11 +69,13 @@ impl Crashed {
     /// the projector runs it.
     fn kernel(&self) -> crate::Driven<'_> {
         crate::Driven::serving(
-            Kernel::new(&self.registry)
-                .log_with(&self.log)
-                .on_retryable(no_retries())
-                .on_handler_failure(OnHandlerFailure::Park)
-                .remember_in(Arc::clone(&self.memory)),
+            Kernel::new(
+                Settings::new(self.registry.clone())
+                    .log_with(self.log.clone())
+                    .on_retryable(no_retries())
+                    .on_handler_failure(OnHandlerFailure::Park),
+            )
+            .remember_in(Arc::clone(&self.memory)),
         )
     }
 
@@ -164,14 +167,14 @@ fn a_replay_landing_while_a_readiness_read_settles_the_letter_lands_once() {
     let faulty = FaultyStore::new(crashed.store.clone());
     let viewed = crashed.viewed.clone();
     faulty.before(At::ReplayRecord, move |store: &MemoryStore| {
-        let registry = viewing(&viewed);
-        let log = MemoryDeadLetters::new();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let registry = Arc::new(viewing(&viewed));
+        let log = Arc::new(MemoryDeadLetters::new());
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(OnHandlerFailure::Park),
-        );
+        ));
         let replayed = (kernel.replay_dead_letter(store, id, &at(45))).ready();
         assert!(replayed.is_ok(), "the other replay: {replayed:?}");
     });
@@ -193,14 +196,14 @@ fn a_readiness_read_settling_the_letter_while_a_replay_is_asked_leaves_it_duplic
     let faulty = FaultyStore::new(crashed.store.clone());
     let viewed = crashed.viewed.clone();
     faulty.before(At::ReplayRecord, move |store: &MemoryStore| {
-        let registry = viewing(&viewed);
-        let log = MemoryDeadLetters::new();
-        let kernel = crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        let registry = Arc::new(viewing(&viewed));
+        let log = Arc::new(MemoryDeadLetters::new());
+        let kernel = crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(OnHandlerFailure::Park),
-        );
+        ));
         let settled = (kernel.settle_replays(store, VIEW, &at(45))).ready();
         assert_eq!(settled, Ok(vec![id]), "the other writer settled it");
     });
@@ -230,15 +233,15 @@ fn a_readiness_read_settling_the_letter_while_a_replay_is_asked_leaves_it_duplic
 fn a_skip_letter_below_the_projectors_position_is_never_settled() {
     let store = MemoryStore::new();
     let viewed = Viewed::default();
-    let registry = viewing(&viewed);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(viewing(&viewed));
+    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = || {
-        crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_retryable(no_retries())
                 .on_handler_failure(OnHandlerFailure::Skip),
-        )
+        ))
     };
     handled(&store, &registry, nth(1), 1);
     viewed.db().fails_on = Some(1);

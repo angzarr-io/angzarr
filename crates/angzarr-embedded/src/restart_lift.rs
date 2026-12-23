@@ -29,7 +29,7 @@ pub struct Lifted {
     pub caught: Result<Vec<StreamCatchUp>, CatchUpError>,
 }
 
-impl<'k> Kernel<'k> {
+impl Kernel {
     /// At a restart, every event handler (the registry's, and each a bus
     /// this kernel's memory serves subscribes) whose park marks in `store`
     /// hold a stream of it and do not halt it, caught up on every stream
@@ -55,7 +55,7 @@ impl<'k> Kernel<'k> {
     /// Every event handler's name: the registry's projectors, policies and
     /// process managers, then each a served bus subscribes.
     fn event_handlers(&self) -> Vec<String> {
-        let registry = self.registry;
+        let registry = self.registry();
         let projectors = registry.projectors().iter().map(|p| p.name.clone());
         let policies = registry.all_policies().map(|p| p.name().to_string());
         let managers = registry.all_managers().map(|m| m.name.clone());
@@ -78,11 +78,11 @@ impl<'k> Kernel<'k> {
         handler: &str,
         sampled: &Sampled,
     ) -> Option<Result<Vec<StreamCatchUp>, CatchUpError>> {
-        let sources = match self.registry.sources_of(handler) {
+        let sources = match self.registry().sources_of(handler) {
             sources if !sources.is_empty() => sources,
             _ => self.memory.served_by(handler)?.sources(handler)?,
         };
-        let letters = CallLetters::new(self.dead_letters, None);
+        let letters = CallLetters::new(self.settings.dead_letters(), None);
         let held = match self
             .port(store, &letters)
             .held_streams(handler, &sources)
@@ -95,7 +95,7 @@ impl<'k> Kernel<'k> {
             return None;
         }
         let halted = self.failure_setting(handler).halts_at(held.len());
-        self.metrics.handler_halted(handler, halted);
+        self.measured_by().handler_halted(handler, halted);
         if halted {
             return None;
         }

@@ -70,12 +70,13 @@ use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
+use super::answer::Handled;
 use super::book::ReferenceBookExt;
 use super::check::Sampled;
 use super::dead_letter::Component;
 use super::error::{Failure, KernelError, Recovery};
 use super::failures::OnHandlerFailure;
-use super::handle::{Handled, Kernel};
+use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
 use super::registry::IngesterEntry;
 
@@ -86,7 +87,7 @@ use super::registry::IngesterEntry;
 /// setting ([`Kernel::failure_setting`]).
 pub struct Ingest<'h, S> {
     store: &'h S,
-    kernel: &'h Kernel<'h>,
+    kernel: &'h Kernel,
     identity: Option<angzarr_proto::uuid::Uuid>,
 }
 
@@ -218,7 +219,7 @@ enum Recorded {
 impl<'h, S: Store> Ingest<'h, S> {
     /// Served from `store` through `kernel`, asked under no store's
     /// identity until told ([`Ingest::identified`]).
-    pub fn new(store: &'h S, kernel: &'h Kernel<'h>) -> Ingest<'h, S> {
+    pub fn new(store: &'h S, kernel: &'h Kernel) -> Ingest<'h, S> {
         Ingest {
             store,
             kernel,

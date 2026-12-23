@@ -3,6 +3,7 @@
 //! subscriptions of the suite's sink, and policy subscriptions of its
 //! policy, whose outputs are ledger records the kernel routes.
 
+use crate::Settings;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,8 +26,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, command, instant, ledger, no_retries, Account, AccountCmd, Edit, Shelf};
 use crate::v1::{Cover, EventPage, EventRef};
 use crate::{
-    pack, Bus, Host, Kernel, MemoryDeadLetters, Payload as _, Processed, Registry, StoreFed, Time,
-    Timestamp,
+    pack, Bus, Host, Kernel, MemoryDeadLetters, Payload as _, Processed, StoreFed, Time, Timestamp,
 };
 
 /// The suite's sink, as the router's projector port.
@@ -194,23 +194,25 @@ fn clock() -> Timestamp {
 /// and reads straight to the store.
 struct Embedded {
     store: FaultyStore<MemoryStore>,
-    kernel: Kernel<'static>,
-    letters: &'static MemoryDeadLetters,
+    kernel: Kernel,
+    letters: Arc<MemoryDeadLetters>,
     commands: AtomicU64,
     incremental: bool,
 }
 
 impl Embedded {
     fn new() -> Embedded {
-        let registry: &'static Registry = Box::leak(Box::new(crate::toys::registry()));
-        let letters: &'static MemoryDeadLetters = Box::leak(Box::new(MemoryDeadLetters::new()));
+        let registry = Arc::new(crate::toys::registry());
+        let letters = Arc::new(MemoryDeadLetters::new());
         // SKIP: the bus contract's policy bug either moves past or is
         // handed again; a parked stream, handed nothing, is neither
         // (decision 14.163), so the harness runs its policies under SKIP.
-        let kernel = Kernel::new(registry)
-            .log_with(letters)
-            .on_retryable(no_retries())
-            .on_handler_failure(crate::OnHandlerFailure::Skip);
+        let kernel = Kernel::new(
+            Settings::new(registry)
+                .log_with(letters.clone())
+                .on_retryable(no_retries())
+                .on_handler_failure(crate::OnHandlerFailure::Skip),
+        );
         Embedded {
             store: FaultyStore::new(MemoryStore::new()),
             kernel,

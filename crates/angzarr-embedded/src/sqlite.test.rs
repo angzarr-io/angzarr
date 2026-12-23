@@ -8,6 +8,7 @@ use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::testing::Ready;
 use crate::toys::Declares as _;
+use crate::Settings;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -271,7 +272,7 @@ fn sampled(seconds: i64) -> Sampled {
 /// these tests send is refused, so a refusal panics.
 async fn handle<D: Aggregate>(
     store: &SqliteStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
 ) -> Result<Handled, Failure<std::convert::Infallible>> {
     reported::<D>(store, registry, book, &crate::toys::Reports::new()).await
@@ -280,12 +281,15 @@ async fn handle<D: Aggregate>(
 /// [`handle`], on a driven bus reporting its failures to `reports`.
 async fn reported<D: Aggregate>(
     store: &SqliteStore,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     book: CommandBook,
     reports: &crate::toys::Reports,
 ) -> Result<Handled, Failure<std::convert::Infallible>> {
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(registry).log_with(&log)).told(reports.told());
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told());
     match kernel.handle::<D, _>(store, book, &sampled(10)).await? {
         Answer::Accepted(handled) => Ok(handled),
         Answer::Refused(rejected) => panic!("accepted, not refused {rejected:?}"),
@@ -378,7 +382,7 @@ fn open_account() -> CommandBook {
 /// holds `MemoryStore` to the same.)
 #[tokio::test]
 async fn a_snapshot_at_or_past_the_head_is_not_used() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let stream = cover("tally", 1);
     for sequence in [2, 5] {
         let store = open_in_memory().await.unwrap();
@@ -414,7 +418,7 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
 /// `MemoryStore` to the same.)
 #[tokio::test]
 async fn a_command_to_an_edition_is_refused_and_writes_nothing() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = open_in_memory().await.unwrap();
     let stream = cover_in("tally", 1, "what-if");
     let failure = handle::<Tally>(&store, &registry, add(stream.clone(), 1, 1))
@@ -442,6 +446,7 @@ async fn a_command_to_an_edition_is_refused_and_writes_nothing() {
 async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
+    let registry = Arc::new(registry);
     let path = database();
     {
         let store = open(&path).await.unwrap();
@@ -470,6 +475,7 @@ async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
 async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
+    let registry = Arc::new(registry);
     let path = database();
     {
         let store = open(&path).await.unwrap();
@@ -507,16 +513,19 @@ async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
 async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
+    let registry = Arc::new(registry);
     let path = database();
     {
         let store = open(&path).await.unwrap();
-        let plain = toys::registry();
+        let plain = Arc::new(toys::registry());
         for book in [open_account(), deposit(2, 25)] {
             handle::<toys::Account>(&store, &plain, book).await.unwrap();
         }
     }
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let store = open(&path).await.unwrap();
     let resumed = kernel.resume(&store, &sampled(20)).await.unwrap();
     assert!(resumed.books().is_empty(), "a start runs nothing owed");
@@ -554,7 +563,7 @@ async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
 async fn a_panicking_decide_writes_nothing_and_frees_the_handle() {
     let store = Arc::new(open_in_memory().await.unwrap());
     let stream = cover("tally", 1);
-    let registry = registry();
+    let registry = Arc::new(registry());
     let refused = handle::<Tally>(&store, &registry, add(stream.clone(), 1, -1))
         .await
         .err()
@@ -587,8 +596,8 @@ async fn the_same_command_through_two_handles_on_one_file_applies_once() {
     let one = open(&path).await.unwrap();
     let two = open(&path).await.unwrap();
     let (gate, held) = Gate::armed();
-    let gated = registry_through(gate);
-    let registry = registry();
+    let gated = Arc::new(registry_through(gate));
+    let registry = Arc::new(registry());
     let book = add(cover("tally", 1), 1, 5);
     let first = tokio::spawn({
         let book = book.clone();
@@ -628,7 +637,7 @@ async fn the_same_command_through_two_handles_on_one_file_applies_once() {
 #[tokio::test]
 #[ignore = "a measurement: run with --ignored to print a command's round trips"]
 async fn measure_a_commands_round_trips() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = open_in_memory().await.unwrap();
     let stream = cover("tally", 1);
     let mut spent = Vec::new();
@@ -683,7 +692,7 @@ impl crate::toys::Named for Quiet {
 /// that looked a stream's head up before reading it paid two or more.
 #[tokio::test]
 async fn a_caught_up_catch_up_reads_each_stream_once() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = open_in_memory().await.unwrap();
     let mut spent = Vec::new();
     let mut had = 0u8;
@@ -723,9 +732,12 @@ async fn a_caught_up_catch_up_reads_each_stream_once() {
 async fn a_starts_round_trips_do_not_grow_with_the_store() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
+    let registry = Arc::new(registry);
     let store = open_in_memory().await.unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let mut spent = Vec::new();
     let mut had = 0u128;
     for streams in [0u128, 20, 40] {
@@ -759,10 +771,13 @@ async fn a_starts_round_trips_do_not_grow_with_the_store() {
 async fn the_behind_diagnostics_round_trips_grow_with_its_streams_not_their_events() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let plain = toys::registry();
+    let registry = Arc::new(registry);
+    let plain = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let behind = async |store: &SqliteStore| {
         let before = store.round_trips();
         let answered = kernel.behind_streams(store, "bookkeeping", None).await;
@@ -796,9 +811,12 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
     use crate::Purge;
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
+    let registry = Arc::new(registry);
     let store = open_in_memory().await.unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ));
     let [kept, purged] = [cover("account", 1), cover("account", 2)];
     for (n, account) in [&kept, &purged].into_iter().enumerate() {
         for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
@@ -857,9 +875,9 @@ impl crate::Time for Idle {
 async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_tombstone() {
     use crate::Purge;
     use angzarr_bus::Bus as _;
-    let registry = toys::registry();
+    let registry = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
-    let kernel = crate::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(Settings::new(registry.clone())));
     let purged = cover("account", 1);
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
         let book = toys::command(purged.clone(), cmd.to_any()).id(id);

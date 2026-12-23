@@ -1,4 +1,6 @@
+use crate::Settings;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, caught_up, command, cover, opened, registry, Edit as _};
@@ -27,7 +29,7 @@ fn delete_letters(store: &MemoryStore, registry: &Registry, stream: &Cover) {
 /// then, on `kernel`, accounts 1 and 2 handed an unlucky deposit each,
 /// parking both streams.
 fn two_parked(store: &MemoryStore, registry: &Registry, kernel: &crate::Driven<'_>) {
-    let plain = crate::toys::registry();
+    let plain = Arc::new(crate::toys::registry());
     for n in 1..=3 {
         opened(store, &plain, n, 0);
         caught_up(store, registry, &cover("account", n));
@@ -62,15 +64,15 @@ fn unlucky() -> Registry {
 /// dropped under a lifted halt, so they wait for the stream's next event.
 #[test]
 fn a_restart_catches_up_a_handler_its_letters_hold_within_its_bound() {
-    let registry = unlucky();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(unlucky());
+    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = || {
-        crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_handler_failure(OnHandlerFailure::Park)
                 .park_bound(NonZeroU32::MIN),
-        )
+        ))
     };
     let store = MemoryStore::new();
     let running = kernel();
@@ -103,18 +105,18 @@ fn a_restart_catches_up_a_handler_its_letters_hold_within_its_bound() {
 /// that hands a still-halted handler its events.
 #[test]
 fn a_restart_catches_up_no_handler_without_letters_nor_one_still_halted() {
-    let registry = unlucky();
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(unlucky());
+    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = || {
-        crate::Driven::serving(
-            Kernel::new(&registry)
-                .log_with(&log)
+        crate::Driven::serving(Kernel::new(
+            Settings::new(registry.clone())
+                .log_with(log.clone())
                 .on_handler_failure(OnHandlerFailure::Park)
                 .park_bound(NonZeroU32::MIN),
-        )
+        ))
     };
     let store = MemoryStore::new();
-    opened(&store, &crate::toys::registry(), 1, 0);
+    opened(&store, &Arc::new(crate::toys::registry()), 1, 0);
     let behind = position(&store, "unlucky", &cover("account", 1));
     let lifted = kernel().lift_at_restart(&store, &at(20)).ready();
     assert!(lifted.is_empty(), "no letter: {lifted:?}");
@@ -168,8 +170,8 @@ fn parked_by_a_refusal_letter(store: &MemoryStore, registry: &Registry, stream: 
 /// forgotten and the handler runs on.
 #[test]
 fn a_restart_rederives_the_halt_from_a_park_mark_whatever_its_letter_is_keyed_by() {
-    let registry = unlucky();
-    let plain = crate::toys::registry();
+    let registry = Arc::new(unlucky());
+    let plain = Arc::new(crate::toys::registry());
     for (setting, halted) in [
         (OnHandlerFailure::Halt, true),
         (OnHandlerFailure::Park, false),
@@ -178,7 +180,7 @@ fn a_restart_rederives_the_halt_from_a_park_mark_whatever_its_letter_is_keyed_by
         opened(&store, &plain, 1, 0);
         parked_by_a_refusal_letter(&store, &registry, &cover("account", 1));
         opened(&store, &plain, 2, 0);
-        let restarted = Kernel::new(&registry).on_handler_failure(setting);
+        let restarted = Kernel::new(Settings::new(registry.clone()).on_handler_failure(setting));
         let lifted = restarted.lift_at_restart(&store, &at(32)).ready();
         assert_eq!(restarted.halted("unlucky", 1), halted, "{setting:?}");
         let names: Vec<&str> = lifted.iter().map(|l| l.handler.as_str()).collect();
@@ -197,15 +199,15 @@ fn a_restart_rederives_the_halt_from_a_park_mark_whatever_its_letter_is_keyed_by
 /// refusal letter's park and lets the handler run past its bound.
 #[test]
 fn a_stream_parked_by_a_refusal_letter_counts_toward_the_park_bound() {
-    let registry = unlucky();
-    let plain = crate::toys::registry();
-    let log = MemoryDeadLetters::new();
-    let kernel = crate::Driven::serving(
-        Kernel::new(&registry)
-            .log_with(&log)
+    let registry = Arc::new(unlucky());
+    let plain = Arc::new(crate::toys::registry());
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::Driven::serving(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
             .on_handler_failure(OnHandlerFailure::Park)
             .park_bound(NonZeroU32::MIN),
-    );
+    ));
     let store = MemoryStore::new();
     for n in 1..=3 {
         opened(&store, &plain, n, 0);

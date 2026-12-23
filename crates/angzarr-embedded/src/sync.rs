@@ -50,7 +50,7 @@
 //!   and the answer clears when the letters parking the projector are
 //!   replayed or deleted;
 //! - its run is bounded by the kernel's deadline
-//!   ([`Kernel::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named
+//!   ([`Settings::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named
 //!   projector still running when it passes fails the call as a failure of
 //!   its own would, its cause [`DeadlinePassed`].
 //!
@@ -70,8 +70,9 @@ use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
+use super::answer::Handled;
 use super::error::KernelError;
-use super::handle::{keep_failure, Handled, Weighed};
+use super::handle::{keep_failure, Weighed};
 use super::registry::Registry;
 use super::route::Handed;
 

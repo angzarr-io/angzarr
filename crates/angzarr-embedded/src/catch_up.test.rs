@@ -2,26 +2,29 @@
 //! (decision 14.166): what each answers, and what each refuses, before the
 //! conformance scenarios (catch_up.feature) run them through a host.
 
+use crate::Settings;
 use angzarr_ports::memory::MemoryStore;
 use coded_diagnostic::Diagnostic as _;
+use std::sync::Arc;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, opened, registry, Bookkeeping};
 use crate::toys::{every_behind, seq, CatchUpOutcome, Scope};
 use crate::toys::{position, Declares as _, Unlucky};
-use crate::{CatchUpError, Kernel, MemoryDeadLetters, OnHandlerFailure};
+use crate::{CatchUpError, Kernel, MemoryDeadLetters, OnHandlerFailure, Registry};
 
 /// `bookkeeping` registered over accounts 1 and 2 (an opening and a
 /// deposit each) that it has never been handed, and account 3 it is level
 /// with.
-fn behind_on_two() -> (crate::Registry, MemoryStore) {
-    let plain = registry();
+fn behind_on_two() -> (Arc<Registry>, MemoryStore) {
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let store = MemoryStore::new();
     for n in 1..=3 {
         opened(&store, &plain, n, 5);
     }
+    let registry = Arc::new(registry);
     crate::toys::caught_up(&store, &registry, &cover("account", 3));
     (registry, store)
 }
@@ -41,7 +44,7 @@ fn the_diagnostic_answers_the_streams_behind_and_omits_the_level_ones() {
     )
     .ready()
     .unwrap();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let behind = (kernel.behind_streams(&store, "bookkeeping", None)).ready();
     let answered: Vec<_> = (behind.unwrap().iter())
         .map(|b| (b.cover.clone(), b.position, b.next_sequence, b.behind))
@@ -62,7 +65,7 @@ fn the_diagnostic_answers_the_streams_behind_and_omits_the_level_ones() {
 #[test]
 fn a_named_stream_is_caught_up_alone_then_level() {
     let (registry, store) = behind_on_two();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let one = Scope::Stream(cover("account", 1));
     let caught = (kernel.catch_up(&store, "bookkeeping", one.clone(), &at(30))).ready();
     let answered: Vec<_> = (caught.unwrap().into_iter())
@@ -81,16 +84,19 @@ fn a_named_stream_is_caught_up_alone_then_level() {
 /// of a catch-up.
 #[test]
 fn a_halt_partway_ends_the_call() {
-    let plain = registry();
+    let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 13);
     opened(&store, &plain, 2, 5);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(OnHandlerFailure::Halt);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_handler_failure(OnHandlerFailure::Halt),
+    );
     let behind = every_behind();
     let caught = (kernel.catch_up(&store, "unlucky", behind, &at(30))).ready();
     let answered: Vec<_> = (caught.unwrap().into_iter())
@@ -117,7 +123,7 @@ fn a_halt_partway_ends_the_call() {
 #[test]
 fn what_cannot_be_answered_is_refused_under_its_key() {
     let (registry, store) = behind_on_two();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let short = crate::v1::Cover {
         root: Some(crate::v1::Uuid {
             value: vec![1, 2].into(),
@@ -194,7 +200,7 @@ fn a_purged_streams_tombstone_is_passed_alone() {
         .ready()
         .unwrap();
     store.purge(crate::toys::sref(&account), 2).ready().unwrap();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let scope = Scope::Stream(account.clone());
     let caught = (kernel.catch_up(&store, "bookkeeping", scope, &at(31))).ready();
     let caught = caught.unwrap();
@@ -282,7 +288,7 @@ fn disk() -> angzarr_ports::Cause {
 fn a_lost_or_damaged_store_is_answered_under_its_own_key() {
     use angzarr_router::error::Code::{DataLoss, Unavailable};
     let (registry, _store) = behind_on_two();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let answered = |broken: Broken| {
         let refused = kernel.behind_streams(&broken, "bookkeeping", None);
         let refused = refused.ready().unwrap_err();
@@ -311,7 +317,7 @@ fn a_failed_read_of_the_stores_identity_fails_the_catch_up() {
     let (registry, store) = behind_on_two();
     let faulty = angzarr_ports::faulty::FaultyStore::new(store.clone());
     faulty.fail_identity(1);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let one = Scope::Stream(cover("account", 1));
     let caught = (kernel.catch_up(&faulty, "bookkeeping", one, &at(30))).ready();
 

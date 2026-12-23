@@ -40,14 +40,17 @@ angzarr code starts its own runtime.
 
 ### 2.1 The command path: `Kernel::handle` and `Kernel::record`
 
-- `Kernel<'k>` borrows everything it uses:
-  - `&'k Registry`, `&'k dyn DeadLetterLog`, `&'k dyn Time`,
-    `&'k SnapshotPolicy`, `Option<&'k dyn Publishes>` and `&'k dyn Metrics`;
-  - the store, as a generic `&S: Store` on each call.
-  - Nothing it holds is `'static`, so none of it can move into a spawned task.
+- `Kernel` owns what it uses, so it moves into a spawned task; a clone
+  shares it:
+  - `Arc<Settings>`: the registry, the dead-letter log, the time, the
+    snapshot policy, the publisher, the metrics, the retry and failure
+    settings;
+  - what the runtime remembers of its store (`Arc<RuntimeMemory>`) and that
+    store's view of the state cache;
+  - not the store, a generic `&S: Store` on each call.
 - `Kernel::handle` calls `handle_refusable`, then `handle_checked`, then
   `chain`. `chain`:
-  1. builds one `Run<'k>`, the step's mutable state: `recorded: Recorded`
+  1. builds one `Run<'k>` on `&'k Kernel`, the step's mutable state: `recorded: Recorded`
      (the books and histories it wrote) and `letters: &CallLetters` (one
      dead-letter sink for the call);
   2. runs `Run::origin` (dedupe, load, decide, write) on the caller's
@@ -128,9 +131,10 @@ angzarr code starts its own runtime.
   application runs, its marks in memory (`HeldRecord`) or in a `Positions`
   tracker the subscriber supplies (`CatchUp::tracked`).
 - **The App** (angzarr-embedded-host `app.rs`):
-  - `App<R: Stores>` holds its `Host`, its stores, and an `Arc`-shared
-    `Core` (registry, seams, settings) that its bus's serve shares. Every
-    public call builds a borrowed `Kernel<'_>` over the core.
+  - `App<R: Stores>` holds its `Host`, its stores, and one `Open` per key
+    (`open.rs`): the store, observed, its `Kernel`, its wedge watch and the
+    tasks beside it, opened once at the first call that names the key. A
+    call runs through that kernel; the bus's serve holds a clone of it.
   - `off_worker` wraps a call in `tokio::task::block_in_place` when
     `business_may_block`.
   - **The App hosts the bus.** `AppBuilder::bus_over(transport)`
@@ -332,11 +336,8 @@ remove.
 
 Each is shown to the owner before it lands.
 
-1. `Kernel<'k>` (borrowed) becomes an owned or `Arc`-held runtime.
-   - It is started with a `Spawn`, owns its tasks, and returns local clients.
-   - `Kernel::new(&registry)` and the borrowing builder setters (`log_with`,
-     `time_with`, `metrics`, `publish_to`) take `Arc<dyn ..>`.
-   - Affects the App, the conformance crates and ctxloom.
+1. `Kernel` is started with a `Spawn`, owns its tasks, and returns local
+   clients. Affects the App, the conformance crates and ctxloom.
 2. `Handled`, `Recorded` and `Failure`: Handle answers its own stream;
    `Downstream` and `Projection` are removed (D5).
 3. `Registry`:

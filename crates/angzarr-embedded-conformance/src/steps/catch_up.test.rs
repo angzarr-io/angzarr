@@ -444,7 +444,7 @@ async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
     });
     let (name, projected) = w.projectors.iter().next().expect("a projector");
     let projector = angzarr_embedded::Projector::new(name, projected.recording());
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
     let host = Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);
     let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
@@ -780,7 +780,7 @@ impl ReadUnit for CountedReads<'_> {
 /// feed's position and reads nothing.
 pub(crate) async fn restart_read(w: &mut Coordinator, store: &Counted) {
     w.caught.inline = true;
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
     let following = Following::Changes(store);
     let host = Host::new(store, &kernel, &w.waits, Duration::MAX, following);
@@ -908,7 +908,7 @@ async fn has_restarted(w: &mut Coordinator, _order: String) {
 async fn asks_behind(w: &mut Coordinator, name: String, aggregate: String) {
     w.caught.inline = true;
     w.begin();
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let store = Counted::over(w.store.clone());
     let kernel = w.kernel(&registry);
     let only = Some(aggregate.as_str()).filter(|a| !a.is_empty());
@@ -920,7 +920,7 @@ async fn asks_behind(w: &mut Coordinator, name: String, aggregate: String) {
 async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
     w.caught.inline = true;
     w.begin();
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let sampled = w.next_sample();
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
@@ -966,7 +966,7 @@ async fn asks_while_arriving(
         w.command(&cover, "RecordHappened"),
         w.command(&cover, "RecordHappened"),
     ];
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let samples = [w.next_sample(), w.next_sample(), w.next_sample()];
     let store = Counted::yielding(w.store.clone());
     let kernel = w.kernel(&registry);

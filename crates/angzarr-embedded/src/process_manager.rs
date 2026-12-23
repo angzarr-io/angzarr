@@ -63,7 +63,7 @@ impl Run<'_> {
         &mut self,
         port: &mut StorePort<'_, S>,
     ) -> Result<(), Failed> {
-        let registry = self.registry;
+        let registry = self.kernel.registry();
         let mut failed = None;
         for manager in registry.all_managers() {
             if let Err(error) = self
@@ -88,12 +88,12 @@ impl Run<'_> {
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
     ) -> Result<(), Failed> {
-        let since = self.memory.owed_mark(owner.name());
+        let since = self.kernel.memory.owed_mark(owner.name());
         let relayed = self.relay_each_owed(port, owner).await;
         let still = self.owed_to.iter().any(|(name, _)| name == owner.name());
         match still || relayed.is_err() {
-            true => self.memory.owe(owner),
-            false => self.memory.paid(owner.name(), since),
+            true => self.kernel.memory.owe(owner),
+            false => self.kernel.memory.paid(owner.name(), since),
         }
         relayed
     }
@@ -108,7 +108,7 @@ impl Run<'_> {
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
     ) -> Result<(), Failed> {
-        match self.memory.owes(owner.name()) {
+        match self.kernel.memory.owes(owner.name()) {
             true => self.relay_owed_of(port, owner).await,
             false => Ok(()),
         }
@@ -270,7 +270,7 @@ impl Run<'_> {
         let mut races = 1;
         loop {
             let Some(instance) = instance_of(manager, source, trigger) else {
-                no_instance(manager, source, trigger, self.metrics);
+                no_instance(manager, source, trigger, self.kernel.measured_by());
                 return port.write_positions(position).await.map_err(store);
             };
             let loaded = instance_history(port, manager, &instance).await;
@@ -279,7 +279,7 @@ impl Run<'_> {
                 return Err(failed(StepError::Kernel(not_forked(&instance))));
             }
             if !started(&history) && !manager.starts(event_type(trigger)) {
-                no_instance(manager, &instance, trigger, self.metrics);
+                no_instance(manager, &instance, trigger, self.kernel.measured_by());
                 return port.write_positions(position).await.map_err(store);
             }
             let since = history.snapshot.as_ref().map(Snapshot::plain_sequence);
@@ -307,7 +307,7 @@ impl Run<'_> {
                 .map(|order| entry(&manager.name, order))
                 .collect();
             let snapshot = managed.snapshot.as_ref();
-            let state = (self.snapshots).judged(&instance.aggregate, since, snapshot);
+            let state = (self.kernel.snapshots()).judged(&instance.aggregate, since, snapshot);
             let wrote = port
                 .write_managed(
                     &manager.name,
@@ -324,7 +324,10 @@ impl Run<'_> {
                     if matches!(e.first(), StoreError::Conflict { .. })
                         && races < self.retry.max_race_runs.get() =>
                 {
-                    self.time.backoff(&self.retry.backoff, races - 1).await;
+                    self.kernel
+                        .time()
+                        .backoff(&self.retry.backoff, races - 1)
+                        .await;
                     races += 1;
                     continue;
                 }
@@ -393,7 +396,7 @@ impl Run<'_> {
                 sequence: Some(Sequence::at(sequence)),
             });
         }
-        let catalog = self.registry.catalog();
+        let catalog = self.kernel.registry().catalog();
         let mut orders = Vec::new();
         for (page, outputs) in
             by_cause(&manager.name, book, accepted.outputs).map_err(KernelError::Router)?
@@ -433,7 +436,7 @@ impl Run<'_> {
     /// order's malformation, the process manager's bug (one for an
     /// aggregate the kernel cannot route among them).
     fn routable(&self, managed: Managed) -> Result<Managed, KernelError> {
-        let catalog = self.registry.catalog();
+        let catalog = self.kernel.registry().catalog();
         let malformed = (managed.orders.iter()).find_map(|order| order.check(catalog).err());
         match malformed {
             None => Ok(managed),
@@ -480,7 +483,7 @@ impl Run<'_> {
             if self.owes_to(owner, order.cover()) {
                 // Owed behind an earlier output to its target: unsent.
                 crate::log::output_owed(owner.name(), order.cover(), None);
-                self.memory.owe(owner);
+                self.kernel.memory.owe(owner);
                 continue;
             }
             let mut path = path.to_vec();
@@ -511,7 +514,7 @@ impl Run<'_> {
                 crate::log::output_owed(owner.name(), order.cover(), Some(error));
                 self.owed_to
                     .push((owner.name().to_string(), order.cover().clone()));
-                self.memory.owe(owner);
+                self.kernel.memory.owe(owner);
             }
             if let Some(error) = error {
                 failed = Some(keep_failure(failed, (path, error)));
@@ -550,7 +553,7 @@ impl Run<'_> {
             book,
             owner.component().kind,
         );
-        let checked = match order.check_logged(self.registry.catalog(), logged) {
+        let checked = match order.check_logged(self.kernel.registry().catalog(), logged) {
             Ok(checked) => checked,
             Err(m) => {
                 return (
@@ -689,7 +692,7 @@ impl Run<'_> {
                 .map(|order| entry(&manager.name, order))
                 .collect();
             let snapshot = managed.snapshot.as_ref();
-            let state = (self.snapshots).judged(&instance.aggregate, since, snapshot);
+            let state = (self.kernel.snapshots()).judged(&instance.aggregate, since, snapshot);
             let events = (&instance, head, managed.pages.as_slice(), state);
             let claimed = claim.map_or(&[][..], std::slice::from_ref);
             match port
@@ -701,7 +704,10 @@ impl Run<'_> {
                     if matches!(e.first(), StoreError::Conflict { .. })
                         && races < self.retry.max_race_runs.get() =>
                 {
-                    self.time.backoff(&self.retry.backoff, races - 1).await;
+                    self.kernel
+                        .time()
+                        .backoff(&self.retry.backoff, races - 1)
+                        .await;
                     races += 1;
                     continue;
                 }

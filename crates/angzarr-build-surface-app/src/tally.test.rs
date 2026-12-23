@@ -1,6 +1,7 @@
 //! The tally, written by hand, beside the generated components.
 
 use angzarr_embedded::{Registry, pack};
+use std::sync::Arc;
 
 use super::*;
 use crate::adapters;
@@ -16,6 +17,7 @@ use crate::fixtures::*;
 fn a_hand_written_aggregate_works_beside_a_generated_one() {
     let mut registry = Registry::new();
     crate::register_all(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let mut tally = stream::<Tally>();
     let mut wallet = stream::<adapters::Wallet>();
 

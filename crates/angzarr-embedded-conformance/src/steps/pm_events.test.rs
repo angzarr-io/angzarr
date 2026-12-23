@@ -1387,7 +1387,7 @@ async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
         attempt: None,
         body: Body::Reference,
     });
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
     let host = angzarr_embedded::Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);
     let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);

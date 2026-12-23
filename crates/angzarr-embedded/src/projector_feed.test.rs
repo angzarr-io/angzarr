@@ -244,8 +244,8 @@ const IDLE: u128 = 40;
 
 /// A store of [`IDLE`] opened accounts, and a catch-up (held, or stored)
 /// that has caught up with them all, its counts then cleared.
-fn caught_up_with_idle(stored: bool) -> (Counting, Registry, Recorder, CatchUp<Recorder>) {
-    let registry = registry();
+fn caught_up_with_idle(stored: bool) -> (Counting, Arc<Registry>, Recorder, CatchUp<Recorder>) {
+    let registry = Arc::new(registry());
     let store = Counting::default();
     for n in 1..=IDLE {
         opened(store.memory(), &registry, n, 5);

@@ -12,6 +12,7 @@ use angzarr_ports::Cause;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{code, Report};
+use std::sync::Arc;
 
 use crate::toys::{
     account, at, command, command_id, cover, instant, registry, registry_with_upcasters, root,
@@ -969,7 +970,7 @@ fn an_aggregate_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
 
 #[test]
 fn a_facts_events_read_back_with_its_origin() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     crate::toys::record::<Account>(
         &store,

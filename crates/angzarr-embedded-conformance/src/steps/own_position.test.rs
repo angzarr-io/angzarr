@@ -577,7 +577,7 @@ fn begin(w: &mut Coordinator) {
 /// The bus driven from the cursor taken before any event was written.
 async fn drive(w: &mut Coordinator) {
     let since = w.kept.since.clone();
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
     let driven = w
@@ -691,7 +691,7 @@ async fn parked_at(w: &mut Coordinator, name: String, order_name: String, at: u6
 /// between the two commits leaves them.
 async fn replay_crashed(w: &mut Coordinator, name: String) {
     use angzarr_embedded::angzarr_ports::faulty::FaultyStore;
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let [letter] = letter_ids(w, &name).await[..] else {
         panic!("one letter of {name}");
     };
@@ -711,7 +711,7 @@ async fn replay_crashed(w: &mut Coordinator, name: String) {
 
 /// `name`'s letters, by id, as the DLQ admin lists them.
 async fn letter_ids(w: &Coordinator, name: &str) -> Vec<angzarr_embedded::angzarr_ports::LetterId> {
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
     let listed = kernel.list_dead_letters(&w.store, None, usize::MAX).await;
     (listed.expect("listed").into_iter())
@@ -734,7 +734,7 @@ async fn one_letter(
     let [id] = letter_ids(w, name).await[..] else {
         panic!("one letter of {name}");
     };
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
     kernel.dead_letter(&w.store, id).await.expect("read")
 }
@@ -769,7 +769,7 @@ pub(crate) async fn arrives(w: &mut Coordinator, at: u64, order_name: String, na
 
 async fn lists_behind(w: &mut Coordinator, name: String) {
     begin(w);
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
     let behind = kernel.behind_streams(&store, &name, None).await;
@@ -779,7 +779,7 @@ async fn lists_behind(w: &mut Coordinator, name: String) {
 async fn from_start(w: &mut Coordinator, said: String) {
     begin(w);
     let name = receiver(w, &said);
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let store = w.store.clone();
     let sampled = w.next_sample();
     let scope = Scope::Stream(stream(w));
@@ -795,7 +795,7 @@ async fn from_start(w: &mut Coordinator, said: String) {
 async fn asks_where(w: &mut Coordinator, name: String) {
     let _ = def(w, &name);
     begin(w);
-    let registry = w.registry();
+    let registry = Arc::new(w.registry());
     let store = w.store.clone();
     let sampled = w.next_sample();
     let kernel = w.kernel(&registry);

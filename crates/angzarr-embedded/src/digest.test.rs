@@ -1,7 +1,9 @@
 //! The fold of an aggregate's every stream (the store export/import plan,
 //! D1t: one entry per stream, and the same twice).
 
+use crate::Settings;
 use angzarr_ports::memory::MemoryStore;
+use std::sync::Arc;
 
 use crate::aggregate::State;
 use crate::payload::pack;
@@ -11,11 +13,11 @@ use crate::Kernel;
 
 #[test]
 fn fold_digest_is_one_entry_per_stream_and_deterministic() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 2, 40);
     opened(&store, &registry, 1, 25);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let folded = kernel
         .fold_digest::<Account, _>(&store)
         .ready()

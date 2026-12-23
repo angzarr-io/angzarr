@@ -19,7 +19,7 @@ use crate::registry::ProcessManagerEntry;
 use crate::snapshot_policy::StepState;
 use crate::store::{step_mark, Parking, Stepped};
 
-impl<'k> Kernel<'k> {
+impl Kernel {
     /// One registered policy a bus serves (`policy`) on
     /// one event of `source` (`page`, as stored): upcast, reacted to, its
     /// outputs checked and stamped ([`Run::orders`]) and written to the
@@ -43,7 +43,7 @@ impl<'k> Kernel<'k> {
         (page, typed): (&EventPage, Option<&Message>),
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
@@ -143,7 +143,7 @@ impl<'k> Kernel<'k> {
         owner: OutboxOwner<'_>,
         sampled: Sampled,
     ) -> Result<(), KernelError> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, owner).await;
@@ -177,10 +177,10 @@ impl<'k> Kernel<'k> {
         let mut failed: Option<KernelError> = None;
         for name in self.memory.owing_owners() {
             // Only the registry's owners run, so each that owes is its.
-            let Some(owner) = self.registry.outbox_owner(&name) else {
+            let Some(owner) = self.registry().outbox_owner(&name) else {
                 continue;
             };
-            let sampled = Sampled::at(self.time);
+            let sampled = Sampled::at(self.time());
             let Err(error) = self.relay_served(store, owner, sampled).await else {
                 continue;
             };
@@ -243,7 +243,7 @@ impl<'k> Kernel<'k> {
             pages,
             ..EventBook::default()
         };
-        (self.registry.catalog())
+        (self.registry().catalog())
             .upcast_pages(&source.aggregate, vec![page.clone()])
             .await
             .map(book)
@@ -308,7 +308,7 @@ impl<'k> Kernel<'k> {
             (false, Some(deadline)) => {
                 let bounded = within(
                     project_once(name, handler, &request, &handed),
-                    self.time,
+                    self.time(),
                     deadline,
                 );
                 match bounded.await {
@@ -350,7 +350,7 @@ impl<'k> Kernel<'k> {
         if retryable && (!last || !driver.moves_past()) {
             return Err(BusAnswer::Held(failure));
         }
-        let letters = CallLetters::new(self.dead_letters, Some(now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(now));
         let payload = Payload::RejectedEvents(book.clone());
         let component = Component::projector(name);
         match retryable {
@@ -405,7 +405,7 @@ impl<'k> Kernel<'k> {
         (page, typed): (&EventPage, Option<&Message>),
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
@@ -444,7 +444,7 @@ impl<'k> Kernel<'k> {
         (stream, sequence, missing): (&Cover, u64, u64),
         now: prost_types::Timestamp,
     ) -> Result<(), StoreError> {
-        let letters = CallLetters::new(self.dead_letters, Some(now));
+        let letters = CallLetters::new(self.settings.dead_letters(), Some(now));
         let error = KernelError::PredecessorMissing {
             stream: Box::new(stream.clone()),
             sequence,

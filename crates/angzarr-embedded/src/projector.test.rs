@@ -82,7 +82,7 @@ impl crate::toys::Named for Recorder {
 }
 
 /// Command `id` depositing `cents` into account `n`.
-fn deposit(store: &MemoryStore, registry: &Registry, n: u128, id: u128, cents: i64) {
+fn deposit(store: &MemoryStore, registry: &Arc<Registry>, n: u128, id: u128, cents: i64) {
     crate::toys::handle::<Account>(
         store,
         registry,
@@ -172,7 +172,7 @@ fn step(catch_up: &mut CatchUp<Recorder>, store: &MemoryStore, registry: &Regist
 /// was written since, and nothing for a stream with nothing new.
 #[test]
 fn each_stream_is_handed_what_it_is_owed_once() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     opened(&store, &registry, 2, 7);
@@ -201,7 +201,7 @@ fn each_stream_is_handed_what_it_is_owed_once() {
 /// Callers inspecting progress must not mistake one for the other.
 #[test]
 fn only_a_held_catch_up_exposes_its_record() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let held_recorder = Recorder::default();
@@ -233,6 +233,7 @@ fn only_a_held_catch_up_exposes_its_record() {
 fn only_the_sources_streams_are_handed() {
     let mut registry = registry();
     registry.declared_policy(crate::toys::Bookkeeping).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let ledger = Cover {
@@ -264,7 +265,7 @@ fn an_edition_stream_is_handed_as_a_stream_of_its_own() {
         },
     ];
     for catch_up in catch_ups {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 5);
         let main = cover("account", 1);
@@ -301,7 +302,7 @@ fn an_edition_stream_is_handed_as_a_stream_of_its_own() {
 /// still is not.
 #[test]
 fn an_edition_streams_ending_is_handed_to_its_projector() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let fork = cover_in("account", 1, "what-if");
@@ -325,7 +326,7 @@ fn an_edition_streams_ending_is_handed_to_its_projector() {
 /// was: the next step hands it again. The other streams go on.
 #[test]
 fn a_failed_book_is_handed_again_at_the_next_step() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     opened(&store, &registry, 2, 7);
@@ -425,7 +426,7 @@ fn a_purge_and_writes_landing_during_a_step_are_all_the_next_steps() {
 /// written since; they are kept under the projector's name.
 #[test]
 fn stored_positions_resume_in_a_new_catch_up() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
@@ -445,7 +446,7 @@ fn stored_positions_resume_in_a_new_catch_up() {
 
 /// The account `n` opened again after a purge, then one deposit more:
 /// what a purged stream is written with, past its tombstone.
-fn written_again(store: &MemoryStore, registry: &Registry, n: u128) {
+fn written_again(store: &MemoryStore, registry: &Arc<Registry>, n: u128) {
     crate::toys::handle::<Account>(
         store,
         registry,
@@ -462,7 +463,7 @@ fn written_again(store: &MemoryStore, registry: &Registry, n: u128) {
 /// ordinary events in ordinary books, held or stored alike.
 #[test]
 fn a_purged_stream_is_handed_its_tombstone_then_what_follows() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     for stored in [false, true] {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 5);
@@ -502,7 +503,7 @@ fn a_purged_stream_is_handed_its_tombstone_then_what_follows() {
 /// stream's position applied to the new.
 #[test]
 fn a_new_stored_catch_up_folds_the_tombstone_then_the_new_events() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
@@ -530,7 +531,7 @@ fn a_new_stored_catch_up_folds_the_tombstone_then_the_new_events() {
 /// projector is handed the second.
 #[test]
 fn a_second_purge_hands_a_second_tombstone_and_keeps_the_first() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
@@ -561,7 +562,7 @@ fn a_second_purge_hands_a_second_tombstone_and_keeps_the_first() {
 /// which reads as main's again) is handed from the start.
 #[test]
 fn a_stored_position_past_the_head_is_handed_from_the_start() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
@@ -600,7 +601,7 @@ fn a_stored_position_outside_the_sources_is_not_handed() {
 /// A failed book's stored position stays: the next step hands it again.
 #[test]
 fn a_failed_books_stored_position_stays() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
@@ -619,7 +620,7 @@ fn a_failed_books_stored_position_stays() {
 /// last hands nothing (`None`); one after a commit runs.
 #[test]
 fn a_step_if_changed_skips_while_nothing_was_committed() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
@@ -653,7 +654,7 @@ fn a_step_if_changed_skips_while_nothing_was_committed() {
 /// again, though nothing was committed.
 #[test]
 fn a_step_with_a_failure_runs_again_unchanged() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
@@ -700,7 +701,7 @@ impl crate::Time for Counting {
 /// on the caller's timer after each poll, until the caller says stop.
 #[test]
 fn follow_polls_waits_and_stops_when_told() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let recorder = Recorder::default();
@@ -798,7 +799,7 @@ fn tombstoned_in_place(store: &MemoryStore, n: u128) {
 /// nothing from before.
 #[test]
 fn a_book_holding_events_then_a_tombstone_folds_from_the_tombstone() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     for stored in [false, true] {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 5);
@@ -834,7 +835,7 @@ mod feed;
 /// position records (which the tracker never writes).
 #[test]
 fn a_tracker_with_its_own_marks_starts_a_restarted_catch_up_at_its_mark() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     deposit(&store, &registry, 1, 3, 4);
@@ -852,7 +853,7 @@ fn a_tracker_with_its_own_marks_starts_a_restarted_catch_up_at_its_mark() {
 /// read as main's again) would hand nothing for ever; it is owed from 0.
 #[test]
 fn a_tracked_mark_past_the_head_is_handed_from_the_start() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let marks = SelfMarked::holding(&[(cover("account", 1), 9)]);
@@ -868,7 +869,7 @@ fn a_tracked_mark_past_the_head_is_handed_from_the_start() {
 /// step.
 #[test]
 fn a_failed_record_keeps_the_stream_owed() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let marks = SelfMarked::holding(&[]);
