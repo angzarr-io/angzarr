@@ -111,12 +111,12 @@ impl Suspension {
     }
 
     /// Whether it holds `component` on `stream`: its component, or every
-    /// handler; its aggregate, and its root or the whole aggregate; in
-    /// whatever edition the stream is.
+    /// handler; its stream, in its edition, or any of the whole aggregate,
+    /// in whatever edition.
     pub fn covers(&self, component: &str, stream: StreamRef<'_>) -> bool {
         self.component.as_deref().is_none_or(|c| c == component)
             && self.aggregate == stream.aggregate
-            && (self.stream.as_ref()).is_none_or(|held| held.root == stream.root)
+            && self.stream().is_none_or(|held| held == stream)
     }
 
     /// The refusal of lifting it where it is not in place

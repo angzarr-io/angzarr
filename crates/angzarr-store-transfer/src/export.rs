@@ -302,12 +302,13 @@ impl<'p> Writer<'p> {
             ExportRow::Suspension(suspension) => Record::Suspension(SuspensionRecord {
                 aggregate: suspension.aggregate.clone(),
                 root: match suspension.stream() {
-                    Some(held) => {
-                        let root: Uuid = held.root.into();
+                    Some(stream) => {
+                        let root: Uuid = stream.root.into();
                         Some(self.json(&self.uuid, &root.encode_to_vec(), &at)?)
                     }
                     None => None,
                 },
+                edition: suspension.scope().edition,
                 component: suspension.component.clone(),
             }),
             ExportRow::Outbox(_) => {

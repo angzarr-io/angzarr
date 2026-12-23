@@ -797,7 +797,8 @@ impl StoreError {
     }
 
     /// The args of the runtime store's refusals: a suspension named by
-    /// its component, aggregate and stream (`aggregate/root`), each empty where it names none.
+    /// its component, aggregate and stream ([`stream_text`]), each empty where
+    /// it names none.
     fn runtime_args(&self) -> Vec<(&'static str, Arg)> {
         match self {
             StoreError::SuspensionNotFound { suspension } => vec![
@@ -809,8 +810,8 @@ impl StoreError {
                 (
                     "stream",
                     Arg::Str(
-                        (suspension.stream.as_ref())
-                            .map(|held| format!("{}/{}", suspension.aggregate, held.root))
+                        (suspension.stream())
+                            .map(|stream| stream_text(&stream.to_cover()))
                             .unwrap_or_default(),
                     ),
                 ),

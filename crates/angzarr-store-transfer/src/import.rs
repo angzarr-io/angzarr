@@ -16,8 +16,7 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::{
     DeadLetter, DeadLetterAt, ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId,
-    Migrations, Position, Replay, ReplayOutcome, ReplayWarning, SuspendedStream, Suspension,
-    Waiting,
+    Migrations, Position, Replay, ReplayOutcome, ReplayWarning, StreamRef, Suspension, Waiting,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -535,19 +534,30 @@ impl<'p> Decoder<'p> {
                     None => None,
                 },
             })),
-            v8::Record::Suspension(s) => ImportRow::Suspension(Suspension {
-                aggregate: s.aggregate.clone(),
-                stream: match &s.root {
-                    Some(root) => Some(SuspendedStream {
-                        edition: None,
-                        root: self.uuid(root, line)?,
-                    }),
-                    None => None,
-                },
-                component: s.component.clone(),
-            }),
+            v8::Record::Suspension(s) => ImportRow::Suspension(self.suspension(s, line)?),
             v8::Record::End(_) => return Ok(None),
         }))
+    }
+
+    /// A suspension of a whole aggregate where the record names neither a
+    /// root nor an edition, else of the stream it names, which must be one.
+    fn suspension(&self, s: &v8::SuspensionRecord, line: u64) -> Result<Suspension, ImportError> {
+        let held = if s.root.is_none() && s.edition.is_none() {
+            Suspension::of_aggregate(&s.aggregate)
+        } else {
+            let cover = Cover {
+                aggregate: s.aggregate.clone(),
+                root: (s.root.as_ref())
+                    .map(|root| self.message(&self.uuid, root, line))
+                    .transpose()?,
+                edition: s.edition.clone(),
+            };
+            Suspension::of_stream(StreamRef::try_from(&cover)?)
+        };
+        Ok(Suspension {
+            component: s.component.clone(),
+            ..held
+        })
     }
 
     /// A letter's replay, its times and its why through the pool.

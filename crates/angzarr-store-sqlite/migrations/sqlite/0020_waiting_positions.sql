@@ -38,3 +38,41 @@ BEGIN
     VALUES (OLD.component, OLD.domain, OLD.edition, OLD.root, 0, '')
     ON CONFLICT (domain, edition, root, handler) DO UPDATE SET waiting = '';
 END;
+
+-- A suspension holds one stream, in its edition alone, or a whole aggregate
+-- (decision 14.180; angzarr-ports' Suspension), so a runtime_state row names
+-- the edition: `edition` ('' for main) and `root` (sixteen bytes) are the
+-- suspended stream's, and '' and x'' are the whole aggregate's, in every
+-- edition. Ordered by kind, then aggregate, then the whole aggregate before
+-- each stream, main before each edition, then every handler before each
+-- component. SQLite changes a primary key only by making the table again.
+CREATE TABLE runtime_state_by_edition (
+    kind TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    edition TEXT NOT NULL,
+    root BLOB NOT NULL,
+    component TEXT NOT NULL,
+    PRIMARY KEY (kind, domain, edition, root, component)
+) WITHOUT ROWID;
+
+-- A row of 0013 names a root in main and in every edition: it becomes main's
+-- and one per edition this store knows the root in, by its events or by a
+-- position (a handler's of another store's stream), so that nothing an
+-- operator suspended is handed on by the upgrade. A whole aggregate's row,
+-- whose root x'' is no stream's, stays the one row it is.
+INSERT INTO runtime_state_by_edition (kind, domain, edition, root, component)
+SELECT kind, domain, '', root, component FROM runtime_state
+UNION
+SELECT s.kind, s.domain, e.edition, s.root, s.component
+FROM runtime_state AS s
+JOIN events AS e ON e.domain = s.domain AND e.root = s.root
+    AND e.edition <> ''
+UNION
+SELECT s.kind, s.domain, p.edition, s.root, s.component
+FROM runtime_state AS s
+JOIN positions AS p ON p.domain = s.domain AND p.root = s.root
+    AND p.edition <> '';
+
+DROP TABLE runtime_state;
+
+ALTER TABLE runtime_state_by_edition RENAME TO runtime_state;

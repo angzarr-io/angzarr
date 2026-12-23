@@ -230,23 +230,26 @@ pub(crate) fn replay(
     })
 }
 
-/// A suspension's stored row: its aggregate, its root's bytes (none for
-/// every root, else sixteen) and its component (`''` for every handler).
-/// A root of another length is [`bad_root`].
+/// A suspension's stored row: its aggregate, its stream's edition (`''` for
+/// main) and root (sixteen bytes), or neither for the whole aggregate, and
+/// its component (`''` for every handler). A root of another length, or
+/// none in an edition, is [`bad_root`].
 pub(crate) fn suspension(
     aggregate: String,
+    edition: String,
     root: &[u8],
     component: String,
 ) -> Result<Suspension, StoreError> {
+    let stream = match (edition.as_str(), root) {
+        ("", []) => None,
+        _ => Some(SuspendedStream {
+            root: stream_root(root)?,
+            edition: Some(edition).filter(|e| !e.is_empty()),
+        }),
+    };
     Ok(Suspension {
         aggregate,
-        stream: match root {
-            [] => None,
-            root => Some(SuspendedStream {
-                edition: None,
-                root: stream_root(root)?,
-            }),
-        },
+        stream,
         component: Some(component).filter(|c| !c.is_empty()),
     })
 }

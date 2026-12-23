@@ -264,8 +264,8 @@ pub trait CommitNotify: MaybeSend + MaybeSync {
     /// this call on, by the time the call that committed answers, and even
     /// when that call's caller has gone. A stream whose events may be handled
     /// again is told too, at the head it has: a letter that parked it
-    /// removed or replayed, a suspension of it lifted (every edition's stream
-    /// of its root). So a stream may be told of at a head already given. A
+    /// removed or replayed, a suspension of it lifted (the one stream
+    /// it held, in its edition). So a stream may be told of at a head already given. A
     /// suspension of a whole aggregate names no stream, so lifting one tells
     /// nothing; nor does a position moved, or a refused write.
     fn follow(&self) -> Follower;

@@ -253,7 +253,7 @@ const PINNED: [(&str, &str); 20] = [
     ),
     (
         "0020_waiting_positions.sql",
-        "47b9b390d7b3e27fbf2c46853ff7f8acd8022778451685715d3711d08e080c1a2106b84005128b26c3bd80540990234d",
+        "3df53c523c497e5244a35ceeae1ace90420b4f587181d2b81504dc0a013c0cf8d85e53fe281fc6124f38f78f30b5ad7a",
     ),
 ];
 
