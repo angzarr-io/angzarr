@@ -1494,11 +1494,12 @@ pub async fn a_reactors_state_lands_with_no_mark<S: Store>(store: S) {
     assert_eq!(next_of(&store, k).await, Ok(1), "its position untouched");
 }
 
-/// Why: only a fork makes an edition. A state kept on a stream of an
-/// edition that does not exist would be a row of one, as a position there
-/// would, and is refused as one is.
-pub async fn a_reactors_state_makes_no_edition<S: Store>(store: S) {
-    let k = key("order-mailer", edition_stream("order", 1, "what-if"));
+/// Why: a reactor's state is its own record of a stream, which another
+/// store may hold: the stream's edition need not be one this store has. It
+/// is kept there, and is no event of it: what the store has of the edition
+/// is as it was.
+pub async fn a_reactors_state_needs_no_edition_the_store_holds<S: Store>(store: S) {
+    let k = key("order-mailer", edition_stream("order", 1, "afar"));
     let state = snapshot(0, "v1");
     let write = Write {
         reactor_state: Some(StateWrite {
@@ -1508,13 +1509,9 @@ pub async fn a_reactors_state_makes_no_edition<S: Store>(store: S) {
         }),
         ..Write::by(k.handler)
     };
-    assert_eq!(
-        store.write(write).await,
-        Err(StoreError::EditionNotFound {
-            name: "what-if".to_string(),
-        })
-    );
-    assert_eq!(state_of(&store, k).await, Ok(None), "nothing kept");
+    assert_eq!(store.write(write).await, Ok(Written::default()));
+    assert_eq!(state_of(&store, k).await, Ok(Some(state)));
+    a_fork_is_its_first_event(&store, k.stream).await;
 }
 
 /// Why: a reactor's state is of what it did below its position. A position
@@ -1905,24 +1902,12 @@ fn wrong_appends() -> Vec<Wrong> {
 
 /// Everything that can be wrong with a write to
 /// [`store_to_be_wrong_about`] in a store keeping neither an outbox nor
-/// letters, in the order a store judges: the events, the editions its
-/// marks name and then its state's, its positions, its state's version.
+/// letters, in the order a store judges: the events, its positions, its
+/// state's version.
 fn wrongs() -> Vec<Wrong> {
     let main = main_stream("order", 1);
-    let no_edition = |name: &str| StoreError::EditionNotFound { name: name.into() };
-    let nowhere = edition_stream("order", 1, "nowhere");
     let mut wrongs = wrong_appends();
     wrongs.extend([
-        // Its position is not the one it expects, either.
-        Wrong {
-            part: Part::Mark(mark(key(WRONG_OWNER, nowhere), 5, 6)),
-            refused: no_edition("nowhere"),
-        },
-        // Nor is its state's version.
-        Wrong {
-            part: Part::State(edition_stream("order", 1, "neverwhere"), 5),
-            refused: no_edition("neverwhere"),
-        },
         Wrong {
             part: Part::Mark(mark(key(WRONG_OWNER, main), 5, 6)),
             refused: StoreError::position_moved(WRONG_OWNER, main, 5, 1),
@@ -3126,50 +3111,50 @@ where
     assert_eq!(append(&store, main, 0, &[page(0, 4)]).await, Ok(1));
 }
 
-/// Decision 14.107: only a fork makes an edition. A step's position on a
-/// stream of an edition no stream is forked in is refused `EditionNotFound`
-/// (it would leave a row of an edition that does not exist), and lands
-/// nothing; once any stream of the edition is forked, a position on any
-/// stream of it lands, forked or not, and a fork's write may carry a
-/// position on its own stream.
-pub async fn only_a_fork_makes_an_edition<S: Store>(store: S) {
-    let (origin, other) = (
-        edition_stream("player", 1, "what-if"),
-        edition_stream("table", 1, "what-if"),
-    );
-    let positions = [mark(key("table-player", origin), 0, 2)];
+/// `stream`, of an edition the store holds nothing of, is as if the handlers
+/// kept no record on it: an event that is no fork is refused, then a fork
+/// lands as its first.
+async fn a_fork_is_its_first_event<S: Store>(store: &S, stream: StreamRef<'_>) {
     assert_eq!(
-        store.write(Write::marks("table-player", &positions)).await,
-        Err(StoreError::EditionNotFound {
-            name: "what-if".to_string(),
-        }),
-        "a position on a stream of no edition"
+        append(store, stream, 0, &[page(0, 1)]).await,
+        Err(StoreError::edition_not_forked(stream)),
+        "a record forks nothing"
     );
+    assert_eq!(append(store, stream, 0, &[created_page(0)]).await, Ok(1));
+}
+
+/// Why: a position, and what is waited on beside it, is a handler's record
+/// of a stream, which another store may hold: the stream's edition need not
+/// be one this store has. Refused, a handler of another store's edition
+/// could never move, nor say that it is stopped. It is kept in a write of
+/// its own and beside the events of a step, and is listed with the rest;
+/// only a fork makes an edition all the same (decision 14.107), so what the
+/// store has of it is as it was.
+pub async fn a_position_needs_no_edition_the_store_holds<S: Store>(store: S) {
+    let afar = |n| key("table-player", edition_stream("table", n, "afar"));
+    let own = main_stream("player", 1);
+    let marks = [mark(afar(1), 0, 2)];
+    let pages = [page(0, 1)];
+    let step = Write {
+        marks: &marks,
+        ..Write::append("table-player", own, 0, &pages)
+    };
     assert_eq!(
-        next_of(&store, key("table-player", origin)).await,
-        Ok(0),
-        "nothing landed"
+        store.write(step).await.map(|w| w.next_sequence),
+        Ok(Some(1))
     );
-    let fork_page = [created_page(0)];
+    assert_eq!(store.position(afar(1)).await, Ok(stands(2)), "with a step");
+    put_waiting(&store, afar(2), (0, 0), failed())
+        .await
+        .unwrap();
+    let stopped = waits(0, Waiting::Failed(CODE.to_string()));
     assert_eq!(
-        store
-            .write(Write {
-                marks: &positions,
-                ..Write::append("table-player", origin, 0, &fork_page)
-            })
-            .await,
-        Ok(Written {
-            next_sequence: Some(1)
-        }),
-        "a fork makes the edition, with a position on its stream"
+        store.waiting("table-player").await,
+        Ok(vec![(afar(2).stream.to_cover(), stopped, vec![])]),
+        "alone, and listed"
     );
-    assert_eq!(next_of(&store, key("table-player", origin)).await, Ok(2));
-    put(&store, key("ledger-view", other), 1).await.unwrap();
-    assert_eq!(
-        next_of(&store, key("ledger-view", other)).await,
-        Ok(1),
-        "a position on an unforked stream of an edition that exists lands"
-    );
+    a_fork_is_its_first_event(&store, afar(1).stream).await;
+    assert_eq!(store.position(afar(1)).await, Ok(stands(2)), "still there");
 }
 
 /// One step on `s`, as a command handler and a projector take it: event
@@ -4177,8 +4162,9 @@ where
 }
 
 /// A handler's record, every stream it holds a position on above 0, in
-/// `list_streams`' order; another handler's, and one put back to 0 (a
-/// stream forgotten), are not among them.
+/// `list_streams`' order, one of an edition the store holds nothing of
+/// included; another handler's, and one put back to 0 (a stream forgotten),
+/// are not among them.
 pub async fn processed_is_a_handlers_record_in_stream_order<S>(store: S)
 where
     S: Store + Processed,
@@ -4189,7 +4175,6 @@ where
         main_stream("account", 2),
         main_stream("account", 1),
     ];
-    fork(&store, edition_stream("account", 1, "a")).await;
     for (n, s) in (1..).zip(streams) {
         put(&store, key("h", s), n).await.unwrap();
     }
@@ -5732,8 +5717,6 @@ where
     for n in [1, 2] {
         let main = main_stream("order", n);
         let forked = edition_stream("order", n, "what-if");
-        append(&store, main, 0, &[page(0, 1)]).await.unwrap();
-        fork(&store, forked).await;
         let (freed, held) = if n == 1 {
             (main, forked)
         } else {
@@ -5743,6 +5726,33 @@ where
     }
     let (freed, held) = (main_stream("order", 3), main_stream("payment", 3));
     released_alone(&store, key("summary", freed), key("summary", held)).await;
+}
+
+/// Why: a handler parked on another store's stream is let go as any other,
+/// and what is left beside its position is all that a start finds it by. The
+/// stream's edition need not be one this store has, at the park or at the
+/// release, with a position there before or none.
+pub async fn a_released_park_needs_no_edition_the_store_holds<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let afar = |n| key("summary", edition_stream("order", n, "afar"));
+    released_by_its_last_letter(&store, afar(1), async |letter| {
+        let by_key = [letter.letter.key().unwrap()];
+        store.remove_dead_letters(&by_key).await.unwrap();
+    })
+    .await;
+    let letter = dead_letter(afar(2).stream, DeadLetterAt::Sequence(0), "summary", 1);
+    park_by(&store, "summary", afar(2).stream, &[letter]).await;
+    store.drain_dead_letters(afar(2).stream).await.unwrap();
+    let unfinished = |n| waits(n, Waiting::Unfinished);
+    assert_eq!(
+        store.waiting("summary").await,
+        Ok(vec![
+            (afar(1).stream.to_cover(), unfinished(1), vec![]),
+            (afar(2).stream.to_cover(), unfinished(0), vec![]),
+        ])
+    );
 }
 
 /// Why: a write that removes the last letter and moves the handler on to
@@ -7977,6 +7987,40 @@ where
     );
 }
 
+/// Why: a store's own export must be one it takes back. What a handler
+/// keeps of another store's edition (a position, one left unfinished with
+/// nothing handled, as a release leaves it, and a reactor's state) crosses
+/// in a file that holds no event of that edition.
+pub async fn records_of_an_edition_not_held_cross_an_export_and_an_import<S>(store: S)
+where
+    S: Store + Import + Export,
+{
+    let (at, released) = (
+        edition_stream("order", 1, "afar"),
+        edition_stream("order", 2, "afar"),
+    );
+    let position = |s: StreamRef<'_>, position| ImportRow::Position {
+        stream: s.to_cover(),
+        handler: "h".to_string(),
+        position,
+    };
+    let rows = [
+        position(at, stands(3)),
+        reactor_state(at, "h", snapshot(2, "v1")),
+        position(released, waits(0, Waiting::Unfinished)),
+    ];
+    imported(&store, &rows, "records of no edition held").await;
+    let h = "h".to_string();
+    assert_eq!(
+        export_of(&store, "the imported store").await,
+        vec![
+            Exported::Position(at.to_cover(), h.clone(), stands(3)),
+            Exported::ReactorState(at.to_cover(), h.clone(), snapshot(2, "v1")),
+            Exported::Position(released.to_cover(), h, waits(0, Waiting::Unfinished)),
+        ]
+    );
+}
+
 /// I12: the round trip: an export of an imported store is the rows
 /// imported, each kind, in the export's order.
 pub async fn export_of_an_import_is_its_rows<S>(store: S)
@@ -8070,7 +8114,7 @@ macro_rules! store_contract {
             a_fork_above_mains_head_is_a_conflict,
             a_stream_forked_from_an_edition_reads_through_its_ancestors,
             a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
-            only_a_fork_makes_an_edition,
+            a_position_needs_no_edition_the_store_holds,
             find_command_finds_a_commands_events_on_its_stream,
             find_command_finds_a_retried_facts_events_by_its_id,
             find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
@@ -8081,7 +8125,7 @@ macro_rules! store_contract {
             two_reactors_on_one_stream_keep_their_own_state,
             a_reactors_state_is_per_stream_and_edition,
             a_reactors_state_lands_with_no_mark,
-            a_reactors_state_makes_no_edition,
+            a_reactors_state_needs_no_edition_the_store_holds,
             a_forgotten_position_takes_its_reactors_state_with_it,
             a_reactor_alone_writes_its_state_time_after_time,
             two_writers_of_one_state_land_the_first_alone,
@@ -8309,6 +8353,7 @@ macro_rules! store_contract {
             a_crash_after_the_last_letter_leaves_does_not_lose_the_root,
             a_handler_is_released_whoever_else_is_parked_on_its_stream,
             a_stream_is_released_whatever_parks_its_root_elsewhere,
+            a_released_park_needs_no_edition_the_store_holds,
             a_removing_writes_own_mark_is_the_last_word,
             a_mark_holds_no_content_of_the_event,
             a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
@@ -8396,6 +8441,7 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_of_an_import_is_its_rows,
             a_reactors_state_crosses_an_export_and_an_import,
+            records_of_an_edition_not_held_cross_an_export_and_an_import,
             an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
         );
     };

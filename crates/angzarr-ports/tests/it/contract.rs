@@ -85,9 +85,12 @@
 //!   stream takes no more events (`an_ended_stream_takes_no_more_events`);
 //!   in the purge build it is purged as any stream is, keeping its fork
 //!   and its end, so it stays ended (decision 14.144,
-//!   `an_ended_stream_is_purged_and_stays_ended`). Only a fork makes an edition: a
-//!   step's position on a stream of an edition no stream is forked in is
-//!   refused `EditionNotFound` (`only_a_fork_makes_an_edition`).
+//!   `an_ended_stream_is_purged_and_stays_ended`). Only a fork makes an
+//!   edition; a handler's records (its positions, marks and a reactor's
+//!   state) only refer to streams, so they are kept on one of an edition the
+//!   store holds nothing of, and make none
+//!   (`a_position_needs_no_edition_the_store_holds`,
+//!   `a_reactors_state_needs_no_edition_the_store_holds`).
 //! - **RULED(12) One trait set,** `Send` except on `wasm32`
 //!   (`MaybeSend`/`MaybeSync`); native non-`Send` backends unsupported
 //!   (tests/it/send.rs, tests/it/wasm.rs).

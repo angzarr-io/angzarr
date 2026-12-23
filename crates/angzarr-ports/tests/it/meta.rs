@@ -279,9 +279,11 @@ enum Bug {
     ForkAboveHeadAccepted,
     /// A fork's parent is dropped: every stream is forked from main.
     ForkIgnoresParent,
-    /// A position on a stream of an edition no stream is forked in is
-    /// taken (and lost).
-    PositionInNoEditionAccepted,
+    /// A mark, or a reactor's state, on a stream of an edition no stream is
+    /// forked in is refused.
+    RecordsNeedTheirEdition,
+    /// An import refuses such a position or state too.
+    ImportRecordsNeedTheirEdition,
     // ---- editions (the administration)
     /// `ListEditions` lists one fork per edition, its first stream's.
     ListsOneForkPerEdition,
@@ -469,8 +471,6 @@ enum Bug {
     ClaimsJudgedFirst,
     /// It judges a write's expected length before all else.
     LengthJudgedFirst,
-    /// It judges the editions a write's marks name before all else.
-    EditionsJudgedFirst,
     /// It judges a write's marks before all else, each over the position
     /// it holds.
     PositionsJudgedFirst,
@@ -1099,11 +1099,6 @@ impl Broken {
                 }
                 Err(refused)
             }
-            StoreError::EditionNotFound { .. }
-                if self.is(Bug::PositionInNoEditionAccepted) && bent.stream.is_none() =>
-            {
-                Ok(ControlFlow::Break(Written::default()))
-            }
             StoreError::EditionEnded { .. } if self.is(Bug::EndedTakesEvents) => {
                 Ok(ControlFlow::Break(bent.as_if_landed()))
             }
@@ -1276,7 +1271,7 @@ impl Broken {
         match self.bug {
             Bug::ClaimsJudgedFirst => self.claims_judged(write).await,
             Bug::LengthJudgedFirst => self.length_judged(write).await,
-            Bug::EditionsJudgedFirst => self.editions_judged(write).await,
+            Bug::RecordsNeedTheirEdition => self.editions_judged(write).await,
             Bug::PositionsJudgedFirst => self.positions_judged(write).await,
             Bug::StateJudgedFirst => self.state_judged(write).await,
             Bug::EndedRefusesMarks if write.events.is_none() => self.ends_judged(write).await,
@@ -1321,7 +1316,9 @@ impl Broken {
     }
 
     async fn editions_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
-        for name in write.marks.iter().filter_map(|mark| mark.stream.edition) {
+        let marked = write.marks.iter().map(|mark| mark.stream);
+        let kept = write.reactor_state.map(|kept| kept.stream);
+        for name in marked.chain(kept).filter_map(|stream| stream.edition) {
             if !self.inner.edition_known(name).await? {
                 return Err(StoreError::EditionNotFound { name: name.into() });
             }
@@ -3059,6 +3056,21 @@ fn holed(rows: &[ImportRow]) -> Option<(Cover, u64, u64)> {
     })
 }
 
+/// That each position and reactor's state of `rows` is on a stream of main,
+/// or of an edition a page of `rows` is in: what
+/// ImportRecordsNeedTheirEdition refuses.
+fn records_in_editions_held(rows: &[ImportRow]) -> Result<(), StoreError> {
+    let held = |name| (rows.iter().filter_map(page_row)).any(|(s, _)| s.edition == name);
+    for row in rows {
+        if let ImportRow::Position { stream, .. } | ImportRow::ReactorState { stream, .. } = row {
+            if let (Some(name), false) = (&stream.edition, held(stream.edition.clone())) {
+                return Err(StoreError::EditionNotFound { name: name.clone() });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `row` waiting on nothing, if it is a position: what ImportDropsWaiting
 /// lands.
 fn wait_dropped(row: &mut ImportRow) {
@@ -3126,6 +3138,7 @@ impl Broken {
                     seen.push(stream.clone());
                 }
             }
+            Bug::ImportRecordsNeedTheirEdition => records_in_editions_held(&rows)?,
             Bug::ImportUnforkedEdition => {
                 let forked: Vec<Cover> = (rows.iter().filter_map(page_row))
                     .filter(|(_, p)| is_fork(p))
@@ -3325,7 +3338,6 @@ fn the_order_checks_catch_each_part_judged_ahead_of_its_place() {
         a_write_wrong_in_two_ways_is_refused_alike_by_every_store,
         broken,
         LengthJudgedFirst,
-        EditionsJudgedFirst,
         PositionsJudgedFirst,
         StateJudgedFirst,
     );
@@ -3334,7 +3346,6 @@ fn the_order_checks_catch_each_part_judged_ahead_of_its_place() {
         broken,
         ClaimsJudgedFirst,
         LengthJudgedFirst,
-        EditionsJudgedFirst,
         PositionsJudgedFirst,
         StateJudgedFirst,
     );
@@ -3640,10 +3651,10 @@ fn the_reactor_state_checks_catch_a_state_lost_early_or_misplaced() {
 }
 
 /// Why: a state landed only beside a mark is lost by the one answer that
-/// marks nothing, a refusal's; one kept on no edition's stream makes a row
-/// of an edition nobody forked.
+/// marks nothing, a refusal's; one tied to an edition of the store's own
+/// is refused the reactor of another store's.
 #[test]
-fn the_reactor_state_checks_catch_a_state_tied_to_a_mark_or_in_no_edition() {
+fn the_reactor_state_checks_catch_a_state_tied_to_a_mark_or_to_an_edition() {
     catches!(
         a_reactors_state_lands_with_no_mark,
         broken,
@@ -3656,9 +3667,10 @@ fn the_reactor_state_checks_catch_a_state_tied_to_a_mark_or_in_no_edition() {
         RefusedWriteLandsReactorState,
     );
     catches!(
-        a_reactors_state_makes_no_edition,
+        a_reactors_state_needs_no_edition_the_store_holds,
         broken,
-        PositionInNoEditionAccepted,
+        RecordsNeedTheirEdition,
+        ReactorStateNeedsAMark,
     );
 }
 
@@ -3995,15 +4007,35 @@ fn the_fork_point_checks_catch_a_store_that_moves_or_refuses_a_stated_fork() {
     );
 }
 
-/// Why: a store that takes a position on an edition no stream is forked in
-/// leaves a row of an edition that does not exist (decision 14.107); the
-/// rule is the base trait's, so a store with no `Editions` is held to it.
+/// Why: a store that ties a handler's records to its own editions stops
+/// every handler of another store's; one that takes such a record for a fork
+/// takes events into an edition nobody made.
 #[test]
-fn the_base_edition_check_catches_a_position_in_no_edition() {
+fn the_record_checks_catch_a_store_that_ties_them_to_its_editions() {
     catches!(
-        only_a_fork_makes_an_edition,
+        a_position_needs_no_edition_the_store_holds,
         broken,
-        PositionInNoEditionAccepted,
+        RecordsNeedTheirEdition,
+        AcceptsUnforkedInput,
+        WaitingDropped,
+    );
+    catches!(
+        a_released_park_needs_no_edition_the_store_holds,
+        broken,
+        RecordsNeedTheirEdition,
+        ReleaseClearsTheWait,
+    );
+    catches!(
+        processed_is_a_handlers_record_in_stream_order,
+        broken,
+        RecordsNeedTheirEdition,
+    );
+    catches!(
+        records_of_an_edition_not_held_cross_an_export_and_an_import,
+        broken,
+        ImportRecordsNeedTheirEdition,
+        ImportDropsWaiting,
+        ImportDropsReactorStates,
     );
 }
 
@@ -4341,7 +4373,7 @@ fn an_honest_broken_store_passes_every_check() {
         ending_an_edition_again_ends_only_what_has_not_ended,
         ending_needs_an_edition_that_exists,
         an_ended_stream_takes_no_more_events,
-        only_a_fork_makes_an_edition,
+        a_position_needs_no_edition_the_store_holds,
         a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
         a_read_unit_reads_a_forked_stream_through_to_main,
         a_change_token_changes_when_its_own_store_commits,

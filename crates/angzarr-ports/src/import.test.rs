@@ -202,21 +202,19 @@ fn a_child_edition_lands_after_its_parent_whatever_the_rows_order() {
     ));
 }
 
-/// WHY: a position needs its edition to exist, as a write's does; a
-/// position at 0 is none and lands nothing.
+/// WHY: a position is a handler's record, of a stream another store may
+/// hold: it is planned whatever the file has of its edition; a position at
+/// 0 is none and lands nothing.
 #[test]
-fn a_position_needs_its_edition_and_zero_is_none() {
+fn a_position_needs_no_edition_and_zero_is_none() {
     let lone = [ImportRow::Position {
         stream: edition_cover("x"),
         handler: "h".to_string(),
         position: stands(1),
     }];
-    assert_eq!(
-        plan(&lone),
-        Err(StoreError::EditionNotFound {
-            name: "x".to_string()
-        })
-    );
+    let planned = plan(&lone).unwrap();
+    let kept = (edition_cover("x"), "h".to_string(), stands(1));
+    assert_eq!((planned.positions, planned.streams), (vec![kept], vec![]));
     let zero = [ImportRow::Position {
         stream: main_cover(),
         handler: "h".to_string(),
@@ -315,7 +313,7 @@ fn reactor_state(stream: Cover, reactor: &str, sequence: u64) -> ImportRow {
 
 /// WHY: a reactor's state is a row of its own by reactor and stream: each
 /// planned and counted, a second of one refused naming the reactor, and one
-/// on an edition no imported stream is forked in refused as a position
+/// on an edition no imported stream is forked in planned as a position
 /// there is. It is no snapshot of the stream, so its sequence is held to no
 /// head: a reactor keeps one on a stream whose events another store holds.
 #[test]
@@ -340,12 +338,8 @@ fn a_reactors_state_is_planned_by_reactor_and_stream() {
             "mailer"
         ))
     );
-    assert_eq!(
-        plan(&[reactor_state(edition_cover("x"), "mailer", 0)]),
-        Err(StoreError::EditionNotFound {
-            name: "x".to_string()
-        })
-    );
+    let afar = plan(&[reactor_state(edition_cover("x"), "mailer", 0)]);
+    assert_eq!(afar.unwrap().imported.reactor_states, 1);
 }
 
 /// WHY: a snapshot is of the events up to its sequence; one at or past

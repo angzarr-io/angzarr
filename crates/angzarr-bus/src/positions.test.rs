@@ -2,9 +2,7 @@
 //! them has to say.
 
 use angzarr_ports::memory::MemoryStore;
-use angzarr_proto::v1::{
-    event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Sequence, Uuid,
-};
+use angzarr_proto::v1::{Cover, Uuid};
 
 use super::*;
 use crate::contract::positions::PositionsHarness;
@@ -37,23 +35,6 @@ impl PositionsHarness for InStore {
 
     fn outlives_the_serve(&self) -> bool {
         true
-    }
-
-    async fn fork(&self, stream: &Cover) {
-        let sref = StreamRef::try_from(stream).unwrap();
-        let head = self.store.head(sref).await.unwrap().next_sequence;
-        let created = EventPage {
-            sequence: Some(Sequence::at(head)),
-            body: Some(event_page::Body::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
-            })),
-            ..EventPage::default()
-        };
-        let pages = [created];
-        let forked = self
-            .store
-            .write(Write::append(sref.aggregate, sref, head, &pages));
-        forked.await.unwrap();
     }
 }
 

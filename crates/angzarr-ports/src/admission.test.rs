@@ -111,10 +111,6 @@ fn a_whole_step_asks_in_the_order_it_is_judged() {
         reactor_state: Some(kept),
         ..Write::append(OWNER, own, 0, &pages)
     };
-    let edition = Need::Edition {
-        name: "early",
-        stream: trigger,
-    };
     assert_eq!(
         asked(&step),
         [
@@ -122,13 +118,11 @@ fn a_whole_step_asks_in_the_order_it_is_judged() {
             Need::Forked(own),
             Need::Ended(own),
             Need::Length(own),
-            edition,
-            edition,
             Need::Position(&marks[0]),
             Need::Position(&marks[1]),
             Need::StateVersion(kept),
         ],
-        "the stream it appends to holds its edition: only the others ask"
+        "nothing is asked of the streams its marks and its state name"
     );
 }
 
