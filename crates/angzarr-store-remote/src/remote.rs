@@ -70,6 +70,18 @@ impl<I: Interceptor + Clone> RemoteStore<I> {
         InterceptedService::new(self.channel.clone(), self.interceptor.clone())
     }
 
+    /// The query service, an answer taken whatever its size. The daemon keeps
+    /// its books small; one is large only for an event that is, and refused it
+    /// would stop its stream, and a subscription every other stream with it.
+    fn queries(&self) -> EventQueryServiceClient<InterceptedService<Channel, I>> {
+        EventQueryServiceClient::new(self.service()).max_decoding_message_size(usize::MAX)
+    }
+
+    /// The stream service, as [`queries`](Self::queries).
+    fn streams(&self) -> EventStreamServiceClient<InterceptedService<Channel, I>> {
+        EventStreamServiceClient::new(self.service()).max_decoding_message_size(usize::MAX)
+    }
+
     /// Subscribe to every stream of `aggregate` on every timeline (main and
     /// each edition, an edition forked after the call included; decision
     /// 14.142), each from its cursor in `seen` and from its start when not
@@ -88,7 +100,8 @@ impl<I: Interceptor + Clone> RemoteStore<I> {
                 edition: None,
             })),
         });
-        Ok(EventStreamServiceClient::new(self.service())
+        Ok(self
+            .streams()
             .subscribe(request)
             .await
             .map_err(|status| unavailable(&status))?
@@ -103,7 +116,8 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
         let request = Request::new(ListStreamsRequest {
             aggregate: aggregate.map(str::to_string),
         });
-        let mut heads = EventQueryServiceClient::new(self.service())
+        let mut heads = self
+            .queries()
             .list_streams(request)
             .await
             .map_err(|status| unavailable(&status))?
@@ -136,7 +150,8 @@ impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
             })),
             correlation_id: None,
         });
-        let mut books = EventQueryServiceClient::new(self.service())
+        let mut books = self
+            .queries()
             .get_events(request)
             .await
             .map_err(|status| unavailable(&status))?

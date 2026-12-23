@@ -611,7 +611,8 @@ async fn a_daemon_that_restarts_costs_its_runner_nothing() {
     let attachment = runner.attach().await;
     runner.given(1).await;
     first.die();
-    assert!(!ended(attachment).await.is_empty());
+    let why = ended(attachment).await;
+    assert!(!why.contains("Unauthenticated"), "no refusal: {why}");
 
     commit(&events, &stream(1), 2).await;
     let second = Daemon::serve(&events, Follow::DEFAULT).await;
