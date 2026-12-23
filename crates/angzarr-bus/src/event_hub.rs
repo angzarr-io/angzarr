@@ -129,7 +129,11 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     fn wants(&self, stream: &Cover) -> bool;
 
     /// Whether one call may be handed more than one event (its declaration's
-    /// `per_call`). If not, each book holds one.
+    /// `per_call`). If not, each book holds one stored event: more than one
+    /// page only where that is split, as a daemon that upcasts serves it. All
+    /// its parts are at one sequence and the position passes them together, so
+    /// a handler that hands its business code one at a time hands it each of
+    /// them before it saves.
     fn takes_books(&self) -> bool;
 
     /// Whether something keeps it from `stream` now, which a release ends: a
@@ -193,8 +197,8 @@ pub enum Turned {
 pub struct Book {
     /// The stream.
     pub stream: StreamKey,
-    /// Its events, at least one, in order, from the handler's position on. An
-    /// edition's fork is never among them.
+    /// Its events, at least one, in order, from the handler's position on; of
+    /// a split one, every part. An edition's fork is never among them.
     pub pages: Vec<Page>,
     /// The failure this attempt follows, and how many failed in a row; none
     /// on a first attempt, and on the first one after a start.
