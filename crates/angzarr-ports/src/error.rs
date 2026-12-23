@@ -531,8 +531,9 @@ pub enum Recovery {
 /// `annals-store-sql-io`) and its args, by name. Never its own English
 /// (decision 14.37): an adapter maps what its driver reports (an errno, a
 /// driver's own code) to args, and the driver's own text, a third-party
-/// library's, travels verbatim as the arg `ext_err_txt` (owner's ruling,
-/// 2026-10-29, late).
+/// library's, travels verbatim as the arg `ext_err_txt` inside; the
+/// outermost layer may adapt it to what carries or shows it (owner's
+/// rulings, 2026-10-29 and 2026-12-23).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cause {
     pub code: &'static str,
