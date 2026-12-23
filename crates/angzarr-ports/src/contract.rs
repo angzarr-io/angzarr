@@ -5720,11 +5720,12 @@ where
     released_alone(&store, key("summary", s), key("mailer", s)).await;
 }
 
-/// Why: a handler can be parked on a root in main and in an edition, two
-/// streams with a letter each. Were one's letter counted as the other's,
-/// the stream let go would never be handled on. Each way about: main let go
-/// while the edition is parked, and the edition while main is.
-pub async fn a_stream_is_released_whatever_parks_its_root_in_another_edition<S>(store: S)
+/// Why: a handler can be parked on a root in main and in an edition, or on
+/// two aggregates' streams of one root: two streams with a letter each.
+/// Were one's letter counted as the other's, the stream let go would never
+/// be handled on. Main and an edition each way about: main let go while the
+/// edition is parked, and the edition while main is.
+pub async fn a_stream_is_released_whatever_parks_its_root_elsewhere<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
@@ -5740,6 +5741,8 @@ where
         };
         released_alone(&store, key("summary", freed), key("summary", held)).await;
     }
+    let (freed, held) = (main_stream("order", 3), main_stream("payment", 3));
+    released_alone(&store, key("summary", freed), key("summary", held)).await;
 }
 
 /// Why: a write that removes the last letter and moves the handler on to
@@ -8305,7 +8308,7 @@ macro_rules! store_contract {
             a_stream_waited_on_names_the_letters_that_park_it,
             a_crash_after_the_last_letter_leaves_does_not_lose_the_root,
             a_handler_is_released_whoever_else_is_parked_on_its_stream,
-            a_stream_is_released_whatever_parks_its_root_in_another_edition,
+            a_stream_is_released_whatever_parks_its_root_elsewhere,
             a_removing_writes_own_mark_is_the_last_word,
             a_mark_holds_no_content_of_the_event,
             a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,

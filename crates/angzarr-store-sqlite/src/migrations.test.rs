@@ -253,7 +253,7 @@ const PINNED: [(&str, &str); 20] = [
     ),
     (
         "0020_waiting_positions.sql",
-        "3df53c523c497e5244a35ceeae1ace90420b4f587181d2b81504dc0a013c0cf8d85e53fe281fc6124f38f78f30b5ad7a",
+        "f4af228c7aeb78dfc6694cfdc16a60caae27d3e03e72f5499fd7d4e37f800a38580c4b0ea6adbefd209f4994e04ff511",
     ),
 ];
 
@@ -664,8 +664,9 @@ async fn a_stream_held_before_parks_were_recorded_has_no_mark_yet() {
 }
 
 /// Lay down in `conn`, a store of a build before a suspension named its
-/// edition: `order` 1's stream in main and in the edition `what-if`, a
-/// position on it in the edition `afar`, whose events another store holds,
+/// edition: `order` 1's stream in main and in the edition `what-if`, with a
+/// position on the latter, and a position on it in the edition `afar`, whose
+/// events another store holds,
 /// and three suspensions: `order` 1 for the ledger, `order` 9, of which the
 /// store holds nothing, for every handler, and every stream of `payment`.
 async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
@@ -682,7 +683,9 @@ async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
     }
     let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
                VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
-    put_row(conn, sql, afar, 4, LEDGER.into()).await;
+    for (stream, next) in [(forked, 2), (afar, 4)] {
+        put_row(conn, sql, stream, next, LEDGER.into()).await;
+    }
     for (aggregate, root, component) in [
         ("order", main.root.as_bytes().to_vec(), LEDGER),
         ("order", vec![9; 16], ""),

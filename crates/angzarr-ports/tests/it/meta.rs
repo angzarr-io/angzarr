@@ -115,6 +115,8 @@ enum Bug {
     ReleaseAwaitsEveryHandler,
     /// A letter on the root's stream in another edition is taken for its own.
     ReleaseAwaitsEveryEdition,
+    /// A letter on another aggregate's stream of the root is taken for its own.
+    ReleaseAwaitsEveryAggregate,
     /// A removed letter's release lands over the same write's mark.
     ReleaseOutranksTheMark,
     /// A mark written with a letter quotes why the letter was kept.
@@ -1737,6 +1739,7 @@ impl Broken {
                 | Bug::AnyLetterReleases
                 | Bug::ReleaseAwaitsEveryHandler
                 | Bug::ReleaseAwaitsEveryEdition
+                | Bug::ReleaseAwaitsEveryAggregate
                 | Bug::ReleaseOutranksTheMark
         )
     }
@@ -1765,9 +1768,9 @@ impl Broken {
         Ok(waits)
     }
 
-    /// Whether a letter that is another handler's on `stream`, or `owner`'s
-    /// on its root in another edition, as the bug has it, is taken for one
-    /// still parking `stream` for `owner`.
+    /// Whether the bug takes a letter kept for one still parking `stream`
+    /// for `owner`: another handler's on it, or `owner`'s on its root in
+    /// another edition or aggregate.
     async fn awaits_another(&self, owner: &str, stream: StreamRef<'_>) -> Result<bool, StoreError> {
         let kept = self.inner.kept_letters(None, usize::MAX).await?;
         let mut parked = Vec::new();
@@ -1781,6 +1784,9 @@ impl Broken {
             Bug::ReleaseAwaitsEveryHandler => on == stream,
             Bug::ReleaseAwaitsEveryEdition => {
                 of == owner && (on.aggregate, on.root) == (stream.aggregate, stream.root)
+            }
+            Bug::ReleaseAwaitsEveryAggregate => {
+                of == owner && (on.edition, on.root) == (stream.edition, stream.root)
             }
             _ => false,
         }))
@@ -3533,9 +3539,10 @@ fn the_parked_stream_checks_catch_a_release_that_loses_the_stream() {
         ReleaseKeepsTheCode,
     );
     catches!(
-        a_stream_is_released_whatever_parks_its_root_in_another_edition,
+        a_stream_is_released_whatever_parks_its_root_elsewhere,
         broken,
         ReleaseAwaitsEveryEdition,
+        ReleaseAwaitsEveryAggregate,
         ReleaseKeepsTheCode,
     );
     catches!(
