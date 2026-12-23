@@ -42,14 +42,14 @@ What angzarr promises those who build on it:
 
 \* Unless someone deliberately erases it:
 
-- **Personal data** that was marked as such can always be erased from the record, in every build: it is shredded, by destroying the key it was encrypted with. In a purge build, the unreadable remains are then deleted too. Copies in read models and outside are their owner's to erase.
-- **A whole aggregate root** can be wiped, with every fork of it, in a purge build only.
+- **Personal data** that was marked as such can always be erased from the record, in every build: it is shredded, by destroying the key it was encrypted with. In a purge build, the unreadable remains are then deleted too. Projectors and reactors are told, so that they erase their own copies; what angzarr keeps for them, it clears.
+- **A whole aggregate root** can be wiped, with every fork of it, in a purge build only: by a person, or by a handler that declares that it sends wipes. In any other build its coordinator sends none.
 
 ## Non-Goals
 
 - Giving a handler each event exactly once. After an interruption it may be given one again; a projector must recognise it, and a reactor's outside effect may be repeated.
 - Resolving bugs or long outages. angzarr retries and alerts; monitoring and people do the rest.
-- Guaranteeing that only one copy of a component runs. The host does.
+- Guaranteeing that only one copy of a component runs, or deciding who may command, replay or wipe. The host does.
 - A second implementation of angzarr in another language.
 - Storing encryption keys.
 - Noticing that a store was restored from an older copy. Its handlers' places in the streams must go back with it.
@@ -163,7 +163,10 @@ What a projector or a reactor knows of one stream may be transient, in memory, o
 Transient is the usual choice for prototyping and early development, and may stay the right one where streams are short and traffic is low, since each miss reads a whole stream. A reactor may stay transient only if its actions are idempotent, since its last one may be done twice. How far it got is always saved, so it never repeats a stream's history.
 
 ### Forks are for asking "what if"
-Handlers, reactors included, are given a fork's events as they are given the main history's, and angzarr keeps their snapshots apart for each edition. **An author must look at the edition**: a reactor that does not may charge a real card for an imaginary order. A stream's full address is its aggregate, its root and its edition, never the root alone.
+Handlers, reactors included, are given a fork's events as they are given the main history's, and angzarr keeps their snapshots apart for each edition. **An author must look at the edition**: a reactor that does not may charge a real card for an imaginary order. A stream's full address is its aggregate, its root and its edition, never the root alone. A fork lives in the same store as its parent, so that both can be wiped in one write.
+
+### A handler is known by its name
+angzarr keeps a handler's place in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a time the host sets, when that stream next has an event or a person asks for a backfill. That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name and is backfilled beside the old one, and an alias then moves its readers over. Starting the old one again was the alternative; its model would be incomplete until the end.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
