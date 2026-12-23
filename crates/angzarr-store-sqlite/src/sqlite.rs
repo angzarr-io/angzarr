@@ -2489,6 +2489,10 @@ mod contiguity_tests;
 mod concurrency_tests;
 
 #[cfg(test)]
+#[path = "handover.test.rs"]
+mod handover_tests;
+
+#[cfg(test)]
 #[path = "held.test.rs"]
 mod held_tests;
 
