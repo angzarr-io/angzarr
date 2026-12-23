@@ -80,6 +80,58 @@ fn a_call_hands_what_came_before_its_events_first() {
     assert_eq!(answer(&called), went_to(3));
 }
 
+/// Why: ruling 85. A handler back after a long absence is behind on a hundred
+/// streams, and a caller asks about another. It is answered after the turn in
+/// hand, not after a book of each.
+#[test]
+fn a_call_does_not_queue_behind_the_streams_that_wait() {
+    let mut world = World::new();
+    let hub = world.start_fed(1);
+    let open = world.ledger.waits_on(1);
+    for root in 1..=101 {
+        world.disk.commit(root, 1);
+        // Told of one by one, for they wait in the order they are told of.
+        drop(hub.tell(&key(root), 1));
+        world.run();
+    }
+    let called = call(&world, &hub, 102, 0);
+    world.run();
+    assert!(called.take().is_none(), "the one instance is busy");
+    let _shut = world.ledger.waits_on(2);
+    drop(open);
+    world.run();
+
+    assert_eq!(answer(&called).turned, Turned::To { next: 0 });
+    let given: Vec<_> = (world.ledger.books().into_iter())
+        .map(|(stream, _)| stream)
+        .collect();
+    assert_eq!(given, [ledger(1), ledger(2)], "the others still wait");
+}
+
+/// Why: the same for a stream that waits among them. The call reads it from
+/// its position, so the events that waited are handled by it: before the
+/// others, and once.
+#[test]
+fn a_call_takes_what_waited_on_its_stream_with_it() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    let open = world.ledger.waits_on(1);
+    world.disk.commit(1, 1);
+    world.run();
+    for root in 2..=101 {
+        world.disk.commit(root, 2);
+    }
+    let called = call(&world, &hub, 101, 2);
+    world.run();
+    drop(open);
+    world.run();
+
+    assert_eq!(answer(&called), went_to(2));
+    assert_eq!(world.ledger.books()[1], (ledger(101), vec![0, 1]));
+    assert_eq!(world.ledger.books_of(101).len(), 1, "handed once");
+    assert_eq!(world.ledger.books().len(), 101, "and all the others");
+}
+
 /// Why: the events a caller asks about may be handled already. That is an
 /// answer too, with nothing of the business code's to give, and must not have
 /// it handed them again.

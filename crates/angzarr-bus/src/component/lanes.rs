@@ -7,7 +7,9 @@
 //! A stream's lane holds at most one book owed, whatever it was told of and
 //! how often, and the calls made to it, in the order they were made. One
 //! thing of a stream runs at a time. Streams take their turns: the one
-//! waiting longest goes first, and one with more to do goes to the back.
+//! waiting longest goes first, and one with more to do goes to the back. A
+//! stream with a call waiting goes before all that have none, and those with
+//! one in the order their calls were made ([`Turn`]).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -70,15 +72,29 @@ fn merged(before: Option<Owed>, since: Option<Owed>) -> Option<Owed> {
     }
 }
 
+/// The place of a stream among those that may run, by a number that grows:
+/// the first runs next.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    /// A call waits there, the first of them made then. A book that goes
+    /// before the call goes in its place.
+    Called(u64),
+    /// Nobody waits: the stream may run since then.
+    Behind(u64),
+}
+
 /// One stream's lane.
 struct Lane<C> {
-    calls: VecDeque<C>,
+    /// Each call that waits, and when it was made.
+    calls: VecDeque<(u64, C)>,
     owed: Option<Owed>,
     /// Set while an instance has the stream: the book that was owed when it
     /// was given, if one was. What it is told of since is in `owed`.
     running: Option<Option<Owed>>,
+    /// Since when it may run, while it may.
+    since: Option<u64>,
     /// Its place among the ready streams, while it is one.
-    turn: Option<u64>,
+    turn: Option<Turn>,
     /// A call ran last, so a book that may run goes before the next call.
     book_next: bool,
 }
@@ -89,6 +105,7 @@ impl<C> Default for Lane<C> {
             calls: VecDeque::new(),
             owed: None,
             running: None,
+            since: None,
             turn: None,
             book_next: false,
         }
@@ -109,20 +126,31 @@ impl<C> Lane<C> {
         self.running.is_none() && self.calls.is_empty() && self.owed.is_none()
     }
 
+    /// Its place among the ready streams, asked at `now`; none, it may not run.
+    fn place(&mut self, now: u64, closed: bool) -> Option<Turn> {
+        if !self.may_run(closed) {
+            self.since = None;
+            return None;
+        }
+        let since = *self.since.get_or_insert(now);
+        let called = self.calls.front().map(|(made, _)| Turn::Called(*made));
+        Some(called.unwrap_or(Turn::Behind(since)))
+    }
+
     /// Its next call, unless its book goes first.
     fn next_call(&mut self, closed: bool) -> Option<C> {
         if self.book_next && self.book_may_run(closed) {
             return None;
         }
-        self.calls.pop_front()
+        self.calls.pop_front().map(|(_, call)| call)
     }
 }
 
 /// What waits for one component. See the module.
 pub(super) struct Lanes<C> {
     lanes: HashMap<Cover, Lane<C>>,
-    /// The streams that may run now, the longest waiting first.
-    ready: BTreeMap<u64, Cover>,
+    /// The streams that may run now, the next first.
+    ready: BTreeMap<Turn, Cover>,
     /// How many calls wait, of all streams.
     waiting: usize,
     /// The last turn given.
@@ -156,7 +184,8 @@ impl<C> Lanes<C> {
     /// hold does not keep it: it is tried at once.
     pub(super) fn call(&mut self, stream: Cover, call: C) {
         let lane = self.lanes.entry(stream.clone()).or_default();
-        lane.calls.push_back(call);
+        self.turns += 1;
+        lane.calls.push_back((self.turns, call));
         self.waiting += 1;
         self.settle(&stream);
     }
@@ -166,7 +195,7 @@ impl<C> Lanes<C> {
     pub(super) fn withdraw(&mut self, stream: &Cover, left: fn(&C) -> bool) {
         if let Some(lane) = self.lanes.get_mut(stream) {
             let waited = lane.calls.len();
-            lane.calls.retain(|call| !left(call));
+            lane.calls.retain(|(_, call)| !left(call));
             self.waiting -= waited - lane.calls.len();
         }
         self.settle(stream);
@@ -199,6 +228,7 @@ impl<C> Lanes<C> {
         let (_, stream) = self.ready.pop_first()?;
         let lane = self.lanes.get_mut(&stream)?;
         lane.turn = None;
+        lane.since = None;
         let call = lane.next_call(self.closed);
         lane.book_next = call.is_some();
         let owed = lane.owed.take();
@@ -300,13 +330,11 @@ impl<C> Lanes<C> {
         let Some(lane) = self.lanes.get_mut(stream) else {
             return;
         };
-        if !lane.may_run(self.closed) {
-            if let Some(turn) = lane.turn.take() {
-                self.ready.remove(&turn);
-            }
-        } else if lane.turn.is_none() {
-            lane.turn = Some(self.turns);
-            self.ready.insert(self.turns, stream.clone());
+        let place = lane.place(self.turns, self.closed);
+        let before = std::mem::replace(&mut lane.turn, place);
+        if before != place {
+            before.and_then(|before| self.ready.remove(&before));
+            place.map(|place| self.ready.insert(place, stream.clone()));
         }
         if lane.is_empty() {
             self.lanes.remove(stream);

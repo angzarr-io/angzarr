@@ -32,11 +32,13 @@
 //!   it. A stream told of while an instance has it always gets one more turn,
 //!   which may find nothing: what it was told for may have come after the
 //!   step last looked.
-//! - **Longest waiting first**, whatever waits, a book or a call. A stream
-//!   with more to do goes to the back, so a long gap, read book by book,
-//!   keeps no other stream out. A call to a stream with nothing waiting can
-//!   wait behind a book of every stream that is behind: a component back
-//!   after a long absence answers slowly at first.
+//! - **Calls first, then the longest waiting.** A stream with a call waiting
+//!   goes before every stream with books alone, and calls go in the order
+//!   they were made: one waits for the turns in hand and the calls before it,
+//!   not for the streams that are behind. Of those, one with more to do goes
+//!   to the back, so a long gap, read book by book, keeps no other out.
+//!   The accepted cost: a host that never stops calling, with a call always
+//!   waiting, keeps the streams that only wait waiting for as long.
 //! - **A hold waits alone.** [`Outcome::Held`] frees the instance and keeps
 //!   the stream's entry until the delay has passed, on a sleep of its own
 //!   made then on the host's [`Time`]; other streams go on. A call to a held

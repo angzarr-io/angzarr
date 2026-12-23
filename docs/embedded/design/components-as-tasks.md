@@ -532,7 +532,10 @@ finished and dropped, and whose books come to what the test scripts),
   - a stream told of while an instance has it gets one more turn; else the
     step alone says whether there is more to read, not the head told;
   - one stream on one instance at a time, its calls in order, its calls and
-    books in turns; different streams in parallel, the longest waiting first;
+    books in turns; different streams in parallel, one with a call waiting
+    before all with books alone, the calls in the order they were made, then
+    the longest waiting. A host that never stops calling can keep waiting
+    streams waiting: an accepted cost;
   - a caller that leaves takes back a call not yet started, and drops the
     step's future of one that runs, as tonic drops a server future on a
     client's cancel, until the step says its write begins
