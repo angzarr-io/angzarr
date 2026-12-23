@@ -175,7 +175,7 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// applied it records this checksum and refuses a build whose file differs
 /// (`angzarr-ports-store-migration-changed`). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 19] = [
+const PINNED: [(&str, &str); 20] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -250,6 +250,10 @@ const PINNED: [(&str, &str); 19] = [
     (
         "0019_reactor_states.sql",
         "24ab49af4cdbb4540a1f8c6b558667ec36a02dd07d3e307adf4461dfb3a650c54e9eafa7237f6484c5eee3aebc9523b8",
+    ),
+    (
+        "0020_waiting_positions.sql",
+        "47b9b390d7b3e27fbf2c46853ff7f8acd8022778451685715d3711d08e080c1a2106b84005128b26c3bd80540990234d",
     ),
 ];
 

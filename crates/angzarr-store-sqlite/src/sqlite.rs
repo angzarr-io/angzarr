@@ -41,8 +41,8 @@ use angzarr_ports::{
     KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
     PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation, ReadStore, ReadUnit,
     ReadUntilTime, Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StateWrite,
-    StoreError, StreamChange, StreamRef, Suspension, Unlanded, Uuid, Watch, WireStamp, Write,
-    Written,
+    StoreError, StreamChange, StreamRef, Suspension, Unlanded, Uuid, Waiting, Watch, WireStamp,
+    Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -1030,7 +1030,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         if let Some(kept) = write.reactor_state {
             self.check_reactor_state(write.owner, kept).await?;
         }
-        for mark in write.marks.iter().filter(|mark| mark.next == 0) {
+        for mark in write.marks.iter().filter(|mark| mark.forgets()) {
             let forgotten = PositionKey {
                 handler: write.owner,
                 stream: mark.stream,
@@ -1119,14 +1119,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
 
     async fn position(&mut self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         let rows = self.rows(statements::position(key)).await?;
-        let next: i64 = match rows.first() {
-            Some(row) => row.try_get(0).map_err(unavailable)?,
-            None => 0,
-        };
-        Ok(Position {
-            next: next.unsigned_abs(),
-            waiting: None,
-        })
+        (rows.first()).map_or_else(|| Ok(Position::default()), |row| stored_position(row, 0))
     }
 
     /// Keep `entry`, the `place`th of its write, under `at`: the stream it
@@ -1413,6 +1406,12 @@ impl SqliteStore {
                 write.foreign_row()?;
                 ex.claim(write.owner, write.claimed).await?;
                 let next_sequence = ex.land(&write).await?;
+                // Before the marks: a write's own mark is the last word on
+                // its stream, whatever a removed letter's release left.
+                for id in write.removed_letters {
+                    ex.execute(statements::remove_letter_by_id(*id, write.owner))
+                        .await?;
+                }
                 ex.put_marks(&write).await?;
                 // The stream the entries order on: the one the write appends to, at
                 // its first sequence; for a write appending none (a policy's step),
@@ -1428,10 +1427,6 @@ impl SqliteStore {
                 ex.clear_owned(write.owner, write.cleared).await?;
                 for (place, entry) in write.outbox.iter().enumerate() {
                     ex.put_outbox(entry, at, place).await?;
-                }
-                for id in write.removed_letters {
-                    ex.execute(statements::remove_letter_by_id(*id, write.owner))
-                        .await?;
                 }
                 for letter in write.dead_letters {
                     ex.put_dead_letter(letter).await?;
@@ -1567,9 +1562,29 @@ impl PositionStore for SqliteStore {
 
     async fn waiting(
         &self,
-        _handler: &str,
-    ) -> Result<Vec<(Cover, Position, Vec<angzarr_ports::LetterId>)>, StoreError> {
-        Ok(Vec::new())
+        handler: &str,
+    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
+        let (streams, parks) = self
+            .conn
+            .moment(async |moment| {
+                let streams = moment.rows(statements::waiting(handler)).await?;
+                let parks = moment.rows(statements::park_marks(handler)).await?;
+                Ok((streams, parks))
+            })
+            .await?;
+        let mut letters: BTreeMap<StoredKey, Vec<LetterId>> = BTreeMap::new();
+        for row in &parks {
+            let (key, _) = stored_stream(row)?;
+            let id: i64 = row.try_get(3).map_err(unavailable)?;
+            (letters.entry(key).or_default()).push(LetterId(id.unsigned_abs()));
+        }
+        (streams.iter())
+            .map(|row| {
+                let (key, stream) = stored_stream(row)?;
+                let parking = letters.remove(&key).unwrap_or_default();
+                Ok((stream, stored_position(row, 3)?, parking))
+            })
+            .collect()
     }
 }
 
@@ -2305,6 +2320,16 @@ fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
     Ok(((aggregate, edition, root), cover))
 }
 
+/// The position in `row`'s columns `(next, waiting)` from `first` on.
+fn stored_position(row: &SqliteRow, first: usize) -> Result<Position, StoreError> {
+    let next: i64 = row.try_get(first).map_err(unavailable)?;
+    let waiting: Option<String> = row.try_get(first + 1).map_err(unavailable)?;
+    Ok(Position {
+        next: next.unsigned_abs(),
+        waiting: waiting.as_deref().map(Waiting::of_code),
+    })
+}
+
 /// The snapshot in a `(snapshot, wire, ..)` row on `stream`, decoded as the
 /// wire version that wrote it.
 fn stored_snapshot(stream: StreamRef<'_>, row: &SqliteRow) -> Result<Snapshot, StoreError> {
@@ -2389,8 +2414,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 .await?;
         }
         for (stream, handler, position) in &plan.positions {
-            let row =
-                statements::import_position(StreamRef::try_from(stream)?, handler, position.next)?;
+            let row = statements::import_position(StreamRef::try_from(stream)?, handler, position)?;
             self.execute(row).await?;
         }
         for kept in &plan.dead_letters {
@@ -2464,14 +2488,10 @@ impl Export for SqliteStore {
                 })?;
                 let positions = moment.rows(statements::export_positions()).await?;
                 gathered.add(positions, |stream, row| {
-                    let next: i64 = row.try_get(4).map_err(unavailable)?;
                     Ok(ExportRow::Position {
                         stream,
                         handler: row.try_get(3).map_err(unavailable)?,
-                        position: Position {
-                            next: next.unsigned_abs(),
-                            waiting: None,
-                        },
+                        position: stored_position(row, 4)?,
                     })
                 })?;
                 let states = moment

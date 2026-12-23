@@ -1236,6 +1236,19 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
     }
 }
 
+/// Why: a start reads the streams its handlers wait on, and must cost what
+/// is waiting: read off the positions, it would cost every stream ever
+/// handled. It reads the index that holds the waiting ones alone, already
+/// in the order it answers in.
+#[tokio::test]
+async fn a_start_reads_the_streams_that_wait_and_no_other() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let plan = plan_of(&database, &crate::statements::waiting("order-ledger")).await;
+    let index = "SEARCH positions USING INDEX positions_waiting (handler=?)";
+    assert_eq!(plan, [index], "no sort beside it");
+}
+
 // ------------------------------------------------- opening, by those who read
 
 /// What a reader that answers empty for a store never written does: `list`
@@ -1377,7 +1390,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
