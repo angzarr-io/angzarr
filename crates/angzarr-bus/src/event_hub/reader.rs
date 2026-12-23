@@ -45,16 +45,27 @@ pub(super) struct Reader<H, S> {
 struct Turn<'a> {
     mail: &'a Mail,
     stream: &'a StreamKey,
-    /// How the step left the stream: until it says, nobody knows.
-    left: Left,
+    /// How it ended; none until it has, and then nobody knows how the stream
+    /// was left.
+    ended: Option<Ended>,
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let answered = locked(self.mail).end(self.stream, self.left);
-        let answer = self.left.answer();
-        // Outside the lock: a feed's task is woken by each.
+        let left = self.ended.as_ref().map_or(Left::Moved, |(left, _)| *left);
+        let (heard, answered) = {
+            let mut mail = locked(self.mail);
+            let outcome = self.ended.as_ref().map(|(_, outcome)| outcome);
+            let heard = outcome.map(|outcome| mail.heard(self.stream, outcome));
+            (heard, mail.end(self.stream, left))
+        };
+        let answer = left.answer();
+        // Outside the lock: a task is woken by each.
         (answered.into_iter()).for_each(|ticket| ticket.give(answer));
+        for (caller, turned) in heard.into_iter().flatten() {
+            // Refused only when the caller has left.
+            let _ = caller.send(turned);
+        }
     }
 }
 
@@ -119,10 +130,14 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let carried =
             page.filter(|page| !cfg!(feature = "purge") && !marked && is_next(stream, page, next));
         let many = self.handler.takes_books();
+        // A mark can say that the next event is missing. Finding nothing there
+        // is then what it says, and not the stream's end.
+        let missed = matches!(&position.waiting, Some(Waiting::Failed(code)) if code == MISSING);
+        let told = behind.head.max(next + u64::from(missed));
         let read = match carried {
-            Some(page) => self.events.carried(stream, page, behind.head),
+            Some(page) => self.events.carried(stream, page, told),
             None => {
-                let read = self.events.book(stream, next, many, behind.head).await;
+                let read = self.events.book(stream, next, many, told).await;
                 read.map_err(|error| self.stuck(&error))?
             }
         };
@@ -148,6 +163,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     ) -> Result<Ended, Stuck> {
         let Pages { pages, next, end } = pages;
         let handed = !pages.is_empty();
+        let whole = next;
         let book = Book {
             stream: stream.clone(),
             pages,
@@ -159,8 +175,8 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         };
         let next = if handed {
             match self.handler.handle(book).await {
-                Handled::To { next } if next > expected => next,
-                // It says that it handled something, and names nothing.
+                Handled::To { next } if next > expected && next <= whole => next,
+                // It names no event of its book, or one past it.
                 Handled::To { .. } => return Err(Stuck::Failed(CodedError::unhandled())),
                 Handled::Moved => return Err(Stuck::Moved),
                 Handled::Failed(error) => return Err(Stuck::Failed(error)),
@@ -281,10 +297,10 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let mut turn = Turn {
                 mail: &self.mail,
                 stream: &stream,
-                left: Left::Moved,
+                ended: None,
             };
             let (left, outcome) = self.turn(&stream, &behind, page).await;
-            turn.left = left;
+            turn.ended = Some((left, outcome.clone()));
             outcome
         })
     }

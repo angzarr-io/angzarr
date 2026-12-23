@@ -1,6 +1,6 @@
 //! [`Stopping`]: what a stopped handler still owes, saved last.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future as _;
 use std::pin::pin;
 use std::sync::Arc;
@@ -9,11 +9,14 @@ use std::task::{Context, Poll, Waker};
 use angzarr_ports::{Mark, StoreError, Touched, Waiting};
 use angzarr_proto::CodedError;
 
-use super::reader::{locked, Mail, Reply};
+use super::reader::{locked, Mail};
+use super::roots::Roots;
 use super::{Answer, Handler, Positions, StreamKey};
 use crate::component::Stopped;
 
-/// How many marks one write of a stop holds.
+/// How many marks one write of a stop holds: a disk nearly full refuses a
+/// large write where a small one lands, a store is held for as long as one
+/// takes, and one refused costs its own streams alone.
 pub(super) const PIECE: usize = 256;
 
 /// A handler that has stopped, and has yet to save what it owes.
@@ -51,9 +54,6 @@ pub enum Saved {
     Not,
 }
 
-/// The messages that wait on one stream.
-type Tickets = Vec<Box<dyn Reply>>;
-
 /// What was told of a stream, and why it is held.
 type Told = HashMap<StreamKey, (u64, Option<CodedError>)>;
 
@@ -67,32 +67,38 @@ impl<H: Handler> Stopping<H> {
     /// Save what is owed: once nothing commits any more, and before the
     /// stores close. Every stream told of and not read to its end is given
     /// its waiting mark, those committed since the handler stopped among
-    /// them, in one write; the messages of the streams saved are answered;
-    /// and what is left is named, in no order.
+    /// them; the messages of every stream not left unsaved are answered; and
+    /// what is left is named, in no order.
     ///
-    /// A stream another process moved meanwhile is left out: it is handled
-    /// there.
+    /// The marks are written in pieces. A piece that is refused is tried once
+    /// more, and then its streams are [`Saved::Not`]. A stream another process
+    /// moved meanwhile is marked from where it stands now, if anything is
+    /// still owed there.
     pub async fn mark(mut self) -> Vec<Unhandled> {
-        let mut tickets: HashMap<StreamKey, Tickets> = HashMap::new();
         let mut told = self.told();
-        for (stream, head, ticket) in locked(&self.mail).take() {
-            tell(&mut told, stream.clone(), head, None);
-            tickets.entry(stream).or_default().push(ticket);
+        // Its callers are woken as it goes: outside the lock.
+        let roots = std::mem::replace(&mut *locked(&self.mail), Roots::new());
+        let waiting = roots.into_waiting();
+        for (stream, head, _) in &waiting {
+            tell(&mut told, stream.clone(), *head, None);
         }
-        let mut done = |stream: &StreamKey| {
-            let tickets = tickets.remove(stream).unwrap_or_default();
-            (tickets.into_iter()).for_each(|ticket| ticket.give(Answer::Done));
-        };
-        let mut left = Vec::with_capacity(told.len().min(PIECE));
+        let mut left = Vec::new();
         for (stream, (head, held)) in told {
-            match self.owed(stream.clone(), head, held).await {
-                Some(owed) => left.push(owed),
-                None => done(&stream),
+            left.extend(self.owed(stream, head, held).await);
+        }
+        let mut owed = left.into_iter();
+        let mut left = Vec::new();
+        while owed.len() > 0 {
+            let piece = owed.by_ref().take(PIECE).collect();
+            left.extend(self.saved(piece).await);
+        }
+        let unsaved = left.iter().filter(|one| one.saved == Saved::Not);
+        let unsaved: HashSet<&StreamKey> = unsaved.map(|one| &one.stream).collect();
+        for (stream, _, ticket) in waiting {
+            if !unsaved.contains(&stream) {
+                ticket.give(Answer::Done);
             }
         }
-        self.save(&mut left).await;
-        let saved = left.iter().filter(|one| one.saved != Saved::Not);
-        saved.for_each(|one| done(&one.stream));
         left
     }
 
@@ -142,28 +148,46 @@ impl<H: Handler> Stopping<H> {
         })
     }
 
-    /// Mark those of `left` that are not, in one write, again without any
-    /// that has moved since it was read. That one goes from `left`.
-    async fn save(&self, left: &mut Vec<Unhandled>) {
+    /// `piece` with those not marked yet marked, in one write; without those
+    /// another process has handled since they were read.
+    async fn saved(&self, mut piece: Vec<Unhandled>) -> Vec<Unhandled> {
+        let mut refused = false;
         loop {
-            let marks: Vec<Mark<'_>> = left.iter().filter_map(mark_of).collect();
+            let marks: Vec<Mark<'_>> = piece.iter().filter_map(mark_of).collect();
             if marks.is_empty() {
-                return;
+                return piece;
             }
             let Err(error) = self.positions.save(&marks).await else {
-                let marked = left.iter_mut().filter(|one| mark_of(one).is_some());
+                let marked = piece.iter_mut().filter(|one| mark_of(one).is_some());
                 marked.for_each(|one| one.saved = Saved::Now);
-                return;
+                return piece;
             };
-            let StoreError::PositionMoved { stream, .. } = error.first() else {
-                return;
-            };
-            let before = left.len();
-            left.retain(|one| one.stream.cover() != &**stream);
-            if left.len() == before {
-                return;
+            if self.moved(&mut piece, &error).await {
+                continue;
             }
+            if refused {
+                return piece;
+            }
+            refused = true;
         }
+    }
+
+    /// Whether `error` says that a stream of `piece` has moved since it was
+    /// read, and it has: that one is read again, and goes if nothing is owed.
+    async fn moved(&self, piece: &mut Vec<Unhandled>, error: &StoreError) -> bool {
+        let StoreError::PositionMoved { stream, .. } = error.first() else {
+            return false;
+        };
+        let at = (piece.iter()).position(|one| one.stream.cover() == &**stream);
+        let Some(one) = at.map(|at| piece.swap_remove(at)) else {
+            return false;
+        };
+        let from = one.from;
+        let owed = self.owed(one.stream, one.head, one.held).await;
+        // One that says it moved and did not would be asked again for ever.
+        let moved = (owed.as_ref()).is_none_or(|one| one.from != from || one.saved != Saved::Not);
+        piece.extend(owed);
+        moved
     }
 }
 

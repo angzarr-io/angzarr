@@ -24,14 +24,17 @@ pub struct Notice<T> {
     pub stream: StreamKey,
     /// The stream's head as the message says it: one past its event.
     pub head: u64,
-    /// The event the message carried, at `head - 1`: a hint, which may save a
-    /// read and is never relied on. None where it carried none, or one that
-    /// does not decode.
+    /// The event the message carried, at `head - 1`. Where it is the next one
+    /// and nothing else is owed it is handed as it is, with no look at the
+    /// store; so it is the event the store has, not a guess at it. None where
+    /// it carried none, or one that does not decode. With `purge` the store is
+    /// always read.
     pub page: Option<EventPage>,
     /// What the message is answered by; none where the feed expects no
-    /// answer. The hub keeps every ticket until it is answered, so a feed
-    /// that hands them out bounds how many are out at once, as a broker's
-    /// window does.
+    /// answer. The hub keeps one for each event not yet answered: a message
+    /// brought again replaces the ticket of its earlier delivery, which is
+    /// dropped with no answer. So a feed that hands tickets out bounds how
+    /// many messages are unanswered at once, as a broker's window does.
     pub ticket: Option<T>,
 }
 
@@ -53,6 +56,8 @@ pub enum Answer {
 ///
 /// - **It is never slowed down.** The hub takes a message as soon as it
 ///   comes, however busy the handler.
+/// - **It tells of what can be read.** Every event it tells of can already be
+///   read from the store the handler reads ([`Events`](super::Events)).
 /// - **An answer may be late, and may never come**: a message left unanswered
 ///   when the connection ends is the feed's to bring again.
 /// - **A failure ends the attachment** ([`Hub::attach`](super::Hub::attach)),
@@ -68,7 +73,8 @@ pub trait Feed: MaybeSend + MaybeSync {
     /// Its future may be dropped: a message it was about to give comes again.
     fn next(&self) -> impl Future<Output = Result<Notice<Self::Ticket>, Self::Error>> + MaybeSend;
 
-    /// Answer the message `ticket` is of.
+    /// Answer the message `ticket` is of. No message is taken while it runs, so
+    /// it hands the answer over and does not wait for the other side.
     fn answer(
         &self,
         ticket: Self::Ticket,

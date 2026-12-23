@@ -46,9 +46,30 @@
 //! - where the mark cannot be saved, the messages are answered
 //!   [`Answer::Again`], and saving is tried again at each attempt.
 //!
+//! That rests on two conditions:
+//!
+//! - **One process at a time handles a handler's stream.** A hub remembers that
+//!   a held stream's mark stands, and answers by it. Another process that
+//!   handles the stream meanwhile removes the mark, and a message answered
+//!   after that is under none. Two processes that share a handler's store are
+//!   safe against handling an event twice, not against this.
+//! - **The store read is the authoritative one** ([`Events`]).
+//!
 //! What a crash loses follows: an event whose handler had neither handled nor
 //! failed at it, and whose teller keeps nothing. A commit's teller keeps
 //! nothing, so that event waits for its stream's next one, or for a person.
+//!
+//! # A synchronous call
+//!
+//! A caller that waits for the handler's answer is a call of the component
+//! ([`Step::call`]), and shares the stream's one entry with everything above:
+//! it runs in the stream's turn, never beside a book, and is tried at once on a
+//! held stream. It begins and ends the stream's turn here as a book does, so
+//! the messages that come meanwhile wait for its end; and one that left the
+//! stream as it was, being cancelled before its write, leaves the mark
+//! standing and the hold running.
+//!
+//! [`Step::call`]: crate::component::Step::call
 //!
 //! # A stop
 //!
@@ -77,6 +98,8 @@ use angzarr_ports::{
 };
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
+
+use futures_channel::oneshot;
 
 use crate::component::{self, Hold, Limits, Running};
 use crate::{RetryPolicy, StopHandle};
@@ -143,7 +166,7 @@ pub enum Handled {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Turned {
     /// The events below the head it was told of are handled: the handler's
-    /// position is `next`.
+    /// position was `next` when the turn ended.
     To { next: u64 },
     /// An attempt failed for this. The stream is held, and tried again
     /// whoever asks.
@@ -297,6 +320,9 @@ impl<H: Handler> Hub<H> {
     /// A position reset is the same: a reset leaves the mark
     /// [`Waiting::Unfinished`], and this finds it.
     ///
+    /// So a release or a reset of a stream that is held shows only once the
+    /// hold is over, which is at most [`Parts::retry`]'s longest delay.
+    ///
     /// # Errors
     ///
     /// The marks cannot be read. Nothing was taken up; it is asked again.
@@ -316,15 +342,32 @@ impl<H: Handler> Hub<H> {
         Ok(())
     }
 
-    /// Tell the handler of `stream`, whose head is `head`, and answer how its
-    /// turns ended.
+    /// Tell the handler of `stream`, whose head is `head`, whoever else did,
+    /// and answer how its turns ended: once every event below `head` is
+    /// handled, or at the first turn after this that fails or finds the
+    /// handler paused.
+    ///
+    /// The stream is told of now, and is handled whether or not the future is
+    /// kept. One that is held keeps its delay, and is answered at the end of
+    /// its next attempt. The future waits for as long as the turns take, and
+    /// for ever where every instance is lost ([`Hub::lost`]): how long to wait
+    /// is the caller's.
     pub fn tell(
         &self,
         stream: &StreamKey,
         head: u64,
     ) -> impl Future<Output = Turned> + MaybeSend + 'static {
-        let _ = (stream, head);
-        std::future::ready(Turned::Stopped)
+        let (caller, turned) = oneshot::channel();
+        if self.handler.wants(stream.cover()) {
+            reader::locked(&self.mail).called(stream, head, caller);
+            let stream = stream.cover().clone();
+            // Given back once the component has ended: the caller hears of it
+            // when the hub stops.
+            let _ = self.running.notices().tell(Touched { stream, head });
+        } else {
+            let _ = caller.send(Turned::Unread);
+        }
+        async move { turned.await.unwrap_or(Turned::Stopped) }
     }
 
     /// How many of the handler's tasks the host's executor has dropped before

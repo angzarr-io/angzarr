@@ -15,6 +15,13 @@ const PAGE: u64 = 64;
 /// The store's events, each decoded once whichever handler reads it: one for
 /// each store read, shared by its handlers. The store is read every time all
 /// the same, so an event a purge deleted is never handed from memory.
+///
+/// The store is the authoritative one of its streams: the file the events were
+/// committed to, or the process that committed them. The hub rests on it. Every
+/// event the hub was told of, by a commit or by a [`Feed`](super::Feed), shows
+/// in a read that begins afterwards. On a copy that lags, the end of what can
+/// be read is not the stream's: a message answered under a mark, whose event is
+/// not there yet when the mark goes, would be lost.
 pub struct Events<S> {
     store: Arc<S>,
     decoder: DecodeOnce<Arc<dyn Codec>>,

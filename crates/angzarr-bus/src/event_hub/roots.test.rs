@@ -137,8 +137,21 @@ fn what_is_left_is_taken_whole() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
     roots.came(&key(2), 7, None, Some('b'));
-    let mut left = roots.take();
+    let mut left = roots.into_waiting();
     left.sort_by_key(|(_, _, ticket)| *ticket);
     assert_eq!(left, [(key(1), 1, 'a'), (key(2), 7, 'b')]);
-    assert!(roots.take().is_empty());
+}
+
+/// Why: a caller that stops waiting must not be kept for as long as its stream
+/// is held, one more at each call.
+#[test]
+fn a_caller_that_left_is_forgotten_at_the_next_call() {
+    let mut roots: Roots<char> = Roots::new();
+    let (first, gone) = futures_channel::oneshot::channel();
+    roots.called(&key(1), 1, first);
+    drop(gone);
+    let (second, _waits) = futures_channel::oneshot::channel();
+    roots.called(&key(1), 1, second);
+    let callers = &roots.roots[&key(1)].callers;
+    assert_eq!(callers.len(), 1);
 }

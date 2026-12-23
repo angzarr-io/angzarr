@@ -990,12 +990,17 @@ fn a_stream_that_fails_tells_whoever_told_of_it() {
     let hub = world.start(1);
     for _ in 0..2 {
         world.ledger.next_on(1, Does::Fails("target-away"));
-        let told = world.pool.spawn_watched(hub.tell(&key(1), 1));
-        world.run();
-        world.pass(SECOND);
-        assert_eq!(told.take(), Some(Turned::Held(failure("target-away"))));
     }
-    world.pass(4 * SECOND);
+    let why = Turned::Held(failure("target-away"));
+    let first = hub.tell(&key(1), 1);
+    assert_eq!(world.finish(first), why);
+
+    let during = world.pool.spawn_watched(hub.tell(&key(1), 1));
+    world.run();
+    assert_eq!(during.take(), None, "held: its next attempt says");
+    world.pass(SECOND);
+    assert_eq!(during.take(), Some(why));
+    world.pass(2 * SECOND);
     assert_eq!(world.disk.position(1), at(1));
 }
 
