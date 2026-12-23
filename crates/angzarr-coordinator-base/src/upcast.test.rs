@@ -424,9 +424,29 @@ fn an_upcasters_failure_is_unavailable_or_its_rules_by_its_status() {
     let port = Scripted::answering(Err(down.clone()));
     assert_eq!(through(&port, &[page(0, "A1")]), Err(unavailable.clone()));
     let port = Scripted::answering(Err(down));
-    assert_eq!(input_through(&port, &any("Cmd1", 1)), Err(unavailable));
+    assert_eq!(
+        input_through(&port, &any("Cmd1", 1)),
+        Err(unavailable.clone())
+    );
 
-    for code in [Code::Internal, Code::InvalidArgument] {
+    // Every retryable status, not UNAVAILABLE alone: a sidecar that is
+    // overloaded, or a call that did not finish, is asked again.
+    for code in [
+        Code::ResourceExhausted,
+        Code::DeadlineExceeded,
+        Code::Cancelled,
+    ] {
+        let port = Scripted::answering(Err(failed(code, "annals-upcaster-io")));
+        assert_eq!(
+            through(&port, &[page(0, "A1")]),
+            Err(unavailable.clone()),
+            "{code:?}"
+        );
+    }
+
+    // ABORTED is the runtime's alone to answer (decision 14.163): an
+    // upcaster's is its bug, as every other component's is.
+    for code in [Code::Internal, Code::InvalidArgument, Code::Aborted] {
         let error = failed(code, "player-upcast-bad-version");
         let port = Scripted::answering(Err(error.clone()));
         let source = "test.A1".to_string();

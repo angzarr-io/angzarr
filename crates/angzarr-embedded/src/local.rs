@@ -112,7 +112,7 @@ macro_rules! service {
                 let request = $request::$variant(request.clone());
                 let answer = self.client.call(stream, request, deadline);
                 Box::pin(async move {
-                    match answer.await? {
+                    match answer.await.map_err(CodedError::received)? {
                         $response::$variant(answer) => Ok(answer),
                         // A step that answers one call as another: its bug.
                         _ => Err(CodedError::unhandled()),

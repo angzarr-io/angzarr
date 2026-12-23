@@ -891,7 +891,7 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     );
 
     let mut remote = registry();
-    remote.remote("bank", Nowhere).unwrap();
+    remote.remote("bank", crate::toys::Elsewhere).unwrap();
     let remote = Arc::new(remote);
     let kernel = Kernel::new(Settings::new(remote.clone()));
     let mut bus = bus_on(&store, &kernel, &Never);
@@ -2445,11 +2445,6 @@ fn a_serve_is_send() {
     let mut bus = bus_on(&store, &kernel, &Never);
     send(bus.serve(angzarr_bus::stop().1, |_: &angzarr_bus::Report<'_>| {}));
 }
-
-/// A coordinator that is never reached.
-struct Nowhere;
-
-impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Nowhere {}
 
 /// A policy of the remote bank's events.
 struct Banking;

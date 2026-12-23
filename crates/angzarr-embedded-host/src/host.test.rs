@@ -1413,7 +1413,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
                 "order".to_string(),
                 first.clone(),
                 order.link.clone(),
-                Duration::from_millis(1),
+                (Duration::from_millis(1), Arc::new(TokioTime::new())),
             ),
             first.clone(),
         )

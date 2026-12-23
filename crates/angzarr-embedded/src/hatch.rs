@@ -18,6 +18,57 @@
 //! - a policy: [`Registry::described_policy`](super::Registry::described_policy);
 //! - a projector: [`Registry::described_projector`](super::Registry::described_projector);
 //! - an ingester: [`Registry::described_ingester`](super::Registry::described_ingester).
+//!
+//! A service's calls are not `async fn`s: each takes its request and the
+//! time its caller leaves it, and answers a boxed future that may borrow
+//! both the component and the request, so the lifetimes are written out. A
+//! projector counting what it is handed, whole:
+//!
+//! ```
+//! use std::sync::atomic::{AtomicUsize, Ordering};
+//!
+//! use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+//! use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, ProjectorDescriptor};
+//! use angzarr_embedded::{BoxFuture, CodedError, Deadline, ProjectorService, Registry};
+//!
+//! #[derive(Default)]
+//! struct Counter {
+//!     events: AtomicUsize,
+//! }
+//!
+//! impl ProjectorService for Counter {
+//!     fn project<'a>(
+//!         &'a self,
+//!         request: &'a ProjectRequest,
+//!         _deadline: Deadline,
+//!     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+//!         Box::pin(async move {
+//!             let book = request.events.as_ref();
+//!             let handed = book.map_or(0, |book| book.pages.len());
+//!             self.events.fetch_add(handed, Ordering::Relaxed);
+//!             Ok(ProjectResponse::default())
+//!         })
+//!     }
+//! }
+//!
+//! // An application reads it from its generated table (`GeneratedDescriptors`).
+//! let descriptor = ComponentDescriptor {
+//!     name: "projector-account-counter".to_string(),
+//!     rules_version: "v1".to_string(),
+//!     kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+//!         input_aggregates: vec!["account".to_string()],
+//!         ..ProjectorDescriptor::default()
+//!     })),
+//! };
+//! let mut registry = Registry::new();
+//! registry.described_projector(descriptor, Counter::default())?;
+//! # Ok::<(), angzarr_embedded::Misconfigured>(())
+//! ```
+//!
+//! The calls a service gives a default are those the spec asks of some
+//! components alone (a projector's own position, a policy's refusal
+//! callback): one that has to answer such a call and leaves it out is a bug
+//! naming the call, found when it is first asked.
 
 use std::sync::Arc;
 

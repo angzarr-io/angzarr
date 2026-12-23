@@ -69,7 +69,8 @@ use super::projector::key;
 /// 14.172, for owner review: a projector asked under another identity than
 /// the one it stamped clears itself first): one past the last sequence it
 /// applied, 0 for a stream it has never seen. Its failure is
-/// [`KernelError::PositionUnanswered`].
+/// [`KernelError::PositionUnanswered`]; one that has no `Positions` is a bug
+/// naming the call ([`silent`]).
 pub(crate) async fn next_of(
     name: &str,
     (keeper, store): (&dyn ProjectorService, Option<angzarr_proto::uuid::Uuid>),
@@ -83,7 +84,7 @@ pub(crate) async fn next_of(
         Ok(answered) => Ok(next_in(&answered.positions, stream)),
         Err(error) => Err(match sequencing(name, Some(stream), &error) {
             Some(fault) => KernelError::Store(fault),
-            None => unanswered(name, &error),
+            None => silent(name, error, cpb::projector_service_calls::POSITIONS),
         }),
     }
 }
@@ -101,6 +102,16 @@ fn next_in(positions: &[cpb::StreamPosition], stream: &Cover) -> u64 {
     (positions.iter().find(ours))
         .and_then(|held| held.sequence.as_ref())
         .map_or(0, |sequence| sequence.sequence + 1)
+}
+
+/// `error`, `name`'s answer to `call`, one about its position: the bug it
+/// is where a projector declared to keep its position has no such call,
+/// which no retry adds; else [`unanswered`].
+pub(crate) fn silent(name: &str, error: CodedError, call: &str) -> KernelError {
+    match error.is_missing(call) {
+        true => KernelError::Router(error.of_required(call)),
+        false => unanswered(name, &error),
+    }
 }
 
 /// `name`'s failure to say where it is, `error` its own: a projector's,
@@ -372,11 +383,53 @@ fn named(text: &str) -> Option<Cover> {
     })
 }
 
+/// The call `error` says a projector declared to keep its position does not
+/// have; none for any other error.
+pub(crate) fn call_missing(error: &CodedError) -> Option<PositionCallMissing> {
+    let call = error.missing_call()?.to_string();
+    Some(PositionCallMissing { call })
+}
+
+/// The code of [`PositionCallMissing`].
+const CALL_MISSING: &str = coded_diagnostic::code!("position-call-missing");
+
+/// A projector declared to keep its own position does not implement `call`,
+/// one about it: its bug, mended by writing the call or by letting the
+/// runtime keep its position.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct PositionCallMissing {
+    pub(crate) call: String,
+}
+
+impl std::fmt::Display for PositionCallMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for PositionCallMissing {}
+
+impl coded_diagnostic::Diagnostic for PositionCallMissing {
+    fn code(&self) -> &str {
+        CALL_MISSING
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("call", self.call.as_str().into())]
+    }
+}
+
 /// A projector's failure to list or answer its positions that is no
 /// sequencing fault, as a tracker reports one: a
 /// transient store failure (its tracker could not answer, so the serve
-/// reads its marks again), its cause [`PositionsUnlisted`].
+/// reads its marks again), its cause [`PositionsUnlisted`], or
+/// [`PositionCallMissing`] for one without the call: a tracker answers a
+/// store's errors alone, so what says it is a bug is the cause.
 fn unlisted(error: &CodedError) -> StoreError {
+    if let Some(missing) = call_missing(error) {
+        let call = ("call", Arg::Str(missing.call));
+        return StoreError::transient(Cause::new(CALL_MISSING, [call]));
+    }
     let code = ("code", Arg::Str(error.key.clone()));
     StoreError::transient(Cause::new(UNLISTED, [code]))
 }

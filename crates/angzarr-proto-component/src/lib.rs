@@ -35,6 +35,17 @@
 //! uses it to reach its non-Rust children; the distributed transport uses it
 //! to call remote handlers. No `connect` is generated: hand a client the
 //! channel your transport made (`XClient::new(channel)`).
+//! `v1::command_handler_service_calls`, and so on, name each service's calls
+//! by their gRPC paths.
+//!
+//! A call every implementation must answer has no default, so leaving out a
+//! component's main call does not compile (one the spec asks of some
+//! components alone answers that it is missing):
+//!
+//! ```compile_fail,E0046
+//! struct Nothing;
+//! impl angzarr_proto_component::v1::PolicyService for Nothing {}
+//! ```
 //!
 //! The method paths are the package's:
 //! `/io.angzarr.component.v1.CommandHandlerService/Handle`.

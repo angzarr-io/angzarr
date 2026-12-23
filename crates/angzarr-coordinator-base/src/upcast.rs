@@ -262,13 +262,17 @@ async fn ask(
     match upcaster.upcast(&request, Deadline::NONE).await {
         Ok(answer) => Ok((answer, request.input)),
         Err(error) => Err(match class(error.code as i32) {
-            Class::BugRetryable | Class::BusinessImmediate => UpcastError::Unavailable {
+            Class::BugRetryable => UpcastError::Unavailable {
                 cause: report(error),
             },
-            Class::BugFatal | Class::BusinessFatal => UpcastError::Failed {
-                source: from.to_string(),
-                error,
-            },
+            // ABORTED among them: it is the runtime's alone to answer
+            // (decision 14.163), so a component's is its bug.
+            Class::BugFatal | Class::BusinessFatal | Class::BusinessImmediate => {
+                UpcastError::Failed {
+                    source: from.to_string(),
+                    error,
+                }
+            }
         }),
     }
 }

@@ -134,6 +134,12 @@ impl CommandHandlerCoordinatorService for FakeCoordinator {
         });
         Box::pin(std::future::ready(recorded))
     }
+
+    crate::toys::never_called! {
+        handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
+        record_sync(angzarr_proto_transport_distributed::v1::RecordSyncRequest) -> angzarr_proto_transport_distributed::v1::AcceptedSync,
+        handle_async(CommandBook) -> (),
+    }
 }
 
 /// The remote aggregate's events, as its coordinator persisted them.
@@ -696,4 +702,38 @@ fn a_fact_for_a_remote_aggregate_is_recorded_by_its_coordinator() {
     );
     assert_eq!(handled.delivery(), DeliveryOutcome::Applied);
     assert_eq!(handled.books().len(), 1);
+}
+
+/// A till that records facts and has no `Handle`, as a process manager has
+/// none.
+struct RecordsAlone;
+
+impl CommandHandlerService for RecordsAlone {
+    crate::toys::never_called! {
+        record(RecordRequest) -> RecordResponse,
+    }
+}
+
+/// Why: a process manager answers `Record` alone, so an aggregate without a
+/// `Handle` compiles and is found at its first command: its bug, naming the
+/// call, never an outage its caller is told to wait out.
+#[test]
+fn an_aggregate_without_a_handle_is_a_fatal_bug_naming_the_call() {
+    let mut registry = Registry::new();
+    registry
+        .command_handler("till", RecordsAlone, till_descriptor())
+        .unwrap();
+    let store = MemoryStore::new();
+    let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
+    let failure = Kernel::new(Settings::new(Arc::new(registry)))
+        .handle_any(&store, ring, &at(1))
+        .ready()
+        .expect_err("it has no Handle");
+    let error = crate::toys::coded(&failure);
+    assert_eq!(error.code, crate::angzarr_router::error::Code::Internal);
+    assert_eq!(
+        error.args.get("cause.call").map(String::as_str),
+        Some(cpb::command_handler_service_calls::HANDLE),
+        "{error}"
+    );
 }

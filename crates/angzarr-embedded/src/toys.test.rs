@@ -29,6 +29,7 @@ use crate::{
     Sampled, State, Timestamp, Upcaster,
 };
 use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRef};
+use angzarr_proto_transport_distributed::v1 as wire;
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
 /// The router-shaped error a kernel `failure` is: a coded key and its
@@ -40,6 +41,38 @@ pub(crate) fn coded<R: fmt::Debug>(
     match failure {
         crate::Failure::Kernel(crate::KernelError::Router(coded)) => coded,
         other => panic!("the router's error, not {other:?}"),
+    }
+}
+
+/// The calls of a service its test never makes: each named with its request
+/// and its answer, and a panic if it is made.
+macro_rules! never_called {
+    ($($call:ident($request:ty) -> $answer:ty),+ $(,)?) => {
+        $(fn $call<'a>(
+            &'a self,
+            _: &'a $request,
+            _: $crate::angzarr_router::Deadline,
+        ) -> $crate::angzarr_router::send::BoxFuture<
+            'a,
+            Result<$answer, $crate::angzarr_router::error::CodedError>,
+        > {
+            unreachable!("the test never calls {}", stringify!($call))
+        })+
+    };
+}
+pub(crate) use never_called;
+
+/// A coordinator elsewhere that is never called: registering an aggregate
+/// as its only routes to it.
+pub(crate) struct Elsewhere;
+
+impl wire::CommandHandlerCoordinatorService for Elsewhere {
+    never_called! {
+        handle(CommandBook) -> wire::CommandResult,
+        record(ReferenceBook) -> wire::Accepted,
+        handle_sync(wire::HandleSyncRequest) -> wire::CommandSyncResult,
+        record_sync(wire::RecordSyncRequest) -> wire::AcceptedSync,
+        handle_async(CommandBook) -> (),
     }
 }
 

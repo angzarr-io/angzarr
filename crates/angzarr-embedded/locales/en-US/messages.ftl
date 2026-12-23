@@ -85,3 +85,4 @@ dead-letter-not-replayable = dead letter { $id } holding { $payload } is ahead o
 ## A projector that keeps its own position (kept.rs; decision 14.172).
 
 positions-unlisted = the projector, which keeps its own position, could not list it: { $code }
+position-call-missing = the projector is declared to keep its own position but does not implement { $call }

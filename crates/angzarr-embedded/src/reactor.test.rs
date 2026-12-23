@@ -205,7 +205,7 @@ fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
     }
     held.reactor(reading, Booker::delivering()).unwrap();
     assert_eq!(
-        held.remote("bank", Elsewhere).err(),
+        held.remote("bank", crate::toys::Elsewhere).err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "bank".to_string(),
             component: BOOKER.to_string(),
@@ -213,11 +213,6 @@ fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
     );
     assert!(!held.catalog().is_remote("bank"), "nothing listed");
 }
-
-/// A coordinator elsewhere that is never called.
-struct Elsewhere;
-
-impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Elsewhere {}
 
 struct Mailer(Booker);
 
@@ -1158,4 +1153,30 @@ fn an_idempotent_reactors_effect_runs_on_its_whole_book() {
         [Seen::Booked(3, key(3)), Seen::Booked(4, key(4))]
     );
     assert_eq!(causes(&answered.outputs), [3, 4]);
+}
+
+/// Why: a reactor not declared idempotent has to answer `Verdict`, and one
+/// that left it out can only be found when it is asked. No retry adds the
+/// function, so it is the reactor's bug, naming the call to write, and the
+/// effect does not run.
+#[test]
+fn a_reactor_without_a_verdict_is_a_fatal_bug_naming_the_call() {
+    use angzarr_router::error::Code;
+    let booker = Booker::delivering();
+    let effects = Arc::new(Mailer(booker.clone()));
+    let (reacting, _) =
+        crate::reactor::Reacting::new(descriptor(BOOKER, false), effects, false).unwrap();
+    let error = crate::testing::block_on_ready(cpb::PolicyService::react(
+        &reacting,
+        &book(1..2),
+        Deadline::NONE,
+    ))
+    .expect_err("no verdict");
+    assert_eq!(error.code, Code::Internal, "never retried: {error}");
+    assert_eq!(
+        error.args.get("cause.call").map(String::as_str),
+        Some("io.angzarr.component.v1.ReactorService/Verdict"),
+        "{error}"
+    );
+    assert_eq!(booker.booked(), [0u64; 0], "no effect run");
 }

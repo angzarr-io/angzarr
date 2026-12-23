@@ -140,9 +140,9 @@ impl PolicyEntry {
         req: &RefusedCommand,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let answered = self.service.handle_refusal(req, Deadline::NONE).await;
-        answered.map_err(|error| match error == CodedError::unimplemented() {
-            true => super::policy::no_callback(req),
-            false => error,
+        answered.map_err(|error| {
+            let callback = cpb::policy_service_calls::HANDLE_REFUSAL;
+            super::policy::or_no_callback(error, callback, req)
         })
     }
 
@@ -531,8 +531,11 @@ impl Registry {
     /// nothing of `aggregate` that may need upcasting is delivered, and a
     /// waiting caller is answered UNAVAILABLE
     /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`. Described, only the payloads
-    /// its rules take are sent to it. Refused for an aggregate not
-    /// registered ([`Misconfigured::UpcasterUnknownAggregate`]).
+    /// its rules take are sent to it. The kernel sets its calls no deadline:
+    /// a child's has its host's call timeout, but one of the host's own that
+    /// never answers holds the stream it was asked for. Refused for an
+    /// aggregate not registered
+    /// ([`Misconfigured::UpcasterUnknownAggregate`]).
     pub fn upcast_sidecar<P: UpcasterService + 'static>(
         &mut self,
         aggregate: &str,
@@ -823,12 +826,23 @@ impl Registry {
     /// this process runs, holding its ports, as `descriptor`, its generated
     /// descriptor, declares it, as its `ProjectorService`
     /// ([`markup::Projected`]): as
-    /// [`Registry::described_projector`] registers any projector.
+    /// [`Registry::described_projector`] registers any projector, and
+    /// refused as it is. Refused too for a descriptor declaring
+    /// `keeps_position` ([`Misconfigured::DescriptorNotItsComponent`]): a
+    /// generated projector answers `Project` alone, so it could never say
+    /// where it is; one that keeps its own position is written by hand and
+    /// registers by [`Registry::described_projector`].
     pub fn projector<P: AsyncProjector>(
         &mut self,
         descriptor: ComponentDescriptor,
         projector: P,
     ) -> Result<&mut Self, Misconfigured> {
+        if super::hatch::projector_of(&descriptor)?.keeps_position {
+            return Err(Misconfigured::DescriptorNotItsComponent {
+                component: descriptor.name,
+                kind: ComponentKind::Projector.as_str_name().to_string(),
+            });
+        }
         let projected = markup::Projected::new(projector);
         self.described_projector(descriptor, projected)
     }

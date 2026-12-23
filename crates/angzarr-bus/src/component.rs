@@ -186,10 +186,21 @@ pub struct Asked<Req> {
     /// The failure the stream is held by; none, it is not held.
     pub hold: Option<Hold>,
     /// The instant its caller stops waiting, for a handler that has to be
-    /// told: the caller's leaving cancels the call by itself.
+    /// told ([`Asked::left`]): the caller's leaving cancels the call by
+    /// itself.
     pub deadline: Option<UnixTime>,
     /// Whether the caller may still cancel it.
     pub cancellation: Cancellation,
+}
+
+impl<Req> Asked<Req> {
+    /// The time left at `now`, on the component's own clock, until its
+    /// caller stops waiting: what the step gives a service it asks. No time
+    /// once the instant has come; no bound where the caller set none.
+    pub fn left(&self, now: UnixTime) -> Deadline {
+        let left = self.deadline.map(|fell| fell.duration_since(now));
+        left.map_or(Deadline::NONE, Deadline::within)
+    }
 }
 
 /// Whether a call is still cancelled by its caller leaving.

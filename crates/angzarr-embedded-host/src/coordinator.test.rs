@@ -1,7 +1,7 @@
 //! [`RemoteCoordinator`] against a real coordinator: core's gRPC server in
 //! front of an `App` ([`crate::served`]), over loopback TCP.
 
-use angzarr_embedded::angzarr_router::error::Code;
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::ids;
 use angzarr_embedded::v1::{
     command_page, fact_page, AngzarrReason, ClientProvenance, CommandBook, CommandPage,
@@ -14,7 +14,11 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use angzarr_router::Deadline;
 
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::BearerInterceptor;
+use std::sync::Arc;
+use tonic::service::Interceptor;
+use tonic::transport::Channel;
 use tonic::{Request, Status};
 
 use super::RemoteCoordinator;
@@ -56,8 +60,18 @@ fn fact(n: u8, type_url: &str, origin: &str) -> ReferenceBook {
 }
 
 /// The port to `served`, presenting the gate's token as a bearer.
-async fn port(served: &Coordinated) -> RemoteCoordinator<BearerInterceptor> {
-    RemoteCoordinator::intercepted(served.channel().await, bearer())
+async fn port(served: &Coordinated) -> impl CommandHandlerCoordinatorService {
+    intercepted(served.channel().await, bearer())
+}
+
+/// The coordinator of [`AGGREGATE`] on `channel`, every call through
+/// `interceptor`.
+fn intercepted(
+    channel: Channel,
+    interceptor: impl Interceptor + Clone + Send + Sync + 'static,
+) -> impl CommandHandlerCoordinatorService {
+    let client = CommandHandlerCoordinatorServiceClient::with_interceptor(channel, interceptor);
+    RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()))
 }
 
 /// The gate's token, as a bearer interceptor.
@@ -183,11 +197,11 @@ async fn a_typed_refusal_comes_back_as_the_refused_answer() {
 }
 
 /// WHY: a coordinator that is down (restarting, not yet up) must read as a
-/// RETRYABLE failure naming the book's aggregate, so the kernel's retry and a
+/// RETRYABLE failure naming what the client was made for, so the kernel's retry and a
 /// runner's outage handling take it; never a bug or a refusal.
 #[tokio::test]
 async fn an_unreachable_coordinator_is_a_retryable_error() {
-    let port = RemoteCoordinator::intercepted(nowhere(), bearer());
+    let port = intercepted(nowhere(), bearer());
 
     let failed = port
         .handle(&command(5, SEAT, 5), Deadline::NONE)
@@ -209,7 +223,7 @@ async fn an_unreachable_coordinator_is_a_retryable_error() {
 #[tokio::test]
 async fn without_the_bearer_the_gate_refuses_and_nothing_is_written() {
     let served = serve().await;
-    let port = RemoteCoordinator::new(served.channel().await);
+    let port = intercepted(served.channel().await, Ok);
 
     let refused = port
         .handle(&command(6, SEAT, 6), Deadline::NONE)
@@ -235,7 +249,7 @@ async fn the_gate_identifies_the_credential_the_hosts_interceptor_adds() {
         request.metadata_mut().insert("authorization", value);
         Ok(request)
     };
-    let port = RemoteCoordinator::intercepted(served.channel().await, present);
+    let port = intercepted(served.channel().await, present);
 
     let (events, _) = accepted(
         port.handle(&command(20, SEAT, 20), Deadline::NONE)
@@ -281,4 +295,56 @@ async fn a_policys_produced_command_is_handled_by_handle() {
     assert_eq!(delivery, DeliveryOutcome::Applied);
     assert_eq!(payloads(&events), [any(SEATED).type_url]);
     assert_eq!(served.events(&cover(7)).await.len(), 1);
+}
+
+/// WHY: a coordinator elsewhere serves every call of its service, and what
+/// is forwarded by any of them has to arrive: one left out answered
+/// UNIMPLEMENTED for a call the server has.
+#[tokio::test]
+async fn every_call_of_the_service_reaches_the_owner() {
+    use angzarr_proto_transport_distributed::v1::{HandleSyncRequest, RecordSyncRequest};
+    let served = serve().await;
+    let port = port(&served).await;
+    let seat = HandleSyncRequest {
+        command: Some(command(21, SEAT, 21)),
+        projectors: Vec::new(),
+    };
+    let arrive = RecordSyncRequest {
+        fact: Some(fact(22, ARRIVE, "arrival-22")),
+        projectors: Vec::new(),
+    };
+    let answers = [
+        port.handle_sync(&seat, Deadline::NONE).await.map(drop),
+        port.record_sync(&arrive, Deadline::NONE).await.map(drop),
+        port.handle_async(&command(23, SEAT, 23), Deadline::NONE)
+            .await,
+    ];
+    for answer in answers {
+        let missing = answer.as_ref().err().and_then(CodedError::missing_call);
+        assert_eq!(missing, None, "the server's own answer: {answer:?}");
+    }
+}
+
+/// WHY (Q12): the caller's own deadline is no outage of the owner's. Read as
+/// one it would be retried, and the caller could not tell the two apart.
+#[tokio::test]
+async fn a_deadline_passed_waiting_for_the_owner_is_the_deadline() {
+    // It accepts the connection and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = silent.local_addr().unwrap();
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+        .unwrap()
+        .connect_lazy();
+    let port = intercepted(channel, bearer());
+    let within = Deadline::within(std::time::Duration::from_millis(100));
+
+    // Bounded, so a client that drops the deadline fails rather than hangs.
+    let bound = std::time::Duration::from_secs(30);
+    let passed = tokio::time::timeout(bound, port.handle(&command(24, SEAT, 24), within))
+        .await
+        .expect("answered by its deadline")
+        .expect_err("never answered");
+
+    assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
+    assert_eq!(passed.code, Code::DeadlineExceeded);
 }

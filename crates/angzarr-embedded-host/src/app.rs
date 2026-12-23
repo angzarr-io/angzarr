@@ -751,7 +751,6 @@ pub struct Shutdown {
     pub stores: Result<(), StoreError>,
 }
 
-/// An application of one store: every call is the store's, by key `()`.
 /// The application's upcasters, each aggregate's one upcaster as its
 /// registry holds it (in process, or a sidecar), for a reader of its store
 /// outside the kernel (angzarr-reads): it is handed the shapes the kernel's
@@ -775,6 +774,7 @@ impl<R: Stores> UpcastPages for App<R> {
     }
 }
 
+/// An application of one store: every call is the store's, by key `()`.
 impl<R: Stores<Key = ()>> App<R> {
     /// [`App::kernel_in`] the one store.
     pub fn kernel(&self) -> Kernel {

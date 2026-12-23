@@ -12,6 +12,9 @@ use crate::ReasonSurface;
 /// `Diagnostic`'s list arm.
 const ERRORS: &str = "errors";
 
+/// The arg naming a call its service does not implement.
+const CALL: &str = "call";
+
 /// An error as it crosses a boundary: a status, a KEY and an ARGUMENT MAP
 /// (decision 14.37), never English, and never tonic's: a component's trait,
 /// its in-process client and its gRPC client all answer it, and
@@ -196,13 +199,67 @@ impl CodedError {
         Self::bug(AngzarrReason::HandlerPanicked.as_str_name(), [])
     }
 
-    /// A call the service does not implement (UNIMPLEMENTED): what a gRPC
-    /// server without the method answers, as angzarr-proto-status reads it.
-    pub fn unimplemented() -> Self {
+    /// `call` (its gRPC path, `package.Service/Method`), which the service
+    /// does not implement: UNIMPLEMENTED, as a gRPC server without the
+    /// method answers, and naming the call, so that a service passing on
+    /// what another answered it is not taken for one without the call.
+    pub fn missing(call: &str) -> Self {
         CodedError {
             code: Code::Unimplemented,
-            ..Self::bug(Code::Unimplemented.as_str_name(), [])
+            ..Self::bug(
+                Code::Unimplemented.as_str_name(),
+                [(CALL.to_string(), call.to_string())],
+            )
         }
+    }
+
+    /// The call this error says its service does not implement
+    /// ([`missing`](Self::missing), [`of_required`](Self::of_required)),
+    /// whatever its language's server said beside it; none, it is another
+    /// error.
+    pub fn missing_call(&self) -> Option<&str> {
+        let cause = reason_args::CAUSE;
+        let unimplemented = self.args.get(cause)? == Code::Unimplemented.as_str_name();
+        let call = self.args.get(&format!("{cause}.{CALL}"))?;
+        unimplemented.then_some(call)
+    }
+
+    /// Whether the service asked has no `call`.
+    pub fn is_missing(&self, call: &str) -> bool {
+        self.missing_call() == Some(call)
+    }
+
+    /// This error, answered to `call`, which the service had to answer as
+    /// it declares itself: one without the call is a bug no retry mends,
+    /// INTERNAL and naming the call. Any other error is itself.
+    pub fn of_required(self, call: &str) -> Self {
+        match self.is_missing(call) {
+            true => CodedError {
+                code: Code::Internal,
+                ..self
+            },
+            false => self,
+        }
+    }
+
+    /// This error as every client of a service gives it to its caller, in
+    /// this process and over gRPC alike: its own, but for the two statuses
+    /// whose class there is not their own. UNAUTHENTICATED, a bad or revoked
+    /// credential no retry mends, is INTERNAL; CANCELLED is UNAVAILABLE.
+    pub fn received(self) -> Self {
+        let code = match self.code {
+            Code::Unauthenticated => Code::Internal,
+            Code::Cancelled => Code::Unavailable,
+            code => code,
+        };
+        CodedError { code, ..self }
+    }
+
+    /// A call not answered by its deadline, the instant `fell`:
+    /// `ANGZARR_REASON_DEADLINE_PASSED`, naming it (RFC 3339, in UTC).
+    pub fn deadline_passed(fell: impl Into<prost_types::Timestamp>) -> Self {
+        let deadline = (reason_args::DEADLINE.to_string(), fell.into().to_string());
+        Self::spec(AngzarrReason::DeadlinePassed, [deadline])
     }
 
     /// A bug: a defect, never a business answer, an aggregate's own key

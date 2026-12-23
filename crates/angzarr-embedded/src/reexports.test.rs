@@ -38,3 +38,18 @@ fn angzarr_store_sqlite_is_the_workspaces_own() {
         angzarr_store_sqlite::EN_US
     );
 }
+
+/// Why: a component written by hand names its service's trait, its error,
+/// its future and its deadline, and an application should find all four at
+/// the root rather than know which crate generates them.
+#[test]
+fn a_components_service_is_named_from_the_root() {
+    fn same(service: &dyn ::angzarr_embedded::ProjectorService) {
+        let _: &dyn angzarr_router::cpb::ProjectorService = service;
+    }
+    let _ = same;
+    let _: Option<::angzarr_embedded::CodedError> = None::<angzarr_proto::CodedError>;
+    let _: ::angzarr_embedded::Deadline = angzarr_router::Deadline::NONE;
+    let _: Option<::angzarr_embedded::BoxFuture<'_, ()>> =
+        None::<angzarr_router::send::BoxFuture<'_, ()>>;
+}
