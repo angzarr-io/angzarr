@@ -2,8 +2,7 @@
 //! generated registration: run after the commit by the kernel, one
 //! instance for every stream, the events its interface lists alone, and
 //! its `Bug` dead-lettered, at once, or, marked retryable, retried to the
-//! kernel's cap, inline and on a bus; or caught up from the store, built
-//! from its generated descriptor.
+//! kernel's cap, beside a call and on a bus; and caught up from the store.
 
 use angzarr_embedded::Settings;
 use std::convert::Infallible;
@@ -14,16 +13,17 @@ use std::time::Duration;
 
 use angzarr_embedded::Projector;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    CatchUpBehind, catch_up_request::Scope,
+};
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::Projected;
 use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::Uuid;
-use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::{
-    Answer, Bus, CatchUp, Failure, GeneratedDescriptors as _, Host, Kernel, MemoryDeadLetters,
-    Registry, StreamRef,
+    Answer, Bus, Failure, Host, Kernel, MemoryDeadLetters, Registry, StreamRef,
 };
 
 use super::*;
@@ -96,41 +96,28 @@ fn a_projectors_bug_is_dead_lettered() {
     );
 }
 
-/// A generated projector is the port, so it is caught up as any
-/// projector is: built from its proto's descriptor (its name and its
-/// sources), its one instance is handed each stream's events from the
-/// store, as it would have been on each commit. The registry it reads the
-/// store with has no projector, so nothing was projected on commit.
+/// A generated projector new to a store that already holds events is handed
+/// them, each stream's, at the operator's catch-up, as it would have been on
+/// each commit. The registry that wrote them has no projector.
 #[test]
 fn a_generated_projector_is_caught_up_from_the_store() {
-    let registry = Arc::new(registry());
+    let plain = Arc::new(registry());
     let store = Mem::new();
-    accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
+    accept::<adapters::Wallet>(&store, &plain, 1, any(Open { bonus: 5 }), root()).unwrap();
     let other = Uuid::from_bytes([0x0b; 16]);
-    accept::<adapters::Wallet>(&store, &registry, 2, any(Open { bonus: 7 }), other).unwrap();
-    let descriptor = crate::descriptors::DESCRIPTORS
-        .descriptor("projector-balances")
-        .unwrap();
-    let Some(Kind::Projector(declared)) = &descriptor.kind else {
-        panic!("a projector's descriptor, not {:?}", descriptor.kind);
-    };
-    let sources: Vec<&str> = declared
-        .input_aggregates
-        .iter()
-        .map(String::as_str)
+    accept::<adapters::Wallet>(&store, &plain, 2, any(Open { bonus: 7 }), other).unwrap();
+    let (registry, port) = registered();
+    let kernel = Attended::new(Kernel::new(Settings::new(registry)));
+    let behind = Scope::Behind(CatchUpBehind { aggregate: None });
+    let when = sampled(3);
+    let caught = kernel.catch_up(&store, "projector-balances", behind, &when);
+    let caught = block_on_ready(caught).unwrap();
+    assert_eq!(caught.len(), 2, "{caught:?}");
+    let mut cents: Vec<_> = (port.lines.lock().unwrap().iter())
+        .map(|(_, cents)| *cents)
         .collect();
-    let port = BalancePort::default();
-    let projector = adapters::Balances(DefaultBalances {
-        port: port.clone(),
-        written: 0,
-    });
-    let mut catch_up = CatchUp::new(descriptor.name, &sources, Projected::new(projector)).unwrap();
-    let caught = block_on_ready(catch_up.step(&store, registry.catalog())).unwrap();
-    assert!(caught.failures().is_empty(), "{:?}", caught.failures());
-    assert_eq!(caught.handed().len(), 2, "{:?}", caught.handed());
-    let mut lines = port.lines.lock().unwrap().clone();
-    lines.sort_by_key(|(_, cents)| *cents);
-    assert_eq!(lines.iter().map(|(_, c)| *c).collect::<Vec<_>>(), [5, 7]);
+    cents.sort_unstable();
+    assert_eq!(cents, [5, 7]);
 }
 
 // ------------------------------------------------------------ retryable

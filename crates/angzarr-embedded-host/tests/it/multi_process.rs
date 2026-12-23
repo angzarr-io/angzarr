@@ -975,7 +975,7 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
 
     seat(&b, 1).await;
     seat(&a, 2).await;
-    a.caught_up(&[PROJECTOR]).await.expect("caught up");
+    a.quiet().await;
     assert_eq!(seen.handed(), [0, 1], "B's event first, then A's own");
 
     seat(&b, 3).await;

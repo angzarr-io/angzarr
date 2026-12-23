@@ -309,30 +309,6 @@ impl<R: Stores> App<R> {
         &self.lifted
     }
 
-    /// Wait until each of `handlers`, by registered name, has handled every
-    /// event committed so far to the store of `key`: what a caller asks
-    /// before it reads something they keep. A call's answer is its own commit;
-    /// its handlers run beside it.
-    ///
-    /// # Errors
-    ///
-    /// The first stream one of them does not come to the end of, and why
-    /// ([`CatchUpError::Stuck`]); a handler that is not registered; the store.
-    pub async fn caught_up_in(&self, key: &R::Key, handlers: &[&str]) -> Result<(), CatchUpError> {
-        let open = self.open_in(key).await;
-        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-        match &open.handlers {
-            Some(running) => running.caught_up(&*open.store, handlers).await,
-            // A bus over a transport feeds them: none runs here.
-            None => match handlers.first() {
-                Some(name) => Err(CatchUpError::ComponentNotFound {
-                    component: name.to_string(),
-                }),
-                None => Ok(()),
-            },
-        }
-    }
-
     /// Wait until no event handler of any open store owes anything: every
     /// event is handled, and every event that led to. One that waits on
     /// something away is waited for, so how long is the caller's to bound.
@@ -827,15 +803,6 @@ impl<R: Stores<Key = ()>> App<R> {
         R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
     {
         self.end_edition_in(&(), name, sampled).await
-    }
-
-    /// [`App::caught_up_in`] the one store.
-    ///
-    /// # Errors
-    ///
-    /// As [`App::caught_up_in`]'s.
-    pub async fn caught_up(&self, handlers: &[&str]) -> Result<(), CatchUpError> {
-        self.caught_up_in(&(), handlers).await
     }
 
     /// [`App::events_in`] the one store.

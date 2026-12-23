@@ -11,13 +11,12 @@ use angzarr_embedded::angzarr_router::Deadline;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_bus::DurablePositions;
 use angzarr_embedded::angzarr_ports::Processed as _;
 use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_embedded::v1::{CallShape, Cover, EventBook};
 #[cfg(feature = "purge")]
 use angzarr_embedded::Purge as _;
-use angzarr_embedded::{CatchUp, EventStore as _, StreamRef, Write};
+use angzarr_embedded::{EventStore as _, StreamRef, Write};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
@@ -29,8 +28,6 @@ use crate::tests::world::Coordinator;
 pub(crate) struct Projected {
     pub(crate) aggregates: Vec<String>,
     pub(crate) books: Arc<Mutex<Vec<EventBook>>>,
-    /// What it answers its next run with instead of a projection.
-    pub(crate) fails: Arc<Mutex<Option<CodedError>>>,
     /// What it answers every run with, for as long as it is set.
     pub(crate) down: Arc<Mutex<Option<CodedError>>>,
     /// The event type every run holding one fails on, if any.
@@ -46,7 +43,6 @@ impl Projected {
     pub(crate) fn recording(&self) -> Recording {
         Recording {
             books: Arc::clone(&self.books),
-            fails: Arc::clone(&self.fails),
             down: Arc::clone(&self.down),
             fails_on: self.fails_on.clone(),
             fails_at: self.fails_at,
@@ -57,7 +53,6 @@ impl Projected {
 /// The projector handler that records what it is handed.
 pub(crate) struct Recording {
     books: Arc<Mutex<Vec<EventBook>>>,
-    fails: Arc<Mutex<Option<CodedError>>>,
     down: Arc<Mutex<Option<CodedError>>>,
     fails_on: Option<String>,
     fails_at: Option<u64>,
@@ -78,9 +73,6 @@ impl ProjectorService for Recording {
         Box::pin(async move {
             let book = request.events.clone().unwrap_or_default();
             self.books.lock().unwrap().push(book.clone());
-            if let Some(error) = self.fails.lock().unwrap().take() {
-                return Err(error);
-            }
             if let Some(error) = self.down.lock().unwrap().clone() {
                 return Err(error);
             }
@@ -307,28 +299,12 @@ fn purged_given(w: &mut Coordinator, order: String) {
 }
 
 pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
-    match w.projectors.get(&name).cloned() {
-        Some(projected) => catch_up(w, &name, &projected).await,
+    match w.projectors.get(&name) {
+        Some(_) => crate::tests::catch_up::catches_up_behind(w, &name).await,
         None => {
             w.catch_up_all().await;
         }
     }
-}
-
-/// One catch-up step of `projected`, under `name`, its positions on the
-/// store: every stream of its sources, in the order it names them, handed
-/// what it is owed.
-async fn catch_up(w: &Coordinator, name: &str, projected: &Projected) {
-    let recording = projected.recording();
-    let registry = w.registry();
-    let sources: Vec<&str> = projected.aggregates.iter().map(String::as_str).collect();
-    let store = w.store.clone();
-    let tracker = Arc::new(DurablePositions::owning(Arc::new(store.clone())));
-    let mut catch_up = CatchUp::tracked(name, &sources, recording, tracker).unwrap();
-    catch_up
-        .step(&store, registry.catalog())
-        .await
-        .expect("the catch-up steps");
 }
 
 /// The books `name`, a projector, a process manager or a policy, was
@@ -495,7 +471,7 @@ fn fails_next_run(w: &mut Coordinator, name: String, failure: String) {
         _ => CodedError::retryable_bug(RetryableStatus::DeadlineExceeded, "PROJECTOR_DEADLINE", []),
     };
     let projected = w.projectors.get(&name).expect("the projector");
-    *projected.fails.lock().unwrap() = Some(error);
+    *projected.down.lock().unwrap() = Some(error);
 }
 
 async fn delivers_run(w: &mut Coordinator, first: String, last: String, name: String) {
@@ -504,34 +480,33 @@ async fn delivers_run(w: &mut Coordinator, first: String, last: String, name: St
         let (first, last) = (run(first), run(last));
         return crate::tests::own_position::delivers(w, first, last, name).await;
     }
-    catches_up(w, name.clone()).await;
-    if let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) {
-        assert_eq!(last_run(w, &name), (first..=last).collect::<Vec<_>>());
+    let run = delivered(w, &name).await;
+    let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) else {
+        return;
+    };
+    match w.projectors[&name].down.lock().unwrap().is_some() {
+        true => assert_eq!(run, [first], "stopped at the first it did not answer"),
+        false => assert_eq!(run, (first..=last).collect::<Vec<_>>()),
     }
 }
 
-/// The sequences of the last book `name` was handed.
-fn last_run(w: &Coordinator, name: &str) -> Vec<u64> {
-    let books = w.projectors[name].books.lock().unwrap().clone();
-    let book = books.last().expect("a run delivered");
-    book.pages.iter().map(|p| p.plain_sequence()).collect()
+/// The sequences `name` is handed by one catch-up, one it is handed again at
+/// once counted once. The kernel hands a projector one event a call, whatever
+/// it declares (C-1303's tag), so a run is what the calls hand together.
+async fn delivered(w: &mut Coordinator, name: &str) -> Vec<u64> {
+    let before = w.projectors[name].books.lock().unwrap().len();
+    catches_up(w, name.to_string()).await;
+    let books = w.projectors[name].books.lock().unwrap();
+    let pages = books[before..].iter().flat_map(|book| &book.pages);
+    let mut run: Vec<u64> = pages.map(|page| page.plain_sequence()).collect();
+    run.dedup();
+    run
 }
 
 async fn delivered_again(w: &mut Coordinator, first: u64, last: u64, name: String) {
-    catches_up(w, name.clone()).await;
-    let run: Vec<u64> = (first..=last).collect();
-    let books = w.projectors[&name].books.lock().unwrap().clone();
-    let runs = books
-        .iter()
-        .filter(|b| {
-            b.pages
-                .iter()
-                .map(|p| p.plain_sequence())
-                .collect::<Vec<_>>()
-                == run
-        })
-        .count();
-    assert_eq!(runs, 2, "{books:?}");
+    *w.projectors[&name].down.lock().unwrap() = None;
+    let run = delivered(w, &name).await;
+    assert_eq!(run, (first..=last).collect::<Vec<_>>());
 }
 
 fn one_stream_each(w: &mut Coordinator) {
@@ -580,7 +555,8 @@ async fn no_order_promised(w: &mut Coordinator) {
         aggregates: projected.aggregates.iter().rev().cloned().collect(),
         ..Projected::default()
     };
-    catch_up(w, &other, &reversed).await;
+    w.projectors.insert(other.clone(), reversed.clone());
+    catches_up(w, other).await;
     let first = runs_by_stream(&projected);
     let second = runs_by_stream(&reversed);
     let streams = |runs: &[(String, Vec<u64>)]| -> Vec<String> {

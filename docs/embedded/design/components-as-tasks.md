@@ -75,7 +75,7 @@ angzarr code starts its own runtime.
   `angzarr-embedded`'s `EventHandlers`: a hub for each
   (`angzarr_bus::event_hub`), fed by the store's commits, its tasks on the
   host's spawner. A call returns at its own commit and waits for no
-  handler; `App::quiet` and `App::caught_up` are how a host waits. A
+  handler; `App::quiet` is how a host waits. A
   reaction's failure is not the caller's: the handler's setting decides it.
   At a start a handler takes up its own marks, and what a crash left it
   owing in the outbox is sent; no position is compared with its stream.
@@ -128,9 +128,6 @@ angzarr code starts its own runtime.
     14.159). A serve's start catches nothing up (decision 14.166): a stream
     is filled when an event of it arrives, or by a catch-up an operator
     triggers through the standing (`Kernel::catch_up`).
-- **Catch-up**: `CatchUp<P>` (`projector.rs`) is a projector path the
-  application runs, its marks in memory (`HeldRecord`) or in a `Positions`
-  tracker the subscriber supplies (`CatchUp::tracked`).
 - **The App** (angzarr-embedded-host `app.rs`):
   - `App<R: Stores>` holds its `Host`, its stores, and one `Open` per key
     (`open.rs`): the store, observed, its `Kernel`, its wedge watch and the
@@ -305,11 +302,9 @@ remove.
   and there is no default: `Inert` completes every sleep at once, so a
   deadline timed on it would pass at once. The tokio-timer `Time` is
   angzarr-embedded-host's `TokioTime` (`time.rs`).
-- **Q8. Catch-up.** `Kernel::resume` goes: each task catches up from its own
-  marks at start. `CatchUp` stays, with its public API: the
-  `angzarr_bus::Positions` trait and subscriber-supplied trackers
-  (`CatchUp::tracked`) are kept as part of the one position mechanism, and
-  `CatchUp` is reimplemented over a hub subscription.
+- **Q8. Catch-up.** `Kernel::resume` goes: each task goes on from its own
+  marks at start. An operator's catch-up (`Kernel::catch_up`) asks the
+  running handler for a turn.
 - **Q9. Architecture check.** archlint is extended to angzarr-embedded (S7).
 - **Q11. Cancellation.** A dropped local call cancels the handler only before
   its store write begins. Once the write has begun the step completes and
@@ -383,8 +378,7 @@ Each is shown to the owner before it lands.
      `COMPONENT_STOPPED` (Q13);
    - `ProcessManagerCoordinatorService.Execute` (D1);
    - the HandleSync and Handle answer wording in embedded's tags.
-9. `Kernel::resume` removed; `CatchUp` reimplemented behind the same API
-   (Q8); `OnHandlerFailure` moves to the policy task's config.
+9. `Kernel::resume` removed (Q8); `OnHandlerFailure` moves to the policy task's config.
 10. New dependency: `futures-channel` in angzarr-bus.
 
 **The spec decision for Q4, drafted** (for angzarr-project; its number is
@@ -608,9 +602,7 @@ Remains:
     projector task: `Registry::described_projector` takes any
     component-tier implementation (D1), and the child's
     `RemoteProjectorHandler`, `ProjectorService`'s generated gRPC client
-    over its supervised channel, is one;
-  - `CatchUp` is reimplemented over a hub subscription, its API unchanged
-    (Q8).
+    over its supervised channel, is one.
 - **The kernel and the App:**
   - the kernel's in-call projector path (`Kernel::project_waited`,
     `project_named`, `project_book`) goes;

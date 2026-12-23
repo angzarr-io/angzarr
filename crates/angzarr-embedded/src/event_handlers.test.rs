@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::{Position, Waiting};
+use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
 use super::{EventHandlers, OnTasks, Pending};
 use crate::event_handler::tests::{
     account, at_rest, away, bug, failed, key, Books, Scripted, Tasks, View, World, POLICY,
     PROJECTOR, RETRY,
 };
-use crate::handle::catch_up::CatchUpError;
 use crate::kept::tests::nth;
 use crate::toys::prelude::*;
 use crate::toys::{at, ledger_root, registry};
@@ -57,6 +57,15 @@ impl World {
     }
 
     /// How many events the ledger has.
+    /// What catching `handler` up on the account came to.
+    async fn catch_up(&self, handler: &str) -> Vec<CatchUpOutcome> {
+        let scope = crate::toys::Scope::Stream(account());
+        let when = at(99);
+        let caught = (self.kernel).catch_up(&*self.store, handler, scope, &when);
+        let caught = caught.await.expect("caught up");
+        caught.iter().map(StreamCatchUp::outcome).collect()
+    }
+
     fn booked(&self) -> usize {
         let ledger = Cover {
             aggregate: "ledger".to_string(),
@@ -84,12 +93,12 @@ async fn a_blocked_handler_delays_no_other_component_and_no_caller() {
     let (view, policy) = (Scripted::default(), Scripted::default());
     let world = World::both(&view, &policy);
     let gate = busy(&view);
-    let handlers = world.running().await;
+    let _handlers = world.running().await;
     world.commit(1).await;
     world.commit(2).await;
 
-    let reacted = handlers.caught_up(&*world.store, &[POLICY]).await;
-    assert!(reacted.is_ok(), "{reacted:?}");
+    let reacted = world.catch_up(POLICY).await;
+    assert_eq!(reacted, [CatchUpOutcome::CaughtUp]);
     assert_eq!(world.booked(), 2);
     assert_eq!(world.row(PROJECTOR), at_rest(0), "still at its first");
     drop(gate);
@@ -149,33 +158,6 @@ async fn a_sync_call_gives_up_at_its_deadline() {
     assert_eq!(world.row(PROJECTOR), at_rest(0), "and it left no mark");
 }
 
-/// Why: a job that reads a model it wrote to earlier asks once for everything
-/// so far. Where that cannot come, it is told of the stream and the reason,
-/// not left to read a model with a hole in it.
-#[tokio::test(start_paused = true)]
-async fn caught_up_answers_when_everything_before_it_is_handled_and_fails_with_the_stream_that_did()
-{
-    let view = Scripted::default();
-    let world = World::projecting(&view);
-    let handlers = world.running().await;
-    world.commit(1).await;
-    world.commit(2).await;
-    let caught = handlers.caught_up(&*world.store, &[PROJECTOR]).await;
-    assert!(caught.is_ok(), "{caught:?}");
-    assert_eq!(view.handed(), [0, 1]);
-
-    view.0.lock().unwrap().failures.push_back(bug());
-    world.commit(3).await;
-    let stuck = handlers.caught_up(&*world.store, &[PROJECTOR]).await;
-    let Err(CatchUpError::Stuck {
-        component, stream, ..
-    }) = stuck
-    else {
-        panic!("not {stuck:?}");
-    };
-    assert_eq!((component.as_str(), *stream), (PROJECTOR, account()));
-}
-
 // ------------------------------------------------- a release, and a start
 
 /// Why: while a handler is halted the events of every stream pass it by. Its
@@ -216,8 +198,7 @@ async fn a_held_root_carries_on_after_a_restart_with_no_new_event() {
     let world = World::projecting(&view);
     let handlers = world.running().await;
     world.commit(1).await;
-    let held = handlers.caught_up(&*world.store, &[PROJECTOR]).await;
-    assert!(held.is_err());
+    assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::Held]);
     // The process dies: nothing is marked by a stop.
     drop(handlers);
 

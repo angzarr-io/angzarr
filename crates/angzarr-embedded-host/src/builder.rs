@@ -260,8 +260,7 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// Its event handlers run on tasks of their own beside each store from
     /// its opening, fed by its commits, each stream in order; no call waits
-    /// for one but those that name it ([`App::handle_sync`],
-    /// [`App::caught_up`]). They go on by themselves with the streams they
+    /// for one but those that name it ([`App::handle_sync`]). They go on by themselves with the streams they
     /// were left waiting on. Any other event not handled (committed by a
     /// process that crashed before it was) is handled when its stream's next
     /// event arrives, or at a catch-up an operator triggers

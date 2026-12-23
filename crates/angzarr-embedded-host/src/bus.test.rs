@@ -330,6 +330,18 @@ async fn until(mut done: impl FnMut() -> bool) {
     waited.await.expect("the bus delivered in time");
 }
 
+/// Whether `handler`, once it has tried what it is behind on, is stopped
+/// at a stream of it.
+pub(crate) async fn held(app: &App<Arc<MemoryStore>>, handler: &str) -> bool {
+    use angzarr_proto_transport_distributed::v1::{
+        catch_up_request::Scope, CatchUpBehind, CatchUpOutcome,
+    };
+    let behind = Scope::Behind(CatchUpBehind { aggregate: None });
+    let caught = app.catch_up(&(), handler, behind, &sampled(90)).await;
+    let caught = caught.expect("the handler runs");
+    (caught.iter()).any(|one| one.outcome() == CatchUpOutcome::Held)
+}
+
 /// The owner's ruling (2026-12-11): the App hosts the bus. A host hands
 /// the transport and the subscriptions in one builder call, and a
 /// committed event reaches the bus-run projector, policy and process
@@ -657,8 +669,7 @@ async fn an_event_a_handler_failed_is_logged_with_no_report_callback() {
     let at = sampled(1);
     let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     call.await.expect("the call's own decision stands");
-    let stuck = app.caught_up(&[BROKEN]).await;
-    assert!(stuck.is_err(), "{stuck:?}");
+    assert!(held(&app, BROKEN).await);
 
     let failed = logged.of(angzarr_embedded::log::BUS);
     assert_eq!(failed.len(), 1, "{failed:?}");
@@ -760,8 +771,7 @@ async fn a_sequencing_anomaly_is_logged_counted_and_told_to_the_host() {
     let at = sampled(1);
     let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     call.await.expect("the call's own decision stands");
-    let stuck = app.caught_up(&[UNMOVED]).await;
-    assert!(stuck.is_err(), "{stuck:?}");
+    assert!(held(&app, UNMOVED).await);
     // It is tried again for as long as it runs: counted once it has stopped.
     app.shutdown(std::time::Duration::ZERO).await;
 

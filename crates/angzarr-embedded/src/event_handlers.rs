@@ -26,17 +26,16 @@ use angzarr_bus::event_hub::{
 };
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, ListStreams, MaybeSend, MaybeSync, Opaque, Outbox, Spawn,
-    Store, StoreError, Time,
+    Backoff, BoxFuture, CommitNotify, MaybeSend, MaybeSync, Opaque, Outbox, Spawn, Store,
+    StoreError, Time,
 };
 use angzarr_proto::v1::Cover;
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
-use coded_diagnostic::{code, Arg, Diagnostic, Report};
+use coded_diagnostic::{code, Arg, Diagnostic};
 
-use super::error::{cover_text, KernelError};
+use super::error::cover_text;
 use super::event_handler::{Answered, EventHandler, Telling};
-use super::handle::catch_up::CatchUpError;
 use super::handle::{Kernel, OutboxOwner};
 use super::misconfigured::Misconfigured;
 use super::registry::Registry;
@@ -172,7 +171,6 @@ pub struct OnTasks<'a> {
 pub struct EventHandlers {
     pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
     time: Arc<dyn Time>,
-    kernel: Kernel,
 }
 
 /// One stream an event handler still owed something when it was stopped.
@@ -341,11 +339,7 @@ impl EventHandlers {
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));
         }
-        EventHandlers {
-            running,
-            time,
-            kernel: kernel.clone(),
-        }
+        EventHandlers { running, time }
     }
 
     /// Every handler going on with the streams its waiting marks name: at the
@@ -370,51 +364,6 @@ impl EventHandlers {
         for (_, runs) in &self.running {
             runs.send_owed().await;
         }
-    }
-
-    /// Wait until `handlers` have handled everything committed to `store` so
-    /// far. What they cause is not waited for.
-    ///
-    /// # Errors
-    ///
-    /// The first stream one of them did not come to the end of
-    /// ([`CatchUpError::Stuck`]): it is held, parked or halted there; or what
-    /// [`Kernel::behind_streams`] answers.
-    pub async fn caught_up<S>(&self, store: &S, handlers: &[&str]) -> Result<(), CatchUpError>
-    where
-        S: Store + ListStreams + angzarr_ports::Processed,
-    {
-        let mut told = Vec::new();
-        for name in handlers {
-            let behind = self.kernel.behind_streams(store, name, None).await?;
-            let Some(runs) = self.kernel.memory().on_tasks(name) else {
-                return Err(CatchUpError::ComponentNotFound {
-                    component: name.to_string(),
-                });
-            };
-            for one in behind {
-                let cover = one.cover.unwrap_or_default();
-                let head = one.next_sequence.unwrap_or_default().sequence;
-                let stream = StreamKey::try_from(&cover)
-                    .map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-                told.push((*name, cover, runs.tell(&stream, head)));
-            }
-        }
-        for (name, cover, turned) in told {
-            let cause = match turned.await {
-                Turned::To { .. } => continue,
-                Turned::Held(error) => Report::of(&KernelError::Router(error)),
-                Turned::Paused | Turned::Unread | Turned::Stopped => {
-                    Report::of(&crate::bus::Stopped::of(name, &cover))
-                }
-            };
-            return Err(CatchUpError::Stuck {
-                component: name.to_string(),
-                stream: Box::new(cover),
-                cause,
-            });
-        }
-        Ok(())
     }
 
     /// Wait until no handler owes anything: every event is handled, and every

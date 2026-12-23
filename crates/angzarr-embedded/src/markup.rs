@@ -861,12 +861,9 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// aggregates, one instance per process, each event it marks handed to its
 /// handler for the event's type. It reaches the kernel as any projector
 /// does, on the projector port ([`Projected`]): registered with
-/// [`Registry::projector`](super::Registry::projector), run after commit
-/// and awaited before the call returns, a failure the caller's error,
-/// [`Failure::Projection`](super::Failure::Projection), carrying what was
-/// committed (the events stay committed), and a bug, dead-lettered at
-/// once, or a retryable one retried with capped backoff first; or
-/// caught up from the store by a [`CatchUp`](super::CatchUp). Projectors run on the async
+/// [`Registry::projector`](super::Registry::projector), run apart
+/// from the call that committed the events: a bug is dead-lettered at once,
+/// a retryable failure retried with capped backoff. Projectors run on the async
 /// command path, the only one (async everywhere), so there is no guard
 /// against blocking on a synchronous one. Several
 /// projectors on one aggregate each receive every committed event of it they
@@ -895,8 +892,7 @@ pub trait AsyncProjector: Send + 'static {
 /// coded bug INTERNAL, its code and args the cause, dead-lettered at once;
 /// a retryable one ([`Bug::retryable`]) under its status, retried with
 /// capped backoff, then dead-lettered.
-/// [`Registry::projector`](super::Registry::projector) registers one, and
-/// [`CatchUp`](super::CatchUp) catches one up.
+/// [`Registry::projector`](super::Registry::projector) registers one.
 pub struct Projected<P> {
     held: std::sync::Mutex<Held<P>>,
 }

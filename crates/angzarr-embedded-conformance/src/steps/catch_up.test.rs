@@ -1,10 +1,8 @@
 //! catch_up.feature: a catch-up projector joins without gap or duplicate.
-//! angzarr-embedded's catch-up projector (`CatchUp`) has one path for both
-//! halves: it reads its sources from the store past its positions, and is
-//! stepped again for what commits after (`CatchUp::follow` steps it on each
-//! commit), so the events it is handed live are read as its catch-up's
-//! are, from its positions, marked only after it answers. A live event
-//! delivered again is a running handler told of its stream again.
+//! A projector caught up is handed its sources from the store past its
+//! positions, and again what commits after, so the events it is handed live
+//! are read as its catch-up's are. A live event delivered again is a
+//! running handler told of its stream again.
 //!
 //! An event that arrives (decision 14.166) is one the kernel commits, the
 //! scenario's handlers running: each reads the stream from its position on.
@@ -41,7 +39,7 @@ fn books(w: &Coordinator, name: &str) -> Vec<EventBook> {
 }
 
 /// `name`, caught up, then `events` more committed to order `order`, then
-/// stepped again, as its follow steps it on that commit.
+/// caught up again.
 async fn caught_up_then_live(w: &mut Coordinator, name: &str, order: &str, events: usize) {
     w.begin();
     catches_up(w, name.to_string()).await;
@@ -761,6 +759,13 @@ async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
 async fn asks_stream(w: &mut Coordinator, name: String, order: String) {
     let cover = stream(w, "order", &order);
     asks_catch_up(w, &name, CatchUp::Stream(cover)).await;
+}
+
+/// `name` caught up on every stream it is behind on.
+pub(crate) async fn catches_up_behind(w: &mut Coordinator, name: &str) {
+    asks_catch_up(w, name, CatchUp::Behind(CatchUpBehind { aggregate: None })).await;
+    let caught = w.caught.caught.as_ref().expect("asked");
+    assert!(caught.is_ok(), "{caught:?}");
 }
 
 async fn asks_behind_all(w: &mut Coordinator, name: String) {

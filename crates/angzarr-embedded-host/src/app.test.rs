@@ -1563,8 +1563,7 @@ mod parts {
         }
     }
 
-    /// The registry's projectors are handed what every call records, and a
-    /// caller that needs it waits for them by name.
+    /// The registry's projectors are handed what every call records.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_projectors_run_on_every_call() {
         let mut registry = Registry::new();
@@ -1581,7 +1580,7 @@ mod parts {
         for n in 1..=2 {
             app.handle(meet("left", n), &sampled(n)).await.unwrap();
         }
-        app.caught_up(&["counted"]).await.expect("caught up");
+        app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
     }
 

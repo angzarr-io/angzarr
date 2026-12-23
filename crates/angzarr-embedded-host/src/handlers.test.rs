@@ -28,7 +28,7 @@ use prost::{Message as _, Name as _};
 use tokio::sync::Notify;
 
 use crate::bus::tests::{
-    cover, pages, registry, sampled, seating, seating_descriptor, send, SAT_DOWN, SEATED,
+    cover, held, pages, registry, sampled, seating, seating_descriptor, send, SAT_DOWN, SEATED,
 };
 use crate::counted::{current, Living};
 use crate::App;
@@ -286,8 +286,7 @@ async fn what_waits_at_a_stop_is_named_and_handed_at_the_next_start() {
     let app = running(&store, viewed(&view), current()).await;
     view.failing.store(true, Ordering::SeqCst);
     seat(&app, 1).await;
-    let stuck = app.caught_up(&[VIEW]).await;
-    assert!(stuck.is_err(), "{stuck:?}");
+    assert!(held(&app, VIEW).await);
     let ready = app.readiness(VIEW).await.unwrap().expect("a component");
     let conditions: Vec<_> = ready.conditions().collect();
     assert_eq!(conditions, [ReadinessCondition::Degraded], "{ready:?}");
@@ -451,7 +450,7 @@ async fn a_shutdown_leaves_no_task_of_an_open_store_running() {
     )
     .await;
     seat(&app, 1).await;
-    assert!(app.caught_up(&[VIEW]).await.is_err(), "held");
+    assert!(held(&app, VIEW).await);
     assert!(living.0.load(Ordering::SeqCst) > 0);
     app.shutdown(Duration::ZERO).await;
     // A task ends just after what it answers.

@@ -472,7 +472,7 @@ either way: its kind, an aggregate's state and rules version, a process
 manager's starting types, a policy's input aggregates, a
 projector's input aggregates), with what its payloads are upcast through; the
 business-blind steps (`check`, the coordinator's snapshot choice and start
-rule) and a `CatchUp` read only it. The `Registry` holds the catalog and
+rule) read only it. The `Registry` holds the catalog and
 the handler behind each entry: an aggregate's `CommandHandlerService` (and a typed
 aggregate's factory and upcaster), a policy's `PolicyService`, a projector's
 `ProjectorService`, a remote aggregate's `CommandHandlerCoordinatorService`,
@@ -489,8 +489,7 @@ process manager share one name space: a reader of a name any reader holds,
 of whatever kind, inline or on the application's bus, is refused
 (`ANGZARR_REASON_DUPLICATE_COMPONENT`), since two readers of one name would
 share one position, each skipping what the other handled. Only the readers
-one registry and its bus hold are checked: a `CatchUp` built outside them,
-another registry's kernel and another process are not seen. Each
+one registry and its bus hold are checked: another registry's kernel and another process are not seen. Each
 refusal is a spec key, verbatim (the descriptor rules' `ANGZARR_REASON_*`
 readiness keys, `ANGZARR_REASON_DUPLICATE_COMPONENT`).
 
@@ -1011,26 +1010,13 @@ runs two ways, and a third on [the bus](#the-bus):
   the whole call `ANGZARR_REASON_SYNC_PROJECTION_FAILED`; no mode waits
   for reactions, policies and process managers always running
   asynchronously).
-- **Caught up**, a `CatchUp` the application runs, a step at a time
-  (`step`, every stream of the sources; `step_if_changed`, which
-  follows the store's change feed, `Changes`, and steps only the streams
-  a commit moved, reading nothing more while none did) or as a loop
-  (`follow`, on the caller's
-  timer), on the caller's runtime and no thread of its own. Each step
-  reads one moment of the store (a read unit) and hands every stream of
-  the sources, an edition's as main's, what it is owed, from where the
-  projector is on that stream. Where it is is kept per stream, never
-  across streams: **held** in memory (`CatchUp::new`, for a read model
-  held in memory, rebuilt by its first step), or **stored** in the
-  store's positions under the projector's name (`CatchUp::stored`, so a
-  durable read model resumes, as a policy does). Either way it is the
-  projector's record of what it handled, angzarr-ports' one capability for
-  it, `Processed` (a held catch-up's is a `HeldRecord`), which a purge
-  never touches: a purged stream keeps its sequences, so the record stays
-  true and the projector is handed the stream's tombstone, then what follows
-  it, as ordinary events (decision 14.68's gone books are superseded). A
-  book the projector fails keeps its
-  stream where it was, for the next step; the other streams go on.
+- **Caught up**, when an operator asks (`Kernel::catch_up`): one stream, or
+  every stream it is behind on, each from where the projector is on it. The
+  running handler is asked for a turn of the stream, so what a commit hands
+  it and what a catch-up does never cross. Where it is on a stream is its
+  own record (the store's `Processed`, or the projector's own positions),
+  which a purge never touches: a purged stream keeps its sequences, so the
+  projector is handed the stream's tombstone, then what follows it.
 
 What a projector is handed, either way: a stream's events after the last
 it was handed of it, a purged stream's TOMBSTONE among them (an ordinary

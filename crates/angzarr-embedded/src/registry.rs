@@ -866,8 +866,7 @@ impl Registry {
     /// kernel's [`OnRetryable`](super::OnRetryable), then its stream is held,
     /// and any other (a bug, its own ABORTED among them) is
     /// dead-lettered at once.
-    /// To run one caught up from the store instead, see
-    /// [`CatchUp`](super::CatchUp). Refused for a descriptor that is not a
+    /// Refused for a descriptor that is not a
     /// projector's ([`Misconfigured::DescriptorNoKind`]), no source
     /// ([`Misconfigured::NoInputAggregate`]), a name registered already and
     /// a remote source.

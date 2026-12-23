@@ -96,8 +96,8 @@
 //! catch-up an operator triggers ([`Kernel::catch_up`], decision 14.166).
 //! Projectors run on written events only: the registry's
 //! ([`Registry::described_projector`]) and any subscribed beside them,
-//! handed an event at a time by the bus, or caught up from the store ([`CatchUp`]). A reaction's trigger edge, which no event records, is the
-//! reaction's own causation, for tracing.
+//! handed an event at a time by the bus. A reaction's trigger edge, which
+//! no event records, is the reaction's own causation, for tracing.
 //!
 //! An ingester ([`Registry::described_ingester`], decision 14.173) is
 //! woken by an outside feed, never by these events: [`Ingest::serve`],
@@ -296,7 +296,6 @@ pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, Refused};
-pub use projector::{CatchUp, Caught, HeldRecord};
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};

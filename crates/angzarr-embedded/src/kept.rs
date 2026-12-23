@@ -17,9 +17,7 @@
 //!   back, and reports one not past the event), and tells it to move past
 //!   an event it did not handle (a letter deleted:
 //!   `ProjectorService.Advance`). [`Bus`](super::Bus) gives a
-//!   self-positioned projector's subscription this tracker itself;
-//! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
-//!   with a [`KeptPositions`]).
+//!   self-positioned projector's subscription this tracker itself.
 //!
 //! Two parts are for the owner's review (decision 14.172):
 //!
@@ -62,7 +60,6 @@ use coded_diagnostic::Report;
 
 use super::error::KernelError;
 use super::hatch::Projector;
-use super::projector::key;
 
 /// The next sequence a self-positioned projector `name` is owed on `stream`,
 /// as `keeper` answers asked under the store's identity `store` (decision
@@ -526,6 +523,17 @@ pub(crate) fn tracked<Q>(
         Some(positions) => subscription.positions(Arc::new(positions.under(store))),
         None => subscription,
     }
+}
+
+/// A stream as an answer names it: its aggregate, root and edition (main's
+/// `None`).
+fn key(cover: &Cover) -> (&str, &[u8], Option<&str>) {
+    let root = cover.root.as_ref().map(|root| root.value.as_ref());
+    (
+        &cover.aggregate,
+        root.unwrap_or_default(),
+        cover.edition.as_deref(),
+    )
 }
 
 #[cfg(test)]

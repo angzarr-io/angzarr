@@ -1183,9 +1183,12 @@ fn causes_name_parts(w: &mut Coordinator, sequence: u64, order: String) {
     assert_eq!(causes, [(sequence, 0), (sequence, 1)]);
 }
 
+/// Again: its stream is parked at the event it failed, whose letter an
+/// operator replays.
 async fn parts_delivered_again(w: &mut Coordinator) {
     let name = w.projectors.keys().next().cloned().expect("a projector");
-    catches_up(w, name).await;
+    let order = w.cover("order", "order-1");
+    crate::tests::handler_failure::replayed(w, &name, &order).await;
     let books = handed_books(w);
     assert_eq!(books.len(), 2, "{books:?}");
     for book in books {

@@ -106,15 +106,6 @@ pub enum CatchUpError {
     /// bug, INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the call
     /// named in the `cause`. Nothing was handed, and no retry mends it.
     PositionCallMissing { cause: coded_diagnostic::Report },
-    /// The handler `component` waited for did not come to the end of
-    /// `stream` ([`EventHandlers::caught_up`](crate::EventHandlers::caught_up)):
-    /// it is held there, or parked or halted, for the `cause`.
-    /// FAILED_PRECONDITION.
-    Stuck {
-        component: String,
-        stream: Box<Cover>,
-        cause: coded_diagnostic::Report,
-    },
 }
 
 impl CatchUpError {
@@ -123,9 +114,9 @@ impl CatchUpError {
     pub fn status(&self) -> Code {
         match self {
             CatchUpError::ComponentNotFound { .. } => Code::NotFound,
-            CatchUpError::NotEventHandler { .. }
-            | CatchUpError::ScopeUnread { .. }
-            | CatchUpError::Stuck { .. } => Code::FailedPrecondition,
+            CatchUpError::NotEventHandler { .. } | CatchUpError::ScopeUnread { .. } => {
+                Code::FailedPrecondition
+            }
             CatchUpError::RequestInvalid { .. } => Code::InvalidArgument,
             CatchUpError::StoreUnavailable { cause }
                 if matches!(cause.first(), StoreError::Damaged { .. }) =>
@@ -163,7 +154,6 @@ impl Diagnostic for CatchUpError {
             CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
             CatchUpError::PositionUnanswered { .. } => AngzarrReason::ProjectorPositionUnanswered,
             CatchUpError::PositionCallMissing { .. } => AngzarrReason::UnhandledHandlerError,
-            CatchUpError::Stuck { .. } => return coded_diagnostic::code!("handler-not-caught-up"),
         };
         reason.as_str_name()
     }
@@ -191,15 +181,6 @@ impl Diagnostic for CatchUpError {
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::StoreLost { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::PositionCallMissing { cause } => vec![(args::CAUSE, Arg::nested(cause))],
-            CatchUpError::Stuck {
-                component,
-                stream,
-                cause,
-            } => vec![
-                (args::COMPONENT, component.as_str().into()),
-                (args::STREAM, crate::error::cover_text(stream).into()),
-                (args::CAUSE, Arg::nested(cause)),
-            ],
             CatchUpError::PositionUnanswered { component, cause } => vec![
                 (args::COMPONENT, component.as_str().into()),
                 (args::CAUSE, Arg::nested(cause)),
@@ -251,11 +232,6 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
             cause: coded_diagnostic::Report::of(&crate::kept::PositionCallMissing {
                 call: angzarr_router::cpb::projector_service_calls::CLEAR.to_string(),
             }),
-        },
-        CatchUpError::Stuck {
-            component: "order-summary".to_string(),
-            stream: Box::new(crate::sample_stream()),
-            cause: coded_diagnostic::Report::of(&StoreError::PurgeNotEnabled),
         },
     ]
 }
