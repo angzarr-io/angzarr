@@ -227,3 +227,23 @@ Conventional Commits. One workspace version (`VERSION`), one tag `vMAJOR.MINOR.P
 for the whole tree; `proto/vX.Y.Z` publishes the protos to buf; `client/go/vX.Y.Z`
 is the Go client's. No per-crate tags (nothing is published to crates.io; consumers
 pin this repository by full commit hash).
+
+## LID
+- Mode: Full
+- Version: 1.5.0
+
+## Linked-Intent Development (MANDATORY)
+
+**Consult the `linked-intent-dev` skill for ALL code changes**, bug fixes included. Intent flows one way:
+high-level design, part designs, rules, scenarios and failing tests, code. The owner approves at each stop; anything
+that reads two ways goes back to the owner.
+
+- **Requirements are Gherkin rules, not EARS**: one `Rule:` with an ID is one requirement, and code cites it with
+  `// @spec BUS-ORDER-001`. `docs/gherkin-rules.md` says how, and which three stops apply. Read it before the skill.
+- Project intent goes into these documents, never only into an agent's memory.
+
+| What you need | Where to look |
+|---|---|
+| High-level design | `docs/high-level-design.md` |
+| Design of each part | `docs/intent/<part>/<part>-design.md` |
+| Rules and their scenarios | `features/` of `angzarr-project` |
