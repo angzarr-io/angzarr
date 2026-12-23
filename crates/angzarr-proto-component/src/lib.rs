@@ -36,6 +36,14 @@
 //! to call remote handlers. No `connect` is generated: hand a client the
 //! channel your transport made (`XClient::new(channel)`).
 //!
+//! A call every implementation must answer has no default, so leaving out a
+//! component's main call does not compile:
+//!
+//! ```compile_fail,E0046
+//! struct Nothing;
+//! impl angzarr_proto_component::v1::PolicyService for Nothing {}
+//! ```
+//!
 //! The method paths are the package's:
 //! `/io.angzarr.component.v1.CommandHandlerService/Handle`.
 

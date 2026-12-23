@@ -458,3 +458,117 @@ fn a_lone_errors_list_of_itself_is_that_error_listing_nothing() {
         }
     );
 }
+
+/// A policy served over loopback, as a child serves one. It answers the
+/// books of the aggregate `stalls` never, panics on `panics`, fails
+/// `fails` and answers any other; it has no refusal callback.
+struct Toy {
+    /// The time each call's caller left it.
+    given: std::sync::Mutex<Vec<Deadline>>,
+}
+
+impl PolicyService for Toy {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        self.given.lock().unwrap().push(deadline);
+        Box::pin(async move {
+            let cover = req.events.as_ref().and_then(|book| book.cover.as_ref());
+            match cover.map_or("", |cover| cover.aggregate.as_str()) {
+                "stalls" => std::future::pending().await,
+                "panics" => panic!("the toy's own bug"),
+                "fails" => Err(CodedError::new(rpc::Code::Internal, "toy-broke", [])),
+                _ => Ok(cpb::ReactResponse::default()),
+            }
+        })
+    }
+}
+
+/// The toy behind a remote handler whose own call timeout is `timeout`.
+async fn remote_toy(timeout: Duration) -> (Arc<Toy>, RemotePolicyHandler) {
+    use angzarr_proto_component::v1::policy_service_grpc::Server;
+    use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
+    let toy = Arc::new(Toy {
+        given: Default::default(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(PolicyServiceServer::new(Server(Arc::clone(&toy))))
+            .serve_with_incoming(tonic::transport::server::TcpIncoming::from(listener)),
+    );
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let link = Arc::new(Link::default());
+    *link.channel.write().unwrap() = Ok(channel);
+    let handler = RemotePolicyHandler::new("player".to_string(), Default::default(), link, timeout);
+    (toy, handler)
+}
+
+fn book_of(aggregate: &str) -> cpb::ReactRequest {
+    let cover = pb::Cover {
+        aggregate: aggregate.to_string(),
+        ..Default::default()
+    };
+    cpb::ReactRequest {
+        events: Some(pb::EventBook {
+            cover: Some(cover),
+            ..Default::default()
+        }),
+    }
+}
+
+const LONG: Duration = Duration::from_secs(3600);
+const SHORT: Duration = Duration::from_millis(100);
+
+/// Why (Q12): the caller's own deadline is no outage of the child's. Read
+/// as HANDLER_UNAVAILABLE it would be retried as one, and the child, never
+/// told the time, would go on working for nobody.
+#[tokio::test]
+async fn a_callers_deadline_reaches_the_child_and_is_answered_as_passed() {
+    let (toy, handler) = remote_toy(LONG).await;
+    let within = Deadline::within(SHORT);
+    let error = (handler.react(&book_of("stalls"), within).await).expect_err("never answered");
+    assert_eq!(error.key, AngzarrReason::DeadlinePassed.as_str_name());
+    assert_eq!(error.code, rpc::Code::DeadlineExceeded);
+    assert_eq!(*toy.given.lock().unwrap(), [within]);
+}
+
+/// Why: the call timeout is the host's bound on a child that hangs, not its
+/// caller's: past it the child is unavailable, and tried again.
+#[tokio::test]
+async fn a_child_past_the_call_timeout_is_unavailable() {
+    let (toy, handler) = remote_toy(SHORT).await;
+    for deadline in [Deadline::NONE, Deadline::within(LONG)] {
+        let error = (handler.react(&book_of("stalls"), deadline).await).expect_err("never");
+        assert_eq!(error, unavailable("player", causes::TIMEOUT));
+    }
+    let given = [Deadline::NONE, Deadline::within(LONG)];
+    assert_eq!(*toy.given.lock().unwrap(), given);
+}
+
+/// Why: a component answers alike in this process and as a child: its
+/// answer, its failure, its panic and a call it left out.
+#[tokio::test]
+async fn a_child_answers_as_the_service_it_serves() {
+    let (toy, handler) = remote_toy(LONG).await;
+    for aggregate in ["account", "fails"] {
+        let book = book_of(aggregate);
+        let here = toy.react(&book, Deadline::NONE).await;
+        let there = handler.react(&book, Deadline::NONE).await;
+        assert_eq!(there, here, "{aggregate}");
+    }
+    let panicked = handler.react(&book_of("panics"), Deadline::NONE).await;
+    assert_eq!(panicked, Err(CodedError::panicked()));
+    let refused = pb::RefusedCommand::default();
+    let here = toy.handle_refusal(&refused, Deadline::NONE).await;
+    let there = handler.handle_refusal(&refused, Deadline::NONE).await;
+    assert_eq!(there, here);
+    assert!(there.is_err());
+}

@@ -948,6 +948,22 @@ fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
     assert_eq!(viewed.holds(&stream), Some(2));
 }
 
+/// Why (decision 14.172): a projector declared to keep its position that
+/// left out the call saying where it is never answers, however often it is
+/// asked: its bug, naming the call to write, not an outage to wait out.
+#[test]
+fn a_position_call_left_out_is_a_fatal_bug_naming_the_call() {
+    let asked = super::next_of(VIEW, (&Plain, None), &cover("account", 1)).ready();
+    let error = asked.expect_err("it has no Positions");
+    assert_eq!(error.recovery(), crate::Recovery::Bug, "{error}");
+    let coded = error.as_coded().expect("a spec key");
+    assert_eq!(
+        coded.args.get("cause.call").map(String::as_str),
+        Some("io.angzarr.component.v1.ProjectorService/Positions"),
+        "{coded}"
+    );
+}
+
 /// Every path the runtime moves a self-positioned projector on, run with
 /// the store's positions for it forbidden.
 #[path = "kept_off.test.rs"]

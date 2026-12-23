@@ -282,3 +282,53 @@ async fn a_policys_produced_command_is_handled_by_handle() {
     assert_eq!(payloads(&events), [any(SEATED).type_url]);
     assert_eq!(served.events(&cover(7)).await.len(), 1);
 }
+
+/// WHY: a coordinator elsewhere serves every call of its service, and what
+/// is forwarded by any of them has to arrive: one left out answered
+/// UNIMPLEMENTED for a call the server has.
+#[tokio::test]
+async fn every_call_of_the_service_reaches_the_owner() {
+    use angzarr_proto_transport_distributed::v1::{HandleSyncRequest, RecordSyncRequest};
+    let served = serve().await;
+    let port = port(&served).await;
+    let seat = HandleSyncRequest {
+        command: Some(command(21, SEAT, 21)),
+        projectors: Vec::new(),
+    };
+    let arrive = RecordSyncRequest {
+        fact: Some(fact(22, ARRIVE, "arrival-22")),
+        projectors: Vec::new(),
+    };
+    let answers = [
+        port.handle_sync(&seat, Deadline::NONE).await.map(drop),
+        port.record_sync(&arrive, Deadline::NONE).await.map(drop),
+        port.handle_async(&command(23, SEAT, 23), Deadline::NONE)
+            .await,
+    ];
+    for answer in answers {
+        let unimplemented = matches!(&answer, Err(error) if error.code == Code::Unimplemented);
+        assert!(!unimplemented, "the server's own answer: {answer:?}");
+    }
+}
+
+/// WHY (Q12): the caller's own deadline is no outage of the owner's. Read as
+/// one it would be retried, and the caller could not tell the two apart.
+#[tokio::test]
+async fn a_deadline_passed_waiting_for_the_owner_is_the_deadline() {
+    // It accepts the connection and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = silent.local_addr().unwrap();
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+        .unwrap()
+        .connect_lazy();
+    let port = RemoteCoordinator::intercepted(channel, bearer());
+    let within = Deadline::within(std::time::Duration::from_millis(100));
+
+    let passed = port
+        .handle(&command(24, SEAT, 24), within)
+        .await
+        .expect_err("never answered");
+
+    assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
+    assert_eq!(passed.code, Code::DeadlineExceeded);
+}

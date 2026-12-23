@@ -86,6 +86,29 @@ fn tonics_own_cut_of_a_timed_call_is_the_deadline() {
     assert_eq!(said.code, Code::Cancelled);
 }
 
+/// Why: a server may answer CANCELLED or DEADLINE_EXCEEDED of its own, from
+/// something it called or because it broke. Read as the caller's deadline,
+/// it named an instant that had not come and hid what failed. Only tonic's
+/// own cut is the deadline.
+#[test]
+fn a_servers_own_cut_of_a_timed_call_is_not_the_callers_deadline() {
+    let time = Told::default();
+    for status in [
+        Status::deadline_exceeded("the ledger's database did not answer"),
+        Status::cancelled("h2 protocol error: error reading a body"),
+    ] {
+        let code = status.code();
+        let mut asked = ask(&time, Deadline::within(SPAN), &(), |_: Request<()>| {
+            std::future::ready(Err::<Response<()>, _>(status))
+        });
+        let Poll::Ready(Err(said)) = poll(&mut asked) else {
+            panic!("answered at once")
+        };
+        let key = AngzarrReason::UnhandledHandlerError.as_str_name();
+        assert_eq!(said.key, key, "{code:?}: {said}");
+    }
+}
+
 /// Why: a server's own keyed CANCELLED answer to a timed call is its answer,
 /// not the deadline.
 #[test]

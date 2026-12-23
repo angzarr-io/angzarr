@@ -863,3 +863,93 @@ fn a_policy_service_without_a_refusal_callback_is_answered_for() {
         ]
     );
 }
+
+/// Why: a gRPC server without a call says so in its own language's words
+/// ("Method not implemented!", grpcio's). The text is not the answer: a
+/// policy without a refusal callback is the same bug wherever it runs, and
+/// read by its text it was an outage, retried.
+#[test]
+fn a_policy_elsewhere_without_a_refusal_callback_is_the_same_bug() {
+    use crate::angzarr_router::cpb;
+    use crate::angzarr_router::error::{Code, CodedError};
+
+    struct Python;
+    impl cpb::PolicyService for Python {
+        fn react<'a>(
+            &'a self,
+            _: &'a cpb::ReactRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+            Box::pin(std::future::ready(Ok(cpb::ReactResponse::default())))
+        }
+
+        fn handle_refusal<'a>(
+            &'a self,
+            _: &'a crate::v1::RefusedCommand,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+            let mut missing = CodedError::unimplemented();
+            let text = "Method not implemented!".to_string();
+            missing.args.insert("cause.ext_err_txt".to_string(), text);
+            Box::pin(std::future::ready(Err(missing)))
+        }
+    }
+
+    let mut registry = registry();
+    let descriptor = crate::v1::ComponentDescriptor {
+        name: "python".to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(crate::v1::component_descriptor::Kind::Policy(
+            crate::v1::PolicyDescriptor {
+                input_aggregates: vec!["account".to_string()],
+                ..Default::default()
+            },
+        )),
+    };
+    registry.described_policy(descriptor, Python).unwrap();
+    let policy = registry.all_policies().next().expect("registered");
+    let refused = crate::v1::RefusedCommand::default();
+    let error = crate::toys::ready(policy.handle_refusal(&refused)).expect_err("refused");
+    assert_eq!(error.key, "ANGZARR_REASON_NO_REFUSAL_HANDLER");
+    assert_eq!(error.code, Code::Internal);
+}
+
+/// Why (decision 14.172): a generated projector answers `Project` alone, so
+/// one whose descriptor says it keeps its own position could never say
+/// where it is: nothing would ever be handed to it, with nothing said. It
+/// is refused as it registers; one that keeps its position is written by
+/// hand and registers by `described_projector`.
+#[test]
+fn a_generated_projector_declared_to_keep_its_position_is_refused() {
+    struct Generated;
+    impl crate::markup::AsyncProjector for Generated {
+        fn project<'a>(
+            &'a mut self,
+            _: &'a crate::markup::Received<'a>,
+            _: &'a crate::markup::ProjectionContext,
+        ) -> Option<crate::markup::Projecting<'a>> {
+            None
+        }
+    }
+    let declared = |keeps_position| crate::v1::ComponentDescriptor {
+        name: "projector-account-view".to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(crate::v1::component_descriptor::Kind::Projector(
+            crate::v1::ProjectorDescriptor {
+                input_aggregates: vec!["account".to_string()],
+                keeps_position,
+                ..Default::default()
+            },
+        )),
+    };
+    let mut registry = registry();
+    assert_eq!(
+        registry.projector(declared(true), Generated).err(),
+        Some(Misconfigured::DescriptorNotItsComponent {
+            component: "projector-account-view".to_string(),
+            kind: "COMPONENT_KIND_PROJECTOR".to_string(),
+        })
+    );
+    assert_eq!(registry.catalog().projector_names().count(), 0);
+    (registry.projector(declared(false), Generated)).expect("the runtime keeps its position");
+}

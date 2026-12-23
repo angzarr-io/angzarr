@@ -54,15 +54,33 @@ impl CommandHandlerCoordinatorService for Named {
     }
 }
 
+impl ProjectorCoordinatorService for Named {
+    fn handle_sync<'a>(
+        &'a self,
+        _book: &'a EventBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<Projection, CodedError>> {
+        Box::pin(std::future::ready(Ok(Projection::default())))
+    }
+
+    fn handle_async<'a>(
+        &'a self,
+        _book: &'a EventBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<(), CodedError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
 /// The service on lanes, telling the stream each call waited on.
-struct Lanes {
-    service: Arc<dyn CommandHandlerCoordinatorService>,
+struct Lanes<Svc: ?Sized> {
+    service: Arc<Svc>,
     streams: Arc<Mutex<Vec<Cover>>>,
 }
 
-impl Step for Lanes {
-    type Request = CommandHandlerCall;
-    type Response = CommandHandlerAnswer;
+impl<Svc: Called + Send + Sync + ?Sized + 'static> Step for Lanes<Svc> {
+    type Request = Svc::Request;
+    type Response = Svc::Response;
 
     fn wants(&self, _stream: &Cover) -> bool {
         false
@@ -72,10 +90,7 @@ impl Step for Lanes {
         Box::pin(std::future::ready(Outcome::Parked))
     }
 
-    fn call(
-        &self,
-        asked: Asked<CommandHandlerCall>,
-    ) -> BoxFuture<'_, Answered<CommandHandlerAnswer>> {
+    fn call(&self, asked: Asked<Svc::Request>) -> BoxFuture<'_, Answered<Svc::Response>> {
         self.streams.lock().expect("told").push(asked.stream);
         Box::pin(async move {
             Answered {
@@ -94,11 +109,12 @@ impl Spawn for OnTokio {
     }
 }
 
-type Coordinator = Running<CommandHandlerCall, CommandHandlerAnswer>;
-
-fn started(streams: &Arc<Mutex<Vec<Cover>>>) -> Coordinator {
+fn started<Svc: Called + Send + Sync + ?Sized + 'static>(
+    service: Arc<Svc>,
+    streams: &Arc<Mutex<Vec<Cover>>>,
+) -> Running<Svc::Request, Svc::Response> {
     let lanes = Lanes {
-        service: Arc::new(Named),
+        service,
         streams: Arc::clone(streams),
     };
     start(
@@ -128,7 +144,7 @@ fn stream(root: u8, edition: Option<&str>) -> Cover {
 #[tokio::test]
 async fn a_call_waits_in_the_lane_of_the_stream_its_book_names() {
     let streams = Arc::default();
-    let running = started(&streams);
+    let running = started::<dyn CommandHandlerCoordinatorService>(Arc::new(Named), &streams);
     let local = Local::<dyn CommandHandlerCoordinatorService>::new(running.client());
     let fact = |cover| ReferenceBook {
         cover: Some(cover),
@@ -162,5 +178,22 @@ async fn a_call_waits_in_the_lane_of_the_stream_its_book_names() {
         stream(3, None),
         stream(4, None),
     ];
+    assert_eq!(*streams.lock().expect("told"), expected);
+}
+
+/// Why: as the command handler's, for a projector's two calls: one waited
+/// for and one handed over must not project the same stream side by side.
+#[tokio::test]
+async fn a_projectors_call_waits_in_the_lane_of_the_stream_its_book_names() {
+    let streams = Arc::default();
+    let running = started::<dyn ProjectorCoordinatorService>(Arc::new(Named), &streams);
+    let local = Local::<dyn ProjectorCoordinatorService>::new(running.client());
+    let book = |cover| EventBook {
+        cover: Some(cover),
+        ..EventBook::default()
+    };
+    let _ = (local.handle_sync(&book(stream(1, None)), Deadline::NONE)).await;
+    let _ = (local.handle_async(&book(stream(2, Some("what-if"))), Deadline::NONE)).await;
+    let expected = [stream(1, None), stream(2, Some("what-if"))];
     assert_eq!(*streams.lock().expect("told"), expected);
 }
