@@ -15,7 +15,7 @@ use crate::model::{self, ALL_KINDS, Component, ComponentKind};
 pub struct PolicyLayer {
     /// The wiring layer, for `crate::domain`: the layer's handler context
     /// and `Bug`, and per policy its interface, its markers
-    /// (`<Policy>Sends`, `<Policy>RefusalSends`) and its refusal choices
+    /// (`<Policy>Sends`) and its refusal choices
     /// (`<Policy>Command`, `<Policy>Refusal`), every type of its ends named
     /// at its package's layer.
     pub domain: String,

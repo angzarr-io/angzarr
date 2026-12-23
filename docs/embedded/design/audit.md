@@ -150,8 +150,9 @@ Input ─check──▶ Checked ─identify──▶ Identified ─load, dedupli
    looked up (`find_command`) and the kernel admits the input (decision
    14.42; the router admits nothing): deduplication by the events found
    (they are the answer), a process manager's start rule (below).
-4. **Judge the expected sequence** (`load`): a client command's expected
-   sequence, when it names one, by its conflict mode (decision 14.122):
+4. **Judge the expected sequence** (`load`): a command's expected
+   sequence, when its client or the event handler that sent it names one, by
+   its conflict mode (decisions 14.122 and 14.196):
    STRICT answers anything but the head ABORTED
    `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` before business code;
    AGGREGATE_HANDLES and COMMUTATIVE read the window.
@@ -182,11 +183,11 @@ impl Checked {
     pub fn cover(&self) -> &Cover;            pub fn aggregate(&self) -> &str;
     pub fn root(&self) -> &Uuid;              // present, 16 bytes
     pub fn edition(&self) -> Option<&str>;    // None: main; never Some("")
-    pub fn body(&self) -> &Body;              // Command { payload, from: Client | Produced } | Fact { payload, from: External | Produced }
+    pub fn body(&self) -> &Body;              // Command { payload, from: Client | Produced, expected_sequence } | Fact { payload, from: External | Produced }
     pub fn payload(&self) -> &Any;
     pub fn command_id(&self) -> Option<&Uuid>;       // the input's id as sent, 16 bytes if set
     pub fn correlation_id(&self) -> Option<&Uuid>;
-    pub fn expected_sequence(&self) -> Option<u64>;  // a client command's Handling; nothing else has one
+    pub fn expected_sequence(&self) -> Option<u64>;  // a command's: a client's Handling, an event handler's output
     pub fn is_reaction(&self) -> bool;               // produced provenance
     pub fn identify(self, sampled: &Sampled) -> Identified;
 }
@@ -197,9 +198,10 @@ takes the book apart once; what it returns holds the required parts
 outside their prost `Option`s, so nothing downstream unwraps one. The
 accessors that stay `Option` are the sender's genuine choices. `Body`
 carries each arm's provenance: a fact's origin or producer is never
-optional, and the expected sequence lives in a client command's arm, so
-neither a fact nor a produced command can name one: the proto has no
-place for it.
+optional, and the expected sequence lives in the command's arm, so a fact
+cannot name one: the proto has no place for it. A client states its own in
+its Handling; one on the page itself, a produced command's place, is
+malformed (`malformed-misplaced-expected-sequence`).
 
 **Aggregate-blind.** `check` knows no aggregate's types. It asks the `Catalog`
 only whether `cover.aggregate` is registered (here or remote) and whether it
@@ -368,13 +370,17 @@ one, [Snapshots](#snapshots); otherwise it is not offered and the stream
 is replayed from 0, never migrated), then the events after it to the head.
 
 **The conflict modes** (decision 14.122; angzarr's `pipeline.md` §5). A
-command with no expected sequence, a fact and a reaction are decided on
-the current state. A client command whose `Handling.expected_sequence` is
-set is judged by its conflict mode, the one its aggregate's descriptor
+command with no expected sequence and a fact are decided on the current
+state. A command that names one, a client's (`Handling.expected_sequence`)
+or an event handler's (`CommandPage.expected_sequence`, copied from its
+output; decision 14.196), is judged by its conflict mode, the one its aggregate's descriptor
 declares for its type (`CommandDescriptor.conflict`, from
 `Aggregate::commands`; a command not listed is STRICT). Every answer here is
 a status, never a refusal: ABORTED, the caller re-reads and decides
-again.
+again. An event handler is told one thing whatever the mode, a
+non-commuting window included: `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`,
+which its refusal callback is handed as `RefusedCommand.moved`; the command
+is neither sent again with that number nor dead-lettered.
 
 - **STRICT** (unset): anything but the head is
   `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (args `expected`, `actual`),
@@ -464,7 +470,7 @@ impl Registry {
 component listed by its `ComponentDescriptor` (generated for a Rust
 component, answered to `Describe` by a child, held to the same rules
 either way: its kind, an aggregate's state and rules version, a process
-manager's starting types, a policy's input and output aggregates, a
+manager's starting types, a policy's input aggregates, a
 projector's input aggregates), with what its payloads are upcast through; the
 business-blind steps (`check`, the coordinator's snapshot choice and start
 rule) and a `CatchUp` read only it. The `Registry` holds the catalog and
@@ -475,8 +481,7 @@ answers `Result<_, Misconfigured>`, the same way for every kind; a refused
 one lists and keeps nothing, and none panics. One validator decides it
 (decision 14.65): `validate_descriptor` holds every descriptor, a Rust
 registration's and a child's alike (the host calls it on every Describe),
-to 14.42's rules (a rules version, a state type, an input aggregate, a
-policy's output aggregate), and the catalog adds its own (a name registered
+to 14.42's rules (a rules version, a state type, an input aggregate), and the catalog adds its own (a name registered
 twice, an upcaster for another aggregate or none, a remote source). A
 reader's position is keyed by its name, so a policy, a projector and a
 process manager share one name space: a reader of a name any reader holds,
@@ -614,7 +619,7 @@ never classifies). A status means there is no business answer (decision
 | Class | Statuses | What the kernel does |
 |---|---|---|
 | fatal, the caller's | FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED | `KernelError::Router`, `Recovery::Business`: to the caller; with no caller left (a policy's command), dead-lettered; never retried |
-| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered. A handler never answers ABORTED (the owner's ruling Q1): one that does has a bug, taken as INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its own code as the cause, and dead-lettered at once. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
+| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered; an event handler's command whose expected sequence was refused, to its refusal callback. A handler never answers ABORTED (the owner's ruling Q1): one that does has a bug, taken as INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its own code as the cause, and dead-lettered at once. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
 | bug, fatal | INTERNAL, UNKNOWN, DATA_LOSS (a remote child's UNAUTHENTICATED arrives INTERNAL) | `KernelError::Router`, `Recovery::Bug`, dead-lettered at once |
 | bug, retryable | every other status (UNAVAILABLE, DEADLINE_EXCEEDED and RESOURCE_EXHAUSTED, a handler's in process or a remote child's as it picked them; UNIMPLEMENTED; a remote child's CANCELLED, and a call that failed on the way, arrive UNAVAILABLE) | retried under the capped backoff, then dead-lettered; `Recovery::Retry` |
 
@@ -817,11 +822,15 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   14.42; `check_outputs`). Every output names its root, 16 bytes
   (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`, naming the destination aggregate
   and the type); has a body (a body-less output is the policy's bug); and
-  is not the trigger's own stream (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`);
+  goes to the trigger's own stream only as its sender may send it one
+  (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`): a policy's reaction nothing,
+  its refusal callback a fact, a reactor and a process manager anything
+  (decision 14.184);
   an output for an aggregate the kernel cannot route is
   `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`. The kernel addresses each
-  to the policy's output aggregate at its root, in the trigger's edition (an
-  output names none, decision 14.78), and builds its input, a
+  to the aggregate whose declaration takes its type, or the one its Cover
+  names for a type declared nowhere here (decision 14.187), at its root, in the
+  trigger's edition whatever its Cover names, and builds its input, a
   `CommandBook` or a `ReferenceBook` with produced provenance (decision
   14.119): its payload, its derived id (`ids::reaction_id`), the
   trigger's correlation, and the trigger, the policy and the trigger's

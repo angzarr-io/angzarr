@@ -132,6 +132,10 @@ pub enum Malformed {
     /// An external fact whose `fact_id` is set to anything but its
     /// derivation, [`ids::external_fact_id`] of its external id.
     FactIdNotDerived,
+    /// A client's command whose page names an expected sequence: that is a
+    /// produced command's; a client states its own in its Handling
+    /// (pipeline.md §2).
+    MisplacedExpectedSequence,
 }
 
 impl fmt::Display for Malformed {
@@ -157,6 +161,9 @@ impl Diagnostic for Malformed {
             Malformed::ProducedWithoutId => code!("malformed-produced-without-id"),
             Malformed::EmptyExternalId => code!("malformed-empty-external-id"),
             Malformed::FactIdNotDerived => code!("malformed-fact-id-not-derived"),
+            Malformed::MisplacedExpectedSequence => {
+                code!("malformed-misplaced-expected-sequence")
+            }
         }
     }
 
@@ -232,13 +239,11 @@ fn drawn_bits(draw: f64) -> u32 {
     (draw * 4_294_967_296.0) as u32
 }
 
-/// A command's provenance, checked: a client's, with the expected
-/// sequence it decided against (its Handling), or an event handler's.
+/// A command's provenance, checked: a client's or an event handler's.
 #[derive(Clone, PartialEq, Debug)]
 pub enum CommandFrom {
-    /// A client's command, and the stream's next sequence it decided
-    /// against, when it states one.
-    Client { expected_sequence: Option<u64> },
+    /// A client's command.
+    Client,
     /// An event handler's.
     Produced(Produced),
 }
@@ -253,11 +258,18 @@ pub enum FactFrom {
 
 /// What an input's page carries, checked: a command with its provenance,
 /// or a fact with its own (decision 14.119), so a fact never has an
-/// expected sequence and a produced input never a Handling.
+/// expected sequence.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Body {
     /// Asks the aggregate to decide; may be refused.
-    Command { payload: Any, from: CommandFrom },
+    Command {
+        payload: Any,
+        from: CommandFrom,
+        /// The stream's next sequence its sender decided against, when it
+        /// states one: a client's in its Handling, an event handler's
+        /// beside its output (decision 14.196).
+        expected_sequence: Option<u64>,
+    },
     /// Records something that already happened; never refused.
     Fact { payload: Any, from: FactFrom },
 }
@@ -305,15 +317,14 @@ impl Body {
         }
     }
 
-    /// A client's expected sequence; `None` for one that states none, a
-    /// produced command and a fact.
+    /// A command's expected sequence, a client's or an event handler's;
+    /// `None` for one that states none and for a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
         match self {
             Body::Command {
-                from: CommandFrom::Client { expected_sequence },
-                ..
+                expected_sequence, ..
             } => *expected_sequence,
-            _ => None,
+            Body::Fact { .. } => None,
         }
     }
 
@@ -321,9 +332,14 @@ impl Body {
     /// provenance kept.
     pub(crate) fn with_payload(&self, payload: Any) -> Body {
         match self {
-            Body::Command { from, .. } => Body::Command {
+            Body::Command {
+                from,
+                expected_sequence,
+                ..
+            } => Body::Command {
                 payload,
                 from: from.clone(),
+                expected_sequence: *expected_sequence,
             },
             Body::Fact { from, .. } => Body::Fact {
                 payload,
@@ -389,19 +405,26 @@ fn command_body(page: CommandPage) -> Result<(Body, Option<Uuid>, Option<Uuid>),
         provenance,
         command_id,
         correlation_id,
-        expected_sequence: _,
+        expected_sequence,
     } = page;
-    let from = match provenance.ok_or(Malformed::NoProvenance)? {
-        command_page::Provenance::Client(client) => CommandFrom::Client {
-            expected_sequence: client
-                .handling
-                .and_then(|h| h.expected_sequence)
-                .map(|at| at.sequence),
-        },
-        command_page::Provenance::Produced(produced) => CommandFrom::Produced(produced),
+    let (from, expected) = match provenance.ok_or(Malformed::NoProvenance)? {
+        command_page::Provenance::Client(_) if expected_sequence.is_some() => {
+            return Err(Malformed::MisplacedExpectedSequence)
+        }
+        command_page::Provenance::Client(client) => {
+            let stated = client.handling.and_then(|h| h.expected_sequence);
+            (CommandFrom::Client, stated)
+        }
+        command_page::Provenance::Produced(produced) => {
+            (CommandFrom::Produced(produced), expected_sequence)
+        }
     };
-    let payload = payload.ok_or(Malformed::NoPayload)?;
-    Ok((Body::Command { payload, from }, command_id, correlation_id))
+    let body = Body::Command {
+        payload: payload.ok_or(Malformed::NoPayload)?,
+        from,
+        expected_sequence: expected.map(|at| at.sequence),
+    };
+    Ok((body, command_id, correlation_id))
 }
 
 /// A fact page's body and its ids, as sent.
@@ -516,8 +539,8 @@ impl Checked {
         self.correlation_id.as_ref()
     }
 
-    /// A client's expected sequence; `None` for a command that states
-    /// none, a produced command and a fact.
+    /// A command's expected sequence, a client's or an event handler's;
+    /// `None` for one that states none and for a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
         self.body.expected_sequence()
     }
@@ -661,8 +684,8 @@ impl Identified {
         self.produced().is_some()
     }
 
-    /// A client's expected sequence; `None` for a command that states
-    /// none, a produced command and a fact.
+    /// A command's expected sequence, a client's or an event handler's;
+    /// `None` for one that states none and for a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
         self.body.expected_sequence()
     }
@@ -685,27 +708,36 @@ impl Identified {
         let correlation_id = Some(self.correlation_id.clone());
         let payload = Some(self.body.payload().clone());
         match &self.body {
-            Body::Command { from, .. } => Input::Command(CommandBook {
-                cover,
-                page: Some(CommandPage {
-                    payload,
-                    provenance: Some(match from {
-                        CommandFrom::Client { expected_sequence } => {
-                            command_page::Provenance::Client(ClientProvenance {
-                                handling: expected_sequence.map(|at| Handling {
-                                    expected_sequence: Some(Sequence::at(at)),
-                                }),
-                            })
-                        }
-                        CommandFrom::Produced(produced) => {
-                            command_page::Provenance::Produced(produced.clone())
-                        }
+            Body::Command {
+                from,
+                expected_sequence,
+                ..
+            } => {
+                let expected = expected_sequence.map(Sequence::at);
+                let (provenance, expected_sequence) = match from {
+                    CommandFrom::Client => {
+                        let handling = expected.map(|at| Handling {
+                            expected_sequence: Some(at),
+                        });
+                        let client = ClientProvenance { handling };
+                        (command_page::Provenance::Client(client), None)
+                    }
+                    CommandFrom::Produced(produced) => (
+                        command_page::Provenance::Produced(produced.clone()),
+                        expected,
+                    ),
+                };
+                Input::Command(CommandBook {
+                    cover,
+                    page: Some(CommandPage {
+                        payload,
+                        provenance: Some(provenance),
+                        command_id,
+                        correlation_id,
+                        expected_sequence,
                     }),
-                    command_id,
-                    correlation_id,
-                    expected_sequence: None,
-                }),
-            }),
+                })
+            }
             Body::Fact { from, .. } => Input::Fact(ReferenceBook {
                 cover,
                 page: Some(FactPage {

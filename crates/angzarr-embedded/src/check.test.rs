@@ -585,7 +585,7 @@ fn a_page_expecting_a_sequence_beside_a_clients_provenance_is_malformed() {
     let refused = check(misplaced, registry.catalog()).unwrap_err();
     assert_eq!(
         refused.code(),
-        "angzarr-embedded.malformed-misplaced-expected-sequence"
+        "angzarr-embedded-malformed-misplaced-expected-sequence"
     );
 }
 

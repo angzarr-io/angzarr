@@ -62,9 +62,9 @@
 //!    Events found are answered [`Handled::Duplicate`], and nothing below
 //!    runs. (Loading first closes the race in which a retry's lookup misses
 //!    an original that commits before the retry loads.)
-//! 4. **Check**: a client's expected sequence is judged by its command's
-//!    conflict mode (decision 14.122; pipeline.md §5): STRICT answers
-//!    anything but the head ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`;
+//! 4. **Check**: a command's expected sequence, a client's or an event
+//!    handler's, is judged by its conflict mode (decision 14.122;
+//!    pipeline.md §5): STRICT answers anything but the head ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`;
 //!    AGGREGATE_HANDLES hands the handler the window to resolve;
 //!    COMMUTATIVE accepts only declared commuting event pairs. A window
 //!    ahead of the head or past [`Kernel::window_cap`] is the mismatch.
@@ -451,6 +451,7 @@ fn malformed_samples() -> Vec<Malformed> {
         Malformed::ProducedWithoutId,
         Malformed::EmptyExternalId,
         Malformed::FactIdNotDerived,
+        Malformed::MisplacedExpectedSequence,
     ]
 }
 

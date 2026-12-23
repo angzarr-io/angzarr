@@ -54,7 +54,7 @@ fn decided(input: &Input) -> String {
 /// harness's `CommandContext`, re-exported by `domain.py`), returning what
 /// it emits or a typed refusal, and a fold per event from the state to the
 /// next state. A policy's: a reaction per event from the event, its source
-/// root and its page's context, returning the target's commands and facts
+/// root and its page's context, returning the commands and facts
 /// it sends, each with its root. A process manager's: a reaction per event
 /// it handles from the event, its state and its page's context, returning
 /// its `Reaction` (its own events, and the commands and facts it sends,

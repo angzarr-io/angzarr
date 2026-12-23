@@ -3687,7 +3687,9 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
             .and_then(|page| page.payload.clone())
             .unwrap_or_default();
         if crate::type_name(&fact.type_url) == "io.angzarr.component.v1.RecordRefusal" {
-            return self.on_refusal();
+            let refusal = <cpb::RecordRefusal as prost::Message>::decode(fact.value);
+            let refused = refusal.expect("a refusal").refused.unwrap_or_default();
+            return self.on_refusal(refused.trigger.unwrap_or_default());
         }
         let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
         let book = trigger.expect("a trigger").trigger.unwrap_or_default();
@@ -3703,6 +3705,7 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
                 cents: 0,
             };
             accepted.events.push(crate::pack(&recorded));
+            accepted.causes.push(at);
             let record = crate::toys::ledger::Record {
                 source_sequence: at.sequence,
                 cents: self.cents,
@@ -3738,7 +3741,10 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
 impl Onboarding {
     /// Its refusal callback: a failure for its first calls, as set, then
     /// nothing.
-    fn on_refusal(&self) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
+    fn on_refusal(
+        &self,
+        trigger: crate::v1::EventBook,
+    ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
         let calls = self.refusals.fetch_add(1, Ordering::SeqCst);
         if let Some(store) = &self.raced_by {
             cleared_by_another_relay(store, ONBOARDING);
@@ -3750,6 +3756,7 @@ impl Onboarding {
                 cents: 0,
             };
             accepted.events.push(crate::pack(&recorded));
+            (accepted.causes).extend(trigger.pages.first().and_then(|page| page.sequence));
         }
         match &self.refusal_fails {
             Some((error, times)) if calls < *times => Err(error.clone()),

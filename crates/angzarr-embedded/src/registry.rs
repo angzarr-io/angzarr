@@ -538,14 +538,14 @@ impl Registry {
     }
 
     /// Register the generated policy `policy` as `descriptor`, its
-    /// generated descriptor, declares it: its name, sources, target and
+    /// generated descriptor, declares it: its name, sources and
     /// `sends` the descriptor's, its reactions the adapter's
     /// ([`Policy`](super::Policy)), each event of its sources handed to it.
     /// In the ONE list, in registration order, which is the order the kernel
     /// runs every policy of a source in, for each of its events. Refused for
     /// a descriptor that is not a policy's
-    /// ([`Misconfigured::DescriptorNoKind`]) or names another target
-    /// than `P`'s ([`Misconfigured::DescriptorNotItsComponent`]), a name
+    /// ([`Misconfigured::DescriptorNoKind`]) or names a source `P` does not
+    /// read ([`Misconfigured::DescriptorNotItsComponent`]), a name
     /// registered already ([`Misconfigured::DuplicateComponent`]) and a
     /// remote aggregate's events ([`Misconfigured::RemoteSource`]).
     pub fn policy<P: super::Policy>(

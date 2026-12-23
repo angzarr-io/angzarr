@@ -213,6 +213,7 @@ impl Manager {
                 false => reactions.iter().flat_map(|r| r.events.clone()).collect(),
             };
             (response.events).extend(events.iter().map(|name| payload(&self.aggregate, name)));
+            (response.causes).extend(events.iter().filter_map(|_| page.sequence));
             for reaction in reactions.iter().flat_map(|r| r.outputs.iter()) {
                 response.outputs.push(cpb::Output {
                     cause,
@@ -249,6 +250,7 @@ impl Manager {
                         .iter()
                         .map(|name| payload(&self.aggregate, name)),
                 );
+                (response.causes).extend(answering.events.iter().filter_map(|_| page.sequence));
                 for output in &answering.outputs {
                     response.outputs.push(output.output(&trigger, page));
                 }

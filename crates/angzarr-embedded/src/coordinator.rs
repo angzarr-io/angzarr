@@ -22,7 +22,7 @@
 //!    [`Deduplicated::Duplicate`], and nothing below runs. The load comes
 //!    first so that a concurrent commit of the same command (a retry
 //!    racing its original) can never slip between the two reads unseen.
-//! 4. [`load`]: a client's expected sequence judged by its command's
+//! 4. [`load`]: a command's expected sequence judged by its command's
 //!    conflict mode, as its descriptor declares it (decision 14.122;
 //!    pipeline.md §5): STRICT answers anything but the head ABORTED
 //!    `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, before its handler runs;
@@ -64,6 +64,7 @@ use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::error::{Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
+use super::policy::cause_not_in_book;
 use super::registry::Registry;
 use super::route::{self, Rejected};
 use super::store::{Store, StorePort};
@@ -196,7 +197,7 @@ pub(crate) struct Contextual {
     pub(crate) last_recorded_at: Option<Timestamp>,
     /// The command's conflict mode, as its descriptor declares it.
     pub(crate) conflict: ConflictMode,
-    /// The window (pipeline.md §5): a stale client command's events from
+    /// The window (pipeline.md §5): a stale command's events from
     /// its expected sequence to the head, their event arm only, upcast.
     /// Empty at the head, and for any other input.
     pub(crate) window: Vec<EventPage>,
@@ -437,15 +438,16 @@ pub(crate) async fn read_history<S: Store>(
     Ok((history, slice.next_sequence))
 }
 
-/// Step 4: a client's command whose expected sequence is set is judged by
-/// its conflict mode (decision 14.122; docs/design/pipeline.md §5), each
+/// Step 4: a command whose expected sequence is set, a client's or an event
+/// handler's (decision 14.196), is judged by its conflict mode (decision
+/// 14.122; docs/design/pipeline.md §5), each
 /// answer a status, never a refusal, before its handler runs: STRICT
 /// answers anything but the head ABORTED
 /// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (expected, actual);
 /// AGGREGATE_HANDLES and COMMUTATIVE are decided at the head with the
 /// window read; in every mode an expected sequence ahead of the head, or a
-/// window longer than `window_cap` events, is the mismatch. One with none,
-/// a produced command and a fact are decided on the current state.
+/// window longer than `window_cap` events, is the mismatch. One with none
+/// and a fact are decided on the current state.
 pub(crate) async fn load<S: Store>(
     port: &mut StorePort<'_, S>,
     novel: Novel,
@@ -531,13 +533,12 @@ async fn upcast_window(
         })
 }
 
-/// A client's expected sequence `expected` that is not the stream's
+/// A command's expected sequence `expected` that is not the stream's
 /// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
 /// (decision 14.122), whether behind, ahead or past the window cap
-/// ([`angzarr_coordinator_base::rules::mismatch`]). The pipeline answers
-/// [`angzarr_coordinator_base::rules::judge`]'s; the one-stream fixture
-/// (`Stream::execute`) builds its own.
-#[cfg(any(test, feature = "test-support"))]
+/// ([`angzarr_coordinator_base::rules::mismatch`]): what [`load`]'s
+/// judgement answers, and a produced command whose window it does not
+/// commute with ([`commuting`]).
 pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
     KernelError::Router(route::verdict(angzarr_coordinator_base::rules::mismatch(
         expected, actual,
@@ -614,6 +615,12 @@ pub(crate) async fn decide(
     }
     if let Err(undeclared) = sends_nothing(aggregate, &accepted.outputs) {
         return Err(failed(command, undeclared, registry, dead_letters));
+    }
+    if !accepted.causes.is_empty() {
+        // An aggregate's events are caused by its input: it was handed no
+        // book to name a cause in (`Accepted.causes` is a process manager's).
+        let caused = cause_not_in_book(aggregate, &EventBook::default(), None);
+        return Err(failed(command, caused, registry, dead_letters));
     }
     commuting(command, registry, &accepted.events).map_err(kernel)?;
     let mut accepted = accepted;
@@ -697,7 +704,9 @@ fn sends_nothing(aggregate: &str, outputs: &[cpb::Output]) -> Result<(), CodedEr
 /// every pair of a window event's type and an answered event's type is
 /// declared commuting; otherwise ABORTED
 /// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
-/// the answered ones, each once, in order. An acceptance is logged
+/// the answered ones, each once, in order; but for an event handler's, the
+/// [`mismatch`], whatever its mode: it is told one thing, that its target
+/// has moved (decision 14.196). An acceptance is logged
 /// ([`log::commutative_accepted`]), never recorded on its events. Any other mode, and an empty
 /// window, has nothing to check.
 fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Result<(), KernelError> {
@@ -708,6 +717,7 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
     };
     let window = types(&mut command.window.iter().filter_map(angzarr_router::page_event));
     let answered = types(&mut events.iter());
+    let expected = command.command.expected_sequence().unwrap_or_default();
     let checked = angzarr_coordinator_base::rules::commuting(
         &Declares(registry.catalog()),
         command.command.aggregate(),
@@ -715,9 +725,11 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
         &window,
         &answered,
     )
-    .map_err(|refused| KernelError::Router(route::verdict(refused)))?;
+    .map_err(|refused| match command.command.is_reaction() {
+        true => mismatch(expected, command.head),
+        false => KernelError::Router(route::verdict(refused)),
+    })?;
     if let Some(pairs) = checked {
-        let expected = command.command.expected_sequence().unwrap_or_default();
         log::commutative_accepted(command.command.cover(), expected, command.head, &pairs);
     }
     Ok(())

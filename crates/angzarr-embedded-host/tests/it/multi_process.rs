@@ -375,6 +375,7 @@ impl ProcessManagerHandler for Usher {
         let mut accepted = cpb::Accepted::default();
         for page in &events.pages {
             accepted.events.push(any(NOTED));
+            accepted.causes.extend(page.sequence);
             let output = command(root.clone(), any(SIT_DOWN));
             accepted.outputs.push(cpb::Output {
                 cause: page.sequence,

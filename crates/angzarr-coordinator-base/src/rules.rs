@@ -5,7 +5,7 @@
 //! judges plain inputs (type names, sequences, a conflict mode) or a
 //! component's declarations behind [`Declarations`].
 //!
-//! - [`judge`]: a client's expected sequence against its stream's head,
+//! - [`judge`]: a command's expected sequence against its stream's head,
 //!   under its command's [`ConflictMode`](angzarr_proto::v1::ConflictMode)
 //!   and the window cap, else its [`mismatch`]; [`commuting`]: a stale COMMUTATIVE command's
 //!   answered events against its window.

@@ -103,6 +103,7 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::{
     CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef, ReferenceBook, Sequence,
+    TargetMoved,
 };
 use angzarr_router::cpb;
 
@@ -120,7 +121,7 @@ use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
 use super::failures::{FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory};
 use super::log;
 use super::policy::{
-    addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, Order,
+    addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, Order, Returned,
 };
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
 use super::route::{self, Handed, Rejected};
@@ -1864,6 +1865,24 @@ fn is_mismatch(failure: &Failure<Rejected>) -> bool {
     )
 }
 
+/// Where the target of a command that expected a sequence is, if `failure`
+/// is its coordinator's refusal of that sequence, here or elsewhere: the
+/// mismatch's own args (decision 14.196).
+fn target_moved(failure: &Failure<Rejected>) -> Option<TargetMoved> {
+    use angzarr_proto::v1::reason_args as args;
+    let Failure::Kernel(KernelError::Router(coded)) = failure else {
+        return None;
+    };
+    if !is_mismatch(failure) {
+        return None;
+    }
+    let at = |name: &str| Some(Sequence::at(coded.args.get(name)?.parse().ok()?));
+    Some(TargetMoved {
+        expected: at(args::EXPECTED),
+        actual: at(args::ACTUAL),
+    })
+}
+
 /// A step's failure, as the chain carries it: a rejection as its report.
 fn step_error(failure: Failure<Rejected>) -> StepError {
     match failure {
@@ -2298,11 +2317,14 @@ impl<'k> Run<'k> {
     }
 
     /// Whether a step's `failure` is of a class that may be run again,
-    /// whether or not retrying is on.
+    /// whether or not retrying is on: never an expected sequence refused,
+    /// which the same number would be again (decision 14.196).
     fn retryable(failure: &Failure<Rejected>, caller: Caller) -> bool {
         match failure_class(failure) {
             Some(Class::BugRetryable) => true,
-            Some(Class::BusinessImmediate) => caller == Caller::Kernel,
+            Some(Class::BusinessImmediate) => {
+                caller == Caller::Kernel && target_moved(failure).is_none()
+            }
             _ => false,
         }
     }
@@ -2613,9 +2635,9 @@ impl<'k> Run<'k> {
         let sender = (policy.component(), event);
         let (error, moves) = match self.sent(port, sender, checked, positions).await {
             Ok(None) => return Ok(()),
-            // A typed refusal goes to the policy's HandleRefusal.
-            Err((rejected, delivered)) => {
-                let refused = (&rejected, &delivered);
+            // A command sent back goes to the policy's HandleRefusal.
+            Err((returned, delivered)) => {
+                let refused = (&returned, &delivered);
                 return self
                     .refusal_step(port, (policy, event), refused, positions, path)
                     .await;
@@ -2906,8 +2928,8 @@ impl<'k> Run<'k> {
     /// `checked`, an output `sender` sent for its trigger, as a step of its
     /// own, `positions` written with it, at `path`: none when it is done (landed, or settled by its dead letter,
     /// [`Run::settled_by_letter`], `positions` then written alone), what
-    /// came of it ([`Unlanded`]), or its typed refusal with the output as
-    /// delivered, for the sender's refusal path. One rule for an output
+    /// came of it ([`Unlanded`]), or, sent back ([`Returned`]), with what
+    /// and the output as delivered, for the sender's refusal path. One rule for an output
     /// sent inline ([`Run::output`]) or relayed from an outbox
     /// ([`Run::send_owed`]).
     pub(super) async fn sent<S: Store>(
@@ -2916,7 +2938,7 @@ impl<'k> Run<'k> {
         sender: (Component<'_>, &EventBook),
         checked: Checked,
         positions: &[Advance<'_>],
-    ) -> Result<Option<Unlanded>, (Rejected, Identified)> {
+    ) -> Result<Option<Unlanded>, (Returned, Identified)> {
         let delivered = checked.identify(self.sampled);
         let raised = self.letters.count();
         let failure = match self.step(port, delivered.clone(), positions).await {
@@ -2933,30 +2955,37 @@ impl<'k> Run<'k> {
         }
         (self.unlanded(sender, &delivered, failure, raised))
             .map(Some)
-            .map_err(|rejected| (rejected, delivered))
+            .map_err(|returned| (returned, delivered))
     }
 
     /// `failure` of `delivered`, an output `sender` sent for `trigger`,
     /// its step neither landed nor settled by its dead letter
     /// ([`Run::settled_by_letter`]; `raised` the letters before the step):
-    /// what came of it ([`Unlanded`]), or its typed refusal ([`Run::sent`]).
+    /// what came of it ([`Unlanded`]), or what it was sent back with, a
+    /// typed refusal or its target having moved past the sequence it
+    /// expected ([`Run::sent`]).
     fn unlanded(
         &self,
         (sender, trigger): (Component<'_>, &EventBook),
         delivered: &Identified,
         failure: Failure<Rejected>,
         raised: usize,
-    ) -> Result<Unlanded, Rejected> {
+    ) -> Result<Unlanded, Returned> {
         // An output its destination rejects as the sender's own, or cannot
         // decode, is the sender's failure, its trigger dead-lettered.
         let failure = match self.senders_bug(sender, trigger, failure) {
             Ok(owned) => return Ok(owned),
             Err(failure) => failure,
         };
+        if let Some(moved) = target_moved(&failure) {
+            return Err(Returned::Moved(moved));
+        }
         Ok(match failure {
             // A fact not parked is sent again (decision 14.120).
             failure if delivered.arm() == Arm::Fact => Unlanded::Held(step_error(failure)),
-            Failure::Rejected(rejected) => return Err(rejected),
+            Failure::Rejected(rejected) => {
+                return Err(Returned::Refused(rejected.refusal_object().clone()))
+            }
             Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
                 let error = KernelError::Router(error);
                 if self.letters.count() == raised {
@@ -3008,9 +3037,9 @@ impl<'k> Run<'k> {
         })
     }
 
-    /// `delivered`'s refusal (decision 46 #5, the one refusal path): the
-    /// policy's HandleRefusal, handed the trigger, the refused command as
-    /// it was delivered and its target's typed refusal (`rejected`),
+    /// `delivered` sent back (decision 46 #5, the one refusal path): the
+    /// policy's HandleRefusal, handed the trigger, the command as it was
+    /// delivered and what it was sent back with (`returned`),
     /// answers as React does (decision 14.140), its outputs checked,
     /// addressed and stamped ([`Run::handle_refusal`]) and delivered as
     /// React's are ([`Run::deliver`]), `positions` written with the last.
@@ -3024,11 +3053,10 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut StorePort<'_, S>,
         (policy, event): (&PolicyEntry, &EventBook),
-        (rejected, delivered): (&Rejected, &Identified),
+        refused: (&Returned, &Identified),
         positions: &[Advance<'_>],
         path: &[Step],
     ) -> Result<(), (StepError, Moves)> {
-        let refused = (rejected.refusal_object(), delivered);
         let orders = match self.handle_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {
@@ -3044,8 +3072,8 @@ impl<'k> Run<'k> {
             .map_err(|((_, error), moves)| (error, moves))
     }
 
-    /// `policy`'s HandleRefusal of `delivered`, refused with `refusal`
-    /// (the target's typed refusal, packed) for `event`: its outputs, checked and addressed
+    /// `policy`'s HandleRefusal of `delivered`, sent for `event` and sent
+    /// back with `returned`: its outputs, checked and addressed
     /// ([`addressed`]) and stamped as React's, their ids the
     /// refused command's (decision 14.145; [`refusal_answered`]); or the
     /// policy's bug (its own ABORTED included, [`route::from_handler`]; an
@@ -3060,16 +3088,10 @@ impl<'k> Run<'k> {
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
-        (refusal, delivered): (&crate::Any, &Identified),
+        (returned, delivered): (&Returned, &Identified),
     ) -> Result<Vec<Order>, StepError> {
-        let request = angzarr_router::pb::RefusedCommand {
-            trigger: Some(event.clone()),
-            command: delivered.to_command(),
-            refusal: Some(refusal.clone()),
-            // A policy's: no process manager instance.
-            instance: None,
-            moved: None,
-        };
+        // A policy's: no process manager instance.
+        let request = returned.request(event, delivered.to_command(), None);
         let call = || policy.dispatch.handle_refusal(&request);
         let (answered, retries) = self.retrying(call).await;
         let error = match answered {

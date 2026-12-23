@@ -14,6 +14,7 @@ use angzarr_bus::Answer as BusAnswer;
 
 use super::*;
 use crate::driver::Driver;
+use crate::policy::Returned;
 use crate::registry::ProcessManagerEntry;
 use crate::snapshot_policy::StepState;
 use crate::store::{step_mark, Parking, Stepped};
@@ -476,10 +477,10 @@ impl Run<'_> {
         policy: &PolicyEntry,
         event: &EventBook,
         entry: &OutboxEntry,
-        (rejected, delivered): (&Rejected, &Identified),
+        refused: (&Returned, &Identified),
     ) -> Option<StepError> {
         let store = |e| Some(StepError::Kernel(KernelError::Store(e)));
-        let refused = (rejected.refusal_object(), delivered);
+        let (_, delivered) = refused;
         let orders = match self.handle_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {

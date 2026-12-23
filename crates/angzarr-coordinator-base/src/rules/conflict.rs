@@ -30,7 +30,7 @@ pub fn judge(
     }
 }
 
-/// A client's expected sequence `expected` that is not the stream's
+/// A command's expected sequence `expected` that is not the stream's
 /// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
 /// naming both (decision 14.122), [`judge`]'s verdict.
 pub fn mismatch(expected: u64, actual: u64) -> Verdict {

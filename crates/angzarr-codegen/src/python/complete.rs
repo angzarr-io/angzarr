@@ -73,7 +73,7 @@ fn handles(method: &Found) -> bool {
 }
 
 /// The name of a policy's one refusal callback: the one method keyed by its
-/// name, not by the type of its input (a choice of the target's commands,
+/// name, not by the type of its input (a choice of the commands it sends,
 /// which a user may name with an alias of their own).
 const REFUSED: &str = "refused";
 

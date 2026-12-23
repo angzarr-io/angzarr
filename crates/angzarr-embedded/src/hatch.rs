@@ -8,7 +8,7 @@
 //! declarations from its generated descriptor, found by its component name
 //! in angzarr-build's `angzarr-descriptors.rs` table ([`GeneratedDescriptors`]):
 //! its kind, rules version, commands' `emits` and `refuses`, a policy's
-//! sources, output aggregate and `sends`, a projector's sources. What the
+//! sources and `sends`, a projector's sources. What the
 //! Rust says of itself is not read. Nothing narrows the hatch at compile
 //! time; the kernel's run-time checks (UNDECLARED_EVENT, UNDECLARED_REFUSAL,
 //! UNDECLARED_OUTPUT) hold it to that descriptor.

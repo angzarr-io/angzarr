@@ -48,7 +48,7 @@ projectors, policies and process managers from the store, over its own transport
 One input (a command, `Kernel::handle`, or a fact, `Kernel::record`),
 end to end, in angzarr's normative order: validate (`check`, its
 provenance included), identify, load then deduplicate (by input id, on
-the stream's events), judge a client command's expected sequence by its
+the stream's events), judge a command's expected sequence by its
 conflict mode (STRICT: anything but the head is ABORTED
 `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, a status, never a refusal;
 AGGREGATE_HANDLES and COMMUTATIVE: decided at the head with the window,

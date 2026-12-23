@@ -2007,11 +2007,12 @@ impl BuyInRefusal {
 /// `sends` lists: anything else does not compile. Or its `Bug`: a defect,
 /// dead-lettered at once, or, marked `retryable` (a dependency down for now),
 /// reacted to again with capped backoff first. Its one `refused` callback,
-/// required when a command it sends can refuse, takes the command refused and
-/// the refusal, each a choice of exactly those that can be, and answers the
-/// same way: it cannot decline. Each `apply_` folds one of its own events into
-/// the state, and only assigns it; its `PageContext` says where and when the
-/// event was recorded.
+/// required when it sends a command, takes the command that came back and why,
+/// a refusal, a choice of exactly those there can be, or that the target has
+/// moved past the sequence the command expected, and answers the same way: it
+/// cannot decline. Each `apply_` folds one of its own events into the state,
+/// and only assigns it; its `PageContext` says where and when the event was
+/// recorded.
 #[allow(clippy::result_large_err)]
 pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn held(

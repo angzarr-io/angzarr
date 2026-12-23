@@ -926,11 +926,11 @@ impl Run<'_> {
         moved: &[Advance<'_>],
     ) -> Result<(), Report> {
         let trigger = request.trigger.clone().unwrap_or_default();
-        let refusal = request.refusal.clone().unwrap_or_default();
+        let returned = Returned::of(request);
         let command = request.command.clone().unwrap_or_default();
         let checked = check(command, self.registry.catalog());
         let checked = checked.map_err(|m| Report::of(&KernelError::Malformed(m)))?;
-        let refused = (&refusal, &checked.identify(self.sampled));
+        let refused = (&returned, &checked.identify(self.sampled));
         match callback {
             Callback::Policy(policy) => {
                 let orders = self.handle_refusal(policy, &trigger, refused).await;

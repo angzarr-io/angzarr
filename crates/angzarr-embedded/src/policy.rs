@@ -40,7 +40,8 @@ use std::sync::Arc;
 use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
-    EventBook, EventMeta, EventPage, EventRef, FactPage, Produced, ReferenceBook, Sequence, Uuid,
+    EventBook, EventMeta, EventPage, EventRef, FactPage, Produced, ReferenceBook, RefusedCommand,
+    Sequence, TargetMoved, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
@@ -374,6 +375,49 @@ impl<D: Aggregate> EventSource for D {
             .iter()
             .map(|url| type_name(url).to_string())
             .collect()
+    }
+}
+
+/// What came back of a command an event handler sent, to its refusal
+/// callback: exactly one of `RefusedCommand.refusal` and `moved`.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Returned {
+    /// The target's typed refusal, packed.
+    Refused(Any),
+    /// The target is not at the sequence the command expected (decision
+    /// 14.196).
+    Moved(TargetMoved),
+}
+
+impl Returned {
+    /// What `request` was sent back with.
+    pub(crate) fn of(request: &RefusedCommand) -> Returned {
+        match request.moved {
+            Some(moved) => Returned::Moved(moved),
+            None => Returned::Refused(request.refusal.clone().unwrap_or_default()),
+        }
+    }
+
+    /// The request a refusal callback is handed for it: `command`, as
+    /// delivered, sent for `trigger`, with the process manager instance's
+    /// stream it was sent from, if one sent it.
+    pub(crate) fn request(
+        &self,
+        trigger: &EventBook,
+        command: Option<CommandBook>,
+        instance: Option<Cover>,
+    ) -> RefusedCommand {
+        let (refusal, moved) = match self {
+            Returned::Refused(refusal) => (Some(refusal.clone()), None),
+            Returned::Moved(moved) => (None, Some(*moved)),
+        };
+        RefusedCommand {
+            trigger: Some(trigger.clone()),
+            command,
+            refusal,
+            instance,
+            moved,
+        }
     }
 }
 

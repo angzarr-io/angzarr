@@ -1172,7 +1172,7 @@ impl CommandHandlerService for FakeManager {
             .and_then(|fact| fact.page.as_ref())
             .and_then(|page| page.payload.clone())
             .unwrap_or_default();
-        let events = match angzarr_router::type_name_from_url(&fact.type_url) {
+        let (events, causes) = match angzarr_router::type_name_from_url(&fact.type_url) {
             "io.angzarr.component.v1.RecordRefusal" => {
                 let wrapped = <cpb::RecordRefusal as prost::Message>::decode(fact.value);
                 let refused = (wrapped.map_err(|e| Status::data_loss(e.to_string()))?)
@@ -1180,7 +1180,7 @@ impl CommandHandlerService for FakeManager {
                     .unwrap_or_default();
                 let typed = (refused.refusal.as_ref()).map_or("", |any| any.type_url.as_str());
                 log(&format!("refused {typed}"));
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
             _ => {
                 let wrapped = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
@@ -1194,12 +1194,14 @@ impl CommandHandlerService for FakeManager {
                     log(&format!("handle {type_url}"));
                     events.push(noted(next));
                 }
-                events
+                let causes = book.pages.iter().filter_map(|page| page.sequence);
+                (events, causes.collect())
             }
         };
         Ok(Response::new(cpb::RecordResponse {
             accepted: Some(cpb::Accepted {
                 events,
+                causes,
                 ..cpb::Accepted::default()
             }),
             rules_version: rules_version(),

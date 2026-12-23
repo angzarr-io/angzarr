@@ -38,6 +38,7 @@ malformed-bad-cause = the produced input's cause cannot name an id: { $reason ->
 malformed-produced-without-id = the produced input has no id: its sender's coordinator derives it
 malformed-empty-external-id = the fact's external id is empty: it is the fact's identity
 malformed-fact-id-not-derived = the fact's id is not the one derived from its external id
+malformed-misplaced-expected-sequence = the command names a client as its sender and an expected sequence on its page: a client states its own in its handling
 
 projection-failed = the command committed, then { $failures ->
     [one] projector { $projector } failed: { $error }

@@ -23,7 +23,8 @@ pub enum InputArm {
     /// it decided against, which the coordinator has already judged; its
     /// conflict mode is the command's, decision 14.122) or an event
     /// handler's (Produced: the event that caused it, the sending
-    /// component and the causation depth).
+    /// component and the causation depth; the sequence it expected is
+    /// judged alike).
     Command {
         provenance: Option<pb::command_page::Provenance>,
     },

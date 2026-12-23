@@ -227,6 +227,7 @@ impl ProcessManagerHandler for Usher {
         let book = trigger.ok().and_then(|t| t.trigger).unwrap_or_default();
         let accepted = cpb::Accepted {
             events: book.pages.iter().map(|_| any(NOTED)).collect(),
+            causes: book.pages.iter().filter_map(|page| page.sequence).collect(),
             ..cpb::Accepted::default()
         };
         Ok(cpb::RecordResponse {
