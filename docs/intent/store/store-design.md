@@ -96,6 +96,9 @@ gives the same store again: everything in *What is kept*, letters with their ids
 up every event `[proposed]`. An export does not hold them, and says so.
 
 ## A store from another release
+**From the first release on.** Before it, a store from before a breaking change is refused, and the refusal says how to go on:
+with an export and an import, or with a fresh store. No code is written to read what an unreleased build wrote.
+
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
 format it was written and is read in the present one, at the cost of code for each old format. The platform may supply the means for a backup; without
 them the update goes ahead. An update drops no event, and carries letters over. Older releases also saved a note for each handler that could not go

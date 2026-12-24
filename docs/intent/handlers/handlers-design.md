@@ -87,8 +87,9 @@ flowchart LR
 ```
 
 **It never sends, because the decision has to be saved first.** A policy asked again after a crash reads the same event and
-sends the same message under the same id, unless a new release came in between (Bus). The stream's root is usually the correlation id, so all that belongs to one run
-finds it. A refused command comes back to the policy that sent it, which may tell the aggregate with a fact. So may a policy that
+sends the same message under the same id, unless a new release came in between (Bus). The stream's root should be one that
+every policy that feeds it can work out from its own source stream, such as the order's own id. The correlation id serves too,
+but a delete carries that of its own request, so it does not lead there. A refused command comes back to the policy that sent it, which may tell the aggregate with a fact. So may a policy that
 is told of a delete, an end or a shred. An alarm reaches the aggregate as a fact.
 
 **Wrapped events** (designed, not built). Many a policy on the way in would only pass the event on. angzarr can supply that
