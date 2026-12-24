@@ -22,7 +22,7 @@ target's coordinator. The words, and what a transient and a bug are, stand in th
 
 | Four ways to **wait** | Why | At a restart |
 |---|---|---|
-| **Tried again** | A transient, a crash or a hang among them | Tried again |
+| **Tried again** | A transient, a crash or a hang among them | Tried again, if its mark was saved |
 | **Waiting for an operator** | A bug | Still waits, until its letter is replayed or deleted |
 | **Suspended** | An operator said so | Still waits, until an operator resumes it |
 | **Left over at a stop** | The host's time ran out: an interruption, not a failure | Done at once, with no alert |
@@ -71,9 +71,13 @@ letter is kept and an operator must act, who can have any stuck event skipped. A
 
 **A crash** is logic that ended without an answer: its process ended, or an exception was caught by nobody. So a plain
 coding fault that throws is tried again, with alerts, until it is mended. A server written without angzarr's library
-may turn such an exception into an error that explains nothing, and that is a bug. **A call given up**, at its
-deadline or at a stop, may still be running when the next one for its stream begins. Logic must stop when it is told
-that its call is over; angzarr cannot make it.
+may turn such an exception into an error that explains nothing, and that is a bug.
+
+**A call given up** at its deadline may still be running. In the application's own process, no other call for its
+stream begins while it does: each due try still alerts, and the event is tried again once that call has ended. A call
+that never ends is freed only by a restart. In another process the bus cannot see whether it has ended, so the next
+call may run beside it: logic must stop when it is told that its call is over. Logic that may hang, or bring its
+process down, belongs in a child process (Host and transports).
 
 **Letters that stop nothing.** Three letters are only a record, and the handler has gone on: of a command to a stream
 that was ended or wiped, of a fact that needs a shredded subject's value, and, with an outbox, of a refusal that the
@@ -114,9 +118,10 @@ mark is saved. If neither can be saved, the answer is "again later". A copy too 
 "done", with an alert: to bring it again would not mend it. That is the one exception. What sends events to NATS is a part of angzarr, not a
 component, and may carry any aggregate; while NATS is away, its streams are stuck like a handler's.
 
-**What can be left behind.** An event never tried has no mark: after a crash, while a gRPC handler was away, before a
-handler was added, when a second process on the same store commits, or when NATS drops it for its age. It waits for the
-stream's next event, or for an operator, who can ask which streams are behind.
+**What can be left behind.** An event has no mark if it was never tried: after a crash, while a gRPC handler was away,
+before a handler was added, when a second process on the same store commits, or when NATS drops it for its age. Nor
+has one that was being tried for the first few times when the process ended, even if the logic itself ended it: nobody
+is alerted. It waits for the stream's next event, or for an operator, who can ask which streams are behind.
 
 ## The outbox
 
@@ -137,10 +142,11 @@ The interface leaves room for a backend that cannot join the store's write.
 |---|---|---|
 | Read the store from the position | Keep and sort arriving events in memory | One mechanism covers gaps, repeats and order. The cost is reading the store. |
 | Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. |
-| Save a mark only when a stream is stuck, left over or suspended | Save a note for each event on its way | Normal running writes nothing extra. The cost: what was never tried waits. |
+| Save a mark only when a stream is stuck, left over or suspended | Save a note for each event on its way | Normal running writes nothing extra. The cost: what was never tried waits, and so does, with no alert, what was on its first tries when the process ended. |
 | Pass over a type the handler does not list `[proposed]` | Give every event of the aggregate | Logic need not answer for what it does not follow. The cost: a release that lists more types is given them only from its position on, and what an old copy passes over during a rollout is never given. |
 | Sent directly, a skip takes the whole event | Skip only the failed message | angzarr would have to remember what was skipped, and ask the handler again. The cost: a message with nothing wrong may never be sent. |
-| Give up on a call at its deadline | Wait until it ends | One hang would hold its stream for ever. The cost: two calls for one stream may overlap. |
+| In the application's own process, begin no second call for a stream while the first still runs | Try again beside it; allow logic only in children | Two calls would overlap, and each would hold a thread. The cost: a hang on many streams can still take every thread, and one that never ends is freed only by a restart. |
+| Between processes, try again though the earlier call may still run | Wait until it ends | The bus cannot see its end, and one hang would hold the stream for ever. The cost: two calls may overlap. |
 | An exception that nobody caught is a crash | It is a bug | angzarr cannot tell a passing cause from a fault. The cost: a plain fault is tried without end, and alerts. |
 | When the store cannot be read, as when its owner is away, no stream is stuck: turns wait, and a broker is told "again later" `[inferred]` | Mark each stream | It is one failure, already told, not one for each stream. |
 | Ask a handler's coordinator for the caller's place directly | Let the broker bring the events | A broker holds back what follows on too much unanswered. The caller would wait for others' backlog. |
@@ -163,7 +169,7 @@ The interface leaves room for a backend that cannot join the store's write.
 - **Sealing**, *Shredding a subject* (SEAL-SHRED-005): a fact that needs a shredded value leaves a letter.
 - **Management**, *Looking* and *Acting* (MANAGE-SEE-001, -003, MANAGE-REPLAY-001, MANAGE-SKIP-001): an operator sees
   what waits and what is behind, replays, skips, backfills and suspends. No replay runs during a suspension.
-- **Host and transports**, *Business logic, wherever it is* (HOST-FAIL-001): which failure is a transient. *Start and
+- **Host and transports**, *Business logic, wherever it is* (HOST-FAIL-001): which failure is a transient, threads, and children. *Start and
   stop* (HOST-STOP-001): the time of a stop. *What the host hands in* (HOST-GIVEN-001): tasks, clock and connections.
 - **Code generation**, *What an author declares*: the types a handler lists.
 - NATS brings a lasting consumer again what it has not answered (JetStream documentation, Consumers).
