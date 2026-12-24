@@ -157,8 +157,8 @@ to say which stream it is of is "done", with an alert: to bring it again would n
 What sends events to NATS is a part of angzarr, not a component, and may carry any aggregate.
 
 **What can be left behind without a letter.** What was committed while a handler over gRPC was away, before a handler
-was added, or by a second process on the same store; what a broker dropped for its age; and what a crash or a stop cut
-off. It waits for the stream's next event, or for an operator.
+was added, or by a second process on the same store; what a broker dropped for its age; and, in process, what a crash or
+a stop cut off. It waits for the stream's next event, or for an operator.
 
 ## The outbox
 
