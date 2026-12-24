@@ -7,14 +7,14 @@ prefix: HANDLER
 ## Purpose
 A handler responds to events. This part covers the four kinds: what each is asked, answers and remembers.
 
-It does **not** decide which events a handler is given, their order, or what follows a failure (the bus), whether a command
-is accepted (Aggregates), or what a person may do (Management). The words stand in the [high-level
+It does **not** decide which events a handler is given, their order, or what follows a failure (Bus), whether a command is
+accepted (Aggregates), or what a person may do (Management). The words stand in the [high-level
 design](../../high-level-design.md). The rules are in the feature files, as `@HANDLER-...`.
 
 ## More words
 | Word | Meaning here |
 |---|---|
-| **Place** | The last event of a stream that a handler has finished. angzarr alone keeps it, always saved. |
+| **Position** | How far a handler has got in a stream. angzarr alone keeps it, and always saves it. |
 | **Entry** | The one thing that angzarr keeps for a projector or a reactor about one stream. |
 | **Flow** | One run of a process manager: a stream of its own, holding what it decided. |
 
@@ -26,154 +26,142 @@ design](../../high-level-design.md). The rules are in the feature files, as `@HA
 | **Projector** | one aggregate or more | its last entry | its new entry, which is also its result; or what to publish | its entry, its own storage, or nothing |
 | **Process manager** | several | the state of its flow | messages, and events of its own | its events |
 
-**One aggregate, or several.** Only a process manager reacts to several; a policy or reactor naming two is refused. A
-projector may, since it decides nothing; no order is promised between them. All but a projector send to any aggregate. Any
-may run elsewhere.
+**One aggregate, or several.** Each aggregate is a domain. Reacting across domains is a process manager's work, so a policy
+or a reactor that names two is refused. A projector may follow several, since it decides nothing. No order is promised
+between them.
 
-**Sending.** The business logic answers with messages, each with a payload and a root. The aggregate follows from the
-message's type; if several aggregates take a type, or it is unknown here, the cover names which one. The coordinator adds
-the rest: correlation, id, cause, and how deep the chain of reactions is; a long chain is measured, never stopped. A command
-may state the sequence its handler expects, and should when the handler knows it; its type then says what happens if it is
-outdated. A handler declares the types it sends. One not declared, one without a root, or a fact that states a sequence is
-its bug, found before any of the answer is sent. A message that its target cannot read or does not know is its bug too, not
-a refusal; what other targets took before it stands. Only a policy may not send to the stream whose event it answers, but
-for a fact that answers a refusal.
+**Sending.** The business logic answers with messages, each with a payload and a root. Any aggregate may be the target. It
+follows from the message's type; if several aggregates take the type, or it is unknown here, the cover names which one. The
+coordinator adds the rest: the id (Aggregates), the correlation, the cause, and how long the chain of reactions is. It is
+measured, never stopped. A command may state the sequence that its handler expects, and should when the handler knows it.
 
-**The id of a message** is made of the event, the handler's name, the target stream, the message's type, and its place among
-the answer's messages of that type to that stream. So an answer given twice is recognised, message by message, though others
-were added, left out or moved. The cost: if the same type goes to the same target with other content, the first stands and
-the later one is dropped.
+**A wrong message is a bug.** A handler declares the types it sends. A type not declared, a missing root, or a fact that
+states a sequence is found before any of the answer is sent. A message that its target cannot read or does not know is the
+handler's bug too, not a refusal; what other targets took before it stands. A policy may not send to the stream whose event
+it answers, except for a fact that answers a refusal: what that stream does next is for its own aggregate to decide.
 
-**A refusal coming back.** The handler that sent the command is called once, with the event, the command and the refusal.
-The same call is made for a sequence error: angzarr never corrects the number. The handler's answer is sent like any other,
-and a reactor may answer with a new entry too. A target that failed is no refusal; the bus deals with it. If this call
-fails, the letter is the event's, and the whole step runs again when the event comes back; a refusal may be told twice. The
-command may even be accepted the second time, and then it stands beside what the handler sent to undo it; a message outbox
-prevents that. With a message outbox, only later messages to that target wait. A rejected fact is not told to the logic: its
-letter tells the operator.
+**A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
+with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
+error, because angzarr never corrects the number, and for a command that needs a shredded subject's value (Aggregates). If
+this call fails, the whole event is handled again later. The refusal may then be told twice, or the command be accepted the
+second time and stand beside what was sent to undo it. A rejected fact is not told to the logic; its letter tells the
+operator.
 
-**A process manager** gathers one flow's events from several aggregates, and records what it decides. It is given each event
-as a fact and cannot refuse. A flow's events are decided one at a time. Its messages are taken before its own events are
-recorded, so nobody reads of a decision whose messages were lost. The cost: after a crash, or a letter, the event is decided
-again; the flow may have moved on with events of other streams, so the answer may differ, and what was already sent stands.
-The correlation id says which flow an event belongs to; any other way is still open. Events of different aggregates come in
-no fixed order, so one that finds no flow is given with an empty memory: recording something begins the flow. A flow that
-has ended or was deleted takes no more: an event for it is logged and passed over.
+**With a message outbox** (Bus) a refusal is answered in a step of its own, so the event is not handled again for it, and
+only later messages to the same target wait. Another step may then have replaced the entry meanwhile: the answer made on the
+old one is dropped with its messages, and the handler is asked again.
 
-**A reactor** changes the outside world, where angzarr cannot see whether something was done. So before it acts its own logic
-is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages and a
-new entry, since the outside may have changed since it last looked. No answer: nothing is done, and that is an ordinary
-failure. There is no "I cannot tell": the author chooses. A reactor whose action does no harm twice may declare itself
-idempotent, and is not asked. One must do either.
+**A process manager** joins the events of one flow from several aggregates, and records what it decides. Each event is given
+to it as a fact, so it cannot refuse. The correlation id says which flow an event belongs to; other ways are `[open]`.
+Events of different aggregates come in no fixed order. So an event that finds no flow is given with an empty memory, and
+recording something begins the flow. The events of one flow are decided one at a time, since each decision builds on the
+last. An event for a flow that has ended or was deleted is logged and passed over.
 
-**"Already done" must bring all that is still owed:** every message that the act owes and that may not have arrived, and the
-entry. One that had arrived does no harm. If a crash came between the act and its messages, or one of them left a letter,
-the event comes back whole, this question first, and this answer is the only thing that still brings them. Charge a card,
-crash, answer "already done" with nothing, and the order never learns that it was paid. A message outbox does not help, as
-it saves the messages only after the act.
+Its messages are taken before its own events are recorded, so nobody reads of a decision whose messages were lost. The cost:
+after a crash or a letter the event is decided again, perhaps differently, since the flow may have moved on. What was already
+sent stands.
 
-**An act that is only slow** can be done twice without any crash, when the reactor runs in another process: the host gives
-up a call that takes too long, and the reactor is asked again before the first act shows outside. The author closes this:
-the act gets a shorter time limit than the host's, and passes outside the key that angzarr hands over, the same for every
-try of one event.
+**A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
+logic is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages
+and a new entry. Without an answer nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
+may declare itself idempotent, and is not asked. A slow act can be done twice too, if the host gives up the call meanwhile.
+So the act is handed a key, the same for every try of one event, by which the outside can recognise it.
+
+**"Already done" must bring all that is still owed:** the entry, and every message of the act that may not have arrived. One
+that had arrived does no harm. After a crash between the act and its messages, only this answer still brings them, with an
+outbox too.
 
 ## The entry
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
-apart for each handler. An answer made on an entry replaced meanwhile is not kept: the handler is asked again. This happens
-only with a message outbox, whose messages are then not sent. The host chooses where each handler's live, the logic being
-the same; the documentation warns about transient ones.
+apart for each handler. The host chooses where each handler's entries live; the logic is the same.
 
 | | Transient, in memory | Durable, in the store |
 |---|---|---|
-| Lost at any time: at a restart, or dropped for want of room `[proposed]` | a projector's is loaded again when needed; a reactor goes on from its place without | it is still there |
-| Suits | early work, short streams, low traffic; reactors only if idempotent and able to forget | whatever must remember |
+| May be lost | at any time: at a restart, or for want of room `[proposed]` | no |
+| Once lost | a projector's is loaded again when needed; a reactor goes on from its position without it | - |
+| Suits | early work, short streams, low traffic; a reactor only if it is idempotent and can forget | whatever must remember |
 
-**Loading.** A projector's missing entry is made by giving it the stream again from where it began, in the stream's ordinary
-turn. Its place stays until the load passes it; what follows is new. An event that an operator had it skip is passed over
-again, since the store remembers it. A failure on the way is like any other: a letter for that event, though the place is
-beyond it. Nothing of the load is kept, no later event is given, and the stream's next event, a lookup or a replay begins
-the load again. The letter is dealt with once a load has passed its event `[proposed]`. **After a new release** the upcaster
-brings an old entry into its current form. A projector's that does not fit is loaded again. A reactor's that cannot be read
-is a bug.
+**Loading.** A projector's missing entry is made by giving it the stream again from where it began, but for events that an
+operator had it skip. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The
+lookup that asked for it gets the error, with an alert. An event that needed it has failed, like any other: its letter's
+cause names the event on which the load failed, and an operator may have either skipped `[proposed]`. The next event or
+lookup begins the load again.
+
+**After a new release** the upcaster brings an old entry into its current form. A projector's entry that still does not fit
+is loaded again; a reactor's is a bug.
 
 ## Reading a projector
 **Looking up.** One service, the same for every application, answers a lookup by projector and cover with the entry and the
 sequence it reaches. It may be behind. Only if no entry is kept is the stream loaded first, and the reader sees no
-difference. "Does not exist" is said only after the event store was asked; "cannot be loaded", if it is suspended or fails
-for instance; and one that was deleted, or whose events are all older than the projector's start time, is said to be so.
+difference. "Does not exist" is said only after the event store was asked. It can also be "cannot be loaded", with the
+reason, "deleted", or "older than this projector's start time".
 
-**Own storage** (a database, files) is for a model that lists, searches or joins streams, of one aggregate or several; an
-entry never does. Such a projector answers its own readers, and has no entry. It saves each event's sequence with its rows,
-so an event given twice changes nothing. The place is saved after the answer: an event can come twice, never go missing.
-
-**A caller may wait** for handlers of any kind; the rules are the bus's (BUS-CALL-001 and -002), and C-1534 shows what each
-kind answers. A process manager's answer is what it decided, though its flow may not have recorded it yet `[proposed]`.
+**Own storage** (a database, files) is for a model that lists, searches or joins streams, which an entry never does. Such a
+projector answers its own readers and has no entry. The position is saved after its answer, so an event can come twice, but
+never go missing. The projector saves each event's sequence with its rows, and so an event given twice changes nothing.
 
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
-host's publisher; whoever needs to hear back is a reactor. A projector keeps a model or publishes, not both, so no old news
-goes out when a memory is lost. A crash can publish an event twice, under the same id. A corrected publisher gets a new name
-with a start time, and the old one is taken away.
+publisher that the host supplies. A projector keeps a model or publishes, not both, so that loading a model never sends out
+old news. A crash can publish an event twice, under the same id. Whether sensitive values leave in the clear is `[open]`.
+
+**A caller may wait** for handlers of any kind (Bus). A process manager's answer is what it decided, though its flow may not
+have recorded it yet.
 
 ## A new name, and the alias
-A corrected projector gets a new name and is backfilled beside the old one. The readers use an alias: one saved record that
-says which projector a name stands for. It counts for lookups and for calls that wait. A person moves it with one management
-call, while everything runs. The person first learns on how many streams the new projector is behind. All readers move
-together, from the old model to the new. Aliases are for projectors only: a sending handler under a new name would send
-everything again under new ids. The application itself moves the readers of a projector's own storage.
+A corrected projector gets a new name and is backfilled beside the old one, so readers have the old model until the new one
+is whole. They use an **alias**: one saved record that says which projector a name stands for, in lookups and in calls that
+wait. A person is told on how many streams the new projector is still behind, and moves the alias with one management call.
+All readers move together, while everything runs. Both projectors run in one process, for now `[proposed]`. The application
+itself moves the readers of a projector's own storage.
+
+A handler of any kind that sends, acts or publishes gets a start time (Bus) when its name is new to an application with
+history. Otherwise it would act on every old event.
 
 ## Deletes, ends and shreds
-**Told of a delete.** It is the last event of its stream, given to every handler in place of the events it had not reached.
-What angzarr kept for the handler there goes in the delete's own write (Store). A handler whose records are in another store
-may still be given an older event before the delete, never after it. Its records go when it is told; until then a message
-saved there may be sent, and a lookup answered from the entry. An answer still being made is dropped, but for messages
-already taken. What it answers to the delete itself is sent as usual.
+**Told of a delete.** A handler has copies of its own to erase. So a delete is given to every handler of the stream, as its
+last event, in place of the events it had not reached. What angzarr kept for the handler goes with the stream, in the same
+write (Store). If it is kept in another store, it goes when the handler is told. Until then an older event may still be
+given, a saved message sent, and a lookup answered; afterwards nothing. An answer that is still being made is dropped, but
+for messages already taken.
 
-**Sending a delete** is declared. It may be of the stream that the handler answers, a policy's too. It goes last: it is
-saved as an unsent message in the write that saves the place and a process manager's own events, and is sent when everything
-else of the answer is taken `[proposed]`. A build that cannot delete never sends it, logs that, and does not call the handler
-about it.
+**Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It goes
+last: it is saved together with the position, and sent when all else of the answer is taken, after a crash too `[proposed]`.
+The logic is not told what became of it. *No such stream* and *deleted before* count as done. A build that cannot delete
+does not send it, and logs that; if only the target's build cannot, that leaves a letter `[proposed]`.
 
-**Told of an end.** An end is an event too, given after all others but a later shred. Nothing is cleared.
+**Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
+Nothing is cleared.
 
-**Given a shred.** The shred event stands in each stream whose events held a value of the subject, names the subject by its
-id, and is given in its turn. The handler erases its own copies, any in its entry in the clear included; a policy or a
-process manager may carry it on with an ordinary message. In what angzarr keeps for the handler, only that subject's values
-change: they read as erased. If the events that a handler follows hold sensitive fields and its author wrote nothing for a
-shred, it fails with "unimplemented", a bug.
+**Given a shred.** Destroying the key does not reach copies that a handler made in the clear. So the shred event, which
+names the subject by its id, is given in its turn to every handler of a stream that held such a value (Sealing). The handler
+erases its copies, those in its entry included. In what angzarr keeps for it, only that subject's values change: they read
+as erased. If the events it follows hold sensitive fields and its author wrote nothing for a shred, it fails with
+"unimplemented", which is a bug.
 
-**A process manager** is told of all three in every flow that holds an event because of that stream; angzarr finds them in
-its store. What a flow recorded stays. If one flow fails, the others are still told, and the letter comes after that. Given
-again, it is recognised by the flows that recorded something for it; a skip gives up those that failed. A caller who named
-the process manager gets a result or an error for each flow. For a flow that has ended or was deleted, it is only logged.
+**A process manager** is told of all three in every flow that holds an event because of that stream. Those flows keep what
+they recorded. If one fails, the others are still told, and then there is one letter. When the event is given again, the
+flows that recorded something for it recognise it; a skip gives up those that failed. A caller who waits gets a result or an
+error for each flow.
 
-**Who has heard.** A call that ends or deletes a stream may name handlers of any kind to wait for: each answers, or its error
-is given. A call that shreds waits for none; Sealing says how to see how far it is. A handler that was away hears when it is
-resumed, or a person has it catch up.
+**Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
+A call that shreds waits for none (Sealing). A handler that was away hears when it is resumed, or a person has it catch up.
 
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| angzarr keeps the entry and answers lookups | Each application does | Transient to durable is a real swap. The cost: a field and a service |
-| angzarr alone keeps every place | A projector may keep its own | One way to be told, skip and catch up `[inferred]` |
+| angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
+| angzarr alone keeps every position | A projector may keep its own | One way to be told, skip and catch up `[inferred]` |
 | A person moves the alias, live | A setting of the host | No restart. The cost: a saved record and a call |
-| A projector keeps a model or publishes | Both, publishing held back while it loads | A load can never send out old news |
-| A policy or a reactor follows one aggregate | Several | Each aggregate is a domain; reacting across them is a process manager's work |
-| A policy may not send to the stream it answers | It may | That is a decision of the stream's own aggregate, and invites loops `[inferred]` |
-| A message is known by its target, type and place among those | Its place in the whole answer; or a name that the author gives | A corrected handler would repeat or lose messages; a name is one more thing to write, and a careless one does the same damage |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
-| A caller may wait for all four kinds | For projectors only | It learns who has heard of an end or a delete |
-| A handler's delete is sent last, and may be of the stream it answers `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: one message is saved even without a message outbox |
-| A caller who waits for a process manager is told what it decided, recorded or not `[proposed]` | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
-| A shred finds a process manager's flows by the lookup that deletes and ends use `[proposed]` | Give it by its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
-| A transient reactor goes on empty once its entry is lost | Load its entry from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
-| A load that fails keeps nothing, and begins again `[proposed]` | Keep the half-made entry | One case less. The cost: a long stream is read again at each event or lookup until it is mended |
+| A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
+| A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: it is saved even without a message outbox |
+| A shred reaches a process manager in the flows that the stream touched `[proposed]` | By its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
+| A transient reactor goes on empty once its entry is lost | Load it from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
 
 ## Relies on
-- One event in each call, in order; failures and waiting (Bus). Sequences, repeats found by id, and an old event brought into
-  one new one, never several (Aggregates).
-- The place and a durable entry land in one write; a delete takes the entry and unsent messages. The events that a handler
-  was made to skip are remembered (Store, Management).
-- Backfill, suspend, a replay that is always in order, and a skip that is final (Management).
-- Generated code that asks for every call a kind needs, and fails on a shred that its author left out (Code generation).
-- Destroying the key, recording a shred in the streams concerned, and keeping and fetching values (Sealing: *The shred*,
-  *Where a value is*, *The claim check*).
+- **Bus**: *Who wants an event*, for the start time; order, failures, waiting callers and the outbox: BUS-STUCK-001, -002, BUS-CALL-001, -002.
+- **Aggregates**: *Repeats and conflicts*, for a message's id; *Ended and deleted streams*, AGG-DELETE-001.
+- **Store**: *Writing*, for the position, the entry and skipped events; *Deleting a stream*, STORE-DELETE-001.
+- **Management**: *Acting*, for backfill, skip, suspend and the alias.
+- **Code generation**: *What is made from it*, for the calls each kind must answer.
+- **Sealing**: *The shred*, SEAL-SHRED-002.
