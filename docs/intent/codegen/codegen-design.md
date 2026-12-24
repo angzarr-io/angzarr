@@ -10,7 +10,7 @@ between the two: the functions the author fills in, the wiring to the component'
 description, a typed client for callers, and a new project to start from.
 
 It does **not** decide what happens to a message when the component runs (Aggregates, Handlers, Bus), how a component
-joins a running system (Host), or how personal data is encrypted (Sealing). Nothing it makes holds a rule of angzarr's: if
+joins a running system (Host), or how sensitive data is encrypted (Sealing). Nothing it makes holds a rule of angzarr's: if
 a generated line had to change because delivery, order or retry changed, that line would be in the wrong place. The words
 stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@GEN-...`.
 
@@ -28,7 +28,7 @@ stand in the [high-level design](../../high-level-design.md). The rules are in t
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
 | **An event** | the one aggregate or process manager that records it | the aggregate a handler follows is worked out from it |
 | **A handler** | the events it follows, and the messages it sends, a wipe included; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
-| **A field** | that it names the message's stream; that it holds personal data | generated code can then address, and seal, the message |
+| **A field** | that it names the message's stream; that it holds a sensitive value | generated code can then address, and seal, the message |
 
 A handler lists the events it follows, as it lists what it sends. An event says nothing about who follows it, so a reaction
 is added without touching the aggregate. Everything that can be worked out is worked out, and cannot be stated
@@ -64,14 +64,14 @@ knows every type, so nothing need be looked up or registered while running.
 If the marked field is empty, the message names no stream and is refused. Where none is marked, it asks for a root of the
 target's aggregate; a root of another does not fit. Whether a message goes out as a command or a fact follows from its
 declaration. A root made from a business key is computed alike everywhere, and for good: another result would start a
-second stream for the same thing. **A business key must not be personal data**: a root made from an email address points
+second stream for the same thing. **A business key must not be sensitive data**: a root made from an email address points
 to its owner in every event, for ever, and no shred reaches it.
 
 **The typed client** gives a caller one function for each command and fact. A command's answer is accepted, with its events,
-or refused, with one of the refusals declared for it. A caller may name the handlers it waits for; it is given what each
+or refused, with one of the refusals declared for it. A caller may name the handlers it waits for, of any kind; it is given what each
 answered, or its error.
 
-**Personal values.** A field marked as personal gets a type of its own, in every language. So business logic cannot mistake
+**Sensitive values.** A field marked as sensitive gets a type of its own, in every language. So business logic cannot mistake
 such a value for a plain one, the coordinator is told which values to encrypt, and an erased one is seen as erased.
 
 ## When a declaration is wrong
@@ -89,7 +89,7 @@ Small: only what is the same in every generated file, or what a caller of any ag
 - **It computes a root** from an aggregate and a business key.
 - **It reads a failed call**: what went wrong, by its stable name, and whether the same message may be sent again. A
   connection that fails and a time limit that runs out read the same way, whichever side noticed.
-- **It holds the type of a personal value**, and moves such values between a message and its coordinator.
+- **It holds the type of a sensitive value**, and moves such values between a message and its coordinator.
 
 It has no connection of its own: a caller hands it one, set up as that caller likes. It reads no settings and never sends
 again by itself; gRPC can do that, if the caller sets it up. It adds nothing to a message that the caller did not state.
@@ -109,7 +109,7 @@ for every language, which cover the rules here and the calls that each kind of c
 neither the declarations, nor the descriptions, nor angzarr itself.
 
 Until then, business logic in such a language implements the plain gRPC service with the standard tools, and hands over the
-description that the generator made. That is more work, and everything still holds. The generator and all the
+description that the generator made. That is more work, and everything still holds. `[proposed]` The generator and all the
 client libraries stand in one repository and carry one version, so a change to the contract reaches them all in one commit.
 
 ## A new project
@@ -127,7 +127,8 @@ build says is missing; a new component gets starter files of its own. Generated 
 | Generated wiring for each component | A router library in each language | Nothing hand-written is left to drift between languages. The cost: more generated lines. |
 | The generator refuses, and the coordinator checks too | Only one of them | The generator is early; the coordinator also holds for logic written without it. |
 | Both sides declare that two events do not conflict | One side is enough | Whoever changes either event sees the promise. The cost: one more line. |
-| One repository for the generator and every client library | One repository for each language | They cannot fall out of step. The cost: that repository builds and tests with every language's tools. |
+| Rust and Python first, the other languages after | Every language at once; Rust alone | Two show that it works across languages, at the least cost. The cost: until then the others write their own wiring. |
+| One repository for the generator and every client library `[proposed]` | One repository for each language | They cannot fall out of step. The cost: that repository builds and tests with every language's tools. |
 | Generation never touches a starter file again | It adds missing functions to the author's file | The build already names what is missing. Editing an author's code is a program of its own. |
 
 ## Relies on
