@@ -205,7 +205,9 @@ A command, or the call that ends or deletes a stream, may name handlers of any k
 ### Transient first, durable when it is needed
 What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. The entry may be transient, in memory, or durable. The host chooses, and no business logic changes. A projector that must list or search keeps its own storage instead.
 
-Transient is the usual choice early on, and may stay the right one where streams are short, since a projector's miss reads a whole stream. A transient reactor starts empty after a restart. How far it got is always saved, so it does not act on old events again, but what it knew is gone: **a reactor that must remember is durable**.
+**A reactor never forgets which events it has handled, even if it forgets everything else.** Its position in each stream, the last sequence it finished, is always saved, whichever the host chose for the entry. So a restart, a replay or a catch-up does not make it act again on what it had finished. Only an event that a crash cut off is given again, and then the reactor is first asked whether the act was already done.
+
+Transient is the usual choice early on, and may stay the right one where streams are short, since a projector's miss reads a whole stream. What a transient reactor knew of a stream is gone after a restart, so **a reactor that must remember more than its position is durable**.
 
 ### A reactor is asked before it acts
 After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.

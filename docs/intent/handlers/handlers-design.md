@@ -85,6 +85,11 @@ apart for each handler. The host chooses where each handler's entries live; the 
 | Once lost | a projector's is loaded again when needed; a reactor goes on from its position without it | - |
 | Suits | early work, short streams, low traffic; a reactor only if it is idempotent and can forget | whatever must remember |
 
+**The position is not part of the entry.** It is always saved in the store, also for a handler whose entries are only in
+memory. So a reactor that lost what it knew still knows which sequences it has finished, and no restart, replay or catch-up
+makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this already done?* is
+asked first. A transient reactor cannot answer that from its entry; it has to ask the outside, or be idempotent.
+
 **Loading.** A projector's missing entry is made by giving it the stream again from where it began, but for events that an
 operator had it skip. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The
 lookup that asked for it gets the error, with an alert. An event that needed it has failed, like any other: its letter's
