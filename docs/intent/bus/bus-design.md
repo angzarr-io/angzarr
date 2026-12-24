@@ -168,7 +168,7 @@ could not be done is one of its own, since the handler is past the event by then
 **When it leaves.** By itself, once it is handled: an event in the write that moves the position past it, a delete when its
 target has done it. It also goes when its stream is deleted (Store). Afterwards only the log tells of the failure.
 
-**Throwing one away** happens outside angzarr, with the tools of whatever holds the DLQ. An operator should not do it before a
+**Throwing one away** is something a broker offers, with its own tools. angzarr does not, and so neither does its own bus. An operator should not do it before a
 release copes with the event: logic that treats it as a no-op, or an upcaster. The event is still in the store and its stream still
 waits, but nothing shows that any more until the stream's next event has the failed one given again.
 
