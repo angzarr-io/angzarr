@@ -43,7 +43,7 @@ What angzarr promises those who build on it:
 \* Unless someone deliberately erases it:
 
 - **Sensitive data** that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data; personal data is the leading case, not the only one. In a purge build, the unreadable remains are then deleted too. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
-- **An aggregate root**, with every fork of it, **or one fork**, with the forks made from it, can be wiped, in a purge build only: by a person, or by a handler that declares that it sends wipes. In any other build its coordinator sends none.
+- **An aggregate root** can be wiped, in a purge build only: by a person, or by a handler that declares that it sends wipes. In any other build its coordinator sends none.
 
 ## Non-Goals
 
@@ -54,6 +54,7 @@ What angzarr promises those who build on it:
 - Storing encryption keys.
 - Noticing that a store was restored from an older copy. Its handlers' places in the streams must go back with it.
 - A web interface for operators, for now.
+- Trying out a "what if" beside the real history, for now. Whoever wants one copies the data into a separate deployment, without the real keys or the real reactors.
 
 ## Tenets
 
@@ -69,7 +70,7 @@ What angzarr promises those who build on it:
 
 A **stream** is the events of one thing, such as one order, in order.
 
-A **page** is one command, event or fact. A **book** is just a group of pages, which can be regrouped into different books at any time without changing what they mean. A book keeps metadata together with its pages: the **cover**, which says which stream they belong to, and other related data, such as a snapshot to start from. The cover names the aggregate, the **root** (which order), and the **edition**, when it is a fork of the main history.
+A **page** is one command, event or fact. A **book** is just a group of pages, which can be regrouped into different books at any time without changing what they mean. A book keeps metadata together with its pages: the **cover**, which says which stream they belong to, and other related data, such as a snapshot to start from. The cover names the aggregate and the **root** (which order).
 
 An event is identified by its cover and its sequence in the stream. A command or fact has no sequence yet, so its page also carries an **id**. The id tells a repeat from a conflict. The same id is the same message again: it is not applied twice, and is answered with the events it recorded. Another id with an outdated sequence is a sequence error, unless the command's type lets it pass. The recorded events are the only memory of ids, so a refused command is decided afresh. angzarr logs what became of each.
 
@@ -171,11 +172,8 @@ After an interruption angzarr cannot know whether a reactor's last action took p
 ### Shredding destroys a key, and is recorded
 The key is destroyed first, so nothing can read the data again; it then reads as erased, and never as a failure. Then angzarr records a sensitive-data purge event in every stream that held the data, one that has ended included. It finds them in an index of where encrypted values are. The event names the subject's id and nothing of its data. It reaches every handler as any other does, and a policy or process manager may carry it further. What angzarr keeps for a handler loses only the encrypted values. A shred cut short is finished by asking again. Destroying the key alone was the alternative; copies that handlers made in the clear would stay.
 
-### Forks are for asking "what if"
-Handlers, reactors included, are given a fork's events as they are given the main history's, and angzarr keeps their snapshots apart for each edition. **An author must look at the edition**: a reactor that does not may charge a real card for an imaginary order, and a projector that publishes may announce it. A stream's full address is its aggregate, its root and its edition, never the root alone. A fork lives in the same store as its parent, so that both can be wiped in one write.
-
 ### A stream can be ended
-A person, or the aggregate itself, can end a stream, or a whole fork. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; nothing could then say that a fork is finished.
+A person, or the aggregate itself, can end a stream. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; angzarr and the handlers could then not tell that a stream is finished.
 
 ### A handler is known by its name
 angzarr keeps a handler's place in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a time the host sets, when that stream next has an event or a person asks for a backfill. That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name and is backfilled beside the old one, and a person then moves its readers over with an alias, while everything runs. Starting the old one again was the alternative; its model would be incomplete until the end.
