@@ -36,7 +36,7 @@ flowchart LR
   saved[("The list, saved")] <-->|"at a stop, at a start"| list
   list[The unfinished list] --> turn[One turn on one stream]
   call[A caller who waits] -->|goes first| turn
-    store[(Event store)] -->|events after the position, unless given directly| turn
+  store[(Event store)] -->|events after the position, unless given directly| turn
   turn <-->|"event, answer"| handler[Handler]
   turn <-->|"command or fact, by gRPC"| target[Target's coordinator]
   turn -->|"position, or letter"| pos[("Handler's records")]
