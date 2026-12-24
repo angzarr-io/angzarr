@@ -28,7 +28,7 @@ design](../../high-level-design.md). The rules are in the feature files, as `@HA
 
 **One aggregate, or several.** Only a process manager reacts to several; a policy or reactor naming two is refused. A
 projector may, since it decides nothing; no order is promised between them. All but a projector send to any aggregate. Any
-may run elsewhere. The parts of a split old event come in one call, in order, and count as one event.
+may run elsewhere.
 
 **Sending.** The business logic answers with messages, each with a payload and a root. The aggregate follows from the
 message's type, or from the cover where the type is unknown here. The coordinator adds the rest: edition, correlation, id,
@@ -135,13 +135,14 @@ each answers, or its error is given. One not named that was away hears when it i
 | A policy may not send to the stream it answers | It may | That is a decision of the stream's own aggregate, and invites loops `[inferred]` |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | In a fork a flow has only what the fork holds | The event waits until a person forks the flow | Nothing hangs. The cost: what the flow knows on the main history is not seen |
-| All parts of a split event come in one call | One by one | Places count whole events; a failure repeats them all |
 | A caller may wait for all four kinds | For projectors only | It learns who has heard of a wipe or a shred |
 | A transient reactor starts empty after a restart | Load its entry from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
 | The author looks at the edition | angzarr holds back effects in a fork | angzarr cannot see an outside effect |
 
 ## Relies on
-- One event in each call, in order; failures and waiting (Bus). Sequences, and repeats found by id (Aggregates).
+- One event in each call, in order; failures and waiting (Bus). Sequences, repeats found by id, and an old event brought into
+  one new one, never several (Aggregates).
 - The place and a durable entry land in one write; a wipe takes both, and unsent messages with them (Store, Management).
-- Backfill, skip and suspend (Management). Generated code asks for every call a kind needs (Code generation).
+- Backfill, suspend, a replay that is always in order, and a skip that is final (Management).
+- Generated code that asks for every call a kind needs (Code generation).
 - Recording a shred, finding its streams, destroying the key, and encrypting what is kept (Sealing).
