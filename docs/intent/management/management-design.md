@@ -77,7 +77,7 @@ answer. Before a shred, *is it deleted* tells whether anything is recorded for t
 *what is behind*, first for the coordinators in the stream of shreds and then for the handlers: one that has not been told yet does not look behind.
 
 **An event that a handler cannot handle** keeps its stream waiting for that handler until a corrected release handles it,
-or the stream is deleted. No operator can have it skipped.
+or the stream is deleted. No operator can have it skipped for one handler. Blanking the event, for everybody, is planned (Store).
 
 **Asked again.** What is already done is not done twice, so a call that was cut off can be repeated. An operator who names something unknown is told
 so, and nothing changes. Each act, done or not, leaves one line in the log. It carries the call's correlation, so that it can be matched with the log

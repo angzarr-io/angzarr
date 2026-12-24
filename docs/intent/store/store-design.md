@@ -139,6 +139,21 @@ a read-only disk refuses all the same.
 
 A write that hangs is reported too. A restart helps if it is our own, and does not if another process holds the store.
 
+## Blanking an event
+*Planned; not in the first release.*
+
+An event that harms whoever meets it can be **blanked**: in its place stands a message of angzarr's own that does nothing and
+holds the original whole, in an `Any`. The sequence, the ids, the time and the cause stay `[proposed]`. This is done to the event
+itself, so it holds for everybody: the aggregate's own state, every handler, every reader, and every later loading. Nobody is
+given it, and a handler that was stuck on it goes on. The write that blanks it also drops the stream's snapshot `[proposed]`.
+
+It is an operator's act, and only in a delete build. It changes history, so the operator is told beforehand `[proposed]`:
+- the aggregate's state is from now on worked out without the event, though later decisions were made with it;
+- a handler that has already handled it keeps what it made of it, and is not told;
+- what other streams recorded because of it stands.
+
+It erases nothing: the original is still there. **`[open]`** How it is done for an event that ends the process at every start.
+
 ## Deleting a stream
 Deleting frees what is no longer needed or wanted. Personal data is erased by a shred instead (Sealing), which reaches every store.
 
