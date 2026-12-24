@@ -83,10 +83,10 @@ answer is its bug. It is asked only about the types it names, so current events 
 
 ## Start and stop
 **A start** checks that the parts fit, opens itself to calls, and goes on with the streams saved as waiting. It waits
-for no component and no store server: it runs, not ready, until they are there `[proposed]`. A store that must
-not be used stops it.
-Parts do not fit when, for instance, two components have one name, one store has two buses, or a handler follows an
-aggregate that is neither here nor reachable by a connection given.
+for no component and no store server: it runs, not ready, until they are there, keeps trying, and alerts if it
+lasts. A store that is refused fails the start; one that was away and is refused when it comes stops the application,
+with the reason. Parts do not fit when, for instance, two components have one name, one store has two buses, or a
+handler follows an aggregate that is neither here nor reachable by a connection given.
 
 **A stop** has the time the host gives. The application says that it is not ready, then refuses new calls, answers those
 it has, and lets the bus finish what it can. When the time is up it cuts off what still runs, and ends its children. A
@@ -144,7 +144,7 @@ A process answers two questions of whatever supervises it, by the standard gRPC 
 | The business logic of none of its components can be reached, or an upcaster that all of them need | no | yes |
 | Only some stores or components cannot be used; a handler is stuck, suspended or disconnected; a busy store | no | no |
 
-While only some cannot be used, only calls that need those fail `[proposed]`. Asking for a restart in vain would restart the process
+While only some cannot be used, only calls that need those fail. Asking for a restart in vain would restart the process
 for ever.
 
 ## Ingesters
@@ -154,7 +154,9 @@ An ingester turns an outside feed into facts. It is intended, and not designed y
 | Chosen | Refused | Why |
 |---|---|---|
 | One library for embedded and distributed, with a host around it | Two implementations | They would drift, and applications could not move. |
-| A missing component or store server does not stop the start | The whole application waits or fails | What is away comes back, and must not stop the others. The cost: only readiness and alerts show it. |
+| A missing component does not stop the start | The whole application waits or fails | One part in trouble must not stop the others. The cost: only readiness and alerts show it. |
+| An application starts while its store server is away | Fail the start | Recovery would depend on whatever supervises it. The cost: a wrong address looks like a slow server. |
+| Ready while at least one store can be used | Not ready if any of them fails | One full disk would stop unrelated work. The cost: a load balancer keeps sending calls that must be answered "try again". |
 | A child is launched again without limit | Give up after some tries | It would stay down after the cause has passed. The cost: alerts until someone acts. |
 | Components always run on tasks | Run them inside the caller's own call as well | Two ways of running behave differently. The cost: the host must supply something to run tasks on. |
 | Logic that crashes or hangs is a transient | Call it a bug after some number of times | It alerts either way, and no count is kept. The cost: an event that always crashes it is tried until an operator has it skipped. |
