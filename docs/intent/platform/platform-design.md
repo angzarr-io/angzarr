@@ -23,7 +23,6 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 |---|---|
 | Its components: the logic itself, or a name and where the business process is | Gives each a coordinator |
 | Open stores, and a means to back one up if wanted | Keeps events and each handler's records, which may be in different stores |
-| A connection for the test write, if the program opened the store's connections itself | Finds out that a full store can be written again; without it the start is refused `[proposed]` |
 | A key store, if a component marks a field as sensitive | Encrypts and opens the marked values. Without it only what holds such a value waits, with an alert |
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
 | The bus's options: that the unfinished list is not saved, or for which handlers in other processes it is saved too; the age at which letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | The list is saved unless the platform says otherwise, and then in every process that writes to that store; no age is set; the number is 128 |
@@ -122,19 +121,18 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 
 | | *Restart me* | *Send me no calls* |
 |---|---|---|
-| A store is lost until a restart; a write of our own never ends | yes | only if no other store can be used |
-| None of its stores can be used: full, away, damaged, or held by another process | no | yes |
+| A store is lost until a restart; a write of our own never ends | yes | no |
 | Not yet started; stopping | no | yes |
 | The business logic of none of its components can be reached `[proposed]` | no | yes |
-| Only some stores or components, or the key store, cannot be used, so only calls that need those fail; an upcaster is away; a handler is behind, suspended or disconnected, or has letters; a store is busy | no | no |
+| Stores, one or all, are full, away, damaged, busy, or held by another process; some components, or the key store, cannot be used, so only calls that need those fail; an upcaster is away; a handler is behind, suspended or disconnected, or has letters | no | no |
 
-Sensitive values are fetched all the same whenever the store can be read, so a deployment routes that one call even to a process that is not ready.
+**A store never makes a process unready.** It answers "try again", alerts, and the work that waits is tried again with growing pauses (Store). It is unready while the logic of all its components is gone, since angzarr sees by itself when that comes back, and needs no call for it. Sensitive values are fetched even then, so a deployment routes the management port to a process that is not ready too `[proposed]`.
 
 ## Decisions
 | Chosen | Refused | Why |
 |---|---|---|
-| A component or store server that is away does not stop the start | The application waits or fails | One part in trouble must not stop the others. The cost: only readiness and alerts show it, and a wrong address looks like a slow server. |
-| Ready while at least one store can be used | Not ready if any of them fails | One full disk would stop unrelated work. The cost: calls that must be answered "try again" keep coming. |
+| A component or store server that is away does not stop the start | The application waits or fails | One part in trouble must not stop the others. The cost: only alerts show it, and a wrong address looks like a slow server. |
+| Ready whatever its stores do | Not ready while one of them, or all, cannot be used | Only one copy runs, so nobody else would answer. The caller gets a clear "try again" and not a lost connection, and the calls themselves show when the store is back. The cost: only alerts show the trouble. |
 | A child is launched again without limit `[proposed]` | Give up after some tries | It would stay down after the cause has passed. The cost: alerts until someone acts. |
 | A ready-made program with one form of file | A binding of angzarr inside each language | One program serves every language. The cost: it is built for each operating system and processor, and there are at least two processes. |
 | Subscribing shows only what is new | Start from a place that the subscriber names | Everyone who reconnects would load the past at once. The cost: each client joins what it reads to what it is sent. |

@@ -117,8 +117,7 @@ updated, holds what the present tables have no place for, or is found damaged. A
 and the refusal says why, and whether an older release can help. The six earliest export formats are refused in the same way. Opening does not search
 for damage.
 
-**A store that is only away or full** keeps no application from starting, since it comes back. The application is not ready, and keeps trying. If the
-store then proves to be one that must be refused, the application stops and says why. A server that was lost while the application ran is asked for
+**A store that is only away or full** keeps no application from starting, since it comes back. The application answers "try again", alerts, and keeps trying. If the store then proves to be one that must be refused, the application stops and says why. A server that was lost while the application ran is asked for
 its format again first; if that has changed, the application stops too, and updates nothing `[proposed]`.
 
 ## When the store fails
@@ -133,14 +132,12 @@ its format again first; if that has changed, the application stops too, and upda
 A letter for damage would blame a handler for the store's fault. The stream is tried again at its next event, or when an operator asks. An event that
 the database returns and nobody can decode is a permanent failure instead, with a letter.
 
-With several stores, the others go on. The application is not ready only when none can be used: one full disk must not stop unrelated work. Reads are
-tried even while a store cannot be written.
+With several stores, the others go on. The application stays ready whatever its stores do (Platform). Reads are tried even while a store cannot be
+written.
 
-**Finding out that it is over.** An application that is not ready is sent no calls that could show it. So angzarr makes a small test write, with
-growing pauses, and alerts at each that fails. Asking how much room there is would not do, since a quota or a read-only disk refuses all the same. The
-test changes and saves one value kept for this alone: a write that is undone, or changes nothing, never reaches the disk. The pauses start afresh only
-after a real write. The test has a connection of its own, so that it never waits behind real work. A program that brings its own connections hands one
-in, or its start is refused `[proposed]`.
+**Finding out that it is over.** The work that waits is tried again: one waiting stream at a time, with growing pauses, and an alert at each try that
+fails `[proposed]`. The first write that succeeds, a caller's too, sets the rest going. Asking how much room there is would not do, since a quota or
+a read-only disk refuses all the same.
 
 A write that hangs is reported too. A restart helps if it is our own, and does not if another process holds the store.
 
@@ -189,4 +186,4 @@ broker still keeps. Putting one back brings the stream back, unnoticed.
 - **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Acting* (MANAGE-ANSWER-001), for letters, skips and the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).
-- **Platform and transports**: *What the platform hands in*, *Start and stop* (PLATFORM-START-001), *Health* (HEALTH-ASK-001, HEALTH-READY-001).
+- **Platform and transports**: *What the platform hands in*, *Start and stop* (PLATFORM-START-001), *Health* (PLATFORM-HEALTH-ASK-001, PLATFORM-HEALTH-READY-001).
