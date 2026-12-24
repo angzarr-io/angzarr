@@ -112,6 +112,34 @@ the store, not told from the events read. An ended stream still records that sen
 ended stream or a wiped root answers every new command and fact with an error that says which, before the business
 logic. Handlers are told of both (the bus). Wiping itself is Management's.
 
+## A cover as text
+Between components a cover is a message. Wherever a string is wanted, it has one text form, by the URI standard, RFC 3986:
+
+```text
+order/0192f3a4-5b6c-7d8e-9f01-23456789ab07            a stream
+order/0192f3a4-5b6c-7d8e-9f01-23456789ab07@trial      the same stream in the edition "trial"
+order/0192f3a4-5b6c-7d8e-9f01-23456789ab07#17         the event at sequence 17
+order/0192f3a4-5b6c-7d8e-9f01-23456789ab07@trial#17   the event at sequence 17 of that edition
+
+text      = aggregate "/" root [ "@" edition ] [ "#" sequence ]
+aggregate = ALPHA *( ALPHA / DIGIT / "-" / "_" )
+root      = the UUID, lowercase, with hyphens
+edition   = 1*( ALPHA / DIGIT / "-" / "." / "_" / "~" / "%" and two of 0-9, A-F )
+sequence  = a decimal number, with no leading zero
+```
+
+- **An aggregate's name** is limited to these characters, so it is never escaped `[proposed]`. A name declared with another
+  is refused when code is generated, and at a start.
+- **An edition's name** may hold any character. Those not listed are written as `%` and two capital digits for each byte of
+  their UTF-8: `a b/c` is `a%20b%2Fc`. Nothing else is escaped. Two names are the same only if their bytes are.
+- **Complete.** The text is a relative reference. Where a complete URI is needed, `angzarr:` stands before it. A reader takes
+  both, and they mean the same.
+- **One spelling.** Leaving `angzarr:` aside, two texts are equal exactly when they name the same stream or event. So a reader
+  refuses what a writer would not have written: a UUID in capitals, `%41` for `A`, `@` with nothing after it, a `?`. An
+  event's text is refused where a stream is wanted, and the other way round.
+- **On a command line** it needs no quotes in bash and in zsh as installed. A zsh with `EXTENDED_GLOB` set takes `#` for a
+  pattern, so an event's text is quoted there.
+
 ## What is kept about each message
 Each event names what caused it, where that came from, and the version of the business logic that decided. **One log
 line** is written each time a well-formed command or fact arrives, when its handling ends, not for each try inside it:
@@ -138,6 +166,9 @@ never with a sensitive value.
 | A bug alerts a person, though the client is told | Tell only the client | It will meet every client, and none may say so. |
 | Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. The cost: the call itself works in one process only, so code that uses it does not run unchanged between processes. |
 | A stream can be ended | Only wipe it, or leave it open | Without it angzarr and the handlers could not tell that a stream is finished. |
+| A text form beside the cover | The cover as a string on the wire | A message needs no parsing, and its fields are checked by type. |
+| `@` before the edition, `#` before the sequence | `?edition=trial` | Shells take `?` for a pattern. The cost: a few zsh users must quote an event's text. |
+| Few characters in an aggregate's name `[proposed]` | Any but `:`, escaped in the text | An author chooses the name, and it also stands in topics, paths and tables. The cost: an application with another name must change it. |
 | Business logic answers with all its events | Decide in steps, each on the state after the last | The coordinator cannot see steps, and one answer is easier to check. |
 
 ## Relies on
