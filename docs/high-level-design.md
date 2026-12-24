@@ -77,7 +77,7 @@ An event is identified by its cover and its sequence in the stream. Wherever a s
 | Message | Means | Can it be refused? |
 |---|---|---|
 | **Command** | a request to an aggregate to do something | yes |
-| **Fact** | something that already happened elsewhere, given to an aggregate to record | not by its business logic; angzarr rejects one that needs a value of a shredded subject |
+| **Fact** | something that already happened elsewhere, given to an aggregate to record | not by its business logic; angzarr rejects one that needs a value of a shredded subject, and one from outside that has a sensitive value but no id from its sender |
 | **Event** | what an aggregate recorded; never changed | no |
 
 | Component | Its business logic | The outside world |
@@ -174,7 +174,7 @@ After an interruption angzarr cannot know whether a reactor's last action took p
 The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference. Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
 
 ### Shredding destroys a key, and is recorded
-The key is destroyed first, so nothing can read the subject's values again; they then read as erased, and never as a failure. Then the shred is recorded, and each coordinator, as it hears of it, records a shred event in every stream of its own that held such a value. The event names the subject's id and nothing of its data, and reaches every handler as any other does, so that each erases its own copies. The caller is answered once the key is destroyed, and waits for nobody else. Destroying the key alone was the alternative; copies that handlers made in the clear would stay.
+The key is destroyed first, so nothing can read the subject's values again; they then read as erased, and never as a failure. Then the shred is recorded, and each coordinator, as it hears of it, records a shred event in every stream of its own that held such a value. The event names the subject's id and nothing of its data, and reaches every handler as any other does, so that each erases its own copies. The caller is answered once the key is destroyed, and waits for nobody else. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether every component has done its part; one that was away hears at the next shred, or when an operator has it caught up.
 
 ### A stream can be ended
 A person, or the aggregate itself, can end a stream. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; angzarr and the handlers could then not tell that a stream is finished.
