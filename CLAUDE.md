@@ -2,7 +2,7 @@
 
 One Cargo workspace for angzarr's Rust: the shared core (`angzarr-proto*`,
 `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordinator*`, `-reads`,
-`-yaml`, `-sealed`, `-store-transfer`, `-scenario-tags`), the client router (`angzarr-router`),
+`-yaml`, `-store-transfer`, `-scenario-tags`), the client router (`angzarr-router`),
 the in-process runtime (`angzarr-embedded*`, `angzarr-store-sqlite`,
 `sqlite-store-opener`) and the code generator (`angzarr-build`,
 `angzarr-codegen`, and its fixture apps `angzarr-build-*-app`). They were five repositories; their

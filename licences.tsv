@@ -14,7 +14,6 @@ angzarr-embedded-conformance	test-only: the coordinator-contract tier on the ker
 angzarr-scenario-tags	test-only: the scenario tags of a spec tier, and the check that each still holds
 angzarr-ports	the shared storage contract and its conformance suite
 angzarr-bus	components on tasks, and the hub that hands events to event handlers
-angzarr-sealed	a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers
 angzarr-yaml	a strict YAML subset
 angzarr-store-transfer	a store carried across a proto generation
 angzarr-proto	prost types of the wire contract
