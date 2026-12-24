@@ -77,8 +77,9 @@ health service. One that says "not ready" is given nothing and left running. One
 checks in a row, is ended and launched again, with pauses that grow up to the host's limit, and no limit on tries, and
 an alert at each try after a few quick ones. A child ends when its host does, even if the host crashes.
 
-**An upcaster** is described like a component: the old types it takes, and what it makes of each. Every path must end in
-types the component has now. It is asked only about the types it names, so current events never wait for it.
+**An upcaster** is described like a component: the old types it takes, and the one type it makes of each. Each old type
+must lead, by one path, to one type the component has now. For each event it is given it answers exactly one; any other
+answer is its bug. It is asked only about the types it names, so current events never wait for it.
 
 ## Start and stop
 **A start** checks that the parts fit, opens itself to calls, and goes on with the streams saved as waiting. It waits
@@ -171,7 +172,7 @@ An ingester turns an outside feed into facts. It is intended, and not designed y
 - **Handlers**, "A new name, and the alias" (HANDLER-NAME-001): until a projector runs distributed, an alias is for one process `[proposed]`.
 - **Store**, "A store from another release" (STORE-OPEN-002): which stores are refused. "When the store fails" (STORE-FAIL-001, -002):
   which failure is of which kind. "Reading": a stream, and the last sequence of each.
-- **Aggregates**, "State, snapshots and old events" (AGG-STATE-002): which snapshot is fit; "Forks, ended and wiped streams" (AGG-FORK-001): what a fork's events are.
+- **Aggregates**, "State, snapshots and old events" (AGG-STATE-002): which snapshot is fit, and why an old event becomes exactly one; "Forks, ended and wiped streams" (AGG-FORK-001): what a fork's events are.
 - **Management**, "How a call arrives": its calls come in through the same server.
 - **Sealing**, "Encrypting and opening": values are in the clear on the link to a business process, so the host secures it. SEAL-VALUE-002: what a reader sees.
 - **Code generation** (awaited): descriptions, the services, and the small program around logic in another language.
