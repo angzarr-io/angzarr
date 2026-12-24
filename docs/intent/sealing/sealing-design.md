@@ -92,7 +92,8 @@ value, so asking again finds the same streams. An export takes values and index 
 |---|---|
 | An event, in any stream, a flow's own included | Yes |
 | A fork that reads such an event from its parent | Yes, the fork records its own `[inferred]`: its handlers made copies too |
-| A snapshot, or what is kept for a projector or a reactor | No: its stream is already named by its events |
+| A snapshot | No: its stream is already named by its events |
+| What is kept for a projector or a reactor | No: its stream is named by its events, unless a reactor found the value outside (see What a shred cannot reach) |
 | A letter, or a message waiting in an outbox | No: it reads as erased, and its target then records an erased value |
 
 **What becomes of each.** Events stay as they are. A snapshot that held such a value goes in the write that records the purge event, because the state may have
@@ -116,7 +117,10 @@ is restored from an older copy, its shreds since then are asked for again before
 The author must keep these free of sensitive data, or erase them when given the purge event:
 - unmarked fields, a root, and an application's own error texts, which end up in letters and logs;
 - a projector's own storage, and what a projector published or a reactor sent outside. The value can no longer be read when the purge event comes, so
-  a handler must be able to find its copy by the stream, or by an id that says nothing by itself.
+  a handler must be able to find its copy by the stream, or by an id that says nothing by itself;
+- copies of a value that a reactor found outside and that no event of the stream it follows holds. angzarr's own copy, in the entry, reads as erased, but no
+  purge event tells the reactor, and in a purge build the unreadable bytes stay until the entry is replaced or its stream wiped. A reactor that keeps copies
+  outside first reports the value to that stream, in a message that is recorded there as an event; the purge event then comes to it like any other.
 
 ## Decisions
 | Decision | Refused | Why |
@@ -126,6 +130,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | One subject for each value | Several, any of which erases it | One value then has one key and one answer to "is it erased?". The cost: a value that concerns two is erased with only one of them. |
 | Between processes, the admin application asks every registered aggregate and lists each answer | The operator asks each one | A forgotten one would go unnoticed. The cost: one that never registered is not covered. |
 | Record the purge event in every stream concerned | Record it in one place, and let each handler work out what it concerns | It then arrives in order, like any event. The cost: a write for each stream. |
+| Only events name the streams that record the purge event | What is kept for a reactor names its stream too | It may lie in another process's store than the stream, which would then have to be told. The cost: a reactor reports what it found, or erases its outside copies unasked. |
 | Finish by asking again | Finish in the background | No sweep and no unfinished work to store. The cost: a caller that gives up leaves copies, and only it knows. |
 | An erased value is a value | A blank, or a failure | A blank passes for "never set"; a failure would stop every stream that holds the value. |
 | Encrypt nothing new for a shredded subject | Give it a new key | A late message would bring it back. The cost: what comes back needs a new id. |
