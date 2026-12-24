@@ -50,26 +50,26 @@ function's shape gives exactly one message, never none or several.
 **The version must differ whenever the logic does**: snapshots of any other version are dropped, and an unchanged number
 would keep a state that a mended release works out differently. So the build takes it from what it was made from, not from
 the package's number, which people forget to raise. The cost: snapshots are dropped after any rebuild from changed
-sources. It is the same whatever the language. The component answers with it unchanged, and its business logic is not
-involved.
+sources. The description is the same whatever the language. The component answers with it unchanged, and its business
+logic is not involved.
 
 **Functions to fill in.** One for each message a component takes, with that message's own type, and one for each further
 question its kind is asked, such as what follows a refusal, or whether an outside effect already happened. An aggregate
 and a process manager have one more for each event they record, which brings the state up to date; it may be left empty,
-but not left out, so an event added later cannot be forgotten. With the message each function is given its stream, the
-edition included, its cause, its sequence if it has one, and its time; a reactor also gets the key it passes outside. What
-a function may answer is a closed choice: the events or refusals declared for that command, the messages declared for that
-handler. A fact's function has no way to refuse. In a language that is checked before it runs, a wrong or a missing answer
-does not build. In one that is not, such as Python, a missing function stops the component from starting `[inferred]`, a
-function that ends without an answer has failed rather than answered nothing, and a wrong answer is caught by the
-coordinator, which checks every answer in any case, since logic may be written without the generator.
+but not left out, so an event added later cannot be forgotten. With the message each function is given its stream, its
+cause, its sequence if it has one, and its time; a reactor also gets the key it passes outside. What a function may answer
+is a closed choice: the events or refusals declared for that command, the messages declared for that handler. A fact's
+function has no way to refuse. In a language that is checked before it runs, a wrong or a missing answer does not build.
+In one that is not, such as Python, a missing function stops the component from starting `[inferred]`, a function that
+ends without an answer has failed rather than answered nothing, and a wrong answer is caught by the coordinator, which
+checks every answer in any case, since logic may be written without the generator.
 
 **Order matters in an answer.** Messages of one type to one stream must come in the same order each time the logic is
 asked, so never straight from a set or a hash map: after a crash the logic is asked again, and a message is known by its
 place among them. In another order one is done twice and another is lost. No language can check this, so the text beside
 each generated function says it.
 
- **The wiring** is one generated adapter for each component, between its gRPC service and these functions. It reads the
+**The wiring** is one generated adapter for each component, between its gRPC service and these functions. It reads the
 message, picks the function by the message's type, folds the events it was given into the state, and writes the answer. It
 is the same for a component in the application's own process. There is no router library beside it: the generator already
 knows every type, so nothing need be looked up or registered while running. The list of a project's components is
@@ -85,9 +85,9 @@ computed alike everywhere, and for good: another result would start a second str
 must not be sensitive data**: a root made from an email address points to its owner in every event, for ever, and no shred
 reaches it.
 
-**The typed client** gives a caller one function for each command and fact. The caller names the root, and may state an
-edition, an id and a sequence. A command's answer is accepted, with its events, or refused, with one of the refusals
-declared for it. A caller may name the handlers it waits for, of any kind; it is given what each answered, or its error.
+**The typed client** gives a caller one function for each command and fact. The caller names the root, and may state an id
+and a sequence. A command's answer is accepted, with its events, or refused, with one of the refusals declared for it. A
+caller may name the handlers it waits for, of any kind; it is given what each answered, or its error.
 
 **Sensitive values.** A marked field keeps its own type, and in the generated code it is held together with its subject:
 the application makes a sensitive value from two things, the value and the subject's id, and the id has a type of its own,
