@@ -17,14 +17,14 @@ target's coordinator. The words, and what a transient and a bug are, stand in th
 | **Handler** | A projector, policy, reactor or process manager. The aggregate it names is a kind, such as "order", not one order. What sends events to NATS is none of these, but waits and gets stuck as they do. |
 | **Stream** | One aggregate, root and edition. A fork is a stream of its own: handlers are given what the fork itself recorded, not its parent's events again. |
 | **Position** | How far one handler has got on one stream. A reactor's is always saved, even if its state is only in memory. |
-| **Mark** | A saved note beside the position: "this handler is not finished here", with the cause, and the target it waits for if there is one. |
-| **Letter** | A record of a failed event or message, for a person to replay or delete. Deleting it has the handler skip the event. |
+| **Mark** | A saved note beside the position: "this handler is not finished here", with the cause, and the target it waits for if there is one. A suspended stream on which something waits has one too. |
+| **Letter** | A record of a failed event or message, kept with the handler whose work it is, for an operator to replay or delete. Deleting it has the handler skip the event. |
 
 | Four ways to **wait** | Why | At a restart |
 |---|---|---|
 | **Tried again** | A transient, a crash or a hang among them | Tried again |
-| **Waiting for a person** | A bug | Still waits, until its letter is replayed or deleted |
-| **Suspended** | A person said so | Still waits, until a person resumes it |
+| **Waiting for an operator** | A bug | Still waits, until its letter is replayed or deleted |
+| **Suspended** | An operator said so | Still waits, until an operator resumes it |
 | **Left over at a stop** | The host's time ran out: an interruption, not a failure | Done at once, with no alert |
 
 ## How it works
@@ -45,25 +45,39 @@ flowchart LR
   turn -->|"position, or mark"| pos[("Handler's records")]
 ```
 
-**Who wants an event.** A handler is given the events of the aggregates it names. A stream new to it begins when it next
-has an event, or a person asks: at its first event, or the first since a start time its host sets.
+**Who wants an event.** A handler is given the events of the aggregates it names, if they are of a type it lists. Any
+other is passed over: the position moves on without a call `[proposed]`. angzarr's own events, which say that a stream
+was wiped, ended or had a subject shredded, are always given. A stream new to a handler begins when it next has an
+event, or an operator asks: at its first event, or the first since a start time its host sets.
 
 **What arrives is a hint.** A commit, a gRPC message or a NATS message all say the same thing: this stream has events up
 to here. The coordinator notes the stream once, however often it is told. It keeps no queue of events.
 
 **A turn.** A handler works on several streams at once, but each stream has one turn at a time. A turn reads the
-position, reads the store from there, and gives the handler one event. The next is given
-only when that one is handled. An event that arrives out of sequence is not given: its stream is brought up to date
-first, or, if something blocks it, the event waits behind that. A replay does not change the order either.
+position, reads the store from there, and gives the handler one event. The next is given only when that one is handled.
+The turn goes on until the stream is up to date, but gives up its place after any event if a caller is waiting for one.
+An event that arrives out of sequence is not given: its stream is brought up to date first, or, if something blocks it,
+the event waits behind that. A replay does not change the order either. If the position moved meanwhile, the answer is
+not saved: the turn reads again, and drops the answer if the event has been passed.
 
 **Handled** means that the handler has answered, and that each message it sent is answered by its target or saved for
 delivery. Normally the handler's coordinator calls the target and waits for its answer. A later event's message therefore
 cannot overtake an earlier one's.
 
 **Stuck.** A bug makes a stream stuck at once; a transient does after a few quick tries, each one logged. The mark is
-saved, a person is alerted, and that stream waits, for that handler alone. A transient, a crash or a hang included, is
-tried again, more slowly, without a limit, and each failed try alerts; monitoring groups alerts, the bus does not. Any
-other failure is a bug: a letter is kept and a person must act, who can have any stuck event skipped. A wipe ends it.
+saved, an operator is alerted, and that stream waits, for that handler alone. A transient is tried again, more slowly,
+without a limit, and each failed try alerts; monitoring groups alerts, the bus does not. Any other failure is a bug: a
+letter is kept and an operator must act, who can have any stuck event skipped. A wipe ends it.
+
+**A crash** is logic that ended without an answer: its process ended, or an exception was caught by nobody. So a plain
+coding fault that throws is tried again, with alerts, until it is mended. A server written without angzarr's library
+may turn such an exception into an error that explains nothing, and that is a bug. **A call given up**, at its
+deadline or at a stop, may still be running when the next one for its stream begins. Logic must stop when it is told
+that its call is over; angzarr cannot make it.
+
+**Letters that stop nothing.** Three letters are only a record, and the handler has gone on: of a command to a stream
+that was ended or wiped, of a fact that needs a shredded subject's value, and, with an outbox, of a refusal that the
+handler failed to take. Deleting one skips no event.
 
 **A caller who waits.** A call may name handlers, of any kind, and wait for their results. Before its events are
 written, it takes its place with each of them. The place holds nothing up: whichever turn handles them, the result goes
@@ -71,8 +85,14 @@ to the caller. Its turn is the next free one, ahead of the streams nobody waits 
 One that fails gives its error beside the others' results. A message back to the same stream is waited for, with the
 handlers of what it records; one to another stream is not. A time limit ends it. A repeat gets no earlier result.
 
-**Start and stop.** A start reads the marks and goes on with those streams. At a stop the bus works for the time the host
-allows, cuts off what still runs, marks every stream that is left, and names each to the host.
+Between processes the same holds, and no broker is part of it. The caller's coordinator asks each named handler's
+coordinator for the place, writes, and then tells each one the sequences, or that nothing was recorded, which gives the
+place back. What it tells is a hint like any other. One that does not answer does not hold up the write: the caller is
+given an error for it, and it hears of the events as if nobody waited.
+
+**Start and stop.** A start reads the marks and goes on with those streams, and sends what an outbox still holds. At a
+stop the bus works for the time the host allows, cuts off what still runs, marks every stream that is left, and names
+each to the host. The marks are one write, however many, and belong to that time.
 
 ## Transports
 
@@ -86,17 +106,19 @@ carries events, turns them to and from bytes, keeps no positions and decides not
 | Events it missed while away | Not sent later | Not sent later | Delivered, unless older than the host lets NATS keep them |
 
 **Only NATS is answered.** "Done" means the bus is now responsible, not that the event was handled: the position or the
-mark is saved. If neither can be saved, the answer is "again later". What sends events to NATS is a part of angzarr, not
-a component, and may carry any aggregate; while NATS is away, its streams are stuck like a handler's.
+mark is saved. If neither can be saved, the answer is "again later". A copy too damaged to say which stream it is of is
+"done", with an alert: to bring it again would not mend it. What sends events to NATS is a part of angzarr, not a
+component, and may carry any aggregate; while NATS is away, its streams are stuck like a handler's.
 
-**What can be left behind.** An event never tried has no mark: after a crash, while a gRPC handler was away, before a handler
-was added, when a second process on the same store commits, or when NATS drops it for its age. It waits for the stream's
-next event, or for a person, who can ask which streams are behind.
+**What can be left behind.** An event never tried has no mark: after a crash, while a gRPC handler was away, before a
+handler was added, when a second process on the same store commits, or when NATS drops it for its age. It waits for the
+stream's next event, or for an operator, who can ask which streams are behind.
 
 ## The outbox
 
-Without an outbox, the handler is asked again after a crash. A repeated message is recognised and dropped, but if the
-handler now answers differently, both answers stand.
+Without an outbox, the handler is asked again after a crash. A repeated message is recognised and dropped if it recorded
+something; one that was refused is decided again, and may now be accepted. If the handler now answers differently, both
+answers stand.
 
 A host may give a handler's coordinator an outbox. It keeps the handler's messages, in the same write as the position and
 in the handler's own event store, and sends them afterwards. Each is kept until its target has answered, and none overtakes
@@ -108,8 +130,13 @@ The interface leaves room for a backend that cannot join the store's write.
 | Decision | Refused | Why |
 |---|---|---|
 | Read the store from the position | Keep and sort arriving events in memory | One mechanism covers gaps, repeats and order. The cost is reading the store. |
-| Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. The book can hold several, so this may change later. |
-| Save a mark only when a stream is stuck or left over | Save a note for each event on its way | Normal running writes nothing extra. The cost: what was never tried waits. |
+| Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. |
+| Save a mark only when a stream is stuck, left over or suspended | Save a note for each event on its way | Normal running writes nothing extra. The cost: what was never tried waits. |
+| Pass over a type the handler does not list `[proposed]` | Give every event of the aggregate | Logic need not answer for what it does not follow. The cost: a release that lists more types is given them only from its position on. |
+| Give up on a call at its deadline | Wait until it ends | One hang would hold its stream for ever. The cost: two calls for one stream may overlap. |
+| An exception that nobody caught is a crash | It is a bug | angzarr cannot tell a passing cause from a fault. The cost: a plain fault is tried without end, and alerts. |
+| When the store cannot be read, as when its owner is away, no stream is stuck: turns wait, and a broker is told "again later" `[inferred]` | Mark each stream | It is one failure, already told, not one for each stream. |
+| Ask a handler's coordinator for the caller's place directly | Let the broker bring the events | A broker holds back what follows on too much unanswered. The caller would wait for others' backlog. |
 | Keep messages in the event store | Keep them in files | One write covers position and messages. |
 | Take a caller's place before its events are written | After, but before they are announced | A turn already running can read a written event before it is announced. |
 | Tell a broker "done" once the mark is saved | Leave a stuck event with the broker | Brokers count attempts and give up. The bus must not. |
@@ -117,14 +144,19 @@ The interface leaves room for a backend that cannot join the store's write.
 
 ## Relies on
 
-- Position, mark, letter and the outbox's messages are saved in one write; a position moves only from the value read.
-  A read shows every event the bus was told of, and says where a purge or a fork left a gap (Store).
-- A handler's failure says: transient or bug. A crash, or no answer in time, is a transient (Running business code).
-- An event is identified by its cover and sequence; a command or fact also has an id. A repeat is recognised by that id
-  and not applied again: it is answered as already applied, with its events, without a projection already made. A
-  handler's message sent again keeps its id. A target tells a refusal from a failure, and logs each outcome (Aggregates).
-- A projector's missing entry is rebuilt, never beside a turn on its stream (Projectors).
-- A person can list what is behind, replay, delete, skip, backfill, suspend and resume (Management). Marks are
-  shown to people; while the disk is full no turn begins (Readiness).
-- The host gives tasks, a clock and connections, and runs one copy of each handler (Host). NATS redelivers to a durable
-  consumer what it has not acknowledged (JetStream documentation, Consumers).
+- **Store**, *Writing* (STORE-KEEP-002, -003): position, mark, letter, entry and outbox messages land in one write,
+  only on the position read; so do all marks of a stop. *Reading* (STORE-READ-001): a read shows every event the bus
+  was told of. *When the store fails* (STORE-FAIL-001): while it cannot be written, no turn begins.
+- **Aggregates**, *Repeats and conflicts* (AGG-REPEAT-001): a repeat is known by its id; the bus sends a message again
+  under the same one. *Failures* (AGG-FAIL-001): a target tells a refusal from a transient and from a bug. *Forks,
+  ended and wiped streams* (AGG-OVER-001): the answer of a stream that is over is final.
+- **Handlers**, *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001): what is sent, and who
+  is told of a refusal. *The entry* (HANDLER-ENTRY-002): a missing one is made again, never beside a turn on its
+  stream. *Wipes, ends and shreds* (HANDLER-WIPE-001): a handler is given a wipe, and nothing older.
+- **Sealing**, *Shredding a subject* (SEAL-SHRED-005): a fact that needs a shredded value leaves a letter.
+- **Management**, *Looking* and *Acting* (MANAGE-SEE-001, -003, MANAGE-REPLAY-001, MANAGE-SKIP-001): an operator sees
+  what waits and what is behind, replays, skips, backfills and suspends. No replay runs during a suspension.
+- **Host and transports**, *Business logic, wherever it is* (HOST-FAIL-001): which failure is a transient. *Start and
+  stop* (HOST-STOP-001): the time of a stop. *What the host hands in* (HOST-GIVEN-001): tasks, clock and connections.
+- **Code generation**, *What an author declares*: the types a handler lists.
+- NATS brings a lasting consumer again what it has not answered (JetStream documentation, Consumers).
