@@ -154,7 +154,7 @@ Components pass messages to each other through their coordinators, never directl
 
 The host makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process, or a broker. NATS is the first broker.
+- **The bus**: in process, gRPC to another process, or a broker. NATS is the first broker, and RabbitMQ is next.
 - **The store**: SQLite is the first, and Postgres is next.
 
 Both are interfaces, and what stands behind them can be exchanged. More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr.
