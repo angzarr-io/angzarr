@@ -126,9 +126,20 @@ and a starter project in that language's own manner; the small client library; a
 for every language, which cover the rules here and the calls that each kind of component must answer. Nothing else changes,
 neither the declarations, nor the descriptions, nor angzarr itself.
 
-Until then, business logic in such a language implements the plain gRPC service with the standard tools, and hands over the
-description that the generator made. That is more work, and everything still holds. `[proposed]` The generator and all the
-client libraries stand in one repository and carry one version, so a change to the contract reaches them all in one commit.
+Until then, business logic in such a language implements the plain gRPC service with the standard tools, and hands over
+the description that the generator made. That is more work, and everything still holds.
+
+**One repository** holds the specification, the runtime, the generator, the client libraries and the examples, laid out by
+kind and then language: `src/spec`, `src/runtime/rust`, `src/generator/rust`, `src/client/python`, `src/example/python`.
+Each language's directory is an ordinary project of that language, with its own tools, and reads the definitions and the
+shared scenarios where they stand. So a change to the contract, the template that uses it, every library and the scenario
+that proves them are one commit.
+
+**One version for all.** A release gives everything the same number, so one number means one contract and one behaviour in
+every language. The price: a mended fault in one library releases them all, most of them unchanged; a break in one is a
+major version for all. Go needs a tag of its own beside the common one. A new project names a released version, so what the
+generator writes there moves on in the commit after a release. Rust, Python, Go and C++ can be used from the tag alone;
+Java, C# and TypeScript must be published to their package registries before an application can use them.
 
 ## A new project
 One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and a small
@@ -150,7 +161,8 @@ loses nothing.
 | A sensitive value is made only together with its subject | The subject is named elsewhere, or worked out from the stream | One message may hold values of several subjects, and none can be forgotten. The cost: the application names one each time. |
 | JSON forms as a module to call | Part of what is always generated; none at all | Applications build on it, and angzarr does not need it. The cost: a part kept for its users alone. |
 | Rust and Python first, the other languages after | Every language at once; Rust alone | Two show that it works across languages, at the least cost. The cost: until then the others write their own wiring. |
-| One repository for the generator and every client library `[proposed]` | One repository for each language | They cannot fall out of step. The cost: that repository builds and tests with every language's tools. |
+| One repository for the specification, the runtime, the generator, every client library and the examples | One for each language, each with a version and a changelog of its own | A change to the contract would be a commit and a release in each, and "all pass the same scenarios" true only once the last had followed. The cost: such a change is built and tested with every language's tools, and the version is shared. |
+| Laid out by kind, then language | `src/main/{language}` and `src/test/{language}`; language first | Go and Rust keep their inner tests beside the code. By kind, what must stay alike stands side by side. |
 | Generation never touches a starter file again | It adds missing functions to the author's file | The build already names what is missing. Editing an author's code is a program of its own. |
 
 ## Relies on
