@@ -98,8 +98,11 @@ value, so asking again finds the same streams. An export takes values and index 
 **What becomes of each.** Events stay as they are. A snapshot that held such a value goes in the write that records the purge event, because the state may have
 worked something out from the value; it is made again from the events. What angzarr keeps for a handler stays, with the values erased. In a purge build the
 values that nobody can open go too: each coordinator deletes those in its own store when it records the purge event or hands it to its handler `[inferred]`.
-Sensitive values are therefore stored beside their event, not inside it: in the event store itself, but so that files could hold them later without a change
-that anyone else sees.
+
+**Room for large values.** Sensitive values are stored beside their event, not inside it, in the event store itself. Two things may come later without changing
+this, and neither is built. Values could lie elsewhere, such as in files: each is then located by a URI whose scheme names the backend, as
+`io.angzarr.transport.distributed.v1.PayloadReference` already does for a payload that travels apart from its message. And a value could be kept apart only
+because it is large, unencrypted: that is a second mark on the same mechanism.
 
 **Searching.** Encrypted values cannot be searched, before a shred or after. A projector may build a searchable read model from the opened values, and must take
 a subject out of it when given the purge event. The opaque id, event types, times, sequences and every unmarked field stay, and stay searchable.
@@ -132,6 +135,8 @@ The author must keep these free of sensitive data, or erase them when given the 
 | A reactor asks for a shred by the ordinary call | A message that a handler declares, as for a wipe | One handler's bug could erase many subjects for good, and it would be one thing more to build. |
 | Mark single fields, one level deep | Mark whole events, or values inside values | An event stays routable, and one shred never hides another subject's value. What is given up can be written with one marked field, or two side by side. |
 | Keep the values in the event store, beside the events | In files, or a store of their own | They are saved in the event's own write. The cost: a large value makes the store large. |
+| Locate a value kept elsewhere, once that is possible, by a URI, as `PayloadReference` does | An interface of its own for such values | One way of locating serves both. The cost: a value that moves needs a new URI. |
+| Leave room for large unencrypted values, as a second mark | Include the mark now; include it together with files | Nobody uses it yet, and it needs no other mechanism. The cost: until then a large value stays in its event. |
 | Drop the snapshot | Keep it, as is done for handlers | It can be made again; what a reactor remembers cannot. |
 | No lookup by an encrypted value | A searchable fingerprint beside it | A fingerprint of an email identifies its owner, and would outlive the key. |
 
