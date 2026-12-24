@@ -1,6 +1,6 @@
 # High-Level Design: angzarr
 
-This page says what angzarr should be, which may differ from what is built. Lines marked `[inferred]` are not yet confirmed by the owner.
+This page says what angzarr should be, which may differ from what is built.
 
 ## Problem
 
@@ -27,7 +27,7 @@ The application writes small pieces of business logic: what to decide, and how t
 ## Target Users
 
 - **Teams building applications** in any language, who write business logic and choose how it is hosted. The first users are ctxloom, taskloom and cherenkov, which prove angzarr embedded in one process.
-- **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not. `[inferred]`
+- **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not.
 
 ## Goals
 
@@ -175,7 +175,7 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transients or bugs
-A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person: after a corrected release they replay it, or have the handler skip it. A restart does neither. Logic that crashes or hangs on the same event again and again is a bug too `[inferred]`. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender. Once a failure is a bug, or a transient has outlasted a few quick tries, angzarr alerts as loudly as it can, at every failure. Grouping and quieting alerts is monitoring's work.
+A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person: after a corrected release they replay it, or have the handler skip it. A restart does neither. Logic that crashes or hangs is retried like any transient, and alerts like one. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender. Once a failure is a bug, or a transient has outlasted a few quick tries, angzarr alerts as loudly as it can, at every failure. Grouping and quieting alerts is monitoring's work.
 
 ### A stuck stream waits, and says so
 While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message until it is handled, or a person has the handler skip it. No failure stops a whole handler; only a person may suspend one.
