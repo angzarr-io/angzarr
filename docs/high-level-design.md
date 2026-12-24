@@ -97,7 +97,7 @@ An event is known by its cover and its number in the stream, its **sequence**. A
 |---|---|---|
 | **Aggregate** | decides on commands, records events | none: it is fed facts and data from it, in messages, and decides on what it knows |
 | **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
-| **Policy** | turns an event of its aggregate into commands or facts for any other; remembers nothing | none |
+| **Policy** | turns an event of its aggregate into commands or facts for others; remembers nothing | none |
 | **Process manager** | the same, across several aggregates and steps; remembers where it is. Elsewhere often called a saga | none |
 | **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
 | **Ingester** | turns an outside feed into facts | reads from it; never writes to it |
@@ -132,7 +132,7 @@ flowchart LR
   reactor -->|"3. fact"| order
 ```
 
-- **A policy** sends to another aggregate, never back to the one whose event it answers. What an aggregate does next is its own to decide.
+- **A policy** sends onward, not back into the stream whose event it answers: what that stream does next is for its own aggregate to decide. Two things may go back: the news that what it sent was refused, as a fact, and a delete. Another stream of the same aggregate is like any other target.
 - **A process manager** works across aggregates. It hears the events of several, here Order and Payment, remembers how far the whole has got, and sends to several, here Stock and Shipping.
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
 - **A projector** is a handler like the other three, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)
