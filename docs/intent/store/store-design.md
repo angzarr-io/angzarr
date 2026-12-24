@@ -182,9 +182,9 @@ store or on its DLQ stays there until it is sent; it is then answered as done.
 
 **The bytes.** Once the delete is saved, nobody who starts to read can see what it removed. But a database only marks removed content as free, and the
 file would still show it. So SQLite is told to overwrite it, in its log too: at once or, while somebody still reads, by the next delete or when its
-last connection closes. The answer says whether that is done yet. The same holds for what a shred deletes. On Postgres this is its operator's task.
+last connection closes. The answer to a delete does not say whether that is done yet. The same holds for what a shred deletes. On Postgres this is its operator's task.
 
-**Copies made earlier** are the platform's to delete, and the answer says that too: backups, exports, the copy made before an update, events that a
+**Copies made earlier** are the platform's to delete, and the answer does not name them: backups, exports, the copy made before an update, events that a
 broker still keeps, in its DLQ too, and dead letters that a monitoring tool took over. Putting one back brings the stream back, unnoticed.
 
 ## Decisions

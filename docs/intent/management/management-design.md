@@ -47,8 +47,8 @@ since it holds only components that made themselves known.
 | Act | What the operator names | What the operator is told | Whose effect |
 |---|---|---|---|
 | **Replay** | a dead letter, or all of one handler or of one stream | handled; or failed again, and why; or suspended, and nothing was tried | Bus |
-| **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
-| **Suspend, resume** | a handler, and one stream or all of one aggregate | what may still run; that it goes on | Bus |
+| **Backfill** *(planned)* | a handler, and one stream or all | how each stream ended | Bus |
+| **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | what may still run; that it goes on | Bus |
 | **Forget a handler** | the handler's name | beforehand, what would go; then, that it is gone | this part |
 | **Move an alias** | the alias and the projector | which projector it stands for now | Handlers |
 | **End, or delete, a stream** | the stream; handlers to wait for, if any; for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |

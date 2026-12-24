@@ -158,7 +158,7 @@ still recorded in it, but it takes no new command or fact.
 declares it. Its events are removed, in a delete build only. The business logic is not asked. The call may name handlers
 to wait for, as for an end, and state the expected sequence, since a program that prunes chose the stream
 by what it saw. The answer `[proposed]` is one of these: *deleted*, by this call or an earlier one, with what each named
-handler answered and what may be left (Store); *no such stream* or *moved on*, and nothing was changed;
+handler answered (what may be left elsewhere, or for a while in the file: Store); *no such stream* or *moved on*, and nothing was changed;
 or *not enabled in this build*.
 
 **Afterwards** every new command and fact gets an error that says which of the two happened, before the business logic.
