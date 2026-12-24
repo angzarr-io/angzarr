@@ -31,11 +31,11 @@ projector may, since it decides nothing; no order is promised between them. All 
 may run elsewhere.
 
 **Sending.** The business logic answers with messages, each with a payload and a root. The aggregate follows from the
-message's type, or from the cover where the type is unknown here. The coordinator adds the rest: edition, correlation, id,
-cause, and how deep the chain of reactions is; a long chain is measured, never stopped. A command may state the sequence its
-handler expects, and should when the handler knows it; its type then says what happens if it is outdated. A handler declares
-the types it sends. One not declared, one without a root, or a fact that states a sequence is its bug, found before any of
-the answer is sent. A message that its target cannot read or does not know is its bug too, not a refusal; what other targets
+message's type, or from the cover where the type is unknown here. The coordinator adds the rest: correlation, id, cause, and
+how deep the chain of reactions is; a long chain is measured, never stopped. A command may state the sequence its handler
+expects, and should when the handler knows it; its type then says what happens if it is outdated. A handler declares the
+types it sends. One not declared, one without a root, or a fact that states a sequence is its bug, found before any of the
+answer is sent. A message that its target cannot read or does not know is its bug too, not a refusal; what other targets
 took before it stands. Only a policy may not send to the stream whose event it answers, but for a fact that answers a
 refusal.
 
@@ -57,8 +57,7 @@ recorded, so nobody reads of a decision whose messages were lost. The cost: afte
 target was away, it may decide differently, and what was already sent stands. The correlation id says which flow an event
 belongs to; any other way is still open. Events of different aggregates come in no fixed order, so one that finds no flow is
 given with an empty memory: recording something begins the flow. A flow that has ended or was wiped takes no more: an event
-for it is logged and passed over. In a fork it is given what the flow has there, if anything: the flow need not be forked
-first. Asked for later, that fork is refused, as something is there already. `[proposed]`
+for it is logged and passed over.
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before it acts its own logic
 is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages and a
@@ -71,13 +70,14 @@ entry. One that had arrived does no harm. If a crash came between the act and it
 that still brings them. Charge a card, crash, answer "already done" with nothing, and the order never learns that it was
 paid. An outbox does not help, as it saves the messages only after the act.
 
-**An act that is only slow** can be done twice without any crash: the host gives up a call that takes too long, and the
-reactor is asked again before the first act shows outside. The author closes this: the act gets a shorter time limit than the
-host's, and passes outside the key that angzarr hands over, the same for every try of one event.
+**An act that is only slow** can be done twice without any crash, when the reactor runs in another process: the host gives
+up a call that takes too long, and the reactor is asked again before the first act shows outside. The author closes this:
+the act gets a shorter time limit than the host's, and passes outside the key that angzarr hands over, the same for every
+try of one event.
 
 ## The entry
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
-apart for each handler and edition. An answer made on an entry replaced meanwhile is not kept: the handler is asked again.
+apart for each handler. An answer made on an entry replaced meanwhile is not kept: the handler is asked again.
 This happens only with an outbox, whose messages are then not sent. The host chooses where each handler's live, the logic
 being the same; the documentation warns about transient ones.
 
@@ -106,9 +106,8 @@ kind answers.
 
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
 host's publisher; whoever needs to hear back is a reactor. A projector keeps a model or publishes, not both, so no old news
-goes out when a memory is lost. A crash can publish an event twice, under the same id. What is published from a fork names
-the edition in its id and its source, so nobody takes it for the main history's. A corrected publisher gets a new name with a
-start time, and the old one is taken away.
+goes out when a memory is lost. A crash can publish an event twice, under the same id. A corrected publisher gets a new name
+with a start time, and the old one is taken away.
 
 ## A new name, and the alias
 A corrected projector gets a new name and is backfilled beside the old one. The readers use an alias: one saved record that
@@ -117,30 +116,22 @@ call, while everything runs. The person first learns on how many streams the new
 together, from the old model to the new. Aliases are for projectors only: a sending handler under a new name would send
 everything again under new ids. The application itself moves the readers of a projector's own storage.
 
-## Forks
-Every kind is given what the fork itself recorded, not its parent's events again; the cover names the edition. **The author
-must look at it**: a reactor could act on an imaginary order. Messages and what is kept stay in that fork. A projector's
-entry is first made from the parent's events before the fork, never copied from the parent's entry; the cover then names the
-fork `[inferred]`. A reactor's starts empty. A projector with its own storage is given the fork's own events only, and takes
-what came before from its own rows.
-
 ## Wipes, ends and shreds
-**Told of a wipe.** A wipe is the last event of its stream. Every handler of the stream is given it in place of the events it
-had not reached, and so for each fork that goes with it. A fork may be wiped alone: then nobody hears of the other streams.
-What angzarr kept for it beside the stream is already gone: the entry, the unsent messages and the letters, those for other
-streams too, and for a suspended handler too. An answer still being made is dropped, but for messages already taken. What it
-answers to the wipe itself is sent as usual. **Sending one** is declared; without purge it is only logged.
+**Told of a wipe.** A wipe is the last event of its stream. Every handler of the stream is given it in place of the events
+it had not reached. What angzarr kept for it beside the stream is already gone: the entry, the unsent messages and the
+letters, those for other streams too, and for a suspended handler too. An answer still being made is dropped, but for
+messages already taken. What it answers to the wipe itself is sent as usual. **Sending one** is declared; without purge it
+is only logged.
 
 **A handler whose records are in another store** cannot see the wipe from there: they go when it is told. Until then a
 message it had saved may still be sent, and a lookup may still answer from its entry. For such handlers the wipe is complete
 only when each has answered, so whoever wipes names them in the call.
 
 **Told of an end.** An end is an event too, given after all others but a later shred. Nothing is cleared. A process manager
-is told in every flow that holds an event because of that stream, in that edition; what a forked flow reads from its parent
-counts. angzarr finds them in its store. One flow that fails does not keep the others from being told: the letter comes when
-all have been, and a skip gives up only those that failed. A caller who named the process manager gets a result or an error
-for each flow. The same holds for a wipe, and what a flow recorded stays. For a flow that has itself ended or was wiped, it
-is only logged.
+is told in every flow that holds an event because of that stream. angzarr finds them in its store. One flow that fails does
+not keep the others from being told: the letter comes when all have been, and a skip gives up only those that failed. A
+caller who named the process manager gets a result or an error for each flow. The same holds for a wipe, and what a flow
+recorded stays. For a flow that has itself ended or was wiped, it is only logged.
 
 **Given a shred.** Every stream that held a sensitive value of the shredded subject records a sensitive-data purge event,
 which names the subject by its id. It reaches every kind of handler as any event does, and a process manager as an end does.
@@ -162,10 +153,8 @@ each answers, or its error is given. One not named that was away hears when it i
 | A policy may not send to the stream it answers | It may | That is a decision of the stream's own aggregate, and invites loops `[inferred]` |
 | A message is known by its target, type and place among those | Its place in the whole answer; or a name that the author gives | A corrected handler would repeat or lose messages; a name is one more thing to write, and a careless one does the same damage |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
-| In a fork a flow has only what the fork holds | The event waits until a person forks the flow | Nothing hangs. The cost: what the flow knows on the main history is not seen |
 | A caller may wait for all four kinds | For projectors only | It learns who has heard of a wipe or a shred |
 | A transient reactor starts empty after a restart | Load its entry from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
-| The author looks at the edition | angzarr holds back effects in a fork | angzarr cannot see an outside effect |
 
 ## Relies on
 - One event in each call, in order; failures and waiting (Bus). Sequences, repeats found by id, and an old event brought into
