@@ -65,8 +65,8 @@ each by itself `[proposed]`.
 Each stream is reported as it ends, and one that fails does not stop the others. If the operator ends the call, what has not begun is not done
 `[proposed]`.
 
-**Delete letters.** A letter can be deleted if it is processed, or if nothing else can settle it, as with a rejected fact that nobody wants recorded:
-its letter is the only copy. Any other delete is refused with "replay it". Otherwise a failure could vanish while its event is still to be
+**Delete letters.** A letter can be deleted if it is processed, or if nothing else can settle it. That is so for a rejected fact that
+nobody wants recorded, whose letter is the only copy; and for a handler's delete that the target's build cannot do, and then the unsent delete goes too. Any other delete is refused with "replay it". Otherwise a failure could vanish while its event is still to be
 handled.
 
 **Backfill** gives a handler all that it is behind on, for one stream or for each. A handler that sends or acts does so for every old event since its
@@ -79,7 +79,7 @@ failures or crashes (Bus); an operator resumes the handler once the corrected re
 
 **Forget a handler** removes all that is kept under the name of one that no longer exists: positions, entries, letters, unsent deletes, suspensions
 and its place on the saved list. Events are not touched. It is refused while the handler is part of the running application. Under the same name a
-handler would begin anew.
+handler would begin anew. Distributed, nobody has the store of such a handler open any more, so the supplied program does it, run once on that store.
 
 **End, delete, shred.** None can be undone, and asking "are you sure" is the operator's tool's. An end or a delete stands whatever the named handlers
 answer. Before a shred, *is it deleted* tells whether anything is recorded for that subject; a yes means that its id may be mistyped. Afterwards ask

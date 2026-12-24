@@ -116,6 +116,10 @@ key. It is served whenever the store can be read, also while the logic is down.
 | Key lives | Unknown | The key store is asked again, since a shred may have come between. If the key still lives, the value is lost. For an event that is a permanent failure, unless its stream was deleted; it never passes for erased |
 | One of the two is away | The call fails | None yet |
 
+**A value that is lost or damaged** stops its stream for every handler that needs it, and no release mends that. If a backup
+does not bring it back, the way out is to shred its subject: the value then reads as erased, and the stream goes on. The
+cost is every other value of that subject.
+
 **While one of them is away**, or if the platform supplied no key store, an event that holds a sensitive value waits, with
 what follows it in its stream, an alert and no letter, and goes on by itself. So does an event whose answer holds one
 while there is no key store. A caller is told to try again. A target that cannot fetch the values of a command or fact

@@ -89,7 +89,7 @@ what was deleted cannot be read again. The shared tests check a driver as a whol
 **Moving to another.** An export is one whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing, and
 gives the same store again: everything in *What is kept*, letters with their ids, deleted marks, and each event in the format it was written in.
 - An import into a store that holds anything is refused, since two histories cannot be merged.
-- An export is refused while deletes are unsent, since both stores would send them `[proposed]`. One that failed for good needs an operator first.
+- An export is refused while deletes are unsent, since both stores would send them `[proposed]`. One that failed for good needs an operator first, who has it sent again or deletes its letter, and the delete with it.
 - Keys are never in an export, so a value whose key was destroyed stays unreadable.
 - A store moves whole, and cannot be split among components on the way `[proposed]`.
 

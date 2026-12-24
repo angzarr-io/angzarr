@@ -43,6 +43,9 @@ handler's error too, not a refusal; what other targets took before it stands. A 
 to any stream, the one whose event it answers included. angzarr does not look for messages that go round in circles; the author
 sees to that.
 
+**A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
+is an alert, no letter, and the event counts as handled `[proposed]`. One such target must not stop a handler that serves all.
+
 **A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
 with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
 error, because angzarr never corrects the number, and for a command that its target cannot record because the subject of a
@@ -141,7 +144,7 @@ for messages already taken.
 last: it is saved together with the position, and sent when every other message of the answer has been dealt with, after a
 crash too `[proposed]`. It states no sequence, and the logic is not told what became of it. *No such stream* and *deleted
 before* count as done. A build that cannot delete does not send it, and logs that; if only the target's build cannot, that
-leaves a letter `[proposed]`.
+leaves a letter `[proposed]`, which an operator may delete, and the unsent delete with it (Management).
 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
 Nothing is cleared.
