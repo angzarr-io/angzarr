@@ -65,9 +65,15 @@ are given the event as usual, and the answer does not speak for them; Management
 each stream has the same id every time `[inferred]`, so nothing is recorded twice. A named handler that had not handled it does so now; one that had is "already
 handled", which is what the caller hoped for.
 
-**Afterwards** nothing new can be encrypted for that person. A command that needs it is refused. A fact has already happened, so it is recorded with the value
-erased, whoever sends it. A handler whose answer needs it for anything else has a bug, and its stream waits. An old event that its upcaster turns into one with
-a personal value reads as erased. A person who returns is given a new id by the application.
+**Afterwards** nothing new can be encrypted for that person. A command that needs it is refused. A handler whose answer needs it, but for a fact it sends, has a
+bug, and its stream waits. An old event that its upcaster turns into one with a personal value reads as erased. A person who returns is given a new id by the
+application.
+
+**A late fact** that needs it, such as a payment reported after the shred, is rejected by angzarr, not by the business logic, by the coordinator that finds the
+key gone. Its sender is told, and told that sending it again does not help. That coordinator keeps the fact as a letter without the person's values, and alerts.
+A client's fact is kept too, though a client's failed messages otherwise are not: this one did happen, and its sender cannot mend it. The same fact sent again
+is the same letter. If a handler sent it, the letter is with that handler; the rejection is final, so the event counts as handled and nothing waits
+`[inferred]`. An operator who replays the letter has the fact recorded with the values erased; one who deletes it lets it go.
 
 ## The index
 Each event store keeps, for each person's key, where values encrypted with it are, written in the same write as the value. A shred reads that person's part of
@@ -108,7 +114,8 @@ The author must keep these free of personal data, or erase them when given the p
 | Record the purge event in every stream concerned | Record it in one place, and let each handler work out what it concerns | It then arrives in order, like any event. The cost: a write for each stream. |
 | Finish by asking again | Finish in the background | No sweep and no unfinished work to store. The cost: a caller that gives up leaves copies, and only it knows. |
 | An erased value is a value | A blank, or a failure | A blank passes for "never set"; a failure would stop every stream the person was in. |
-| Encrypt nothing new for a shredded person | Give them a new key | A late message would bring them back. The cost: a late fact loses the value. |
+| Encrypt nothing new for a shredded person | Give them a new key | A late message would bring them back. A refused command costs its sender a try. |
+| Reject a late fact, and keep it as a letter without the person's values | Record it at once with the values erased; have its stream wait | Something came about a person who asked to be forgotten, so an operator decides whether it is kept. The cost: until then the record lacks something that happened, and a replayed fact stands after later ones. |
 | Name the person in the purge event | Say only that something was shredded | A stream may tell of several people. The cost: the id stays for ever, so it must say nothing by itself. |
 | Drop the snapshot | Keep it, as is done for handlers | It can be made again; what a reactor remembers cannot. |
 | No lookup by an encrypted value | A searchable fingerprint beside it | A fingerprint of an email identifies its owner, and would outlive the key. |
@@ -118,12 +125,14 @@ The author must keep these free of personal data, or erase them when given the p
 |---|---|---|
 | Aggregates | Repeats and conflicts, AGG-REPEAT-001 | Asking again records nothing twice |
 | Aggregates | Forks, ended streams and wiped roots, AGG-OVER-001 | An ended stream takes the purge event, though no other message |
-| Aggregates | From arrival to answer, AGG-DECIDE-002 | A fact is never refused, so its value is recorded erased |
+| Aggregates | From arrival to answer, AGG-DECIDE-002 | The business logic refuses no fact; here it is angzarr that rejects one |
+| Aggregates | Failures, AGG-FAIL-001 | A late fact is the one failed message of a client that is kept |
 | Aggregates | State, snapshots and old events, AGG-STATE-001, -002 | An erased value counts as read; a dropped snapshot changes no decision |
 | Bus | A caller who waits, BUS-CALL-001, -002 | Each named handler's answer or error; "already handled" is a success |
+| Bus | How it works, BUS-ORDER-003 | A rejected fact is an answered one, as for a stream that is over, so nothing waits |
 | Bus | Stuck, BUS-STUCK-002 | A key store that is away is a transient |
 | Handlers | Wipes, ends and shreds; The entry, HANDLER-SHRED-001, -READ-002 | Gives the purge event to each handler and flow; a lookup opens values |
 | Store | One write; Moving to another; Wiping, STORE-KEEP-002, -MOVE-001, -WIPE-001, -002 | Values and index are saved, exported and wiped with their stream; what a shred deletes is overwritten too |
-| Management | Acting; Looking, MANAGE-BACKFILL-001 | Passes the request to every aggregate; shows who has not had the event, and gives it to them |
+| Management | Acting; Looking, MANAGE-BACKFILL-001 | Passes the request to every aggregate; shows who has not had the event, and gives it to them; replays and deletes the letter |
 | Code generation | What an author declares | The mark on a field; "erased" as a value of its own |
 | Host and transports | What a call says, HOST-CALL-001; reading events | Values reach business logic opened, over a link the host secures, and a reader of events unopened |
