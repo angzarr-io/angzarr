@@ -27,7 +27,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 | **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry); with none declared, the state is a type of the author's own, made from the events each time `[inferred]` | the name keeps its place in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
 | **An event** | the one aggregate or process manager that records it | the aggregate a handler follows is worked out from it |
-| **A handler** | the events it follows, and the messages it sends, a wipe included; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
+| **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
 | **A field** | that it names the message's stream; that it holds a sensitive value | generated code can then address, and seal, the message |
 
 A handler lists the events it follows, as it lists what it sends. An event says nothing about who follows it, so a
@@ -35,7 +35,9 @@ reaction is added without touching the aggregate. Everything that can be worked 
 well: two statements of one thing can disagree.
 
 A command, a fact and a refusal stand in the package of their aggregate: together they are its contract. Its state may
-stand elsewhere, so that it can change without a new version of the commands.
+stand elsewhere, so that it can change without a new version of the commands. A fact that any aggregate may take, such
+as the scheduler's, names no aggregate: it stands in its sender's package, and each aggregate that takes it lists it
+among its facts `[proposed]`.
 
 A projector that declares a state answers that state, and one that declares none may instead answer messages to publish,
 in the type that angzarr has for that. So nobody declares what a projector publishes, and it cannot do both. An ingester
@@ -87,47 +89,34 @@ be looked up or registered while running. The list of a project's components is 
 each, so one that was added and not connected does not build, or does not start. The functions need no gRPC library;
 only the wiring of a component in another process uses one.
 
-**Addressing.** Where an author marked the field that names a message's stream, the generated code takes the root from it.
-If the marked field is empty, the message names no stream and is refused. Where none is marked, it asks for a root of the
-target's aggregate; a root of another does not build, or, in a language not checked before it runs, is refused when it is
-given. The marked field holds either the root itself or, if it is text, a business key from which the root is computed.
-Whether a message goes out as a command or a fact follows from its declaration. A root made from a business key is
-computed alike everywhere, and for good: another result would start a second stream for the same thing. **A business key
-must not be sensitive data**: a root made from an email address points to its owner in every event, for ever, and no shred
-reaches it.
+**Addressing.** Where an author marked the field that names a message's stream, the generated code takes the root from
+it. If the marked field is empty, the message names no stream and is refused. Where none is marked, it asks for a root
+of the target's aggregate, or, for a fact that any aggregate may take, for the aggregate too `[proposed]`; a root of
+another does not build, or, in a language not checked before it runs, is refused when it is given. The marked field
+holds either the root itself or, if it is text, a business key from which the root is computed. Whether a message goes
+out as a command or a fact follows from its declaration. A root made from a business key is computed alike everywhere,
+and for good: another result would start a second stream for the same thing. **A business key must not be sensitive
+data**: a root made from an email address points to its owner in every event, for ever, and no shred reaches it.
 
 **The typed client** gives a caller one function for each command and fact. The caller names the root, and may state an
 id and a sequence. A command's answer is accepted, with its events, or refused, with one of the refusals declared for
 it. A caller may name the handlers it waits for, of any kind; it is given what each answered, or its error.
 
-**Sensitive values.** In the generated code a marked field of type `T` is a `Sealed<T>` in Rust, and the like in Python:
-either held, with the value and its subject, or erased, with its subject. So its type tells the author that it is
-sensitive; taking the value out is one plain step. A field that was never set is absent, which is neither. Printing or
-logging one shows neither value nor subject. One is made from two things, the value and the subject's id, and the id has
-a type of its own, so the two cannot be mixed up. There is no way to make one from the value alone, so logic that names
-no subject does not build in a language that is checked before it runs; in any other, the coordinator refuses the value.
-The same holds for a caller that sends one in a command. The value leaves beside the message, with its subject, and its
-field stays empty, so nothing has to be searched for.
+**Sensitive values.** In the generated code a marked field is a `Sealed`, which holds the value and its subject, or says
+that it is erased; its shape is Sealing's. One is made only from both, the value and the subject's id, and the id has a
+type of its own. So logic that names no subject does not build in a language that is checked before it runs; in any
+other, the coordinator refuses the value. The same holds for a caller that sends one in a command. The generated wiring
+moves the value out of the message and beside it.
 
-**A marked field that is filled in directly is refused.** The description names the sensitive fields by number, as it
-names the root field, for every message that the component takes, records, sends or has kept for it. The generator writes
-them there from the marks. The coordinator looks at those fields alone, and refuses a message in which one is filled in,
-before anything is stored, with an error that names the field. It holds in every language, for logic written without the
-generator too, if it hands over the generated description. A component whose description names none is not covered, and
-neither is a message inside a field that may hold any type: nothing tells the coordinator of the mark.
+**The marks go into the description**, for every message that the component takes, records, sends or has kept for it, as
+the root field does: by number, and for a field inside another message by the path of numbers down to it `[proposed]`.
+From these the coordinator finds a marked field that was filled in directly, and refuses the message, also when the
+logic was written without the generator but hands over the generated description. A message inside a field that may hold
+any type is not covered: nothing tells of its mark.
 
-**Marks inside messages.** A marked field in a message within a message, single or repeated, is named by its path: the
-number of each field on the way down, and its own. The coordinator looks into every element of a repeated one. A message
-type that contains itself has no such path, so a mark in one is refused at generation. `[proposed]`
-
-A marked list or map is one value of one subject. Data of several subjects goes into a repeated message with the mark
-inside it, and each value there names its own. Who reads a message finds the value, or that it was erased, or, where
-events are only shown, that it is there but closed; none of these looks like a field that was never set. A mark is never
-added to a message type that was ever released, a command's or a fact's included: one release would take for clear what
-another takes for marked, and old events hold the value in the clear. The marked field comes in a new type, and for an
-event an upcaster names the subject `[proposed]`. Generation cannot see the past, so this is the author's duty; a full
-marked field met in an old event is a bug, by its own name. A mark is refused on a root, on anything below a map's
-value, inside another marked value, in a type that contains itself, and in a refusal.
+A mark is refused on a root, on anything below a map's value, inside another marked value, in a refusal, and in a type
+that contains itself, which has no such path. That a mark is never added to a released type is the author's duty, since
+generation cannot see the past; a full marked field met in an old event is a bug, by its own name.
 
 **JSON forms** of messages can be generated by a library module that an application may call. angzarr itself does not use
 it.
@@ -150,7 +139,7 @@ Small: only what is the same in every generated file, or what a caller of any ag
 - **It reads a failed call**: what went wrong, by its stable name, whether sending the same message again may help, and
   whether it may have been recorded. A connection that fails and a time limit that runs out read the same way, whichever
   side noticed.
-- **It holds the type `Sealed`**, and moves such values between a message and its coordinator.
+- **It holds the type `Sealed`.**
 - **It gives a command its id**, unless the caller has set one.
 - **It encodes maps in one order**, so that the same fact, sent again, is the same bytes and is known by its hash.
 
@@ -226,10 +215,10 @@ edits. A message added later shows up as a function that the build, or the start
 | Generated wiring for each component | A router library in each language | Nothing hand-written is left to drift between languages. The cost: more generated lines. |
 | The generator refuses, and the coordinator checks too | Only one of them | The generator is early; the coordinator also holds for logic written without it. |
 | Both sides declare that two events do not conflict | One side is enough | Whoever changes either event sees the promise. The cost: one more line. |
-| A sensitive field keeps its own type and is marked | A wrapper message for every sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send the value in the clear, so every library passes one shared test, and the coordinator checks. |
-| Business logic gets the value in `Sealed` | The bare value; a reference | Its type says that it is sensitive. The cost: one step to take it out. |
+| A sensitive field keeps its own type in the definition, and is marked | A wrapper message for every sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test, and the coordinator checks. |
+
 | A sensitive value is made only together with its subject | The subject is named elsewhere, or worked out from the stream | One message may hold values of several subjects, and none can be forgotten. The cost: the application names one each time. |
-| The coordinator refuses a marked field that is filled in, looking only at the fields that the description names | It trusts the generated code; it searches each message for marks | One forgotten value would be stored in the clear for good. The cost: a look at each marked field; a hand-written description that names none is not covered. |
+
 | A mark inside another message is named by its path `[proposed]` | No marks inside other messages | Data of several subjects needs a repeated message with the mark inside. The cost: the coordinator walks down those paths. |
 | A command gets a random id when it is built, unless the caller sets one | The caller must state one; none, with a warning when the outcome is unknown | Sending the same message again is then always safe, gRPC's own retry included. The cost: a command that is built anew needs an id of the caller's own. |
 | A fact's id is optional, and required where its type has a marked field `[proposed]` | Required for every fact; optional for all, and refused only when sent | Most facts need nothing more, and the refusal is met while writing. The cost: it is asked for even when the marked field is left unset. |
@@ -253,7 +242,8 @@ edits. A message added later shows up as a function that the build, or the start
   given one there. "Repeats and conflicts" says how a fact without one gets its id, and when it is refused.
 - **Handlers**, "What each kind is asked, and answers", HANDLER-FOLLOW-001: how many aggregates a kind may follow, which
   is refused here. HANDLER-SEND-002, HANDLER-REFUSED-001, HANDLER-ACT-001: the calls each kind must answer.
-- **Handlers**, "Wipes, ends and shreds", HANDLER-SHRED-001: every handler is given a shred, and what a letter does.
+- **Handlers**, "Deletes, ends and shreds", HANDLER-DELETE-001, HANDLER-END-001, HANDLER-SHRED-001: every handler is
+  given each of the three. HANDLER-DELETE-002: a handler's own delete is declared.
 - **Aggregates**, "A cover as text": the text form, and which spellings are refused.
 - **Handlers**, "Reading a projector", HANDLER-READ-001: a projector keeps a read model or publishes; whether it
   declares a state decides which.
@@ -262,10 +252,10 @@ edits. A message added later shows up as a function that the build, or the start
 - **Bus**, "How it works", BUS-ORDER-001: one event in each call, so a handler's function takes one, always.
   BUS-CALL-001: what a caller that waits is given. BUS-ORDER-002: a message is known by its place in the answer, so the
   order must hold.
-- **Sealing**, "A value's life", SEAL-VALUE-001, SEAL-VALUE-002, SEAL-ERASED-001: what a subject is, what is done with
-  the value, and who sees it closed. SEAL-SHRED-001: destroying the key reaches only marked values, so never a root.
-  Here it is only kept apart, its marks are checked, and its field is named to the coordinator, whose refusal is
-  SEAL-VALUE-001's.
+- **Sealing**, "Marking", "What the logic is given", SEAL-VALUE-001, SEAL-ERASED-001: what may be marked, the rule about
+  released types, what `Sealed` offers, and the coordinator's refusal. "The shred", SEAL-SHRED-001: it reaches only
+  marked values, so never a root; no handler can send one.
+- **Scheduler**, "How it works": the fact that any aggregate may take.
 - **Host**, "Business logic, wherever it is", HOST-DESC-001: asking for the description, and refusing an unfit one.
   HOST-START-001: one name used by two separate builds. HOST-CHILD-001: what the program around logic in another
   language must do. HOST-GIVEN-001: random numbers come from the host. HOST-CALL-001: what a call hands over, which each
