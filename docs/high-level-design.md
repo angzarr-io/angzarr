@@ -25,7 +25,7 @@ The application writes small pieces of business logic: what to decide, and how t
 
 - **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader sends a command to learn something, and no command writes a read model.
-- **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
+- **Aggregates decide, and stay pure.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events. The decision rests on the message and the stream alone, so the same question always gets the same answer.
 - **Components pass messages.** Whatever reacts to events is a **handler**. It is told of events, and reacts with commands and facts.
 - **"What if" is a question you can ask.** An **edition** is a named what-if beside the real history. Someone changes or invents data in it, and the same business logic works out all that follows, without touching what really happened. It is planned, and built after the rest.
 - **The system is eventually consistent.** A handler that missed something catches up on one stream when that stream's next event arrives, or when a person asks for it; the host's options can bring it back sooner.
@@ -93,7 +93,7 @@ An event is known by its cover and its number in the stream, its **sequence**. A
 
 | Component | Its business logic | What it does with the outside world |
 |---|---|---|
-| **Aggregate** | decides on commands, records events | may read from it; never writes to it |
+| **Aggregate** | decides on commands, records events | none: it decides only on the message it is given and what its stream has recorded |
 | **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
 | **Policy** | turns an event of its aggregate into commands or facts for any other; remembers nothing | none |
 | **Process manager** | the same, across several aggregates and steps; remembers where it is. Elsewhere often called a saga | none |
