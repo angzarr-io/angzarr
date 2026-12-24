@@ -85,9 +85,10 @@ computed alike everywhere, and for good: another result would start a second str
 must not be sensitive data**: a root made from an email address points to its owner in every event, for ever, and no shred
 reaches it.
 
-**The typed client** gives a caller one function for each command and fact. The caller names the root, and may state an id
-and a sequence. A command's answer is accepted, with its events, or refused, with one of the refusals declared for it. A
-caller may name the handlers it waits for, of any kind; it is given what each answered, or its error.
+**The typed client** gives a caller one function for each command and fact. The caller names the root, and may state an
+id, which a fact always needs `[proposed]`, and a sequence. A command's answer is accepted, with its events, or refused,
+with one of the refusals declared for it. A caller may name the handlers it waits for, of any kind; it is given what each
+answered, or its error.
 
 **Sensitive values.** A marked field keeps its own type, and in the generated code it is held together with its subject:
 the application makes a sensitive value from two things, the value and the subject's id, and the id has a type of its own,
@@ -136,13 +137,25 @@ Small: only what is the same in every generated file, or what a caller of any ag
   whether it may have been recorded. A connection that fails and a time limit that runs out read the same way, whichever
   side noticed.
 - **It holds the type of a sensitive value**, and moves such values between a message and its coordinator.
+- **It gives a message its id**, unless the caller has set one.
 
-It has no connection of its own: a caller hands it one, set up as that caller likes. It reads no settings and never sends
-again by itself; gRPC can do that, if the caller sets it up, and only for messages that carry an id. It adds nothing to a
-message that the caller did not state. After a call that was cut off nobody knows whether the message was recorded. Under
-the same id, sending it again does no harm. Without an id it would be a new message, and be done twice, so the library
-then does not advise it. Reading events back needs no library: that is a plain gRPC service. Business logic is functions
-from values to values, so its tests need no helpers.
+**What the caller hands it.** A connection, set up as the caller likes, and a source of random numbers; the client makes
+neither. A new project passes the language's own source, so nobody has to write that line. It reads no settings and never
+sends again by itself; gRPC can do that, if the caller sets it up.
+
+**The id.** Building a message and sending it are two steps, and the id is made in the first. So a message in hand can be
+sent again, by the caller or by gRPC, and is never done twice, even when nobody knows whether the first attempt was
+recorded. Nothing else is added that the caller left out: a sequence or a correlation that nobody chose would be taken as
+chosen, and a sequence is judged; an id is only compared.
+
+A command that is built anew, after a crash or by a second click, gets a new random id and is another command. Whoever
+must recognise it as the same sets an id of their own, such as the number of the form that was sent. **A fact is
+different:** what it reports has an identity already, in the system that reported it, and that system may report it again.
+A random id would record it twice. So a fact is not built without an id that its caller names; one that nothing outside
+identifies is given a random one on purpose. `[proposed]`
+
+Reading events back needs no library: that is a plain gRPC service. Business logic is functions from values to values, so
+its tests need no helpers.
 
 ## Languages
 The generator is one program, in Rust, with one reading of the declarations and one output for each language. Rust and
@@ -196,6 +209,8 @@ A message added later shows up as a function that the build, or the start, says 
 | A sensitive value is made only together with its subject | The subject is named elsewhere, or worked out from the stream | One message may hold values of several subjects, and none can be forgotten. The cost: the application names one each time. |
 | The coordinator refuses a marked field that is filled in, looking only at the fields that the description names | It trusts the generated code; it searches each message for marks | One forgotten value would be stored in the clear for good. The cost: a look at each marked field; a hand-written description that names none is not covered. |
 | A mark inside another message is named by its path `[proposed]` | No marks inside other messages | Data of several subjects needs a repeated message with the mark inside. The cost: the coordinator walks down those paths. |
+| A command gets a random id when it is built, unless the caller sets one | The caller must state one; none, with a warning when the outcome is unknown | Sending the same message again is then always safe, gRPC's own retry included. The cost: a command that is built anew needs an id of the caller's own. |
+| A fact's caller must name its id `[proposed]` | A random one, as for a command | The outside system may report the same thing again. The cost: one more thing to write for each fact. |
 | JSON forms as a module to call | Part of what is always generated; none at all | Applications build on it, and angzarr does not need it. The cost: a part kept for its users alone. |
 | Rust and Python first, the other languages after | Every language at once; Rust alone | Two show that it works across languages, at the least cost. The cost: until then the others write their own wiring. |
 | One repository for the specification, the runtime, the generator, every client library and the examples | One for each language, each with a version and a changelog of its own | A change to the contract would be a commit and a release in each, and "all pass the same scenarios" true only once the last had followed. The cost: such a change is built and tested with every language's tools, and the version is shared. |
@@ -208,7 +223,9 @@ A message added later shows up as a function that the build, or the start, says 
 - **Aggregates**, "From arrival to answer", AGG-DECIDE-002 and -003: what is declared is what is checked; a fact is
   never refused. "Repeats and conflicts", AGG-SEQ-001: the three things an outdated command can meet. "What is kept
   about each message", AGG-RECORD-001: the version in the description is the one written on events. AGG-STATE-002: any
-  other version drops a snapshot. AGG-FAIL-001: the library passes on whether to send again.
+  other version drops a snapshot. AGG-FAIL-001: the library passes on whether to send again. AGG-REPEAT-001: the same id
+  is the same message; the id is only compared. A message without one, sent by a caller without the library, is still
+  given one there.
 - **Handlers**, "What each kind is asked, and answers", HANDLER-FOLLOW-001: how many aggregates a kind may follow, which
   is refused here. HANDLER-SEND-002, HANDLER-REFUSED-001, HANDLER-ACT-001: the calls each kind must answer.
 - **Handlers**, "Reading a projector", HANDLER-READ-001: a projector keeps a read model or publishes; whether it
@@ -220,9 +237,10 @@ A message added later shows up as a function that the build, or the start, says 
   order must hold.
 - **Sealing**, "A value's life", SEAL-VALUE-001, SEAL-VALUE-002, SEAL-ERASED-001: what a subject is, what is done with
   the value, and who sees it closed. SEAL-SHRED-001: destroying the key reaches only marked values, so never a root.
-  Here it is only kept apart, its marks are checked, and its field is named to the coordinator, whose refusal is SEAL-VALUE-001's.
+  Here it is only kept apart, its marks are checked, and its field is named to the coordinator, whose refusal is
+  SEAL-VALUE-001's.
 - **Host**, "Business logic, wherever it is", HOST-DESC-001: asking for the description, and refusing an unfit one.
   HOST-START-001: one name used by two separate builds. HOST-CHILD-001: what the program around logic in another
-  language must do. HOST-CALL-001: what a call hands over, which each function here is given. HOST-UPCAST-001:
-  upcasters. HOST-WIRE-001: how formats may change.
+  language must do. HOST-GIVEN-001: random numbers come from the host. HOST-CALL-001: what a call hands over, which each
+  function here is given. HOST-UPCAST-001: upcasters. HOST-WIRE-001: how formats may change.
 - **Host**, "Reading events": the plain service that makes a query library needless.
