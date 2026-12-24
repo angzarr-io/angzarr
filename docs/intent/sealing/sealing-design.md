@@ -37,7 +37,9 @@ flowchart LR
 
 **Marking.** The author marks the field, and the business logic names a subject with each value. A marked list is one value of one subject; data of several
 subjects goes into a repeated message, with the mark inside it. A value without a subject is the logic's bug, and nothing is recorded: it could never be erased.
-A field marked only later protects only later events; what is already stored in the clear can only be wiped.
+A field marked only later protects only later events; what is already stored in the clear can only be wiped. A whole event cannot be marked, nor a marked value
+put inside another; both could be added later. An event that is sensitive throughout has one marked field that holds everything, and two values of different
+subjects stand side by side.
 
 **Choosing a subject** is the application's; angzarr treats all alike. Everything of one subject becomes unreadable together and for good, so the subject should
 be something that is over when it is shredded: the contract, not the company, when a contract ends. Its id must differ from every other subject's of any kind,
@@ -59,7 +61,8 @@ that was lost without a shred, or a damaged value, is a bug. So the key store mu
 aggregate finds its own streams in the index and has each record the purge event, which carries the subject's id. The business logic is not asked, for nothing
 is left to refuse. An ended stream records it too, and so does a process manager's flow that recorded such a value. The event gives no reason; its correlation
 leads back to the request. In one process the request goes to every aggregate; between processes the admin application asks every aggregate registered with it
-and lists each one's answer. The later ones find the key already gone.
+and lists each one's answer. The later ones find the key already gone. Business logic has no message of its own for this: a reactor that must shred makes the
+same call as an operator.
 
 **What the call waits for.** The caller may name handlers of any kind, as in any waiting call. A name that nobody knows is refused before anything is done. For
 each stream, the answer holds what each named handler that follows it answered to the purge event, or its error. A handler that is behind is first given what it
@@ -82,8 +85,8 @@ is the same letter. If a handler sent it, the letter is with that handler; the r
 
 ## The index
 Each event store keeps, for each subject's key, where values encrypted with it are, written in the same write as the value. A shred reads that subject's part of
-it and never searches the store. An event's entry in it goes only when its stream is wiped, not when a shred deletes the value, so asking again finds the same
-streams. An export takes values and index along, and never a key.
+it and never searches the store. An event's entry in it goes only when its stream is wiped, a fork wiped alone taking only its own, not when a shred deletes the
+value, so asking again finds the same streams. An export takes values and index along, and never a key.
 
 | Place | Names a stream that records the purge event? |
 |---|---|
@@ -95,7 +98,8 @@ streams. An export takes values and index along, and never a key.
 **What becomes of each.** Events stay as they are. A snapshot that held such a value goes in the write that records the purge event, because the state may have
 worked something out from the value; it is made again from the events. What angzarr keeps for a handler stays, with the values erased. In a purge build the
 values that nobody can open go too: each coordinator deletes those in its own store when it records the purge event or hands it to its handler `[inferred]`.
-Sensitive values are therefore stored beside their event, not inside it.
+Sensitive values are therefore stored beside their event, not inside it: in the event store itself, but so that files could hold them later without a change
+that anyone else sees.
 
 **Searching.** Encrypted values cannot be searched, before a shred or after. A projector may build a searchable read model from the opened values, and must take
 a subject out of it when given the purge event. The opaque id, event types, times, sequences and every unmarked field stay, and stay searchable.
@@ -124,6 +128,10 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Encrypt nothing new for a shredded subject | Give it a new key | A late message would bring it back. The cost: what comes back needs a new id. |
 | Reject a late fact, and keep it as a letter without the subject's values | Record it at once with the values erased; have its stream wait | It concerns something that was meant to be gone, so an operator decides whether it is kept. The cost: until then the record lacks something that happened, and a replayed fact stands after later ones. |
 | The purge event carries the subject's opaque id | It says only that something was shredded; or it lists the erased values | A stream may tell of several subjects, and a handler must know whose copies to erase. The cost: the id stays for ever, so it must say nothing by itself. |
+| Sensitive values stay closed in the events and messages that an answer carries, and are read in a read model | Open them to the sender | Copies would end up where a shred cannot reach. The cost: a sender that needs the value names a projector. |
+| A reactor asks for a shred by the ordinary call | A message that a handler declares, as for a wipe | One handler's bug could erase many subjects for good, and it would be one thing more to build. |
+| Mark single fields, one level deep | Mark whole events, or values inside values | An event stays routable, and one shred never hides another subject's value. What is given up can be written with one marked field, or two side by side. |
+| Keep the values in the event store, beside the events | In files, or a store of their own | They are saved in the event's own write. The cost: a large value makes the store large. |
 | Drop the snapshot | Keep it, as is done for handlers | It can be made again; what a reactor remembers cannot. |
 | No lookup by an encrypted value | A searchable fingerprint beside it | A fingerprint of an email identifies its owner, and would outlive the key. |
 
@@ -131,7 +139,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Part | Heading, rule | What this part does with it |
 |---|---|---|
 | Aggregates | Repeats and conflicts, AGG-REPEAT-001 | Asking again records nothing twice |
-| Aggregates | Forks, ended streams and wiped roots, AGG-OVER-001 | An ended stream takes the purge event, though no other message |
+| Aggregates | Forks, ended and wiped streams, AGG-OVER-001 | An ended stream takes the purge event, though no other message |
 | Aggregates | From arrival to answer, AGG-DECIDE-002 | The business logic refuses no fact; here it is angzarr that rejects one |
 | Aggregates | Failures, AGG-FAIL-001 | A late fact is the one failed message of a client that is kept |
 | Aggregates | State, snapshots and old events, AGG-STATE-001, -002 | An erased value counts as read; a dropped snapshot changes no decision |
