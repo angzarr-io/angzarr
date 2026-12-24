@@ -67,6 +67,9 @@ and a new entry. Without an answer nothing is done, and that is an ordinary fail
 may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
 So the act is handed a key, the same for every try of one event, by which the outside can recognise it.
 
+**A reactor does one act for each event.** Two acts are two reactors, each with a key, tries and letters of its own, so that
+one can fail without the other. If the second must follow the first, it follows an event that the first one's message led to.
+
 **"Already done" must bring all that is still owed:** the entry, and every message of the act that may not have arrived. One
 that had arrived does no harm. After a crash between the act and its messages, only this answer still brings them.
 
@@ -160,6 +163,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
+| A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
 | A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
 | A shred reaches a process manager in the flows that the stream touched `[proposed]` | By its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
 | A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |
