@@ -86,10 +86,10 @@ there the platform chooses, and the logic is the same:
 | May be lost | at any time: at a restart, or for want of room `[proposed]`; it is loaded again when needed | no |
 | Suits | early work, short streams, low traffic | long streams, many lookups |
 
-**The position is not part of the entry.** It is always saved in the store, also for a projector whose entries are only
-in memory, and for a reactor that has none. So a reactor always knows which sequences it has finished, and no restart,
-replay or catch-up makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this
-already done?* is asked first. A reactor without an entry has to ask the outside, or be idempotent.
+**The position is not part of the entry.** It is always saved in the store, also for a projector whose entries are only in
+memory, and for a reactor that has none. So a reactor always knows which sequences it has finished, and no restart, replay or
+catch-up makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this already
+done?* is asked first. A reactor without an entry has to ask the outside, or be idempotent.
 
 **Loading.** A projector's missing entry is made by giving it the stream again from where it began, but for events that an
 operator had it skip. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The

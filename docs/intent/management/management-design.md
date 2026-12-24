@@ -32,7 +32,8 @@ there too.
 
 The first two cost the same however long the history is. *What is behind* compares every stream of an aggregate with the handler's positions, at a
 moment when the store may bear it least. So it runs only when asked. It reads no event. So a stream whose last event is older than the handler's start
-time is counted as never begun, though it holds nothing for this handler. Only this look finds a stream that is behind without a letter, as when a broker dropped its events.
+time is counted as never begun, though it holds nothing for this handler. Only this look finds a stream that is behind without a letter, as when a
+broker dropped its events.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed, backfilled and made to skip like a handler.
 
@@ -78,10 +79,10 @@ as if it had erased its copy `[proposed]`.
 **Backfill** gives a handler all that it is behind on, for one stream or for each. A handler that sends or acts does so for every old event since its
 start time, also on the streams it never began. So the operator is told their number first `[proposed]`. A stream that is suspended is left as it is.
 
-**Suspend.** A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the platform's time, with
-the calls that may still run `[proposed]`. Operators share it: any of them can end it. A stream can also be suspended together with its aggregate, and
-a resume ends only the suspension it names. The bus sets one itself when too many streams of a handler are stopped by permanent failures or crashes (Bus);
-an operator resumes the handler once the corrected release runs. Meanwhile a skip is possible, and a replay is not.
+**Suspend.** A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the platform's time,
+with the calls that may still run `[proposed]`. Operators share it: any of them can end it. A stream can also be suspended together with its
+aggregate, and a resume ends only the suspension it names. The bus sets one itself when too many streams of a handler are stopped by permanent
+failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile a skip is possible, and a replay is not.
 
 **End, delete, shred.** None can be undone, and asking "are you sure" is the operator's tool's. An end or a delete stands whatever the named handlers
 answer. Before a shred, *is it deleted* tells whether anything is recorded for that subject; a yes means that its id may be mistyped. Afterwards ask
@@ -101,8 +102,7 @@ and is itself asked what it can do, by gRPC reflection. One that has been silent
 only the components that are running.
 
 angzarr does not check who asks. Whoever runs the application must put that check in front, since these calls can erase data. The supplied program
-answers them on a port of their own (Platform). With what tool an
-operator acts, and who supplies the admin application, is `[open]`.
+answers them on a port of their own (Platform). With what tool an operator acts, and who supplies the admin application, is `[open]`.
 
 ## Decisions
 | Decision | Refused | Why |

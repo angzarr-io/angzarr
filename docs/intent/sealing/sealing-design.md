@@ -101,9 +101,9 @@ never a key.
 
 ## The claim check
 **A value is fetched by one gRPC call, Get**: many random names in; for each the bytes, or that the name is unknown.
-Each store's coordinator serves it to other coordinators, for the values that it stored, and no other process goes around it; in one process it
-is a plain call. The service does not know what it carries: no type, subject, stream or key. It is served whenever the
-store can be read, also while the logic is down.
+Each store's coordinator serves it to other coordinators, for the values that it stored, and no other process goes
+around it; in one process it is a plain call. The service does not know what it carries: no type, subject, stream or
+key. It is served whenever the store can be read, also while the logic is down.
 
 **Values lie in a table of the event store.** Files, Redis, S3 or GCS can stand behind the same call later.
 
@@ -155,8 +155,8 @@ letter (Code generation). Where they hold none, unwritten code does nothing and 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled
 the shred. A coordinator that missed the event hears of it when a broker or the saved unfinished list brings it (Bus);
-else at the next shred, or when an operator has it catch up. Until then its streams are not told, and the
-bytes stay, unreadable.
+else at the next shred, or when an operator has it catch up. Until then its streams are not told, and the bytes stay,
+unreadable.
 
 **Afterwards** nothing new can be encrypted for that subject; the application gives a new id to whatever comes back.
 If a command's events need a new value for that subject, the command gets angzarr's own error, which is final and says
@@ -172,9 +172,9 @@ an alert, and the same fact again is the same letter. A handler's fact leaves th
 event counts as handled `[inferred]`. An operator who replays the letter has the fact recorded with the value erased,
 and so is what the aggregate's own logic adds for that subject `[inferred]`; one who deletes it lets the fact go.
 
-**What is left.** No encrypted bytes stay but in backups and copies, and in space not yet overwritten. If an older key store
-is put back, a value whose bytes are still there can be read again; one whose bytes are gone counts as lost, and its stream
-waits. Asking for the shreds again mends both; *Shreds* lists them.
+**What is left.** No encrypted bytes stay but in backups and copies, and in space not yet overwritten. If an older key
+store is put back, a value whose bytes are still there can be read again; one whose bytes are gone counts as lost, and
+its stream waits. Asking for the shreds again mends both; *Shreds* lists them.
 
 ## Two looks
 **IsShredded**, for subjects: is the key destroyed? The key store answers yes or no. **IsDeleted**, for subjects or

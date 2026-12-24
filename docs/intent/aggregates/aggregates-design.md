@@ -83,10 +83,11 @@ expected sequence.
 **The outside id** must name what happened, not what it happened to: the capture, not the payment. The sender keeps the
 ids of several outside systems apart, since an id counts within one stream `[proposed]`.
 
-**The hash of a fact's parts** is a name-based UUID (version 5), as a stream's root is when it is made from a business key. It covers the stream, the fact's type, and the fields that the author marked as the parts of the id `[proposed]`: the payment's
-number and the attempt, say. Nothing else counts, so the time of sending may differ. The target's coordinator makes it,
-so all languages agree `[proposed]`. The parts must tell apart what may rightly be reported twice: if a price change is known by the new
-price alone, a later return to an earlier price is taken for a repeat, and lost.
+**The hash of a fact's parts** is a name-based UUID (version 5), as a stream's root is when it is made from a business
+key. It covers the stream, the fact's type, and the fields that the author marked as the parts of the id `[proposed]`:
+the payment's number and the attempt, say. Nothing else counts, so the time of sending may differ. The target's
+coordinator makes it, so all languages agree `[proposed]`. The parts must tell apart what may rightly be reported twice:
+if a price change is known by the new price alone, a later return to an earlier price is taken for a repeat, and lost.
 
 **A client's command without an id** is refused as malformed, before anything is stored, with an error that says why. So
 is a fact with neither an id nor marked fields that hold something `[proposed]`.

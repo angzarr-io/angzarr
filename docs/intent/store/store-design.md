@@ -59,9 +59,8 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted.
 
 **The unfinished list.** The write that records events or deletes a stream also saves the stream's name for each handler, unless the platform turned
-that off. The name goes with the write that saves the position at the end of the
-stream, or a letter; if the handler keeps its records elsewhere, in a write of its own. It stays if it names a later sequence than the handler has
-read. The rest is the bus's (*Stops and crashes*).
+that off. The name goes with the write that saves the position at the end of the stream, or a letter; if the handler keeps its records elsewhere, in a
+write of its own. It stays if it names a later sequence than the handler has read. The rest is the bus's (*Stops and crashes*).
 
 **Only on what was read.** Business logic may be slow, so nothing is locked while it decides. Instead, a write says how long the stream it adds to
 was, where the handler's position was, and which entry the handler was given. If any of these has changed or gone, in this process or another, the
@@ -117,8 +116,9 @@ updated, holds what the present tables have no place for, or is found damaged. A
 and the refusal says why, and whether an older release can help. The six earliest export formats are refused in the same way. Opening does not search
 for damage.
 
-**A store that is only away or full** keeps no application from starting, since it comes back. The application answers "try again", alerts, and keeps trying. If the store then proves to be one that must be refused, the application stops and says why. A server that was lost while the application ran is asked for
-its format again first; if that has changed, the application stops too, and updates nothing `[proposed]`.
+**A store that is only away or full** keeps no application from starting, since it comes back. The application answers "try again", alerts, and keeps
+trying. If the store then proves to be one that must be refused, the application stops and says why. A server that was lost while the application ran
+is asked for its format again first; if that has changed, the application stops too, and updates nothing `[proposed]`.
 
 ## When the store fails
 | What | A caller who needs it is told | Its handlers | The application reports |
@@ -144,8 +144,8 @@ A write that hangs is reported too. A restart helps if it is our own, and does n
 ## Deleting a stream
 Deleting frees what is no longer needed or wanted. Personal data is erased by a shred instead (Sealing), which reaches every store.
 
-Only a **delete build** holds the code that removes events. Any other build says that deleting is not enabled, removes nothing, and still knows
-which streams were deleted before. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
+Only a **delete build** holds the code that removes events. Any other build says that deleting is not enabled, removes nothing, and still knows which
+streams were deleted before. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
 - its events, its snapshot, and every handler's entry and skipped sequences for it;

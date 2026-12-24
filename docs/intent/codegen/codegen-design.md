@@ -28,7 +28,7 @@ as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there to
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
 | **An event** | the one aggregate or process manager that records it | the aggregate a handler follows is worked out from it |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
-| **A field** | that it names the message's stream; that it holds a sensitive value | generated code can then address, and seal, the message |
+| **A field** | that it names the message's stream; that it holds a sensitive value; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
 An event says nothing about who follows it, so a reaction is added without touching the aggregate. Everything that can
 be worked out is worked out, and cannot be stated as well: two statements of one thing can disagree. The aggregates that
@@ -97,12 +97,11 @@ shred reaches it.
 
 **The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
 stream is marked `[proposed]`. A fact sent without an id is then known by those fields (Aggregates). A command's fields
-cannot be marked so: its caller gives the id. A
-sensitive field cannot be a part, since its value could be guessed from the hash. Changing the marks of a released type
-is a break: a copy sent before and one sent after would count as two.
+cannot be marked so: its caller gives the id. A sensitive field cannot be a part, since its value could be guessed from
+the hash. Changing the marks of a released type is a break: a copy sent before and one sent after would count as two.
 
-**The typed client** gives a caller one function for each command and fact. The caller names the root and the id, and may
-state a sequence for a command. A command's answer is accepted, with its events, or refused, with one of the
+**The typed client** gives a caller one function for each command and fact. The caller names the root and the id, and
+may state a sequence for a command. A command's answer is accepted, with its events, or refused, with one of the
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
 error.
 
@@ -148,12 +147,11 @@ It is small: only what is the same in every generated file, or what a caller of 
 **What the caller hands it** is a connection, set up as the caller likes. The library
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
-**An id is never random**, and the library makes none. For a command it is a required argument. So it is for
-a fact, unless its type marks the parts of its id: then a caller may leave the id out, and the target's coordinator makes
-it from them `[proposed]`. So a
-message can always be sent again, by the caller or by gRPC, and is not done twice. The text beside each generated
-function says: use the outside system's id if there is one. A sequence that the caller left out is not added either,
-since it would be judged as if chosen.
+**An id is never random**, and the library makes none. For a command it is a required argument. So it is for a fact,
+unless its type marks the parts of its id: then a caller may leave the id out, and the target's coordinator makes it
+from them `[proposed]`. So a message can always be sent again, by the caller or by gRPC, and is not done twice. The text
+beside each generated function says: use the outside system's id if there is one. A sequence that the caller left out is
+not added either, since it would be judged as if chosen.
 
 Reading events back needs no library: that is a plain gRPC service. Business logic is functions from values to values,
 so its tests need no helpers.

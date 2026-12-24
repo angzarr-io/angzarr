@@ -147,8 +147,9 @@ is back `[proposed]`. A broker is told "again later". What counts as away:
 A **target** that is away is different, since only some events send to it. Each of those leaves its letter after a
 few tries. So it is when a target cannot fetch the message's sensitive values.
 
-**A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on,
-that was one try, as for any transient. If both share a process, both are gone: there is no letter and no alert, and the handler is behind.
+**A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on, that
+was one try, as for any transient. If both share a process, both are gone: there is no letter and no alert, and the next
+start tries again, from the saved list.
 
 **A call given up** at its deadline may still be running.
 - *In the application's own process*, no other call for that stream begins until it ends. So there is no second try,

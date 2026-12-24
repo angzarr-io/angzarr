@@ -67,7 +67,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 | Port | Offers | For `[proposed]` |
 |---|---|---|
 | **Ordinary calls** | commands and facts; reading and subscribing; looking up a projector; waiting for handlers | clients, and other coordinators |
-| **Management** | every look and act of Management, ending or deleting a stream and shredding included; and, between coordinators, a handler's delete and the fetching of sensitive values | operators, the admin application, and other coordinators; never clients |
+| **Management** | every look and act of Management, ending or deleting a stream and shredding included; and, between coordinators, a handler's delete and the fetching of sensitive values | operators, programs that delete or shred, the admin application, and other coordinators; not ordinary clients |
 
 **Local or distributed.** One component in the file, or the scheduler's few, is the distributed form. All of an application's are the local form: one store, usually SQLite, the in-process bus, and children. Only the values in the file differ. The local program is started like any other, and its users are clients over local gRPC. Its two ports are two sockets, so that both forms are alike `[proposed]`. Like a child's, they are in a directory that only its user can enter, so the machine must have Unix sockets `[proposed]`.
 
