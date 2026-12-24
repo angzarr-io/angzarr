@@ -86,8 +86,8 @@ ids of several outside systems apart, since an id counts within one stream `[pro
 **The hash** is a name-based UUID (version 5), as a stream's root is when it is made from a business key. It covers the
 stream, the message's type, and the fields that the author marked as the parts of the id `[proposed]`: the payment's
 number and the attempt, say. Nothing else counts, so the time of sending may differ. The target's coordinator makes it,
-so all languages agree `[proposed]`. The parts must tell apart what may rightly be sent twice: with the item alone as its
-id, a second change of that item's price would be taken for a repeat, and lost.
+so all languages agree `[proposed]`. The parts must tell apart what may rightly be sent twice: if a price
+change is known by the new price alone, a later return to an earlier price is taken for a repeat, and lost.
 
 **With neither an id nor marked fields** that hold something, a client's message is refused as malformed, before anything
 is stored, with an error that says why `[proposed]`.
@@ -202,6 +202,8 @@ what could be read of it, never with a sensitive value.
 | Decision | Refused | Why, and the cost |
 |---|---|---|
 | A handler's id rests on its event, name, target, type and rank | The rank in the whole answer; a name the author gives | A corrected handler may answer in another order without repeating or losing a message. The cost: if it now sends other content under the same id, the first message stands. |
+| Whether two events conflict goes by their types | By what each touches | Things that change independently are streams of their own. The cost: within one stream, all changes of a type stack, or none do. |
+| Stacked messages stand alone | A stack recorded whole or not at all | One message, one decision, one answer. What must happen together is one command. |
 | A command or fact without an id is known by a hash of the fields marked for it | A random id; a hash of the whole message | A random id records each repeat: a second click, or a command built anew after a crash. The whole message holds the id itself and the time of sending, and two people who send the same command would be taken for one. The cost: each type marks its parts, or each caller gives an id. |
 | Stop at an unknown event, as a transient | Pass over it; call it a bug | The cost: during a release old copies stop at such streams, and a type removed by mistake looks the same. |
 | One event for one in an upcaster | Split, merge or drop events | A sequence names one event. The cost: an old event that held two things stays one, and the logic goes on handling it. |
