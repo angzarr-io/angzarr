@@ -10,6 +10,10 @@ contract's terms or a deal's price. So a sensitive value is taken out of its mes
 of its subject, and the message carries a reference to it. Destroying the key erases all of the subject's values at
 once, and no event is touched.
 
+**The feature is planned here and built later. Nothing of it is built now:** no field is marked, encrypted or shredded, and
+what other pages say of sensitive values and shreds holds once it is. Until then data in an event stays readable, and
+only deleting its stream removes it.
+
 This part does **not** keep keys or decide who may shred (the platform does), erase the copies that a handler made (its
 author does), or delete streams (Store). The words stand in the [high-level design](../../high-level-design.md); the
 rules are in the feature files, as `@SEAL-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
