@@ -155,7 +155,7 @@ letter (Code generation). Where they hold none, unwritten code does nothing and 
 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled
-the shred. A coordinator that missed the event hears of it when a broker or a written-through list brings it (Bus);
+the shred. A coordinator that missed the event hears of it when a broker or the saved unfinished list brings it (Bus);
 else at the next shred, or when an operator has it catch up. Until then its streams are not told, and in a delete
 build the bytes stay.
 

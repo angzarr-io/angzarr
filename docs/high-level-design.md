@@ -28,7 +28,7 @@ The application writes small pieces of business logic: what to decide, and how t
 - **Aggregates decide, and stay pure.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events. An aggregate never looks outside. It is fed facts and data from the outside world, and decides on what it knows, so the same question always gets the same answer.
 - **Components pass messages.** Whatever reacts to events is a **handler**. It is told of events, and reacts with commands and facts.
 - **"What if" is a question you can ask.** An **edition** is a named what-if beside the real history. Someone changes or invents data in it, and the same business logic works out all that follows, without touching what really happened. It is planned, and built after the rest.
-- **The system is eventually consistent.** A handler that missed something catches up on one stream when that stream's next event arrives, or when a person asks for it; the platform's options can bring it back sooner.
+- **The system is eventually consistent.** What a stop or a crash cut off goes on at the next start. A handler that missed something else catches up on one stream when that stream's next event arrives, or when a person asks for it.
 
 ## Target Users
 
@@ -53,7 +53,7 @@ What angzarr promises those who build on it:
 - **A whole stream** that is no longer needed or wanted can be deleted, in a delete build only: by a person, or by a handler that declares that it sends deletes. In any other build its coordinator sends none.
 - **An edition**, a what-if, is not a record of what happened, and can be deleted in every build.
 
-\*\* What a crash cut off before it was tried is not a failure that angzarr has seen. The next start warns that streams may have been left behind, but not which; an operator can ask. A platform that wants more has angzarr save its unfinished work with every write.
+\*\* angzarr saves its unfinished work with every write, so what a crash cut off is tried at the next start. A platform can turn that off; then what a stop or a crash cut off waits, and each start warns that streams may have been left behind, but not which; an operator can ask. What angzarr was never told of, such as an event that a broker had dropped, is not a failure that it has seen.
 
 ## Non-Goals
 
@@ -189,7 +189,7 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 ## Key Design Decisions
 
 ### Nothing sweeps the store
-No start, connection or read lists or replays the store. Comparing every stream at a start was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler was never offered, because of a crash or because the handler was away, may wait for its stream's next event or for a person.
+No start, connection or read lists or replays the store. A start goes on only with the streams that were saved as unfinished. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler was never offered, for instance because a broker had dropped it, may wait for its stream's next event or for a person.
 
 ### A reader reads what is there
 A reader never asks for a read model to be brought up to date. There are two kinds of read model:

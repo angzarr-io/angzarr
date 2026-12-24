@@ -93,13 +93,13 @@ time: a fixed date, the same at every start. It lies before the day the policy i
 deadline. Without one the policy goes through the old events, and each old deadline fires at once, often before the
 cancel that follows it.
 
-**Two options of the bus.** A handler that was cut off hears nothing more until its stream's next event. An order that
-nobody pays has none: the alarm was to cause it. So whoever uses alarms turns on both options. The scheduler runs
-without them too, at the platform's risk.
+**Two options of the bus.** A handler that was cut off and is not on a saved list hears nothing more until its stream's
+next event. An order that nobody pays has none: the alarm was to cause it. So whoever uses alarms leaves the first
+option on, and turns on the second. The scheduler runs without them too, at the platform's risk.
 
 | Option | Where | Without it |
 |---|---|---|
-| **The unfinished list written through** | in the scheduler's program, and wherever the setting policies run or their events are recorded | A crash can lose an alarm at any step, with only a general warning at the next start |
+| **The unfinished list is saved**, as it is unless turned off | in the scheduler's program, and wherever the setting policies run or their events are recorded | A stop or a crash can lose an alarm at any step, with only a general warning at the next start |
 | **Letters of transients put back by age** | where the setting policies run, and where Delivery runs | If the scheduler or a target is away for longer than a few tries, the message waits for an operator |
 
 **The list's storage.** The list has a file or connection of its own, never the event store's file (the store). Its
@@ -135,7 +135,7 @@ An alarm does not start a program that is closed.
 | A firing is known by the event that set the alarm `[proposed]` | By name and instant | The state would keep every instant ever reached. The cost: a policy that goes through old events fires old alarms again |
 
 ## Relies on
-- **Bus**: *A failure*, *Put back by age*, *Through a crash too*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
+- **Bus**: *A failure*, *Put back by age*, *Stops and crashes*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
   BUS-ORDER-003.
 - **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *A cover as text*; *Ended and
   deleted streams*, AGG-OVER-001.

@@ -26,7 +26,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | A connection for the test write, if the program opened the store's connections itself | Finds out that a full store can be written again; without it the start is refused `[proposed]` |
 | A key store, if a component marks a field as sensitive | Encrypts and opens the marked values. Without it only what holds such a value waits, with an alert |
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
-| The bus's options: that the unfinished list is written through, and for which handlers; the age at which letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | The first two are off unless the platform says so; the last is 128. The first must be on in every process that writes to that store |
+| The bus's options: that the unfinished list is not saved, or for which handlers in other processes it is saved too; the age at which letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | The list is saved unless the platform says otherwise, and then in every process that writes to that store; no age is set; the number is 128 |
 | A start time for a handler that sends, publishes or acts, when it is added to an application with history: a fixed date, the same at every start `[proposed]` | Gives it nothing that is older |
 | A message outbox around a handler's coordinator, if wanted | Keeps its messages through a crash |
 | Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values leaves a letter |
@@ -79,7 +79,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 **An upcaster** is described like a component: the old types it takes, and the one type that it makes of each. Each old type must lead, by one path, to one type that the component has now. It is asked only about the types it names, so current events never wait for it.
 
 ## Start and stop
-**A start** checks that the parts fit. They do not if two components have one name, or if a handler follows an aggregate that is neither here nor among the connections. Then the application takes calls, and the bus goes on with its unfinished list. The App passes on the bus's warning that streams may have been left behind.
+**A start** checks that the parts fit. They do not if two components have one name, or if a handler follows an aggregate that is neither here nor among the connections. Then the application takes calls, and the bus goes on with its unfinished list. If the saving of that list is turned off, the App passes on the bus's warning that streams may have been left behind.
 
 A start waits for no component and no store server: it tries on, and alerts if that lasts. It looks at every store that is there before it updates any, so if one is refused the start fails and no store is changed. A store that was away and is refused when it comes stops the application, and the platform learns the reason at the App's end. On a shared database, the supplied program updates the store only when it is run once for that purpose `[proposed]`; why is Store's.
 
@@ -97,7 +97,7 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 | **gRPC** | commands, facts and deletes, with their answers; a wait for a handler; sensitive values, encrypted; events to a subscriber | a call to the coordinator concerned, never through the broker; one open connection for each subscriber |
 | **NATS**, a durable broker | events | one lasting consumer for each handler. The platform names it, and removes one that will not come back; NATS removes one that is idle too long. The platform says how long and how much NATS keeps, never "until all have it", or one missing consumer would block everyone |
 
-**Subscribing.** A subscriber names one stream or one aggregate. It is told when it is connected, and is sent what that process records there from then on. What came before, a client reads; a handler is given it at the stream's next event, or at once if the list is written through (Bus). A client that waits to be told and then reads has everything, some of it perhaps twice. What a second process writes to the same store is not sent, so a client that must miss nothing also reads now and then. A subscriber that falls further behind than the platform allows is cut off and told so, since keeping events for it would use up memory `[proposed]`.
+**Subscribing.** A subscriber names one stream or one aggregate. It is told when it is connected, and is sent what that process records there from then on. What came before, a client reads; a handler is given what its saved unfinished list names, and the rest at the stream's next event (Bus). A client that waits to be told and then reads has everything, some of it perhaps twice. What a second process writes to the same store is not sent, so a client that must miss nothing also reads now and then. A subscriber that falls further behind than the platform allows is cut off and told so, since keeping events for it would use up memory `[proposed]`.
 
 **Who may.** The platform checks, in front of angzarr's services, whether a call may be made: to send, read, delete, shred, or fetch sensitive values. What a subscription or list will show cannot be seen from there, so angzarr asks about each stream before it shows it to a client. What is not allowed is left out without a word; if the check fails, so does the call. A handler's coordinator is let in whole, or refused with an alert, so that it misses nothing in silence. A refused credential is tried again like a broken connection `[proposed]`.
 
@@ -134,7 +134,7 @@ Sensitive values are fetched all the same whenever the store can be read, so a d
 | gRPC between angzarr's processes carries whatever the store takes | A largest size set by the platform | What was recorded could otherwise not be handled elsewhere. The cost: a large message is held whole in memory at both ends. |
 
 ## Relies on
-- **Bus**: "How it works", "A short cut", "A call given up", "A caller who waits", "An orderly stop", "Through a crash too"; BUS-RUN-001 to -004, BUS-FEED-003, BUS-STUCK-002, -003, BUS-CALL-001, -002.
+- **Bus**: "How it works", "A short cut", "A call given up", "A caller who waits", "Stops and crashes"; BUS-RUN-001 to -004, BUS-FEED-003, BUS-STUCK-002, -003, BUS-CALL-001, -002.
 - **Aggregates**: "Repeats and conflicts", AGG-REPEAT-001, for ids; "State, snapshots and old events", AGG-STATE-002, for translating.
 - **Handlers**: "Publishing"; "Deletes, ends and shreds", which the logic is told of.
 - **Store**: "A store from another release", STORE-OPEN-002; "When the store fails", STORE-FAIL-001, -002.

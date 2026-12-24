@@ -32,8 +32,7 @@ there too.
 
 The first two cost the same however long the history is. *What is behind* compares every stream of an aggregate with the handler's positions, at a
 moment when the store may bear it least. So it runs only when asked. It reads no event. So a stream whose last event is older than the handler's start
-time is counted as never begun, though it holds nothing for this handler. Only this look finds a stream that is behind without a letter, as after a
-crash.
+time is counted as never begun, though it holds nothing for this handler. Only this look finds a stream that is behind without a letter, as when a broker dropped its events.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed, backfilled and made to skip like a handler.
 
@@ -113,7 +112,7 @@ operator acts, and who supplies the admin application, is `[open]`.
 | Before a delete, a look shows what it would take `[proposed]` | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on
-- **Bus**: letters, tries, skips, suspensions (`BUS-STUCK-001` to `-004`); waiting (`BUS-CALL-001`, `-002`); a lost connection, and a start after a crash (`BUS-RUN-003`, `-004`).
+- **Bus**: letters, tries, skips, suspensions (`BUS-STUCK-001` to `-004`); waiting (`BUS-CALL-001`, `-002`); a lost connection, and the warning at a start (`BUS-RUN-003`, `-004`).
 - **Aggregates**: ending and deleting a stream (`AGG-OVER-001`, `AGG-DELETE-001`).
 - **Handlers**: the alias (`HANDLER-NAME-001`).
 - **Store**: what a delete takes (`STORE-DELETE-001`).

@@ -58,8 +58,8 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 
 A shred is one such write for each stream: the shred event, the snapshot dropped and, in a delete build, the values deleted.
 
-**The unfinished list** has one write of its own at an orderly stop. If the platform has it written through, the write that records events or deletes a
-stream also saves the stream's name, for each handler that the platform names. The name goes with the write that saves the position at the end of the
+**The unfinished list.** The write that records events or deletes a stream also saves the stream's name for each handler, unless the platform turned
+that off. The name goes with the write that saves the position at the end of the
 stream, or a letter; if the handler keeps its records elsewhere, in a write of its own. It stays if it names a later sequence than the handler has
 read. The rest is the bus's (*Stops and crashes*).
 
@@ -185,7 +185,7 @@ broker still keeps. Putting one back brings the stream back, unnoticed.
 
 ## Relies on
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
-- **The bus**: *How it works* (BUS-STUCK-002) for letters, *Stops and crashes* (BUS-RUN-002, -005), *The message outbox* (BUS-ORDER-003).
+- **The bus**: *How it works* (BUS-STUCK-002) for letters, *Stops and crashes* (BUS-RUN-005), *The message outbox* (BUS-ORDER-003).
 - **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Acting* (MANAGE-ANSWER-001), for letters, skips and the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).

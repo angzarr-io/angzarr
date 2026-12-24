@@ -194,46 +194,40 @@ not processed, and whether it is suspended or disconnected.
 
 ## Stops and crashes
 
-The unfinished list is kept in memory. A platform chooses how much of it outlives the process.
-
-**An orderly stop.** The bus works on for the time the platform allows, cuts off what still runs, and tells the platform
-which streams are left. Then each handler's coordinator saves its list in one write, with a mark that the list is
-**complete**. It adds its names to any that are there already `[proposed]`. A list fed by a broker is not saved,
-since the broker brings its events again.
-
-**A start** goes on with the saved streams, and with no others. It first removes the mark, and the saved list too,
-unless the list is written through `[proposed]`. It also sends every saved message that has no letter, a handler's
-delete included, with or without a message outbox `[proposed]`. A message that fails there leaves a letter like any
-other.
-
-A start that finds no mark warns that streams may have been left behind; an operator can ask which. That is so
-after a crash, or after a stop that could not save. A handler that has never run does not warn, nor does one that a
-broker feeds. If two copies of a handler share a store, the mark of one hides the crash of the other `[proposed]`.
-
-**Through a crash too** (BUS-RUN-005). A platform may have the list **written through**; this is off at first. The write
-that records an event, or deletes a stream, then also saves the stream's name for each handler. Both are saved or
-neither. The name is removed in the write that moves the position or saves the letter, unless a later event was
-recorded meanwhile. After a crash, the start goes on with the names and warns that the stop was not orderly.
+**The unfinished list is saved with every write** (BUS-RUN-005). The write that records an event, or deletes a stream,
+also saves the stream's name for each handler. Both are saved or neither. The name is removed in the write that moves
+the position or saves the letter, unless a later event was recorded meanwhile. So a stop and a crash leave the same
+behind, and nothing is lost by either.
 
 | | A handler in process | A handler over gRPC | What sends to a broker |
 |---|---|---|---|
 | Added to each write of events | One small row for each handler | The same | One row |
 | Removed | With the position | By one small write, when the handler's coordinator says up to which sequence it is done | With its position |
-| What it gains | What a crash cut off goes on | The same; and what was recorded while it was away is given when it connects | What a crash kept from the broker is sent |
+| What it gains | What a stop or crash cut off goes on | The same; and what was recorded while it was away is given when it connects | What a stop or crash kept from the broker is sent |
 
-Every process that writes to the store must have this turned on. The platform names the handlers for which it is done,
-those in other processes too `[proposed]`. A name stays there until its handler comes, or the platform removes it. What
-an operator had asked for is not on this list.
+angzarr does this by itself for the handlers in its own program; the platform names those in other processes
+`[proposed]`. A name stays there until its handler comes, or the platform removes it. What a broker feeds is not on a
+saved list, since the broker brings its events again; nor is what an operator had asked for.
+
+**A platform may turn this off**, in every process that writes to that store. Then nothing of the list is saved, and
+each start warns that streams may have been left behind; an operator can ask which.
+
+**An orderly stop.** The bus works on for the time the platform allows, cuts off what still runs, and tells the platform
+which streams are left.
+
+**A start** goes on with the saved streams, and with no others. It also sends every saved message that has no letter, a
+handler's delete included, with or without a message outbox `[proposed]`. A message that fails there leaves a letter
+like any other. An event that ends the whole process is met again at every start; what is done about it is `[open]`
+(Management).
 
 **What can be left behind without a letter:**
-- what a crash cut off, in process;
-- what was recorded while a handler over gRPC was away, or cut off for falling behind;
-- what a second process on the same store recorded;
+- what a second process on the same store recorded, until the next start;
 - what was recorded before a handler was added, unless a broker still has it;
-- what a broker dropped because of its age or amount.
+- what a broker dropped because of its age or amount;
+- with the saving turned off: what a stop or a crash cut off, and what was recorded while a handler over gRPC was away,
+  or cut off for falling behind.
 
-It waits for the stream's next event, or for an operator. After a delete there is no next event. A list written
-through closes the first two gaps.
+It waits for the stream's next event, or for an operator. After a delete there is no next event.
 
 ## Transports
 
@@ -245,7 +239,7 @@ credential included `[proposed]`.
 |---|---|---|
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection | Handlers in other processes |
 | How a handler hears | Each commit names its stream; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the platform |
-| Events a handler missed while away | Not sent later, unless the list is written through | Brought again, unless they are past the age or amount that the platform lets the broker keep |
+| Events a handler missed while away | Given when it connects again, unless the saving of the list is turned off | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable:** it keeps an event for each handler until that handler's coordinator says "done",
 within the limits of age and amount that the platform sets. NATS is the first, and RabbitMQ is next; others are added
@@ -275,10 +269,9 @@ first. An operator can replay or skip it.
 | A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
 | 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts. Axon and Marten draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
-| In process, only an orderly stop saves the list, unless the platform wants more | Always save each event on its way; save nothing | Ordinary work writes nothing extra. What a crash cut off waits. |
-| One unfinished list, saved at a stop or written through | A record of the stop, and an outbox around the bus, side by side | Both would name the same streams. |
+| The unfinished list is saved with every write, unless the platform turns that off | Save it only at an orderly stop; save it only if the platform asks | Work goes on after a crash by itself, and one way serves a stop and a crash. The cost: a small row for each handler in every write. With the saving off, an orderly stop loses the list too. |
 | The name is saved in the event's own write `[proposed]` | Save it before, in any storage | No crash falls between the two. Only the event store can hold it. |
-| A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away is not sent later, unless the list is written through. |
+| A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits on the saved list. |
 | A resume looks for what is behind `[proposed]` | Note each stream that waits | Nothing is written meanwhile. The resume of a whole aggregate compares every stream of it, once. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Read the store from the position | Sort arriving events in memory; a cache of decoded events | One way covers gaps, repeats and order. Each handler that is behind reads and decodes for itself. |
