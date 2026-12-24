@@ -75,7 +75,9 @@ must not go on using the store; the host sees to that. The host may refuse to up
 upgrade goes ahead.
 
 A store is refused, and left as it was, if it is newer than the release, notes no format, was changed by other hands, may not be upgraded, or is found
-damaged. One that is away or full is not refused: the application starts, not ready, and goes on when it is back. Opening does not search for damage,
+damaged. The refusal says why, and for a store that notes no format, that an older release can open it and note one. The six earliest export formats are
+refused in the same way. One that is away or full is not refused: the application starts, not ready, keeps trying, alerts if it lasts, and goes on when
+it is back. If the store then proves to be one that must be refused, the application stops and says why. Opening does not search for damage,
 which would mean reading everything; a full check is a call of its own.
 
 ## When the store fails
@@ -124,7 +126,9 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | Compare only what was read | Lock the stream while deciding | Business logic may be slow, and a crash would leave the lock. The cost: deciding again. |
 | Never check a handler's records against events | Refuse or mend what disagrees | The events may be elsewhere. The cost: an older copy put back goes unnoticed. |
 | A fork stands beside its parent | A store of its own, perhaps in memory | One wipe covers both. The cost: a "what if" fills the real store. |
-| Read old formats for ever | Rewrite everything at an upgrade | What is recorded stays as it was. The cost: code for each old format. One that a store does not note is not guessed. |
+| Read old formats for ever | Rewrite everything at an upgrade | What is recorded stays as it was. The cost: code for each old format. |
+| Refuse a store that notes no format, and the six earliest export formats | Guess the format, and read every one there ever was | A guess would write over what it misread, and the guessing is much code. The cost: such a store or backup must first be opened with an older release. |
+| Start while the database server is away | Fail the start | Recovery would depend on whatever restarts the application. The cost: a wrong address looks like a slow server. |
 | A test write | Ask how much room there is | Room is not permission: quotas, a read-only disk. |
 | One connection for the test write | Share those that do the work | A test never waits behind real work, nor holds it up. The cost: a connection more, and none for a host that brings its own. |
 | A cleared entry leaves nothing | Keep a counter, so that a slow old answer is recognised | Nothing is left behind. The cost: such an answer may, rarely, be saved after all. |
@@ -134,7 +138,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | One fork may be wiped alone, with the forks made from it | Only a whole root | A finished "what if" need not stay as long as the real history. The cost: a wipe must say which stream it means, and one of a fork does not erase what its parent holds. |
 | A fork is wiped without being ended first | End it, then wipe it | The same as for a root, and one act less. The cost: a live "what if" can be wiped too. |
 | A wipe takes the forks made from what it wipes | Refuse while there are any | They show the events that go. The cost: a "what if" goes with its parent, wanted or not. |
-| One store's failure stops only what needs it | The whole application is not ready | One full disk would stop unrelated work. The cost: the application says "ready" while some calls fail. |
+| Ready while at least one store can be used | Not ready if any fails | One full disk would stop unrelated work. The cost: it is still sent calls that it must turn away with "try again". |
 | A wipe takes letters that hold messages for other streams, as it takes unsent ones | Keep those letters | They would be copies of what had to go. The look before a wipe shows them. The cost: such a message is never sent. |
 | Removed bytes are overwritten | Leave them for the database to use again | They could be read from the file. The cost: a wipe writes more. |
 | A wipe waits for nobody | Wait until all is delivered | One handler that is away would hold it for ever. The cost: what was not yet sent is never sent. |
