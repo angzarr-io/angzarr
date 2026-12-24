@@ -220,6 +220,28 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Names: `agg-{domain}`, `policy-{source}-{target}`, `projector-{source}-{feature}`,
   globally unique; one crate per component.
 
+## Compare with established systems
+
+Before proposing a default, or a mechanism of our own, look up how at least two of these treat the same question, in their
+current documentation, never from memory. Say what they do, with the link, and whether ours is the same.
+
+| System | Compare it for | Documentation |
+|---|---|---|
+| Akka (Persistence, Projections, SDK) | snapshots, one writer, catching up after a restart, rebuilding a view, timers, stopping | https://doc.akka.io |
+| Axon Framework | dead letters that hold a stream, snapshots, changed event types, personal data | https://docs.axoniq.io |
+| Marten, with Wolverine | a parked stream, limits on mass failure, rebuilding beside the old, outbox and inbox | https://martendb.io, https://wolverinefx.net |
+| KurrentDB | expected sequence, repeated appends, subscriptions | https://docs.kurrent.io |
+| NServiceBus | retries, sagas and their timeouts, outbox | https://docs.particular.net/nservicebus |
+| Temporal | outside effects: time limits, heartbeats, idempotency keys, timers | https://docs.temporal.io |
+| Dapr | a sidecar beside the logic: its answers, its stop | https://docs.dapr.io |
+| Cloudstate (archived) | a gRPC protocol between runtime and logic | https://github.com/cloudstateio/cloudstate |
+
+- **A deliberate difference** gets a row in the Decisions table of its design: what we chose, what they do, why, and the cost.
+  One without a reason is a finding: report it.
+- **Licence:** ideas are free, code is not. Never copy code from Akka, KurrentDB, NServiceBus or Axon's commercial modules.
+  Apache Pekko is the fork of Akka under Apache-2.0. For any other, read its licence file first.
+- Search only for the public system: no name, code or detail of ours in a search or request.
+
 ## Commits and releases
 
 Conventional Commits. One workspace version (`VERSION`), one tag `vMAJOR.MINOR.PATCH`
