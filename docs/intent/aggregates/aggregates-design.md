@@ -19,7 +19,8 @@ as `@AGG-...`.
 | **Expected sequence** | The sequence at which a command's sender believes the stream's next event will land. Optional. |
 | **Conflict mode** | What a type of command wants done when it is outdated: the stream has moved past its expected sequence. |
 | **Ended** | Said of a stream or a fork that takes no new command or fact, because a person or the aggregate itself said so. Its events stay, and a shred is still recorded. |
-| **Wiped** | Said of a stream whose events were removed, in a purge build. It never starts again. Wiping a root's main history wipes its forks too; one fork can be wiped alone, with the forks made from it. |
+| **Subject** | What a sensitive value is encrypted for: a person, a company, a contract. Shredding destroys the key of one subject (Sealing). |
+| **Wiped** | Said of a stream whose events were removed, in a purge build. It never starts again. Wiping a stream wipes the forks made from it too; one fork can be wiped alone. |
 
 ## From arrival to answer
 ```mermaid
@@ -86,19 +87,19 @@ need declare.
 ## Failures
 A client's command or fact that is malformed or meets a failure records nothing. The client is told, and told whether
 sending it again may help: yes for a transient, no for a bug. It still holds its message, so nothing is saved, but the
-log line says so. The one exception is a fact that needs a value of a shredded person (Sealing). A bug also raises an
-alert, so that it is seen even if the client says nothing. angzarr does not try it again on the client's behalf. A panic
-in the business logic is a bug; a process that dies or hangs is a transient. A call cut short before its write records
-nothing; once the write has begun it is finished, and the same id finds it. A handler's message that fails is tried
-again or alerted by its sender's coordinator (the bus).
+log line says so. The one exception is a fact that needs a sensitive value of a shredded subject (Sealing). A bug also
+raises an alert, so that it is seen even if the client says nothing. angzarr does not try it again on the client's
+behalf. A panic in the business logic is a bug; a process that dies or hangs is a transient. A call cut short before its
+write records nothing; once the write has begun it is finished, and the same id finds it. A handler's message that fails
+is tried again or alerted by its sender's coordinator (the bus).
 
 ## Forks, ended and wiped streams
 A stream is forked when someone asks, at a stated point. The parent is the main history or another fork. The fork reads
-its parent's events up to there, then its own. It holds the personal data it inherits, so a shred reaches it too
+its parent's events up to there, then its own. It holds the sensitive values it inherits, so a shred reaches it too
 (Sealing owns the index). Nothing done in it reaches the parent, which knows nothing of it. A message to a stream not
 forked in that edition is an error. A fork of a stream that was ended, or is ended later, is live: the end is its
 parent's. A person can end a stream or a whole fork; an aggregate can end its own stream, as the last event it records.
-An ended stream still records that a person's data in it was shredded. An ended or wiped stream answers every new
+An ended stream still records that sensitive values in it were shredded. An ended or wiped stream answers every new
 command and fact with an error that says which, before the business logic. Handlers are told of both (the bus). Wiping
 itself is Management's.
 
@@ -122,11 +123,10 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 | Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. |
 | A stream can be ended | Only wipe it, or leave it open | Without it nothing could say that a fork is finished. |
 | Forks go on when their parent ends | End them with it | The parent knows nothing of its forks, and an aggregate that ends itself would stop every "what if" on it. The cost: a forgotten fork stays open. |
-| One fork can be wiped alone | Only a whole root | A "what if" can be erased without touching what is. |
+| One fork can be wiped alone | Only a stream's main history, with every fork | A "what if" can be erased without touching what is. |
 | Business logic answers with all its events | Decide in steps, each on the state after the last | The coordinator cannot see steps, and one answer is easier to check. |
 
 ## Relies on
-- A write lands only if the stream is where it was read, and wholly or not at all; a wipe leaves a sign that the root is
-spent (Store). A handler's repeated message has the same id; its failures are tried again or alerted (Bus). - Business
+- A write lands only if the stream is where it was read, and wholly or not at all; a wipe leaves a sign that the stream is spent (Store). A handler's repeated message has the same id; its failures are tried again or alerted (Bus). - Business
 logic says whether its failure is a transient; a process that dies or hangs is one (Running business code). - Upcasters
 are described, connected and checked (Running business code). Declarations are generated (Code generation).
