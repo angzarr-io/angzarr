@@ -96,6 +96,8 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 
 **Other releases.** Processes are not all replaced at once. So a released message format is only added to, and a break is a new version beside the old one.
 
+**Editions.** Every address has a place for an edition's name, on each message and in a broker's subject. Until editions are built, whatever names one is refused at the door as "unknown edition", an event or an import too. A subscription or read that names none means the real history ([Editions](../editions/editions-design.md)) `[proposed]`.
+
 ## Reading events
 Anyone may read whom the host lets: a client, a subscriber that wants the past, an operator's tool `[proposed]`. The coordinator of an aggregate or a process manager answers for its own streams and no others, since only it knows the upcaster. It gives one stream, whole, or from and up to a sequence or a time, in the form that the events have now, with sensitive values closed. It may begin with a snapshot. At an event that cannot be put in its present form it ends, with an error that names the event. A list of an aggregate's streams gives the last sequence of each, and reads no event.
 

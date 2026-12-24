@@ -165,8 +165,9 @@ edition   = 1*( ALPHA / DIGIT / "-" / "." / "_" / "~" / "%" and two of 0-9, A-F 
 sequence  = a decimal number, with no leading zero
 ```
 
-- **An edition** is a second version of a stream, for trying something out. There are none yet, so a message that names
-  one is refused, and nothing is recorded `[proposed]`. Other characters in its name are escaped as in any URI.
+- **An edition** is a named what-if beside the real history ([Editions](../editions/editions-design.md)). Until that
+  feature is built, a message that names one is refused as "unknown edition", and nothing is recorded `[proposed]`.
+  Other characters in its name are escaped as in any URI.
 - **An aggregate's name** is limited to these characters, so it is never escaped `[proposed]`. Another name is refused
   when code is generated, and at a start.
 - **As a complete URI** it has `angzarr:` in front. A reader takes both, and they mean the same.

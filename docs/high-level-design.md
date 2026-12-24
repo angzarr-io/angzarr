@@ -27,6 +27,7 @@ The application writes small pieces of business logic: what to decide, and how t
 - **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader sends a command to learn something, and no command writes a read model.
 - **Aggregates decide.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events.
 - **Components pass messages.** Whatever reacts to events is a **handler**. It is told of events, and reacts with commands and facts.
+- **"What if" is a question you can ask.** An **edition** is a named what-if beside the real history. Someone changes or invents data in it, and the same business logic works out all that follows, without touching what really happened. It is planned, and built after the rest.
 - **The system is eventually consistent.** A handler that missed something catches up on one stream when that stream's next event arrives, or when a person asks for it; the host's options can bring it back sooner.
 
 ## Target Users
@@ -49,6 +50,7 @@ What angzarr promises those who build on it:
 
 - **Sensitive data** that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data; personal data is the leading case, not the only one. In a **delete build**, a build with the feature `delete`, the unreadable remains are then deleted too. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
 - **A whole stream** that is no longer needed or wanted can be deleted, in a delete build only: by a person, or by a handler that declares that it sends deletes. In any other build its coordinator sends none.
+- **An edition**, a what-if, is not a record of what happened, and can be deleted in every build.
 
 \*\* What a crash cut off before it was tried is not a failure that angzarr has seen. The next start warns that streams may have been left behind, but not which; an operator can ask. A host that wants more has angzarr save its unfinished work with every write.
 
@@ -61,7 +63,7 @@ What angzarr promises those who build on it:
 - Storing encryption keys.
 - Noticing that a store was restored from an older copy. Its handlers' positions must go back with it.
 - A web interface for operators, for now.
-- Trying out a "what if" beside the real history, for now. Whoever wants one copies the data into a separate deployment, without the real keys or the real reactors.
+- Trying out other **logic** beside the real history. That is another deployment; an edition tries other data.
 
 ## Tenets
 
@@ -79,7 +81,7 @@ A **stream** is the events of one thing, such as one order, in order.
 
 One order, from start to end: a client sends the **command** "place order 42". The aggregate Order accepts it and records the **event** "order placed", as number 1 in the stream of order 42. A projector adds a line to the list of orders. A policy answers the event with a command to Shipping, which records its own event, in its own stream. If the shipping company reports a delivery, that comes back to Order as a **fact**.
 
-A message travels with its **cover**, which says which stream it belongs to: the aggregate, such as Order, and the **root**, which order. Written as text, a cover is `order/<uuid>`, and one event of it `order/<uuid>#17`.
+A message travels with its **cover**, which says which stream it belongs to: the aggregate, such as Order, and the **root**, which order. Written as text, a cover is `order/<uuid>`, and one event of it `order/<uuid>#17`. In an edition it is `order/<uuid>@trial`; without a name, the real history is meant.
 
 An event is known by its cover and its number in the stream, its **sequence**. A command or fact has no sequence yet, so it carries an **id**: the same id is the same message again, and is not applied twice. How far a handler has got in a stream is its **position**. A sender may give its command a **correlation** id, and every message and event that follows from it carries the same one. It shows what belongs together.
 
@@ -152,6 +154,7 @@ Every bus passes one shared set of tests, and so does every store.
 | **Host and transports** (in process, gRPC, NATS) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
 | **Management** | What an operator does: look, replay, skip, backfill, suspend, delete a stream, and ask for a shred | Anything automatic |
+| **Editions** (planned; only their name is built in now) | A what-if on changed data: where it diverges, what it changed, what stands in for the outside | Other business logic; accepting its outcome |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
 | **Sealing** | Keeping sensitive values apart from their messages, encrypted for their subject, so that destroying the subject's key erases them | Holding the keys |
 | **Scheduler**, for those who want it | Telling an aggregate that a time it asked for is reached | What that means; anything in the core |
@@ -218,6 +221,9 @@ Business logic only answers with messages; it never calls another component. Coo
 
 ### The coordinator has the final say
 Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.
+
+### An edition is a what-if in the same store
+An edition begins at one point in each stream, holds only what it changed, and shows everything else as it was at that point. What follows from a change carries the edition's name and stays in it. No real reactor is ever called for it: a stand-in is, or nobody, and the application can supply the answer. A copy of the whole application was the alternative; it holds far more than was changed, and needs a deployment for each question. Now, the edition's name only has its place in every address, and a message that names one is refused, so that no program built today can take a trial for the real thing. The feature follows later, embedded and distributed ([Editions](intent/editions/editions-design.md)).
 
 ### Waiting for a time is an aggregate's work
 angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy or process manager sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.

@@ -39,6 +39,9 @@ goes unnoticed.
 
 **A letter** about an event names it and holds no copy `[proposed]`. One about a message holds it.
 
+**An edition's name** is part of the key of all that is kept for a stream. It is always empty until editions are built
+([Editions](../editions/editions-design.md)) `[proposed]`.
+
 ## Writing
 **One write.** All that a step leaves in its store is saved together, or none of it is. A half-saved step would lose a message or do something twice.
 Only a snapshot may be missing, since it merely saves reading: the rest is then saved without it, and that is logged.
