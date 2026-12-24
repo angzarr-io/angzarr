@@ -23,7 +23,7 @@ there too.
 ## Looking
 | Look | Answers |
 |---|---|
-| **Letters** | Every letter of a handler, or of an aggregate that rejected a client's fact: which event or message, and its target; how often it failed, and why the first and the latest time; whether it is processed. A message is shown whole, but for its sensitive values. The list comes in pages, for one handler or for all, and can leave out what is processed. |
+| **Letters** | Every letter of a handler, or of an aggregate that rejected a client's fact: which event or message, and its target; how often it failed, and why the first and the latest time; whether it is processed. A message is shown whole, but for its sensitive values. The list comes in pages, for one handler or for all, and can leave out what is processed or be limited to one error code; other ways to choose may follow. |
 | **How a handler stands** | How many of its letters are not processed, and how old the oldest is; what is suspended, by whom or by the bus, and since when; whether it is disconnected. |
 | **What is behind** | For one handler or all, on one stream or all: which has events still to handle, and how many the stream holds past its position. It gives the handler's start time, and counts apart the streams that the handler never began `[proposed]`. |
 | **What a delete would take** | For one stream: the handlers behind on it, the unsent deletes, and the letters. |
@@ -47,7 +47,7 @@ since it holds only components that made themselves known.
 ## Acting
 | Act | What the operator names | What the operator is told | Whose effect |
 |---|---|---|---|
-| **Replay** | a letter, or a handler for all of its letters | handled; or failed again, and why | Bus |
+| **Replay** | a letter; or a handler, for all of its letters or those with one error code | handled; or failed again, and why | Bus |
 | **Delete letters** | those selected; one call selects all that are processed | how many were deleted | this part |
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Suspend, resume** | a handler, and one stream or all of one aggregate | what may still run; that it goes on | Bus |
@@ -91,8 +91,6 @@ or the stream is deleted. No operator can have it skipped for one handler. Blank
 **Asked again.** What is already done is not done twice, so a call that was cut off can be repeated. An operator who names something unknown is told
 so, and nothing changes. Each act, done or not, leaves one line in the log. It carries the call's correlation, so that it can be matched with the log
 of whoever checked the caller `[inferred]`.
-
-**`[open]`** Whether letters can be chosen by their cause.
 
 ## How a call arrives
 **Embedded**, the platform makes the calls in its own process. **Distributed**, one **admin application** stands before all components. It passes a call on to the
