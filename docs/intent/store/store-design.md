@@ -22,16 +22,17 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 | | For | Kept until |
 |---|---|---|
 | **Events** | each stream | a wipe |
-| **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, a wipe, or a shred of a person's data in it |
+| **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, a wipe, or a shred of a subject with a value in it |
 | **Place, mark, entry** | each handler and stream | replaced, or a wipe (a mark stays) |
 | **Unsent messages** | a handler with an outbox | their target answers, or a wipe |
 | **Letters** | each failure that waits for an operator | it is replayed or deleted, or a wipe |
-| **Encrypted values**, and an index of where each person's are | each stream that has some | a wipe; the values also after a shred, in a build made for wiping |
+| **Sensitive values**, encrypted, and an index of where each subject's are | each stream that has some | a wipe; the values also after a shred, in a build made for wiping |
 | **Suspensions, aliases** | what an operator set | an operator changes it |
 
 A fork is a stream of its own that keeps only its own events, and stands in the store of its parent. A handler's records are in the store of its own
 coordinator, which need not be where the events are. So they are never compared with the events that the handler was given: a record may name a stream
-that this store has never seen. Ids are found in the recorded events themselves.
+that this store has never seen. Ids are found in the recorded events themselves, by an index, so a repeat costs the same however long the stream is.
+Encrypted values are in a table of the same store, behind an interface that a store of files could fill too.
 
 ## Writing
 **One write.** All that a step leaves in its store is saved together, or none of it is.
@@ -45,8 +46,9 @@ that this store has never seen. Ids are found in the recorded events themselves.
 
 **Only on what was read.** The write says how long the stream it adds to was, where the handler's place was, and which entry it was given. If another
 write has changed one of these or taken it away, in this process or another, all of it is refused. So is an answer to a stream that was wiped
-meanwhile, the handler's first one there included `[inferred]`. What follows is the asker's. One overwrite is accepted: a reactor's slow answer after
-a reset. A handler that keeps its records in another store cannot see the wipe from there; what it saves is cleared when it is told.
+meanwhile, the handler's first one there included `[inferred]`. What follows is the asker's. A handler that keeps its records
+in another store cannot see the wipe from there; what it saves is cleared when it is told. One overwrite is accepted: a reactor's slow old answer that
+comes after its entry was cleared may, rarely, be saved.
 
 **Saved means saved.** The store answers only when a crash or a loss of power can no longer undo the write. That costs a wait for the disk at each
 write. A host that sets its database otherwise gives this up knowingly.
@@ -89,7 +91,8 @@ tried.
 
 **Finding out that it is over.** An application that is not ready is sent no calls, so none can show that there is room again. angzarr therefore makes
 a small test write, with growing pauses. It changes one value that exists, really reaches the disk, and is undone. The pauses start again only when a
-real write is saved. Each test that fails alerts, like any transient that lasts. A write that hangs for several times the usual wait is reported: a
+real write is saved. It uses one connection of its own, supplied by whatever opened the store. A host that brings its own connections has none, unless
+it hands one in `[proposed]`. Each test that fails alerts, like any transient that lasts. A write that hangs for several times the usual wait is reported: a
 restart mends one of our own, and does not mend another process that holds the store.
 
 ## Wiping
@@ -123,17 +126,22 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | A fork stands beside its parent | A store of its own, perhaps in memory | One wipe covers both. The cost: a "what if" fills the real store. |
 | Read old formats for ever | Rewrite everything at an upgrade | What is recorded stays as it was. The cost: code for each old format. One that a store does not note is not guessed. |
 | A test write | Ask how much room there is | Room is not permission: quotas, a read-only disk. |
+| One connection for the test write | Share those that do the work | A test never waits behind real work, nor holds it up. The cost: a connection more, and none for a host that brings its own. |
+| A cleared entry leaves nothing | Keep a counter, so that a slow old answer is recognised | Nothing is left behind. The cost: such an answer may, rarely, be saved after all. |
+| Encrypted values in a table | In files beside the store | One write covers them. The interface leaves files possible. |
 | Only the newest snapshot | Several | An older one saves work only for questions about the past. |
 | Wiping needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
 | One fork may be wiped alone, with the forks made from it | Only a whole root | A finished "what if" need not stay as long as the real history. The cost: a wipe must say which stream it means, and one of a fork does not erase what its parent holds. |
 | A fork is wiped without being ended first | End it, then wipe it | The same as for a root, and one act less. The cost: a live "what if" can be wiped too. |
 | A wipe takes the forks made from what it wipes | Refuse while there are any | They show the events that go. The cost: a "what if" goes with its parent, wanted or not. |
 | One store's failure stops only what needs it | The whole application is not ready | One full disk would stop unrelated work. The cost: the application says "ready" while some calls fail. |
+| A wipe takes letters that hold messages for other streams, as it takes unsent ones | Keep those letters | They would be copies of what had to go. The look before a wipe shows them. The cost: such a message is never sent. |
+| Removed bytes are overwritten | Leave them for the database to use again | They could be read from the file. The cost: a wipe writes more. |
 | A wipe waits for nobody | Wait until all is delivered | One handler that is away would hold it for ever. The cost: what was not yet sent is never sent. |
 
 ## Relies on
 - **Aggregates**, *State, snapshots and old events* (AGG-STATE-002): says when a snapshot is due and whether it is usable.
-- **Aggregates**, *Forks, ended streams and wiped roots* (AGG-OVER-001, AGG-FORK-001): reads the wiped mark to refuse messages, and joins a fork's
+- **Aggregates**, *Forks, ended and wiped streams* (AGG-OVER-001, AGG-FORK-001): reads the wiped mark to refuse messages, and joins a fork's
   events to its parent's.
 - **Aggregates**, *Repeats and conflicts* (AGG-SEQ-002): decides again after a refused write.
 - **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003): says what a mark and a letter mean, and gives handlers nothing while the store cannot
@@ -142,7 +150,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 - **Handlers**, *The entry* (HANDLER-ENTRY-001, -002): says which entries are durable, and what follows a refused one.
 - **Handlers**, *Wipes, ends and shreds* (HANDLER-WIPE-001): tells each handler of a wipe, and clears its records in another store.
 - **Management**, *Acting* (MANAGE-ANSWER-001): takes an operator's wipe, deletion of a letter, or alias, and shows what is behind.
-- **Sealing**, *Shredding a person* (SEAL-REMAINS-001), and *The index*: a shred leaves every event as it is; encrypted values are kept beside their
+- **Sealing**, *Shredding a subject* (SEAL-REMAINS-001), and *The index*: a shred leaves every event as it is; encrypted values are kept beside their
   event, and a purge build deletes them.
 - **Host and transports** (HEALTH-ASK-001, HEALTH-READY-001): shows "not ready", and asks for a restart only where one helps.
 - **Host and transports**, *What the host hands in* and *Start and stop* (HOST-START-001): connections, clock, the means for a backup, and which
