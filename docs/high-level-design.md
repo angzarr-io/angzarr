@@ -106,29 +106,32 @@ An **upcaster** is a helper, not a component. It is business logic that turns an
 
 ### Components and coordinators
 
-How one event travels. Every arrow goes one way:
+How events travel. Every arrow goes one way:
 
 ```mermaid
 flowchart LR
   client[Client] -->|command| order[Aggregate: Order]
   order -->|events| bus((Bus))
-  bus --> policy[Policy]
-  bus --> pm[Process manager]
-  bus --> reactor[Reactor]
-  bus --> projector[Projector]
-  policy -->|"command or fact"| shipping[Another aggregate: Shipping]
-  pm -->|"commands, facts"| shipping
-  reactor -->|"1. acts on"| ext[/External system/]
-  ext -->|"2. says what came of it"| reactor
-  reactor -->|"3. fact"| order
+  payment[Aggregate: Payment] -->|events| bus
+  bus -->|"Order's events"| policy[Policy]
+  bus -->|"Order's events"| pm[Process manager]
+  bus -->|"Payment's events"| pm
+  bus -->|"Order's events"| projector[Projector]
+  bus -->|"Order's events"| reactor[Reactor]
+  policy -->|"command or fact"| shipping[Aggregate: Shipping]
+  pm -->|"command or fact"| shipping
+  pm -->|"command or fact"| stock[Aggregate: Stock]
   projector -.->|"either: angzarr keeps it"| kept[("Read model in angzarr's store")]
   projector -.->|"or: the projector keeps it"| own[(Read model in its own database)]
   kept -->|is read by| reader[Reader]
   own -->|is read by| reader
+  reactor -->|"1. acts on"| ext[/External system/]
+  ext -->|"2. says what came of it"| reactor
+  reactor -->|"3. fact"| order
 ```
 
 - **A policy** sends to another aggregate, never back to the one whose event it answers. What an aggregate does next is its own to decide.
-- **A process manager** hears the events of several aggregates, so Shipping's events reach it as well.
+- **A process manager** works across aggregates. It hears the events of several, here Order and Payment, remembers how far the whole has got, and sends to several, here Stock and Shipping.
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
 - **A projector** is a handler like the other three, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)
 
