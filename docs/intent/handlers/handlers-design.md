@@ -48,9 +48,9 @@ the later one is dropped.
 The same call is made for a sequence error: angzarr never corrects the number. The handler's answer is sent like any other,
 and a reactor may answer with a new entry too. A target that failed is no refusal; the bus deals with it. If this call
 fails, the letter is the event's, and the whole step runs again when the event comes back; a refusal may be told twice. The
-command may even be accepted the second time, and then it stands beside what the handler sent to undo it; an outbox prevents
-that. With an outbox, only later messages to that target wait. A rejected fact is not told to the logic: its letter tells
-the operator.
+command may even be accepted the second time, and then it stands beside what the handler sent to undo it; a message outbox
+prevents that. With a message outbox, only later messages to that target wait. A rejected fact is not told to the logic: its
+letter tells the operator.
 
 **A process manager** gathers one flow's events from several aggregates, and records what it decides. It is given each event
 as a fact and cannot refuse. A flow's events are decided one at a time. Its messages are taken before its own events are
@@ -69,8 +69,8 @@ idempotent, and is not asked. One must do either.
 **"Already done" must bring all that is still owed:** every message that the act owes and that may not have arrived, and the
 entry. One that had arrived does no harm. If a crash came between the act and its messages, or one of them left a letter,
 the event comes back whole, this question first, and this answer is the only thing that still brings them. Charge a card,
-crash, answer "already done" with nothing, and the order never learns that it was paid. An outbox does not help, as it saves
-the messages only after the act.
+crash, answer "already done" with nothing, and the order never learns that it was paid. A message outbox does not help, as
+it saves the messages only after the act.
 
 **An act that is only slow** can be done twice without any crash, when the reactor runs in another process: the host gives
 up a call that takes too long, and the reactor is asked again before the first act shows outside. The author closes this:
@@ -79,9 +79,9 @@ try of one event.
 
 ## The entry
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
-apart for each handler. An answer made on an entry replaced meanwhile is not kept: the handler is asked again.
-This happens only with an outbox, whose messages are then not sent. The host chooses where each handler's live, the logic
-being the same; the documentation warns about transient ones.
+apart for each handler. An answer made on an entry replaced meanwhile is not kept: the handler is asked again. This happens
+only with a message outbox, whose messages are then not sent. The host chooses where each handler's live, the logic being
+the same; the documentation warns about transient ones.
 
 | | Transient, in memory | Durable, in the store |
 |---|---|---|
