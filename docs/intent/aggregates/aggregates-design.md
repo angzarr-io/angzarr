@@ -64,9 +64,8 @@ a late copy of a refused command may be accepted; a sender whose decision rests 
 state the expected sequence, which stops that. A sender that chooses no id is given one, but it cannot use that to
 repeat a call whose answer it never saw. A fact from outside takes its id from the name the outside system gives it, so
 whoever passes on facts of several systems must keep their names apart. A handler's id is made from the event, the
-handler's name and the message's place in its answer. It names that place and not the content: if a corrected handler
-answers differently, a message in a place already taken is dropped, and one that moved to a new place is recorded again.
-So the corrected handler must keep the messages already taken in their places `[proposed]`.
+handler's name, the target stream, the message's type, and its place among those of that type to that stream. So it
+stays the same when a corrected handler answers in another order or adds other messages.
 
 | Conflict mode | What an outdated command meets |
 |---|---|
@@ -81,15 +80,16 @@ If that write was another copy of the same command, it is a repeat.
 
 ## State, snapshots and old events
 State is built from the stream's events in order. A snapshot saves reading them again and changes no decision. One made
-for another kind of state that no upcaster can turn into the present one, or by a release whose major or minor version
-differs, is not used: a new release may work out the same kind of state differently. A due snapshot is part of the
-events' write, and if it cannot be stored, the command fails. An old event, command, fact or snapshot is turned into its
-current form by the upcaster when it is met; what is stored is never changed. Each old event becomes exactly one current
-event: an upcaster that gives more or fewer has a bug. An event the business logic knows but does not use for its state
-is passed over, because its author chose so. An event that must be read, but is of a type this release does not know or
-cannot be read, stops the decision. One that a usable snapshot already covers is not read, and stops the stream only
-once that snapshot is dropped. A shredded value reads as erased, in an event and in a snapshot, and stops nothing. Nor
-does angzarr's own event that says so, which no aggregate need declare.
+for another kind of state, or under any other version of the application, is not used: a new release may work out the
+same kind of state differently. A snapshot is never upcast. A due snapshot is part of the events' write, and if it
+cannot be stored, the command fails. An old event, command or fact is turned into its current form by the upcaster when
+it is met; what is stored is never changed. Each old event becomes exactly one current event: an upcaster that gives
+more or fewer has a bug. An event the business logic knows but does not use for its state is passed over, because its
+author chose so. An event that must be read, but is of a type this release does not know or cannot be read, stops the
+decision. An unknown type is a transient, since a newer copy may have recorded it; content of a known type that does not
+decode is a bug. An event that a usable snapshot already covers is not read, and stops the stream only once that
+snapshot is dropped. A shredded value reads as erased, in an event and in a snapshot, and stops nothing. Nor does
+angzarr's own event that says so, which no aggregate need declare.
 
 ## Failures
 A client's command or fact that is malformed or meets a failure records nothing. The client is told, and told whether
@@ -107,10 +107,11 @@ its parent's events up to there, then its own, and uses only snapshots of its ow
 fork is refused or is wiped with it. It holds the sensitive values it inherits, so a shred reaches it too (Sealing owns
 the index). Nothing done in it reaches the parent, which knows nothing of it. A message to a stream not forked in that
 edition is an error. A fork of a stream that was ended, or is ended later, is live: the end is its parent's. A person
-can end a stream or an edition; an aggregate can end its own stream, as the last event it records. Whether a stream has
-ended is asked of the store, not told from the events read. An ended stream still records that sensitive values in it
-were shredded. An ended or wiped stream answers every new command and fact with an error that says which, before the
-business logic. Handlers are told of both (the bus). Wiping itself is Management's.
+can end a stream or an edition. The second ends the streams forked in it now; a stream forked into it later is live
+`[proposed]`. An aggregate can end its own stream, as the last event it records. Whether a stream has ended is asked of
+the store, not told from the events read. An ended stream still records that sensitive values in it were shredded. An
+ended or wiped stream answers every new command and fact with an error that says which, before the business logic.
+Handlers are told of both (the bus). Wiping itself is Management's.
 
 ## What is kept about each message
 Each event names what caused it, where that came from, and the version of the business logic that decided. **One log
@@ -122,17 +123,21 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 | Decision | Refused | Why |
 |---|---|---|
 | Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a refused command is decided afresh, and a late copy of it may be accepted. |
+| A handler's id rests on the event, the handler, the target stream, the type, and the place among those | The place in the whole answer; a name the author gives | With the first, a corrected handler repeats or loses messages; the second is one more thing to write, and a careless one does the same damage. The cost: of two messages of one type to one stream with different content, the first stands and the later is dropped. |
 | Trust an id | Compare the contents too | Simpler. The cost: an id used for a second, different command or fact goes unnoticed. |
 | The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
 | One sequence error, whatever the mode, and no limit on how much the sender had not seen | An error of its own for a declared conflict; a limit after which every command is an error | The sender does the same in each case: read again, decide again. |
 | Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
+| An unknown type is a transient | A bug, left for a person | It passes by itself once a newer copy takes the stream. The cost: a type removed by mistake is tried again, with alerts for a handler's message, until the release is mended. |
 | An upcaster gives one event for one | It may split an old event into several, or merge or drop some | A sequence names one event. The cost: an old event that held two things stays one, so whoever handles the new kind also handles the old, combined one. |
-| Drop a snapshot at each new minor version | Keep it while its kind of state fits | A release may mend a sum, and an old snapshot would carry the mistake on unseen. The cost: each stream is read whole once, and again and again while copies of two minor versions run side by side. |
+| An upcaster may choose, by an event's content, among the types it names `[proposed]` | One new type for each old one | An old "status changed" can become "shipped" or "cancelled" and still be one for one. |
+| Drop a snapshot at any other version, patches included | Only at a new minor version, with authors told to raise it | A release may mend a sum, and an author who forgot would get a wrong state in silence. Versions need no comparing, and snapshots no upcasting. The cost: each stream is read whole once after every release, and more often while two versions run side by side. |
 | Snapshot in the events' write | A second write | One write, never out of order. The cost: a snapshot failure fails the command. |
 | Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing alerts anyway. The cost: a crash that a client's message meets is told to the client and logged, and alerts nobody. |
 | A bug alerts a person, though the client is told | Tell only the client | It will meet every client, and none may say so. |
 | Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. The cost: the call itself works in one process only, so code that uses it does not run unchanged between processes. |
 | A stream can be ended | Only wipe it, or leave it open | Without it nothing could say that a "what if" is finished. |
+| Ending an edition ends the streams in it now `[proposed]` | Refuse later forks into it | An edition is only a name that forks share, so nothing needs to be kept or checked. The cost: a "what if" that was ended can be taken up again under its name. |
 | Forks go on when their parent ends | End them with it | The parent knows nothing of its forks, and an aggregate that ends itself would stop every "what if" on it. The cost: a forgotten fork stays open. |
 | One fork can be wiped alone | Only a stream's main history, with every fork | A "what if" can be erased without touching what is. |
 | Business logic answers with all its events | Decide in steps, each on the state after the last | The coordinator cannot see steps, and one answer is easier to check. |
