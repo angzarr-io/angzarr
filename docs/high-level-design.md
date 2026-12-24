@@ -203,6 +203,11 @@ Business logic only answers with messages; it never calls another component. Coo
 ### The coordinator has the final say
 Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.
 
+### Waiting for a time is an aggregate's work
+angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to a **scheduler**, an ordinary aggregate deployed with the application: a policy or process manager sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a process manager's coordinator were the alternative; they would be state that no stream records.
+
+angzarr does not bring this scheduler yet. Until it does, an application has its own, or its host's scheduler sends the fact.
+
 ### The host is in control
 angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
 
