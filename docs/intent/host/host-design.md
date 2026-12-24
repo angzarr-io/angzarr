@@ -44,8 +44,13 @@ applications.
 ## One process, or many
 **One coordinator for each component, always.** Embedded, they share a process and nothing else: each has tasks of its
 own, and reaches another only through its gRPC service. So one that hangs or is away holds up only its own streams, and
-what waits for its answer. A crash of the shared process still stops them all, and logic that hangs there can be given
-up on, not ended; as a child it can be.
+what waits for its answer. A crash of the shared process still stops them all.
+
+**Logic that hangs** in the application's own process can be given up on, not ended: it keeps its thread. So while the
+call for an event still runs, that event is not given to the logic again. Each due try alerts instead, and the event is
+tried again once the call has ended. One hanging event thus costs one thread, not one for each try. Events that hang on
+many streams can still take every thread, and stop every component; only a restart frees them. Logic that may hang
+belongs in a child.
 
 **Distributed**, the host is a small program that angzarr supplies, the same for every kind of component. It reads its
 deployment's settings, opens the store and the connections, and hands them to the same library. It learns the kind from
@@ -78,9 +83,13 @@ refusal is an answer, not a failure.
 **A child** is told one thing, where to listen, and is given work once it says that it is ready, through gRPC's standard
 health service. One that says "not ready" is left running, and counts as not reached: for calls, for alerts and for
 health. One that ends, or misses several health checks in a row, is ended and launched again, with pauses that grow up
-to the host's limit, and no limit on tries, and an alert at each try after a few quick ones. The pauses begin short
-again once it has stayed well for as long as the longest pause. A child sees by the end of its input that its host is
-gone, even if the host crashed, and ends itself; one that is wholly blocked does not notice until it goes on.
+to the host's limit, and no limit on tries, and an alert at each try after a few quick ones. A single call that hangs
+does not end the child while it still answers its health checks: the call is given up on, and tried again. Only when
+hanging calls keep it from answering the checks is it ended, with every call in it.
+
+The pauses begin short again once it has stayed well for as long as the longest pause. A child sees by the end of its
+input that its host is gone, even if the host crashed, and ends itself; one that is wholly blocked does not notice until
+it goes on.
 
 **An upcaster** is described like a component: the old types it takes, and the one type it makes of each. Each old type
 must lead, by one path, to one type the component has now. For each event it is given it answers exactly one; any other
@@ -178,6 +187,7 @@ An ingester turns an outside feed into facts. It is intended, and not designed y
 | A child is launched again without limit | Give up after some tries | It would stay down after the cause has passed. The cost: alerts until someone acts. |
 | Components always run on tasks | Run them inside the caller's own call as well | Two ways of running behave differently. The cost: the host must supply something to run tasks on. |
 | Logic that crashes or hangs is a transient | Call it a bug after some number of times | It alerts either way, and no count is kept. The cost: an event that always crashes it is tried until an operator has it skipped. |
+| In the application's own process, no second call for an event while the first still runs | Call again at each try; allow logic only in children | Each try would take one more thread, until none is left for any component. The cost: a call that never ends holds its event until a restart, and many of them can still take every thread. |
 | One way in, the App | Offer the parts beneath it too | Each part offered would have to stay as it is `[inferred]`. |
 | Subscribing shows only what is new | Start from a place the subscriber names | Everyone reconnecting would load the past at once. The cost: each client joins what it reads to what it is sent, and spots repeats and gaps. |
 | A subscriber too far behind is cut off | Switch it back to reading the past | angzarr would keep its place. The cost: the client connects and reads again. |
