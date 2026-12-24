@@ -135,18 +135,20 @@ and its backups, since a copy of both would undo an erasure. It must promise:
 which cannot be deleted. Where it runs is Platform's to say. A shred is asked for by a management call: by an operator, a
 program or a reactor. No handler can send it in an answer.
 
-**The key first, then the event.** *Shreds'* coordinator has the key destroyed, and then records *ShredRequested*, with
-the subject's id. **Accepted means that the key is destroyed**: nobody can read the values again. The call waits for no
-stream or handler. If the key store is away, nothing is recorded, and the answer is "try again". The answer also says if
-the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
+**The event first, then the key.** *Shreds'* coordinator records *ShredRequested*, with the subject's id, has the key
+destroyed at once, and then answers. **"Done" means that the key is destroyed**: nobody can read the values again. The
+call waits for no stream or handler. If the key store is away, the answer is "recorded, not yet done": the values can
+still be read, and angzarr goes on by itself, as it does after a crash. The answer also says if the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
 the same.
 
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,
 a few tries and a letter. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
-1. records the shred event in each stream whose events held a value of the subject, ended ones and a process manager's
+1. has the key destroyed, if it still lives `[proposed]`. So a crash or an absent key store cannot lose a shred, and no
+   value is deleted while its key lives. Until this succeeds, it is an ordinary transient failure;
+2. records the shred event in each stream whose events held a value of the subject, ended ones and a process manager's
    flows included. The event's id is made from the request, so a try after a crash adds none twice. The same write deletes
    the values, and drops a snapshot that held one, since its state may have worked something out from it;
-2. deletes what its entries, messages and letters have of the subject.
+3. deletes what its entries, messages and letters have of the subject.
 
 **Telling the handlers.** Each handler of such a stream is given the shred event in its order, and erases its own
 copies. If the events that it follows hold marked fields and its author wrote nothing for a shred, it fails, with a
@@ -205,7 +207,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Encrypt for one subject, chosen by the application | Always for a person; a key for each stream; several subjects, any of which erases the value | Not only personal data must be erasable, and each value has one answer to "is it erased?". The cost: a value that concerns two goes with only one of them. |
 | An erased value is a value | A blank, as in Axon; a failure | A blank passes for "never set"; a failure would stop every stream that holds the value. |
 | A shred deletes the values too, in every build | Destroy the key alone; delete them only in a delete build | An erasure does not rest on the key alone: neither an old key store nor a broken cipher brings a value back from the store. No event is removed, so no special build is needed. |
-| The key first, then the event | The event first; the key last, once every handler has erased its copies | No slow handler keeps the data readable. The cost: after a crash between the two no stream is told, and nothing says so, until somebody asks again. |
+| The event first, then the key at once | The key first; the key last, once every handler has erased its copies | With the key first, a crash between the two would leave streams untold, and nothing would say so. With the key last, a slow handler would keep the data readable. The cost: it stays readable for the moment between the two, or while the key store is away. |
 | Every coordinator follows one stream of shreds | A register of components, and a reactor that calls them all | It needs nothing of its own to go on after a failure. The cost: angzarr cannot say whether all have done it. |
 | The shred event stands in every stream concerned | In one place, each handler working out what it concerns | It arrives in order, like any event. The cost: a write for each stream. |
 | A shred only by the management call | A message that a handler declares, as for a delete | One handler's mistake could erase many subjects for good. |
