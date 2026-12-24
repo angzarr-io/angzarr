@@ -95,16 +95,18 @@ restart mends one of our own, and does not mend another process that holds the s
 ## Wiping
 Only a build made for it holds the code that removes events. Any other build says that wiping is not enabled, and removes nothing.
 
-**In one write** a wipe takes the root: its main history, each fork and their forks. For each it removes the events with their encrypted values and
+**In one write** a wipe takes a root, which is its main history and every fork, or one fork with the forks made from it; the root
+and its other streams then stay. A fork need not be ended first. For each stream it removes the events with their encrypted values and
 index entries, the snapshot, and every handler's place and entry. Unsent messages that its events caused go too, and all letters about it: those of
 its events, of messages sent to it, and of messages that its events caused, whoever they were for. Such a message never arrives; it may hold what had
 to go.
 
-A wiped mark is left for each stream. A handler that was stuck, suspended or left over there keeps a mark that says only that it has still to be told;
+A wiped mark is left for each stream, so a wiped fork's name never starts again on that root. A handler that was stuck, suspended or left over there keeps a mark that says only that it has still to be told;
 it waits for no letter any more. A suspension stays. Nothing holds a wipe up: not a handler, a target that is away, or a slow reader. Wiping again
-changes nothing. Whoever asks may wait for handlers to say that they have heard; the write does not. One fork cannot be wiped alone.
+changes nothing. Whoever asks may wait for handlers to say that they have heard; the write does not.
 
-**Not taken:** other streams' events, though a wiped event caused them, and what the wipe itself causes. What a handler keeps in another store goes
+**Not taken:** other streams' events, though a wiped event caused them, and what the wipe itself causes. Wiping one fork leaves in its parent the
+events that the fork took over; erasing those takes a wipe of the root. What a handler keeps in another store goes
 when the wipe reaches it.
 
 **The bytes.** Once the wipe is saved nobody who starts to read can see what it removed. A database only marks removed content as free, so SQLite is
@@ -123,7 +125,9 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | A test write | Ask how much room there is | Room is not permission: quotas, a read-only disk. |
 | Only the newest snapshot | Several | An older one saves work only for questions about the past. |
 | Wiping needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
-| A wipe takes the whole root | One fork alone, too | One meaning of the word. The cost: a finished "what if" stays as long as the real history. |
+| One fork may be wiped alone, with the forks made from it | Only a whole root | A finished "what if" need not stay as long as the real history. The cost: a wipe must say which stream it means, and one of a fork does not erase what its parent holds. |
+| A fork is wiped without being ended first | End it, then wipe it | The same as for a root, and one act less. The cost: a live "what if" can be wiped too. |
+| A wipe takes the forks made from what it wipes | Refuse while there are any | They show the events that go. The cost: a "what if" goes with its parent, wanted or not. |
 | One store's failure stops only what needs it | The whole application is not ready | One full disk would stop unrelated work. The cost: the application says "ready" while some calls fail. |
 | A wipe waits for nobody | Wait until all is delivered | One handler that is away would hold it for ever. The cost: what was not yet sent is never sent. |
 
