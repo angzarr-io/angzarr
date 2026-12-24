@@ -82,7 +82,7 @@ start time, also on the streams it never began. So the operator is told their nu
 
 **Suspend.** A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the platform's time, with
 the calls that may still run `[proposed]`. Operators share it: any of them can end it. A stream can also be suspended together with its aggregate, and
-a resume ends only the suspension it names. The bus sets one itself when too many streams of a handler are stopped by permanent failures (Bus);
+a resume ends only the suspension it names. The bus sets one itself when too many streams of a handler are stopped by permanent failures or crashes (Bus);
 an operator resumes the handler once the corrected release runs. Meanwhile a skip is possible, and a replay is not.
 
 **End, delete, shred.** None can be undone, and asking "are you sure" is the operator's tool's. An end or a delete stands whatever the named handlers

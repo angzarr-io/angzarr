@@ -148,7 +148,7 @@ A **target** that is away is different, since only some events send to it. Each 
 few tries. So it is when a target cannot fetch the message's sensitive values.
 
 **A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on,
-that was one try. If both share a process, both are gone: there is no letter and no alert, and the handler is behind.
+that was one try, as for any transient. If both share a process, both are gone: there is no letter and no alert, and the handler is behind.
 
 **A call given up** at its deadline may still be running.
 - *In the application's own process*, no other call for that stream begins until it ends. So there is no second try,
@@ -163,12 +163,16 @@ from the moment it is saved. Nothing is given or replayed there, but a skip is p
 calls that may still be running when the platform's time is up `[proposed]`. The resume finds which streams are behind
 and brings them up to date, those with a letter too `[proposed]`.
 
-**Taken down by permanent failures** (BUS-STUCK-006). When permanent failures have left letters on 128 streams of one handler, something is wrong
-for all of them, most likely the release. The bus then suspends that handler on every aggregate it follows, and alerts. All other handlers go on.
-The platform can set another number. Transients do not count, since an outage mends by itself. It is a suspension like
-an operator's: it outlives a restart, and only an operator's resume ends it. After the resume the count begins anew
-`[proposed]`, and the streams with a letter are tried like all that are behind. If the cause is still there, the handler
-goes down again. A few letters more than the number may be left by calls that were already running.
+**Taken down by its own failures** (BUS-STUCK-006). When 128 streams of one handler are stopped now, each by a permanent
+failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
+every aggregate it follows, and alerts. All other handlers go on. The platform can set another number. What does not
+count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time
+`[proposed]`: an outage mends by itself. A stream counts until its failed event is handled or skipped.
+
+It is a suspension like an operator's: it outlives a restart, and only an operator's resume ends it. After the resume
+the streams with a letter are tried first, and only when that is done is the number looked at again `[proposed]`. If
+the cause is still there, the handler goes down again. A few letters more than the number may be left by calls that were
+already running.
 
 ### A caller who waits
 A call may name handlers of any kind and wait for their results.
@@ -269,7 +273,7 @@ first. An operator can replay or skip it.
 | A letter after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly | Waiting work needs saved notes, a schedule and limits of its own. A quiet stream stays behind until an operator acts, or its letter is put back by age. |
 | Letters of transients may be put back by age | Never; always | A quiet stream mends without an operator. After a long outage many come back together, and what fails for ever is tried for ever. |
 | A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
-| Permanent failures on 128 streams take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and one that calls itself a transient never counts. Axon and Marten have such a limit too. |
+| 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts. Axon and Marten draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
 | In process, only an orderly stop saves the list, unless the platform wants more | Always save each event on its way; save nothing | Ordinary work writes nothing extra. What a crash cut off waits. |
 | One unfinished list, saved at a stop or written through | A record of the stop, and an outbox around the bus, side by side | Both would name the same streams. |

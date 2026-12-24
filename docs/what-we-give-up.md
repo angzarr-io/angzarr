@@ -26,7 +26,7 @@ What helps: Rust logic in the program, small states, short streams, and few hops
 ## Certainty
 - **An event may be given twice** after an interruption, and an outside effect repeated. Nobody can offer "exactly once" across systems that they do not control (Handlers).
 - **There is no transaction across streams.** What must happen together belongs in one aggregate. Anything wider is a process that can stop half way, and needs steps that undo.
-- **A failed event holds its stream** until it is handled, since order matters more here than progress. Permanent failures on 128 streams take the whole handler down, the good streams included, until a person resumes it (Bus).
+- **A failed event holds its stream** until it is handled, since order matters more here than progress. When permanent failures or crashes have stopped 128 streams, the whole handler goes down, the good streams included, until a person resumes it (Bus).
 - **A permanent failure is not worked around.** angzarr stops there, alerts, and waits for a person.
 
 ## Simplicity
