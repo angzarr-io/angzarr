@@ -41,7 +41,9 @@ A projector that declares a state answers that state, and one that declares none
 in the type that angzarr has for that. So nobody declares what a projector publishes, and it cannot do both. An ingester
 is kept as a kind, and not designed yet.
 
-An upcaster is not declared: which old types it takes is known only to its code, and it says so itself when asked.
+An upcaster is not declared: which old types it takes is known only to its code, and it says so itself when asked. Its
+author writes one function for each old type, which takes that type and gives exactly one other: there is no way to answer
+none, or several.
 
 ## What is made from it
 **The description** holds the whole declaration, and the version the component was built as. It is the same whatever the
@@ -160,7 +162,9 @@ loses nothing.
   refused here. HANDLER-SEND-002, HANDLER-REFUSED-001, HANDLER-ACT-001: the calls each kind must answer.
 - **Handlers**, "Reading a projector", HANDLER-READ-001: a projector keeps a read model or publishes; whether it
   declares a state decides which.
-- **Bus**, "How it works", BUS-ORDER-001: one event in each call, so a handler's function takes one. BUS-CALL-001: what a
+- **Aggregates**, "State, snapshots and old events": an old event becomes exactly one current one, so an upcaster's function
+  gives one.
+- **Bus**, "How it works", BUS-ORDER-001: one event in each call, so a handler's function takes one, always. BUS-CALL-001: what a
   caller that waits is given.
 - **Sealing**, "A value's life", SEAL-VALUE-001, SEAL-VALUE-002, SEAL-ERASED-001: what a subject is, what is done with the
   value, and who sees it closed. SEAL-SHRED-001: destroying the key reaches only marked values, so never a root. Here it is only kept apart, and its marks are checked.
