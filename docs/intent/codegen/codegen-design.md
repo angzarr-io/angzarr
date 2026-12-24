@@ -262,4 +262,3 @@ edits. A message added later shows up as a function that the build, or the start
   function here is given. HOST-UPCAST-001: upcasters. HOST-WIRE-001: how formats may change. "One process, or many",
   HOST-OBJECT-001 and HOST-PROGRAM-001: a message handed over as an object; the supplied host and its file.
 - **Host**, "Reading events": the plain service that makes a query library needless.
-
