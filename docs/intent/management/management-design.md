@@ -38,7 +38,7 @@ shredded).
 The first two are read from the handlers' own records and stay cheap however long the history; how a handler stands can also be watched: the
 present state first, then each change. *What is behind* compares every stream of an aggregate with the handler's positions, so it runs only when
 asked, and never for a probe. Only it finds a stream that is behind without a letter, such as after a crash, of which a start warns.
-Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler.
+Every component's coordinator follows the stream of shreds. There it is looked at, replayed, backfilled and made to skip like a handler.
 
 ## Acting
 | Act | What the operator names | What the operator is told | The effect belongs to |
@@ -63,7 +63,8 @@ it fails again `[proposed]`.
 **Skip.** It is no way to clear a list, but to get past an event that can never be handled. **It is final**: no replay or backfill gives that handler
 the event again. So the letter, and *what is behind*, say so before the operator acts, with the messages that would never be sent. What it takes is
 the bus's. It names the event, since the handler may have passed it since the operator looked. Skipping a delete or a shred leaves the handler's own copy where it is, and the
-operator is told that too `[proposed]`.
+operator is told that too `[proposed]`. If a component's coordinator skips a shred, its streams are not told and, in a delete build, the bytes stay, until the
+subject is shredded again `[proposed]`.
 **Backfill.** The same as a replay, for one stream or for each that is found behind. One that fails leaves its letter, and the others go on; one that is
 suspended is left as it is. An operator who ends the call keeps what was done.
 **Suspend.** The answer comes when nothing that is covered still runs. A stream can be covered twice, by itself and with its
