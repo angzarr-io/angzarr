@@ -263,6 +263,10 @@ The **platform** is whatever an application runs on: one host, a Kubernetes clus
 ### Business logic is driven through gRPC
 All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
 
+## What we give up
+
+Speed first of all: in most arrangements a good part of the time goes into encoding, decoding and the network. That, and what else these choices cost, stands on [a page of its own](what-we-give-up.md).
+
 ## Success Metrics
 
 - No start or connection, and no read of a kept read model, gets slower as the store grows.
