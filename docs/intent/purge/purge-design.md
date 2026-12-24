@@ -20,7 +20,7 @@ What the owner has not decided is marked `[proposed]`. The words stand in the [h
 | **Purge** | One erasure: a wipe of a root or of one fork, or a shred of one subject. |
 | **Owner** | The coordinator of the aggregate, or of the process manager, whose stream it is. |
 | **To confirm** | Said of a handler: it was given the wipe or the shred of a stream, and handled it. |
-| **Purge register** | The list of every owner and handler that has ever started, less those that an operator retired. |
+| **Purge register** | The list of every owner and handler that has ever started, less those that an operator retired. The purge aggregate keeps it. |
 
 ## How it works
 ```mermaid
@@ -45,9 +45,13 @@ erased `[proposed]`. Accepted means recorded: from then on the purge is carried 
 A handler may send a wipe, declared like any message it sends; angzarr makes it name the edition that the handler is working in, so a "what if" can wipe only
 itself `[proposed]`. A handler has no message for a shred: a reactor makes the operator's call, and must not wait in it, since it would wait for itself.
 
-**What cannot be done is refused**, and nothing is recorded: a wipe where the owner's build has no wiping, an aggregate that is not in the register, or a purge
-of the purge aggregate's own streams `[proposed]`. The sender is told as of any refusal, a handler too. A shred works in every build. A root that has no stream
-is no refusal, for a handler may still hold a copy; the answer says that there was none.
+**What cannot be done is refused**, and nothing is recorded: a wipe where the owner's build cannot wipe, an aggregate that is not in the register, or a purge of
+the purge aggregate's own streams `[proposed]`. A shred works in every build. A root that has no stream is no refusal, for a handler may still hold a copy; the
+answer says that there was none.
+
+**A handler's wipe in a build that cannot wipe** does not get that far: the handler's own coordinator holds it back and logs it, and the handler is not called
+about it. Only if its own build can wipe, and the owner is in another process whose build cannot, is the wipe sent and then refused; the handler is told as of
+any refusal `[proposed]`. If the owner's build changes after a wipe was accepted, the purge stays open and alerts until that owner can wipe again.
 
 **Doing it.** For a shred, the reactor first has the key destroyed. Then it calls the owners at once: for a wipe the one, for a shred every one in the register.
 Each erases as its own part says, and the call names all of the register's handlers that follow it. This is the ordinary call that waits: each handler is given
@@ -73,15 +77,23 @@ the **request mark**. It is the mark that the bus writes at a stop; a start then
 | all confirmed, and the fact was not sent, or not known to be recorded | Asked again, all say "already"; the fact has the same id, and is recorded once |
 
 ## Whom it asks
-Every owner and handler makes itself known to the purge register at each start, with what it owns or follows and whether it can wipe; the register, one more
-stream of the purge aggregate, records only what is new. In one process this is saved before any handler is given an event. Between processes it is sent until
-the register takes it, and events do not wait for that; the cost is that a handler started for the first time meanwhile is not asked by a purge that ends just then,
-though its stream still brings it the event.
+The purge register is state of the purge aggregate, made of its events like any other state. It is one stream, beside those of the purges.
 
-A handler of any kind counts, running or not, since a database outlives its program. It stops counting only when an operator **retires** it, after its copies
-are gone: one taken out of the application, or a projector replaced under a new name. Open purges then complete without it, and the retirement stays recorded.
-If it starts again, it counts again, but hears nothing of the purges completed meanwhile. For one stream only, an operator can have a handler skip the event,
-as any other; that counts as confirmed, and the operator is told so before `[proposed]`.
+| Command | Who sends it | Event |
+|---|---|---|
+| **Register** | The coordinator of each owner and handler, at each start: its name, what it owns or follows, whether it can wipe | *Registered*, the first time; *Registration changed*, if it says something new; *Registered again*, after it was retired; none, if all is known |
+| **Retire** | An operator | *Retired* |
+
+**Nothing leaves by itself.** A handler of any kind counts, running or not, since a database outlives its program. An operator retires it once its copies are
+gone: one taken out of the application, or a projector replaced under a new name. The purge reactor reads the register anew at each try, so open purges then
+complete without it. If it starts again, it counts again, but hears nothing of the purges completed meanwhile. The register's history shows who was on it at any
+past purge.
+
+**Two weak spots.** In one process a handler is registered before it is given any event. Between processes the command is sent until it is taken, and events do
+not wait for that: a brand-new handler is not asked by a purge that completes just then, though its stream still brings it the event. And a handler that was
+taken out before the application first ran with the register was never on it, so no purge asks for its copies.
+
+**For one stream only**, an operator can have a handler skip the event, as any other; that counts as confirmed, and the operator is told so before `[proposed]`.
 
 ## What the asker learns
 Whoever wants certainty waits for the purge reactor, by the ordinary call that waits. The answer is **complete**, with each owner and handler that confirmed and
@@ -110,9 +122,11 @@ anything by itself.
 | Record the request, then destroy the key `[proposed]` | Destroy the key first | A crash between them would leave a dead key and no one told. The cost: until the reactor has run, the data can still be read. |
 | Try again as the bus tries any transient | A timer, or a scheduler that sends "the time has come", over a list of open purges | It exists, and survives a restart. The cost: only the outcome is recorded; who has confirmed so far is in the alert, and not in the stream. |
 | A request mark, in the request's write | Wait for the stream's next event, or for an operator | No later event may ever come. The cost: the one event that leaves a mark before it was tried, and the reactor must share the aggregate's store. |
-| A register that lasts `[proposed]` | Ask those that run now; a list in the host's settings | One that is away would be forgotten, and the purge would look complete; a list kept by hand goes stale. The cost: whoever takes a handler away must retire it, or purges stay open. |
+| A register that lasts, kept by the purge aggregate | Ask those that run now; a list in the host's settings | One that is away would be forgotten, and the purge would look complete; a list kept by hand goes stale. The cost: whoever takes a handler away must retire it, or purges stay open. |
+| The register says whom to ask | Notes for each subject of where its values went, sent to the purge aggregate by a policy whenever such a value is recorded or handled | Notes cannot serve wipes, which name no subject, and cost a message for each event and each handler. The cost: a shred also asks those that never held a value of the subject. |
 | Everyone in the register is asked, and the asker names nobody | The asker names handlers | A forgotten one would keep its copy unnoticed. The cost: one slow handler keeps the answer at "not yet". |
-| A wipe that cannot be done is refused when asked for `[proposed]` | The sending handler's coordinator holds it back, and logs it | One way for every sender. The cost: a handler that sends wipes is called with a refusal in a build that cannot wipe. |
+| A handler's wipe is held back and logged by its own coordinator, in a build that cannot wipe | Send it, and have the purge aggregate refuse it | Its author need not deal with a refusal that only the build causes. The cost: a second check, and only the log tells of it. |
+| Any other wipe that cannot be done is refused when asked for | Accept it, and try until it can be done | Whoever asked learns it at once. |
 
 ## Relies on
 | Part | Where | What this part does with it |
