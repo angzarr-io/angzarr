@@ -19,7 +19,7 @@ design](../../high-level-design.md). The rules are in the feature files, as `@BU
 | **Stream** | One aggregate and one root. |
 | **Position** | How far one handler has got on one stream. A reactor's is always saved, even if its state is only in memory. |
 | **Behind** | Said of a handler whose position is not at the end of a stream. It does not matter why. |
-| **Unfinished list** | The names of the streams a handler still has to look at. It is held in memory, and saved at an orderly stop. It holds no event. |
+| **Unfinished list** | The names of the streams a handler still has to look at, each with the last sequence recorded there. It is held in memory, and saved at an orderly stop. It holds no event. |
 | **Letter** | A saved note that an event or message failed, and why, for an operator. It holds nothing up. |
 
 ## How it works
@@ -49,7 +49,8 @@ event, or an operator asks: at its first event, or the first since a start time 
 
 **What arrives is a hint.** A commit, a gRPC message, a NATS message, a replay and a backfill all say the same thing:
 look at this stream. The coordinator puts the stream on its **unfinished list**, in memory, once, however often it is
-told. It keeps no queue of events. A stream leaves the list when it is up to date, or its letter is saved.
+told. It keeps no queue of events. A stream leaves the list when it is up to date, or its letter is saved; but only
+if the last sequence noted for it is no later than what the turn has read.
 
 **A turn.** Each stream has one turn at a time. It reads the position, reads the store from there, and gives the
 handler one event; the next only when that one is handled. It goes on until the stream is up to date, so an event that
@@ -96,11 +97,14 @@ letter, the whole event is given to the handler again, a reactor's question "alr
 is recognised by its id; what was refused is decided again. A skip takes the whole event: messages not yet delivered
 are never sent, what was delivered stands, and the operator is told which before.
 
-**When nothing could be given.** No event has failed if its handler's store, its key store or its business logic is
-away, or, for what sends to NATS, NATS itself. No turn begins, no letter is written, and there is one alert for each
-failed try to connect. The streams on the list wait, and go on when it is back; a broker is told "again later"
-`[proposed]`. A target that is away is another matter: only some events need it, so each of them leaves its letter
-after a few tries.
+**When nothing could be given.** No event has failed if its handler's store or its business logic is away, or, for
+what sends to NATS, NATS itself. No turn begins, no letter is written, and there is one alert for each failed try to
+connect. The streams on the list wait, and go on when it is back; a broker is told "again later" `[proposed]`. A
+target that is away is another matter: only some events need it, so each of them leaves its letter after a few tries.
+
+A key store that is away, or that the host never supplied, stops only an event that holds a sensitive value, or whose
+answer does. That event waits, with what follows it in its stream. There is an alert and no letter, and it goes on by
+itself; all other events are given.
 
 **A crash** is logic that ended without an answer: its process ended, or an exception was caught by nobody. If the
 coordinator lives on, that was a try. If they share the process, both are gone: there is no letter and no alert, and
@@ -133,40 +137,43 @@ caller is given an error for it, and it hears of the events as if nobody waited.
 **An orderly stop.** The bus works for the time the host allows, cuts off what still runs, the few tries of an event
 included, and tells the host which streams are left, with a warning in the log. Then the stop is signalled to the
 unfinished list, and each handler's coordinator saves its own in one write, marked **complete**, though it may be
-empty. A list fed by a broker is never saved: the broker brings its events again. The write belongs to the time given,
-so the work ends a little sooner `[proposed]`. Ordinary work writes nothing for this.
+empty. It adds its names to those that are there already `[proposed]`. A list fed by a broker is never saved: the
+broker brings its events again. The write belongs to the time given, so the work ends a little sooner `[proposed]`.
+Ordinary work writes nothing for this.
 
-**A start** takes the saved list back into memory, and removes it with its mark, in one write before any work
-`[proposed]`. It goes on with exactly those streams, by the ordinary turn. An event whose tries were cut off starts
-them anew. Every other stream goes on at its next event; besides, only a message outbox is read, and the letters if
-they are to be put back by age. A start that finds no mark, though the handler has a position somewhere, warns that
-streams may have been left behind; an operator can ask which. That is so after a crash, after a crash just behind the
-start, after a store that was away at the stop, or a stop that had no time left to save `[proposed]`. What is lost
-then is accepted.
+**A start** takes the saved list back into memory, and removes it with its mark, in one write before any work, unless
+it is written through `[proposed]`. It goes on with exactly those streams, by the ordinary turn. An event whose tries
+were cut off starts them anew. Every other stream goes on at its next event; besides, only a message outbox is read,
+and the letters if they are to be put back by age. A start that finds no mark, though the handler has a position
+somewhere, warns that streams may have been left behind; an operator can ask which. That is so after a crash, after a
+crash just behind the start, after a store that was away at the stop, or a stop that had no time left to save
+`[proposed]`. What is lost then is accepted.
 
 **Through a crash too.** For any bus the host may have the same list **written through** `[proposed]`; it is off
 unless the host says so. The write that records an event then also saves the name of its stream, for each handler
 that wants it. Both are saved or neither, so no crash falls between them. A name goes from the saved list when it
-goes from memory, and a start leaves the saved list, marked as written through, where it is. After a crash the start
-goes on with it, and the warning is another: the stop was not orderly, these streams are unfinished and go on, and
-none is left behind. Only events are written through: what an operator had asked for and the crash cut short must be
-asked again.
+goes from memory, by the same comparison of sequences, made in that write: an event recorded while the handler works
+keeps its stream there. A start leaves the saved list, marked as written through, where it is. After a crash it goes
+on with it, and the warning is another: the stop was not orderly, these streams are unfinished and go on, and none is
+left behind. Only events are written through: what an operator had asked for and the crash cut short must be asked
+again.
 
 | | A handler in process | A handler over gRPC | What sends to a broker |
 |---|---|---|---|
 | Added to each write of events | One small row for each handler that wants them, and no write more | The same | One row |
-| Taken off again | With the position, no write more | The handler's coordinator says "done", as to a broker; one small write | With its position, no write more |
+| Taken off again | With the position, no write more | The handler's coordinator says "done", and up to which sequence; one small write | With its position, no write more |
 | What it gains | What a crash cut off goes on | The same; and what was committed while it was away is given when it connects | What a crash kept from the broker is sent |
 
 These costs are counted, not measured. Every process that writes to the store must have it turned on, or its events
 are not on the list. Over gRPC it needs one more message, "done", which the connection does not have today. A handler
 that never comes back leaves one name for each stream, until the host removes it.
 
-**Whose list.** Each handler has its own, with its other records, so several handlers or processes on one store do not
-meet `[proposed]`. The process that owns a store keeps one more for each handler that hears it over gRPC, and for what
-sends to a broker: the streams whose news it had not passed on. Those it passes on once that handler is connected
-again. A suspended stream on a list is not begun: the resume finds it. With the list written through, the names
-are in the event store, wherever a handler's other records are `[proposed]`.
+**Whose list, and where.** Each handler has its own, saved with its other records; written through, it is in the
+event store, wherever those are `[proposed]`. The process that owns a store keeps one more for each handler that
+hears it over gRPC, and for what sends to a broker: the streams whose news it had not passed on. Those it passes on
+once that handler is connected again. A suspended stream on a list is not begun: the resume finds it. If two copies
+of one handler run on one store, they share the saved list, and the mark of one says nothing about a crash of the
+other: that crash goes without a warning `[proposed]`.
 
 **What an operator sees.** The letters, and on asking, which streams are behind, with or without a letter. A handler
 reports how many letters it has that are not processed, and whether it is suspended or disconnected. A letter makes no
@@ -174,8 +181,9 @@ handler and no process "not ready" `[proposed]`.
 
 ## Transports
 
-A transport connects, and connects again until it succeeds, with an alert at every failed try after a few quick ones.
-It carries events, turns them to and from bytes, keeps no positions and decides nothing.
+A transport connects, and connects again until it succeeds, with an alert at every failed try after a few quick ones,
+for whatever cause, a refused credential included `[proposed]`. It carries events, turns them to and from bytes,
+keeps no positions and decides nothing.
 
 | | The in-process bus | A broker: NATS |
 |---|---|---|
@@ -228,6 +236,8 @@ interface leaves room for a backend that cannot join the store's write.
 | One unfinished list, in memory, saved at an orderly stop or written through `[proposed]` | Streams noted in memory, a record of the stop, and an outbox around the bus, side by side | All three name the streams to look at. Only when it is written differs. |
 | With the option on, the name is saved in the event's own write `[proposed]` | Save it before the write, in any storage | Before it, each write needs an entry of its own, kept until its outcome is known, by one process at a time; and a server may finish a write after its client died. In the same write all of that goes. The cost: only the event store can hold it. Files stay possible for the names of an orderly stop. |
 | The list is a table in the event store, behind an interface | Files | One write, in what is there already. The interface leaves room for files. |
+| A stop adds its names to the saved list `[proposed]` | Replace what is there; a note of each run | Two copies that stop in turn lose nothing. The cost: a mark of one hides the crash of another. |
+| Try a refused credential again like any broken connection `[proposed]` | Stop, and wait for the next start | A login service that fails for a minute mends by itself. The cost: an alert at each try, until somebody mends it. |
 | Remove the saved list before the work begins, unless it is written through `[proposed]` | After each stream, or once all are done | A crash meanwhile would look like an orderly stop. The cost: that crash loses the names, and the next start warns. |
 | A handler in another process without a broker hears the in-process bus over gRPC | A bus of its own | One bus fewer, and the same rules. The cost: what is committed while it is away is not sent later, unless the list is written through. |
 | A transient's letter may be put back by age, if the host sets one `[proposed]` | Never by itself; always | A quiet stream then mends without an operator. The cost: each time that fails alerts again; after a long outage many come back together; and what fails for ever, as logic that always crashes, is tried for ever. |
