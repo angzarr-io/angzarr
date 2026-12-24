@@ -14,7 +14,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 | Word | Meaning here |
 |---|---|
 | **Step** | Handling one command or fact, or one event for one handler, up to its save. |
-| **Handler's records** | Its place, mark, entry, letters and unsent messages. |
+| **Handler's records** | Its place, mark, entry, letters, unsent messages, and the sequences it was made to skip. |
 | **Wiped mark** | The one thing left of a wiped stream. It says that the stream was wiped, and where. |
 | **Format** | How angzarr itself writes things down. The application's own message types are the upcaster's business. |
 
@@ -24,6 +24,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 | **Events** | each stream | a wipe |
 | **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, a wipe, or a shred of a subject with a value in it |
 | **Place, mark, entry** | each handler and stream | replaced, or a wipe (a mark stays) |
+| **Skipped sequences** | each projector that has an entry, for each stream | a wipe |
 | **Unsent messages** | a handler with an outbox | their target answers, or a wipe |
 | **Letters** | each failure that waits for an operator | it is replayed or deleted, or a wipe |
 | **Sensitive values**, encrypted, and an index of where each subject's are | each stream that has some | a wipe; the values also after a shred, in a build made for wiping |
@@ -43,6 +44,8 @@ Encrypted values are in a table of the same store, behind an interface that a st
 | A policy, projector or reactor has handled an event | Its place, its entry if durable, its unsent messages if it has an outbox |
 | A process manager has | The same without an entry, and its own events, with a snapshot if due |
 | A handler is stuck | Its mark, and a letter if an operator must act |
+| An operator has an event skipped | The handler's new place, the skipped sequence if it is a projector with an entry, and the mark and letter gone |
+| A stop leaves streams unfinished | The marks of all of them, however many: a write for each could outlast the time that the host gives |
 
 **Only on what was read.** The write says how long the stream it adds to was, where the handler's place was, and which entry it was given. If another
 write has changed one of these or taken it away, in this process or another, all of it is refused. So is an answer to a stream that was wiped
@@ -66,7 +69,7 @@ tests holds both to the same rules. A store in memory exists for tests alone. An
 write spans two.
 
 **Moving to another.** An export is the whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing: the
-same events and sequences, letters with their ids, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
+same events and sequences, handlers' places, marks and skipped sequences, letters with their ids, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
 histories cannot be merged. An export is refused while messages are unsent: two stores would each send them. The cost: a message that is stuck needs
 an operator first. Keys are never in it: a value whose key was destroyed stays unreadable.
 
@@ -105,7 +108,7 @@ Only a build made for it holds the code that removes events. Any other build say
 
 **In one write** a wipe takes a root, which is its main history and every fork, or one fork with the forks made from it; the root
 and its other streams then stay. A fork need not be ended first. For each stream it removes the events with their encrypted values and
-index entries, the snapshot, and every handler's place and entry. Unsent messages that its events caused go too, and all letters about it: those of
+index entries, the snapshot, and every handler's place, entry and skipped sequences. Unsent messages that its events caused go too, and all letters about it: those of
 its events, of messages sent to it, and of messages that its events caused, whoever they were for. Such a message never arrives; it may hold what had
 to go.
 
@@ -135,6 +138,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | A test write | Ask how much room there is | Room is not permission: quotas, a read-only disk. |
 | One connection for the test write | Share those that do the work | A test never waits behind real work, nor holds it up. The cost: a connection more, and none for a host that brings its own. |
 | A cleared entry leaves nothing | Keep a counter, so that a slow old answer is recognised | Nothing is left behind. The cost: such an answer may, rarely, be saved after all. |
+| Remember what a projector skipped | Nothing; the event is met again when the entry is loaded again | The stream would be stuck again at each load, and a skip is final. The cost: a small record for each skip, kept until a wipe. |
 | Encrypted values in a table | In files beside the store | One write covers them. The interface leaves files possible. |
 | Only the newest snapshot | Several | An older one saves work only for questions about the past. |
 | Wiping needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
@@ -156,6 +160,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 - **The bus**, *The outbox* (BUS-ORDER-003): sends the unsent messages kept here.
 - **Handlers**, *The entry* (HANDLER-ENTRY-001, -002): says which entries are durable, and what follows a refused one.
 - **Handlers**, *Wipes, ends and shreds* (HANDLER-WIPE-001): tells each handler of a wipe, and clears its records in another store.
+- **Handlers**, *The entry*: a projector that loads its entry again passes over the skipped sequences kept here.
 - **Management**, *Acting* (MANAGE-ANSWER-001): takes an operator's wipe, deletion of a letter, or alias, and shows what is behind.
 - **Sealing**, *Shredding a subject* (SEAL-REMAINS-001), and *The index*: a shred leaves every event as it is; encrypted values are kept beside their
   event, and a purge build deletes them.
