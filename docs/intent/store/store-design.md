@@ -15,7 +15,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 |---|---|
 | **Step** | Handling one command or fact, or one event for one handler, up to its save. |
 | **Handler's records** | Its place, entry, letters, unsent messages, and the sequences it was made to skip. |
-| **Wiped mark** | The one thing left of a wiped root. It says that it was wiped, and at which sequence. |
+| **Wiped mark** | What is left of a wiped root itself. It says that it was wiped, and at which sequence. |
 | **Format** | How angzarr itself writes things down. The application's own message types are the upcaster's business. |
 
 ## What is kept
@@ -76,7 +76,7 @@ write spans two.
 
 **Moving to another.** An export is the whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing: the
 same events and sequences, handlers' places and skipped sequences, letters with their ids, stop records, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
-histories cannot be merged. An export is refused while messages are unsent: two stores would each send them. The cost: a message that is stuck needs
+histories cannot be merged. An export is refused while messages are unsent: two stores would each send them. The cost: a message that failed for good needs
 an operator first. Keys are never in it: a value whose key was destroyed stays unreadable.
 
 ## A store from another release
@@ -156,7 +156,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | A test write | Ask how much room there is | Room is not permission: quotas, a read-only disk. |
 | One connection for the test write | Share those that do the work | A test never waits behind real work, nor holds it up. The cost: a connection more, and none for a host that brings its own. |
 | A cleared entry leaves nothing | Keep a counter, so that a slow old answer is recognised | Nothing is left behind. The cost: such an answer may, rarely, be saved after all. |
-| Remember what a projector skipped | Nothing; the event is met again when the entry is loaded again | The stream would be stuck again at each load, and a skip is final. The cost: a small record for each skip, kept until a wipe. |
+| Remember what a projector skipped | Nothing; the event is met again when the entry is loaded again | The load would fail there each time, and a skip is final. The cost: a small record for each skip, kept until a wipe. |
 | Encrypted values in a table | In files beside the store | One write covers them. The interface leaves files possible. |
 | Only the newest snapshot | Several | An older one saves work only for questions about the past. |
 | Wiping needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
