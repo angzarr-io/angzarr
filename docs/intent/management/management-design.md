@@ -69,8 +69,7 @@ handled `[proposed]`.
 since he looked. He is told beforehand:
 - that **it is final**. No replay or backfill gives this handler the event again. Only a projector can be put right, under a new name with a backfill;
 - which messages will never be sent: none, these, or "not known", if the handler never answered `[proposed]`;
-- for a shred, that the handler's own copy stays, and only the log shows it afterwards. If a component's coordinator skips a shred, its streams are not told and, in a delete build, the
-  bytes stay, until the subject is shredded again `[proposed]`.
+- for a shred, that the handler's own copy stays, and only the log shows it afterwards. If a component's coordinator skips a shred, its streams are not told, and the bytes stay, until the subject is shredded again `[proposed]`.
 
 A skip waits for the call that is giving the event. If the handler did not answer in time and may still be working, the skip is made at once, and the
 operator is told that the event may still take effect. A stream's delete cannot be skipped: nothing waits behind it, and the handler would only look

@@ -28,7 +28,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | **Unsent messages** | a handler with an outbox; in any handler, a delete that it sends | their target answers |
 | **Letters** | each event or message that failed for good | an operator deletes it, or its stream is deleted |
 | **Unfinished list** | each handler: the streams it has still to look at, with the last sequence of each | see *Writing* |
-| **Sensitive values**, encrypted, and an index of where each subject's are | whatever holds one | what holds them goes; an event's also by a shred, in a delete build, while its index entry stays |
+| **Sensitive values**, encrypted, and an index of where each subject's are | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions, aliases** | what an operator set, and the bus's own suspensions | an operator changes it |
 
 **One snapshot.** An older one never replaces a newer. A question about the past reads from the first event.
@@ -56,7 +56,7 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | A handler without an outbox is about to send a message with a sensitive value | The value. It goes in the write that moves the position past the event that caused the message |
 | A waiting message is answered | The message goes, together with what the handler made of a refusal. If it failed for good, its letter is saved, and it stays |
 
-A shred is one such write for each stream: the shred event, the snapshot dropped and, in a delete build, the values deleted.
+A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted.
 
 **The unfinished list.** The write that records events or deletes a stream also saves the stream's name for each handler, unless the platform turned
 that off. The name goes with the write that saves the position at the end of the
@@ -147,8 +147,8 @@ A write that hangs is reported too. A restart helps if it is our own, and does n
 ## Deleting a stream
 Deleting frees what is no longer needed or wanted. Personal data is erased by a shred instead (Sealing), which reaches every store.
 
-Only a **delete build** holds the code that removes events or their sensitive values. Any other build says that deleting is not enabled, removes
-nothing, and still knows which streams were deleted before. The stream of shreds cannot be deleted.
+Only a **delete build** holds the code that removes events. Any other build says that deleting is not enabled, removes nothing, and still knows
+which streams were deleted before. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
 - its events, its snapshot, and every handler's entry and skipped sequences for it;

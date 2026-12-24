@@ -81,7 +81,7 @@ read opened, until the shred. What a projector publishes is `[open]` (Handlers, 
 coordinator that got the answer encrypts it and stores it. Nothing is compared or shared.
 | Saved | Its values lie | They go |
 |---|---|---|
-| An event | In its stream's store, in the same write | With the stream, or by a shred; both only in a delete build |
+| An event | In its stream's store, in the same write | By a shred, in every build; or with the stream, in a delete build |
 | A snapshot, a kept entry | Beside it; for an entry kept only in memory, there, encrypted | When it is replaced |
 | A message in an outbox or a letter | With it | With it |
 | A message sent directly | In the sender's store, saved before sending, under the handler and the event it answers | When the handler's position moves past that event, or the event's stream is deleted |
@@ -144,10 +144,9 @@ the same.
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,
 a few tries and a letter. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
 1. records the shred event in each stream whose events held a value of the subject, ended ones and a process manager's
-   flows included. The event's id is made from the request, so a try after a crash adds none twice. The same write drops
-   a snapshot that held such a value, since its state may have worked something out from it. In a delete build it also
-   deletes the values;
-2. in a delete build, deletes what its entries, messages and letters have of the subject.
+   flows included. The event's id is made from the request, so a try after a crash adds none twice. The same write deletes
+   the values, and drops a snapshot that held one, since its state may have worked something out from it;
+2. deletes what its entries, messages and letters have of the subject.
 
 **Telling the handlers.** Each handler of such a stream is given the shred event in its order, and erases its own
 copies. If the events that it follows hold marked fields and its author wrote nothing for a shred, it fails, with a
@@ -156,8 +155,8 @@ letter (Code generation). Where they hold none, unwritten code does nothing and 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled
 the shred. A coordinator that missed the event hears of it when a broker or the saved unfinished list brings it (Bus);
-else at the next shred, or when an operator has it catch up. Until then its streams are not told, and in a delete
-build the bytes stay.
+else at the next shred, or when an operator has it catch up. Until then its streams are not told, and the
+bytes stay, unreadable.
 
 **Afterwards** nothing new can be encrypted for that subject; the application gives a new id to whatever comes back.
 If a command's events need a new value for that subject, the command gets angzarr's own error, which is final and says
@@ -173,10 +172,9 @@ an alert, and the same fact again is the same letter. A handler's fact leaves th
 event counts as handled `[inferred]`. An operator who replays the letter has the fact recorded with the value erased,
 and so is what the aggregate's own logic adds for that subject `[inferred]`; one who deletes it lets the fact go.
 
-**What is left.** In a delete build no encrypted bytes stay but in backups, and in space not yet overwritten. In any
-other build they stay, unreadable; whether that is enough by law is the application's to judge. If an older key store is
-put back, values can be read again, or, where they were deleted, count as lost, and their streams wait. Asking for the
-shreds again mends that, and also clears what was left before a delete build came; *Shreds* lists them.
+**What is left.** No encrypted bytes stay but in backups and copies, and in space not yet overwritten. If an older key store
+is put back, a value whose bytes are still there can be read again; one whose bytes are gone counts as lost, and its stream
+waits. Asking for the shreds again mends both; *Shreds* lists them.
 
 ## Two looks
 **IsShredded**, for subjects: is the key destroyed? The key store answers yes or no. **IsDeleted**, for subjects or
@@ -197,7 +195,7 @@ The author must keep these free of sensitive data, or erase them when given the 
   itself. A reactor that found a value outside is told only if it had reported it to its stream;
 - backups, exports and copies that the platform made;
 - a stream that gets its first value of the subject just after its coordinator looked. It reads as erased, but is not
-  told until the shred is asked for again, and in a delete build its bytes stay until then.
+  told until the shred is asked for again, and its bytes stay until then.
 
 ## Decisions
 | Decision | Refused | Why |
@@ -206,6 +204,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Each event and message has values of its own | One stored value that all refer to; finding by comparison what was passed on | Each stream stands by itself, and angzarr does not interpret an answer. The cost: more encrypted copies, and a write before a message is sent directly. |
 | Encrypt for one subject, chosen by the application | Always for a person; a key for each stream; several subjects, any of which erases the value | Not only personal data must be erasable, and each value has one answer to "is it erased?". The cost: a value that concerns two goes with only one of them. |
 | An erased value is a value | A blank, as in Axon; a failure | A blank passes for "never set"; a failure would stop every stream that holds the value. |
+| A shred deletes the values too, in every build | Destroy the key alone; delete them only in a delete build | An erasure does not rest on the key alone: neither an old key store nor a broken cipher brings a value back from the store. No event is removed, so no special build is needed. |
 | The key first, then the event | The event first; the key last, once every handler has erased its copies | No slow handler keeps the data readable. The cost: after a crash between the two no stream is told, and nothing says so, until somebody asks again. |
 | Every coordinator follows one stream of shreds | A register of components, and a reactor that calls them all | It needs nothing of its own to go on after a failure. The cost: angzarr cannot say whether all have done it. |
 | The shred event stands in every stream concerned | In one place, each handler working out what it concerns | It arrives in order, like any event. The cost: a write for each stream. |
