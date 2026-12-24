@@ -52,9 +52,9 @@ has an event, or a person asks: at its first event, or the first since a start t
 to here. The coordinator notes the stream once, however often it is told. It keeps no queue of events.
 
 **A turn.** A handler works on several streams at once, but each stream has one turn at a time. A turn reads the
-position, reads the store from there, and gives the handler one event, a split one with all its parts. The next is given
+position, reads the store from there, and gives the handler one event. The next is given
 only when that one is handled. An event that arrives out of sequence is not given: its stream is brought up to date
-first, or, if something blocks it, the event waits behind that. Only a replay can change the order.
+first, or, if something blocks it, the event waits behind that. A replay does not change the order either.
 
 **Handled** means that the handler has answered, and that each message it sent is answered by its target or saved for
 delivery. Normally the handler's coordinator calls the target and waits for its answer. A later event's message therefore

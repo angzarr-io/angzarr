@@ -35,7 +35,7 @@ What angzarr promises those who build on it:
 
 1. **You write only business logic**: accept or refuse, what happened, and what to send. In any language.
 2. **What is recorded is never lost or changed.\*** A mistake is corrected by a later event.
-3. **Order holds.** No handler is given one stream's events out of order, unless a person asks for it.
+3. **Order holds.** No handler is given one stream's events out of order, not even by a replay.
 4. **Nothing fails silently.** What has not been handled is retried, or shown to someone who can act on it.
 5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
 6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day. Working on one stream for the first time, or without a usable snapshot, costs as much as that stream is long.
@@ -71,12 +71,12 @@ A **stream** is the events of one thing, such as one order, in order.
 
 A **page** is one command, event or fact. A **book** is just a group of pages, which can be regrouped into different books at any time without changing what they mean. A book keeps metadata together with its pages: the **cover**, which says which stream they belong to, and other related data, such as a snapshot to start from. The cover names the aggregate, the **root** (which order), and the **edition**, when it is a fork of the main history.
 
-An event is identified by its cover and its sequence in the stream. A command or fact has no sequence yet, so its page also carries an **id**. The id tells a repeat from a conflict. The same id is the same message again: it is not applied twice, and is answered with the events it recorded. Another id with an outdated sequence is a sequence error. The recorded events are the only memory of ids, so a refused command is decided afresh. angzarr logs what became of each.
+An event is identified by its cover and its sequence in the stream. A command or fact has no sequence yet, so its page also carries an **id**. The id tells a repeat from a conflict. The same id is the same message again: it is not applied twice, and is answered with the events it recorded. Another id with an outdated sequence is a sequence error, unless the command's type lets it pass. The recorded events are the only memory of ids, so a refused command is decided afresh. angzarr logs what became of each.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
 | **Command** | a request to an aggregate to do something | yes |
-| **Fact** | something that already happened elsewhere, given to an aggregate to record | no |
+| **Fact** | something that already happened elsewhere, given to an aggregate to record | not by its business logic; angzarr rejects one that needs a value of a shredded subject |
 | **Event** | what an aggregate recorded; never changed | no |
 
 | Component | Its business logic | The outside world |
@@ -88,7 +88,7 @@ An event is identified by its cover and its sequence in the stream. A command or
 | **Reactor** | does something outside, then reports what it found | acts on it and hears back |
 | **Ingester** | turns an outside feed into facts | only reads it |
 
-An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or snapshot into its current form, one old event into several if need be, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
+An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or snapshot into its current form, always one for one, since an event's sequence must name exactly one event, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
 
 ### Components and coordinators
 
