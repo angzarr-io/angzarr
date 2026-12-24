@@ -41,6 +41,9 @@ A projector that declares a state answers that state, and one that declares none
 in the type that angzarr has for that. So nobody declares what a projector publishes, and it cannot do both. An ingester
 is kept as a kind, and not designed yet.
 
+An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter; a name with anything else
+is refused `[proposed]`.
+
 An upcaster is not declared: which old types it takes is known only to its code, and it says so itself when asked. So
 nothing is generated for it: its author registers a function for each old type with the client library, and that
 function's shape gives exactly one message, never none or several.
@@ -64,17 +67,25 @@ In one that is not, such as Python, a missing function stops the component from 
 ends without an answer has failed rather than answered nothing, and a wrong answer is caught by the coordinator, which
 checks every answer in any case, since logic may be written without the generator.
 
+**A shred, a delete and an end** reach every handler of the stream. Where an event that a handler follows holds a marked
+field, its generated interface has a function for the shred, which fails with "unimplemented" until the author writes
+it. The project builds, and the first shred leaves a letter and an alert. This default is generated code, made again at
+each build, not a starter file, so it is there too when a marked field comes later. A delete, an end, and a shred where
+no followed event holds a marked field are passed over if nothing is written for them `[proposed]`.
+
 **Order matters in an answer.** Messages of one type to one stream must come in the same order each time the logic is
 asked, so never straight from a set or a hash map: after a crash the logic is asked again, and a message is known by its
 place among them. In another order one is done twice and another is lost. No language can check this, so the text beside
 each generated function says it.
 
 **The wiring** is one generated adapter for each component, between its gRPC service and these functions. It reads the
-message, picks the function by the message's type, folds the events it was given into the state, and writes the answer. It
-is the same for a component in the application's own process. There is no router library beside it: the generator already
-knows every type, so nothing need be looked up or registered while running. The list of a project's components is
-generated too, and asks for the logic of each, so one that was added and not connected does not build, or does not start.
-The functions need no gRPC library; only the wiring of a component in another process uses one.
+message, picks the function by the message's type, folds the events it was given into the state, and writes the answer.
+It is the same for a component in the application's own process, but that between two Rust ones there it passes the
+message as the object it is. For that, the message types of an application are generated once, and its Rust components
+share them `[inferred]`. There is no router library beside it: the generator already knows every type, so nothing need
+be looked up or registered while running. The list of a project's components is generated too, and asks for the logic of
+each, so one that was added and not connected does not build, or does not start. The functions need no gRPC library;
+only the wiring of a component in another process uses one.
 
 **Addressing.** Where an author marked the field that names a message's stream, the generated code takes the root from it.
 If the marked field is empty, the message names no stream and is refused. Where none is marked, it asks for a root of the
@@ -90,12 +101,14 @@ id, which a fact always needs `[proposed]`, and a sequence. A command's answer i
 with one of the refusals declared for it. A caller may name the handlers it waits for, of any kind; it is given what each
 answered, or its error.
 
-**Sensitive values.** A marked field keeps its own type, and in the generated code it is held together with its subject:
-the application makes a sensitive value from two things, the value and the subject's id, and the id has a type of its own,
-so the two cannot be mixed up. There is no way to make one from the value alone, so logic that names no subject does not
-build in a language that is checked before it runs; in any other, the coordinator refuses the value. The same holds for a
-caller that sends one in a command. Such a value cannot be mistaken for a plain one. It leaves beside the message, with
-its subject, and its field stays empty, so nothing has to be searched for.
+**Sensitive values.** In the generated code a marked field of type `T` is a `Sealed<T>` in Rust, and the like in Python:
+either held, with the value and its subject, or erased, with its subject. So its type tells the author that it is
+sensitive; taking the value out is one plain step. A field that was never set is absent, which is neither. Printing or
+logging one shows neither value nor subject. One is made from two things, the value and the subject's id, and the id has
+a type of its own, so the two cannot be mixed up. There is no way to make one from the value alone, so logic that names
+no subject does not build in a language that is checked before it runs; in any other, the coordinator refuses the value.
+The same holds for a caller that sends one in a command. The value leaves beside the message, with its subject, and its
+field stays empty, so nothing has to be searched for.
 
 **A marked field that is filled in directly is refused.** The description names the sensitive fields by number, as it
 names the root field, for every message that the component takes, records, sends or has kept for it. The generator writes
@@ -111,10 +124,11 @@ type that contains itself has no such path, so a mark in one is refused at gener
 A marked list or map is one value of one subject. Data of several subjects goes into a repeated message with the mark
 inside it, and each value there names its own. Who reads a message finds the value, or that it was erased, or, where
 events are only shown, that it is there but closed; none of these looks like a field that was never set. A mark is never
-added to a field of a type that was already recorded: the old events hold the value in the clear, beside nothing. The
-marked field comes in a new type, and an upcaster names the subject. Generation cannot see the past, so this is the
-author's duty; a full marked field met in an old event is a bug, by its own name. A mark is refused on a root, on anything
-below a map's value, inside another marked value, in a type that contains itself, and in a refusal.
+added to a message type that was ever released, a command's or a fact's included: one release would take for clear what
+another takes for marked, and old events hold the value in the clear. The marked field comes in a new type, and for an
+event an upcaster names the subject `[proposed]`. Generation cannot see the past, so this is the author's duty; a full
+marked field met in an old event is a bug, by its own name. A mark is refused on a root, on anything below a map's
+value, inside another marked value, in a type that contains itself, and in a refusal.
 
 **JSON forms** of messages can be generated by a library module that an application may call. angzarr itself does not use
 it.
@@ -133,10 +147,11 @@ in a game; so it is never an error.
 Small: only what is the same in every generated file, or what a caller of any aggregate needs.
 
 - **It computes a root** from an aggregate and a business key.
+- **It writes a cover, or an event, as text, and reads it back**, with one function that refuses any other spelling.
 - **It reads a failed call**: what went wrong, by its stable name, whether sending the same message again may help, and
   whether it may have been recorded. A connection that fails and a time limit that runs out read the same way, whichever
   side noticed.
-- **It holds the type of a sensitive value**, and moves such values between a message and its coordinator.
+- **It holds the type `Sealed`**, and moves such values between a message and its coordinator.
 - **It gives a message its id**, unless the caller has set one.
 
 **What the caller hands it.** A connection, set up as the caller likes, and a source of random numbers; the client makes
@@ -177,24 +192,28 @@ Each language's directory is an ordinary project of that language, with its own 
 shared scenarios where they stand. So a change to the contract, the template that uses it, every library and the scenario
 that proves them are one commit.
 
-**One version for all.** A release gives everything the same number, so one number means one contract and one behaviour in
-every language. The price: a mended fault in one library releases them all, most of them unchanged; a break in one is a
-major version for all, and from the second major version on Go users must change every import, whichever language broke.
-Go needs a tag of its own beside the common one. Rust, Python and Go libraries can be used from the tag alone, and C++ by
-whoever also has the Protobuf compiler; Java, C# and TypeScript must be published to their package registries before an
-application can use them. The generator itself is a Rust program that an author needs at every build. How it reaches one
-without Rust is open, and so is the name under which Python imports angzarr's own messages: their first folder is `io`,
-which is Python's own.
+**One version for all.** A release gives everything the same number, so one number means one contract and one behaviour
+in every language. The price: a mended fault in one library releases them all, most of them unchanged; a break in one is
+a major version for all, and from the second major version on Go users must change every import, whichever language
+broke. Go needs a tag of its own beside the common one. Rust, Python and Go libraries can be used from the tag alone,
+and C++ by whoever also has the Protobuf compiler; Java, C# and TypeScript must be published to their package registries
+before an application can use them. The generator itself is a Rust program that an author needs at every build. How it
+reaches one without Rust is open (the host that angzarr supplies is shipped built for each platform, and the generator
+could be too), and so is the name under which Python imports angzarr's own messages: their first folder is `io`, which
+is Python's own.
 
 ## A new project
-One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and a small
-program that starts; for logic in another language, one that serves its gRPC service where it is told to, and a host is
-still needed to call it. The project names the version of the generator that wrote it, for everything it takes from
-angzarr, the generator included.
+One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and, in Rust,
+a small host that starts. A project in another language has no Rust in it: it gets the program that serves its
+components' gRPC services where it is told to, and the one file that sets up the host angzarr supplies `[proposed]`. The
+file names each component and the command that launches it. That host is started like any program, with the components
+as its children, and whoever uses the application is a client. The project names the version of the generator that wrote
+it, for everything it takes from angzarr, the generator included.
 
-Starter files are the author's at once. A second command writes them for one component that the author names, and refuses
-if one is there already. A build never writes, changes or deletes one: it makes only generated files, which nobody edits.
-A message added later shows up as a function that the build, or the start, says is missing.
+Starter files are the author's at once. A second command writes them for one component that the author names, and
+refuses if one is there already. The file for the supplied host is a starter file too, so that command shows the lines
+to add to it `[proposed]`. A build never writes, changes or deletes one: it makes only generated files, which nobody
+edits. A message added later shows up as a function that the build, or the start, says is missing.
 
 ## Decisions
 | Decision | Refused | Why |
@@ -206,6 +225,7 @@ A message added later shows up as a function that the build, or the start, says 
 | The generator refuses, and the coordinator checks too | Only one of them | The generator is early; the coordinator also holds for logic written without it. |
 | Both sides declare that two events do not conflict | One side is enough | Whoever changes either event sees the promise. The cost: one more line. |
 | A sensitive field keeps its own type and is marked | A wrapper message for every sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send the value in the clear, so every library passes one shared test, and the coordinator checks. |
+| Business logic gets the value in `Sealed` | The bare value; a reference | Its type says that it is sensitive. The cost: one step to take it out. |
 | A sensitive value is made only together with its subject | The subject is named elsewhere, or worked out from the stream | One message may hold values of several subjects, and none can be forgotten. The cost: the application names one each time. |
 | The coordinator refuses a marked field that is filled in, looking only at the fields that the description names | It trusts the generated code; it searches each message for marks | One forgotten value would be stored in the clear for good. The cost: a look at each marked field; a hand-written description that names none is not covered. |
 | A mark inside another message is named by its path `[proposed]` | No marks inside other messages | Data of several subjects needs a repeated message with the mark inside. The cost: the coordinator walks down those paths. |
@@ -215,6 +235,9 @@ A message added later shows up as a function that the build, or the start, says 
 | Rust and Python first, the other languages after | Every language at once; Rust alone | Two show that it works across languages, at the least cost. The cost: until then the others write their own wiring. |
 | One repository for the specification, the runtime, the generator, every client library and the examples | One for each language, each with a version and a changelog of its own | A change to the contract would be a commit and a release in each, and "all pass the same scenarios" true only once the last had followed. The cost: such a change is built and tested with every language's tools, and the version is shared. |
 | Laid out by kind, then language | `src/main/{language}` and `src/test/{language}`; language first | Go and Rust keep their inner tests beside the code. By kind, what must stay alike stands side by side. The cost: users of Go, Python and C++ name the folder, so moving it breaks them, and one language lies in several places. |
+| A function for a shred that nobody wrote fails when it is first needed | A build error; passing over it in silence | An author may add it later, and a copy that was not erased is never overlooked. The cost: whoever forgets it learns so at the first shred. |
+| An unwritten function for a delete or an end is passed over `[proposed]` | It fails, as for a shred | Most handlers have nothing to do then. The cost: one that should have acted says nothing. |
+| A project without Rust gets a file for the supplied host `[proposed]` | A small Rust program; a list made by each build | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
 | Generation never touches a starter file again | It adds missing functions to the author's file | The build already names what is missing. Editing an author's code is a program of its own. |
 | A command, not the build, writes starter files | The build writes those that are missing | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
 | The version comes from what was built | The package's number | A forgotten number would keep wrong snapshots. The cost: versions say nothing of their order. |
@@ -228,6 +251,8 @@ A message added later shows up as a function that the build, or the start, says 
   given one there.
 - **Handlers**, "What each kind is asked, and answers", HANDLER-FOLLOW-001: how many aggregates a kind may follow, which
   is refused here. HANDLER-SEND-002, HANDLER-REFUSED-001, HANDLER-ACT-001: the calls each kind must answer.
+- **Handlers**, "Wipes, ends and shreds", HANDLER-SHRED-001: every handler is given a shred, and what a letter does.
+- **Aggregates**, "A cover as text": the text form, and which spellings are refused.
 - **Handlers**, "Reading a projector", HANDLER-READ-001: a projector keeps a read model or publishes; whether it
   declares a state decides which.
 - **Aggregates**, "State, snapshots and old events": an old event becomes exactly one current one, so an upcaster's
@@ -242,5 +267,6 @@ A message added later shows up as a function that the build, or the start, says 
 - **Host**, "Business logic, wherever it is", HOST-DESC-001: asking for the description, and refusing an unfit one.
   HOST-START-001: one name used by two separate builds. HOST-CHILD-001: what the program around logic in another
   language must do. HOST-GIVEN-001: random numbers come from the host. HOST-CALL-001: what a call hands over, which each
-  function here is given. HOST-UPCAST-001: upcasters. HOST-WIRE-001: how formats may change.
+  function here is given. HOST-UPCAST-001: upcasters. HOST-WIRE-001: how formats may change. "One process, or many",
+  HOST-OBJECT-001 and HOST-PROGRAM-001: a message handed over as an object; the supplied host and its file.
 - **Host**, "Reading events": the plain service that makes a query library needless.
