@@ -135,7 +135,7 @@ An alarm does not start a program that is closed.
 | A firing is known by the event that set the alarm `[proposed]` | By name and instant | The state would keep every instant ever reached. The cost: a policy that goes through old events fires old alarms again |
 
 ## Relies on
-- **Bus**: *A failure*, *Put back by age*, *Through a crash too*, *Who wants an event*; BUS-STUCK-002, BUS-RUN-005,
+- **Bus**: *A failure*, *Put back by age*, *Through a crash too*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
   BUS-ORDER-003.
 - **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *A cover as text*; *Ended and
   deleted streams*, AGG-OVER-001.

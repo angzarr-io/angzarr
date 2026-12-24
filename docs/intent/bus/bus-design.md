@@ -24,55 +24,70 @@ rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]` and `
 
 ## How it works
 
-There is no central bus process. Each handler's coordinator does the bus's work for that handler. In ordinary work it
-saves a position for each stream, and letters.
+**The idea.** The bus pushes events to a handler: in each stream one at a time, and the next only when the last one is
+handled. It keeps no queue of events. The store holds them, and the handler has a position in each stream. The bus is
+only told "something is new in this stream"; it looks where the handler stands, and gives it what comes next.
+
+There is no central bus process. Each handler's coordinator does this for its own handler:
 
 ```mermaid
 flowchart LR
-  commit[A commit in this process] --> list
-  grpc[The same, over gRPC] --> list
-  nats[NATS] <-->|"done, or again later"| list
-  op[An operator] --> list
-  saved[("The list, saved")] <-->|"at a stop, at a start"| list
-  list[The unfinished list] --> turn[One turn on one stream]
-  call[A caller who waits] -->|goes first| turn
-  store[(Event store)] -->|events after the position, unless given directly| turn
-  turn <-->|"event, answer"| handler[Handler]
-  turn <-->|"command or fact, by gRPC"| target[Target's coordinator]
-  turn -->|"position, or letter"| pos[("Handler's records")]
+  store[(Event store)] -->|"1: something is new in order-1"| list["Unfinished list:<br/>order-1, order-7"]
+  list -->|"2: take a stream"| turn["A turn on order-1"]
+  store -->|"3: the events after the position"| turn
+  turn -->|"4: one event"| handler[Handler]
+  handler -->|"5: its answer"| turn
+  turn -->|"6: the new position"| pos[("Handler's records")]
 ```
 
-**Who wants an event.** A handler lists the types of event it wants, and with them the aggregates that it follows.
-An event of another type is passed over: the position moves on without a call `[proposed]`. angzarr's own events
-are always given: a stream was deleted, a stream has ended, a subject was shredded. What happens if the author
-wrote nothing for one, Code generation says.
+1. **A stream has something new.** Its name is put on the **unfinished list**, once, however often it is told.
+2. **A turn begins** on that stream. A stream has one turn at a time; many streams have theirs side by side.
+3. The turn reads the handler's **position** in the stream, and the events after it.
+4. It gives the handler the **first** of them.
+5. The handler answers: a change to its read model, or messages. The messages are sent, and their targets answer.
+6. The event is **handled**, and the new position is saved. If there are more events, the turn goes on at 4. If not, the
+   stream's name leaves the list.
 
-A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins at its first
-event, or at the first one since the handler's **start time**. That is a fixed date which the platform sets, the same at
-every start. A handler that sends messages, publishes or acts on the outside gets one when it is added to an application with
-history; without it, it would act on every old event `[proposed]`.
+**An example.** A projector stands at sequence 4 of order-1. Events 5 and 6 are recorded, one just after the other. The
+name order-1 is on the list once. The turn gives event 5, saves position 5, gives event 6, saves position 6, and is
+done. If event 5 fails, a letter is saved, the position stays at 4, and event 6 is not given. When event 7 is recorded,
+order-1 is on the list again, and the turn begins with event 5.
 
-**What arrives is a hint.** A commit, a gRPC message, a message from a broker, a replay and a backfill all say the
-same thing: look at this stream. The coordinator puts the stream's name on the unfinished list, once, however often
-it is told, with the last sequence it heard of. The name leaves the list when the stream is up to date or its letter
-is saved, unless a later sequence has been heard of meanwhile.
+Everything else on this page is one of four questions about this loop: what puts a stream on the list, what the handler
+is given, what happens when step 4 or 5 fails, and what is left of the list when the process stops.
 
-**A turn.** Each stream has one turn at a time. The turn reads the position, reads the store from there, and gives
-the handler one event. It gives the next one only when that one is handled, and goes on until the stream is up to
-date. After each event it makes way if a caller is waiting for a turn. If something else moved the position
-meanwhile, the handler's answer is not saved and the turn reads again.
+### What puts a stream on the list
+A commit in the same process, a gRPC message from the process that has the store, a message from a broker, an
+operator's replay or backfill, and at a start the list that was saved. All say the same: look at this stream. None is
+trusted to say where the handler stands; the position does. So a hint that comes twice, late or out of order does no
+harm. With the name goes the last sequence heard of, so that an event recorded during the turn's last step is not missed.
 
-**Given directly** `[proposed]`. An event often arrives with its content, and then the store need not be read. This
-holds only if a turn can begin at once, the position is directly before the event, and a projector's entry is at
-hand. Otherwise the turn reads. Two cases need care:
+A **caller who waits** for a handler does not go through the list: his turn is the next free one on that stream (below).
+
+### What the handler is given
+**The types it lists**, of the aggregates it follows. An event of another type is passed over: the position moves on
+without a call `[proposed]`. angzarr's own events are always given: a stream was deleted, a stream has ended, a subject
+was shredded. What happens if the author wrote nothing for one, Code generation says.
+
+**From where.** A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins
+at its first event, or at the first one since the handler's **start time**. That is a fixed date which the platform sets,
+the same at every start. A handler that sends messages, publishes or acts on the outside gets one when it is added to an
+application with history; without it, it would act on every old event `[proposed]`.
+
+**When it counts as handled.** The handler has answered, and each message it sent was answered by its target or is saved
+for sending. So a later event's message cannot overtake an earlier one's. After each event the turn makes way if a
+caller is waiting for one. If something else moved the position meanwhile, the answer is not saved, and the turn reads
+again.
+
+**A short cut** `[proposed]`. An event often arrives with its content, and then step 3 need not read the store. This holds
+only if a turn can begin at once, the position is directly before the event, and a projector's entry is at hand. Two
+cases need care:
 - The stream may have been deleted meanwhile. In the same store, the read of the position shows it. A handler
   elsewhere may still be given the event, and then the delete.
 - A broker may bring an event in an old form, whose type the handler does not list. The store's copy is looked at
   before such an event is passed over.
 
-**Handled** means that the handler has answered, and that each message it sent was answered by its target or is saved
-for sending. So a later event's message cannot overtake an earlier one's.
-
+### When it fails
 **A failure.** A permanent failure leaves a letter at once. A transient is tried a few times with short pauses, and then leaves a
 letter too. The platform sets the number and the pause once for the whole application; it is three tries unless the
 platform says otherwise `[proposed]`. The letter raises an alert, and the turn ends. The position stays before the
@@ -155,7 +170,8 @@ an operator's: it outlives a restart, and only an operator's resume ends it. Aft
 `[proposed]`, and the streams with a letter are tried like all that are behind. If the cause is still there, the handler
 goes down again. A few letters more than the number may be left by calls that were already running.
 
-**A caller who waits.** A call may name handlers of any kind and wait for their results.
+### A caller who waits
+A call may name handlers of any kind and wait for their results.
 1. Before the call's events are written, it asks each named handler's coordinator for a turn on the stream. This
    holds nothing up.
 2. The events are written. The caller's turn is the next free one, ahead of streams that nobody waits for. An earlier

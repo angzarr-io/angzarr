@@ -170,7 +170,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 | An in-memory reactor goes on empty once its entry is lost | Load it from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
 
 ## Relies on
-- **Bus**: *Who wants an event*, for the start time; order, failures, waiting callers and the outbox: BUS-STUCK-001, -002, BUS-CALL-001, -002.
+- **Bus**: *What the handler is given*, for the start time; order, failures, waiting callers and the outbox: BUS-STUCK-001, -002, BUS-CALL-001, -002.
 - **Aggregates**: *Repeats and conflicts*, for a message's id; *Ended and deleted streams*, AGG-DELETE-001.
 - **Store**: *Writing*, for the position, the entry and skipped events; *Deleting a stream*, STORE-DELETE-001.
 - **Management**: *Acting*, for backfill, skip, suspend and the alias.

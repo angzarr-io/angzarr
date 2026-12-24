@@ -134,7 +134,7 @@ Sensitive values are fetched all the same whenever the store can be read, so a d
 | gRPC between angzarr's processes carries whatever the store takes | A largest size set by the platform | What was recorded could otherwise not be handled elsewhere. The cost: a large message is held whole in memory at both ends. |
 
 ## Relies on
-- **Bus**: "A turn", "Given directly", "A call given up", "A caller who waits", "An orderly stop", "Through a crash too"; BUS-RUN-001 to -004, BUS-FEED-003, BUS-STUCK-002, -003, BUS-CALL-001, -002.
+- **Bus**: "How it works", "A short cut", "A call given up", "A caller who waits", "An orderly stop", "Through a crash too"; BUS-RUN-001 to -004, BUS-FEED-003, BUS-STUCK-002, -003, BUS-CALL-001, -002.
 - **Aggregates**: "Repeats and conflicts", AGG-REPEAT-001, for ids; "State, snapshots and old events", AGG-STATE-002, for translating.
 - **Handlers**: "Publishing"; "Deletes, ends and shreds", which the logic is told of.
 - **Store**: "A store from another release", STORE-OPEN-002; "When the store fails", STORE-FAIL-001, -002.
