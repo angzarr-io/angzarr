@@ -44,11 +44,11 @@ or it is refused, and nothing is recorded. The sender is given the reason, as a 
 **A fact** takes the same road, without an expected sequence. It has already happened, so the business logic may not
 refuse it; doing so is its bug. It may record that the fact does not fit. The errors in the chart meet a fact too.
 
-**The business logic is pure.** It decides on the message, the state and the time that it is given, and on nothing
-else. It neither reads the outside world nor changes it. The coordinator may ask it again, when another write came
-first or after a crash, and must get the same answer to the same question. If a decision needs something from
-outside, such as today's price, the sender puts it in the command, or a reactor asks for it and reports it as a fact.
-So what was known at the time is on record too.
+**The business logic is pure.** It is fed facts and data from the outside world, and decides on what it knows: the
+message, the state and the time that it is given. It neither reads the outside world nor changes it. The coordinator
+may ask it again, when another write came first or after a crash, and must get the same answer to the same question.
+If a decision needs something from outside, such as today's price, the sender puts it in the command, or a reactor
+asks for it and reports it as a fact. So what was known at the time is on record too.
 
 **Only what is declared.** An aggregate declares which commands and facts it takes, which events each may record, and
 which refusals it may give. Any other answer is its bug, and nothing is recorded, since a wrong event would stay for
