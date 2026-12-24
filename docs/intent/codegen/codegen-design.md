@@ -199,7 +199,7 @@ or the start, says is missing.
 | An unwritten delete or end is passed over `[proposed]` | It fails too | Most handlers have nothing to do then. The cost: one that should have acted says nothing. |
 | Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
 | Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
-| The version comes from the sources `[proposed]` | The package's number | A forgotten number would keep wrong snapshots. The cost: snapshots go after any rebuild from changed sources, and versions have no order. |
+| The version comes from the sources | The package's number | A forgotten number would keep wrong snapshots. The cost: snapshots go after any rebuild from changed sources, and versions have no order. |
 
 ## Relies on
 | Part | Heading, rule | For |
