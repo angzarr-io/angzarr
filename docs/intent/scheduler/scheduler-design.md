@@ -129,7 +129,6 @@ An alarm does not start a program that is closed.
 - **Order between alarms** of different targets.
 - **Silence after a cancel** that crossed the firing, or that another handler sent than the one that set the alarm.
 - **Repetition or calendars.** At each firing's event the policy sets the next alarm.
-- **A timeout inside a process manager.** It takes only events, so its alarm goes to an aggregate that it follows.
 
 ## Decisions
 | Decision | Refused | Why |

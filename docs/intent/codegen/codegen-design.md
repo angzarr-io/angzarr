@@ -26,7 +26,7 @@ as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there to
 |---|---|---|
 | **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry; a reactor that must remember declares one) | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
-| **An event** | the one aggregate or process manager that records it | the aggregate a handler follows is worked out from it |
+| **An event** | the one aggregate that records it | the aggregate a handler follows is worked out from it |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
 | **A field** | that it names the message's stream; that it holds a sensitive value; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
@@ -58,7 +58,7 @@ angzarr uses it as it is. A build that adds the commit to the number cannot forg
 
 **Functions to fill in.** There is one for each message a component takes, with that message's own type, and one for
 each further question its kind is asked, such as what follows a refusal, or whether an outside effect already happened.
-An aggregate and a process manager have one more for each event they record, which brings the state up to date. It may
+An aggregate has one more for each event it records, which brings the state up to date. It may
 be left empty, but not left out, so an event added later cannot be forgotten.
 
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages

@@ -5,7 +5,7 @@ prefix: HANDLER
 # Handlers
 
 ## Purpose
-A handler responds to events. This part covers the four kinds: what each is asked, answers and remembers.
+A handler responds to events. This part covers the three kinds: what each is asked, answers and remembers.
 
 It does **not** decide which events a handler is given, their order, or what follows a failure (Bus), whether a command is
 accepted (Aggregates), or what a person may do (Management). The words stand in the [high-level
@@ -17,7 +17,7 @@ design](../../high-level-design.md). The rules are in the feature files, as `@HA
 |---|---|
 | **Position** | How far a handler has got in a stream. angzarr alone keeps it, and always saves it. |
 | **Entry** | The one thing that angzarr keeps for a projector or a reactor about one stream. |
-| **Flow** | One run of a process manager: a stream of its own, holding what it decided. |
+| **Integration aggregate** | An ordinary aggregate whose purpose is to join several others. Elsewhere often a process manager, or a saga. |
 
 ## What each kind is asked, and answers
 | | Follows | Given with each event | Answers | Remembers |
@@ -25,9 +25,8 @@ design](../../high-level-design.md). The rules are in the feature files, as `@HA
 | **Policy** | one aggregate | nothing more | messages | nothing |
 | **Reactor** | one aggregate | its last entry, if it declares one | messages, and its new entry | its entry, or nothing |
 | **Projector** | one aggregate or more | its last entry | its new entry, which is also its result; or what to publish | its entry, its own storage, or nothing |
-| **Process manager** | several | the state of its flow | messages, and events of its own | its events |
 
-**One aggregate, or several.** Each aggregate is a domain. Reacting across domains is a process manager's work, so a policy
+**One aggregate, or several.** Each aggregate is a domain. What joins several is an integration aggregate (below), so a policy
 or a reactor that follows two is refused. A projector may follow several, since it decides nothing. No order is promised
 between them.
 
@@ -54,16 +53,6 @@ twice, or the command be accepted the second time and stand beside what was sent
 target stream has ended or was deleted; that leaves a letter (Bus). Nor is it told of a rejected fact, one that needs a new
 value for a shredded subject (Sealing); its letter tells the operator.
 
-**A process manager** joins the events of one flow from several aggregates, and records what it decides. Each event is given
-to it as a fact, so it cannot refuse. The correlation id says which flow an event belongs to; other ways are `[open]`.
-Events of different aggregates come in no fixed order. So an event that finds no flow is given with an empty memory, and
-recording something begins the flow. The events of one flow are decided one at a time, since each decision builds on the
-last. An event for a flow that has ended or was deleted is logged and passed over.
-
-Its messages are taken before its own events are recorded, so nobody reads of a decision whose
-messages were lost. The cost: after a crash or a letter the event is decided again, perhaps differently, since the flow may
-have moved on. What was already sent stands.
-
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
 logic is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages
 and a new entry. Without an answer nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
@@ -80,6 +69,42 @@ work ends, its result comes in as a fact, sent by whatever part of the applicati
 
 **"Already done" must bring all that is still owed:** the entry, and every message of the act that may not have arrived. One
 that had arrived does no harm. After a crash between the act and its messages, only this answer still brings them.
+
+## Joining several aggregates
+Work that waits for several aggregates, such as an order that ships once it is placed and paid, is an **integration
+aggregate**. Nothing in angzarr treats it differently from any other aggregate.
+
+1. **In.** A policy on each aggregate sends it a fact, or a command where it may say no.
+2. **Decide.** It records events of its own. It takes one message at a time in each stream, so two that arrive together
+   are decided one after the other. Messages from different aggregates come in no fixed order; any may be the first.
+3. **Out.** A policy that follows it sends what comes next.
+
+```mermaid
+flowchart LR
+  order[Order] -->|OrderPlaced| p1[Policy] -->|fact| f[Fulfilment]
+  payment[Payment] -->|PaymentTaken| p2[Policy] -->|fact| f
+  f -->|ReadyToShip| p3[Policy] -->|Ship| shipping[Shipping]
+```
+
+**It never sends, because the decision has to be saved first.** A policy asked again after a crash reads the same event and
+sends the same message under the same id, unless a new release came in between (Bus). The stream's root should be one that
+every policy that feeds it can work out from its own source stream, such as the order's own id. The correlation id serves too,
+but a delete carries that of its own request, so it does not lead there. A refused command comes back to the policy that sent it, which may tell the aggregate with a fact. So may a policy that
+is told of a delete, an end or a shred. An alarm reaches the aggregate as a fact.
+
+**Wrapped events** (designed, not built). Many a policy on the way in would only pass the event on. angzarr can supply that
+policy. When an integration aggregate has a fact handler for another aggregate's event, its coordinator follows that
+aggregate, wraps each such event as a fact, and gives it to its own aggregate.
+
+- It is a policy like any other, through the same interface; only, the coordinator of the aggregate that is fed runs it.
+  Order, tries, letters and the position are a policy's.
+- Nothing is declared: it follows from the handler. The aggregate's generated page lists the foreign events it takes,
+  since a change of such an event reaches this aggregate too.
+- The fact's id comes from the event `[proposed]`. The root is the event's correlation id `[proposed]`.
+- Only what the aggregate decides is recorded, with the event as its cause.
+- A fact that led to no event is judged again, on a newer state, if a crash comes before the position is saved.
+
+An author still writes a policy where an event needs translating, another root, or the right to be refused.
 
 ## The entry
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
@@ -120,8 +145,7 @@ sequence with its rows, and so an event given twice changes nothing.
 publisher that the platform supplies. A projector keeps a model or publishes, not both, so that loading a model never sends out
 old news. A crash can publish an event twice, under the same id. Whether sensitive values leave in the clear is `[open]`.
 
-**A caller may wait** for handlers of any kind (Bus). A process manager's answer is what it decided, though its flow may not
-have recorded it yet.
+**A caller may wait** for handlers of any kind (Bus).
 
 ## A new name, and the alias
 A corrected projector gets a new name and is backfilled beside the old one, so readers have the old model until the new one
@@ -155,11 +179,6 @@ erases its copies, those in its entry included. In what angzarr keeps for it, on
 as erased. If the events it follows hold sensitive fields and its author wrote nothing for a shred, it fails with
 "unimplemented", which is a permanent failure.
 
-**A process manager** is told of all three in every flow that holds an event because of that stream. Those flows keep what
-they recorded. If telling one flow fails, the others are still told, and one letter is left for the event. A replay tells
-all of them again; a flow that already recorded its answer ignores it. A caller who
-waits gets a result or an error for each flow.
-
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
 A call that shreds waits for none (Sealing). A handler that was suspended hears when it is resumed; one that was away, when it
 connects again, if the saved list or a broker holds the stream for it, or else when an operator has it catch up.
@@ -170,11 +189,10 @@ connects again, if the saved list or a broker holds the stream for it, or else w
 | angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
 | angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
-| Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
-| A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
+| What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a process manager, a saga) | Such a kind sends on a decision that is not saved yet; after a crash or a letter it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
+| Wrapped events are a policy, run by the coordinator of the aggregate that is fed | A way into the aggregate of their own | Order, tries, letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
 | A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
-| A shred reaches a process manager in the flows that the stream touched `[proposed]` | By its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
 | A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |
 
 ## Relies on

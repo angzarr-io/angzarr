@@ -33,7 +33,7 @@ of stream and sequence. EditionCreated carries them; a long list is kept apart, 
 data is seen as it was at the divergence, not as it is now. What the real history records later changes nothing in the
 edition, and nothing in the edition is seen outside it.
 
-**Spreading.** A command that names an edition is decided there. What follows from it, over policies, process managers
+**Spreading.** A command that names an edition is decided there. What follows from it, over policies
 and further aggregates, carries the edition's name and stays in it. A stream takes part as soon as something is
 recorded for it there; its first event is then an EditionCreated that points to the one with the list. No author
 writes anything for this.

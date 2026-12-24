@@ -16,7 +16,7 @@ rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]` and `
 
 | Word | Meaning here |
 |---|---|
-| **Handler** | A projector, policy, reactor or process manager. Two parts of angzarr follow the same rules without being handlers: what sends events to a broker, and each coordinator that follows the shreds. |
+| **Handler** | A projector, policy or reactor. Two parts of angzarr follow the same rules without being handlers: what sends events to a broker, and each coordinator that follows the shreds. |
 | **Position** | How far one handler has got on one stream. |
 | **Behind** | Said of a handler whose position is not at the end of a stream, whatever the reason. |
 | **Unfinished list** | The names of the streams that a handler still has to look at. It holds no events. |
@@ -263,7 +263,7 @@ fails leaves a letter and stays unsent until an operator replays it.
 | A position for each stream | One saved place for all events, read on from there, as Akka and Marten do | Order is kept within a stream only, so a stuck stream holds up no other. One place needs one order over all streams, which a shared database gives only with extra work. The cost: what a crash cut off has to be on the saved list `[proposed]` |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
 | An event that ends the process waits for a corrected release, until events can be blanked (Store) | Suspend before the start; count the crashes and stop by itself | What is stored is never rewritten, and an aggregate loads the event again with the next command. The cost: the application stays down until the release. |
-| A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an outbox) | The ids stop a repeat, and no application needs more yet. The cost: a handler that now decides differently leaves both messages standing. |
+| A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an outbox) | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile, or a refused command that is accepted the second time, leaves both messages standing; and a target that is away holds the whole source stream. |
 | The unfinished list is saved with every write, unless the platform turns that off | Save it only at an orderly stop; save it only if the platform asks | Work goes on after a crash by itself, and one way serves a stop and a crash. The cost: a small row for each handler in every write. With the saving off, an orderly stop loses the list too. |
 | The name is saved in the event's own write `[proposed]` | Save it before, in any storage | No crash falls between the two. Only the event store can hold it. |
 | A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits on the saved list. |

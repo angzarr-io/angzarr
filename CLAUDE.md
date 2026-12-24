@@ -210,7 +210,8 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Policies are stateless translators (events from A to facts or commands for B); they
   receive sequence numbers, never event books, and make no decisions. Use a
   **fact** (always accepted) between domains and a **command** only when the
-  destination must be able to reject. Process managers key on the correlation id.
+  destination must be able to reject. Work across aggregates is
+  an **integration aggregate**: an ordinary one, fed with facts, usually rooted at the correlation id; it never sends.
 - Projectors turn events into outside output and never query. Aggregates may read
   outside systems and never write them.
 - Reactors are event handlers that do I/O (decision 14.173): a verdict before each
