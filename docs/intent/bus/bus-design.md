@@ -124,9 +124,8 @@ skipped, or was refused for good because its stream is over `[proposed]`. Proces
 deletes them. Which others may be deleted is Management's.
 
 **Letters about a message.** Sometimes the handler is past the event and only a message failed. A replay then sends
-that message again. This happens in four cases:
-- a message in a message outbox, or a handler's delete, that failed;
-- a refusal, brought back through the outbox, that the handler failed to take;
+that message again. This happens in three cases:
+- a handler's delete that failed;
 - a fact that needs the value of a shredded subject;
 - a command to a stream that has ended or was deleted. This letter is processed from the start. A fact to such a
   stream leaves no letter: it is logged and passed over.
@@ -216,9 +215,8 @@ each start warns that streams may have been left behind; an operator can ask whi
 **An orderly stop.** The bus works on for the time the platform allows, cuts off what still runs, and tells the platform
 which streams are left.
 
-**A start** goes on with the saved streams, and with no others. It also sends every saved message that has no letter, a
-handler's delete included, with or without a message outbox `[proposed]`. A message that fails there leaves a letter
-like any other. An event that ends the whole process is met again at every start, until a corrected release: logic that
+**A start** goes on with the saved streams, and with no others. It also sends every saved
+delete that has no letter `[proposed]`. One that fails there leaves a letter like any other. An event that ends the whole process is met again at every start, until a corrected release: logic that
 copes with it, or an upcaster that reads it differently. Nothing skips it before the start.
 
 **What can be left behind without a letter:**
@@ -250,16 +248,14 @@ as they are needed, and each passes the same shared tests.
 letter is saved, or the handler is suspended there. Otherwise the answer is "again later". There is one exception. A
 copy too damaged to say which stream it is of is "done", with an alert, since bringing it again would not mend it.
 
-## The message outbox
+## A handler asked again
 
-Without an outbox, a handler whose event was cut off by a crash or left a letter is asked again, and may answer
+A handler whose event was cut off by a crash or left a letter is asked again, and may answer
 differently. If it sends a message of the same type to the same target with other content, the first one stands. A
 message to another target is new, and both stand. What makes a message the same is Aggregates'.
 
-A platform may give a handler's coordinator a **message outbox**. The handler's messages are then saved in the write that
-moves the position, and sent afterwards. The handler is not asked again. Messages to one target stream go one at a
-time and in order. One that fails leaves a letter and stays unsent, and the next message to that target has it sent
-first. An operator can replay or skip it.
+Only a delete that a handler sends is always saved, in the write that moves the position, and sent afterwards. One that
+fails leaves a letter and stays unsent until an operator replays or skips it.
 
 ## Decisions
 
@@ -271,6 +267,7 @@ first. An operator can replay or skip it.
 | 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts. Axon and Marten draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
 | An event that ends the process waits for a corrected release | Skip or suspend before the start; count the crashes and stop by itself | What is stored is never rewritten, and an aggregate loads the event again with the next command, so a skip would not free it. The cost: the application stays down until the release. |
+| A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an outbox) | The ids stop a repeat, and no application needs more yet. The cost: a handler that now decides differently leaves both messages standing. |
 | The unfinished list is saved with every write, unless the platform turns that off | Save it only at an orderly stop; save it only if the platform asks | Work goes on after a crash by itself, and one way serves a stop and a crash. The cost: a small row for each handler in every write. With the saving off, an orderly stop loses the list too. |
 | The name is saved in the event's own write `[proposed]` | Save it before, in any storage | No crash falls between the two. Only the event store can hold it. |
 | A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits on the saved list. |

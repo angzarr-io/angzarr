@@ -26,7 +26,7 @@ there too.
 | **Letters** | Every letter of a handler, or of an aggregate that rejected a client's fact: which event or message, and its target; how often it failed, and why the first and the latest time; whether it is processed. A message is shown whole, but for its sensitive values. The list comes in pages, for one handler or for all, and can leave out what is processed. |
 | **How a handler stands** | How many of its letters are not processed; what is suspended, by whom or by the bus, and since when; whether it is disconnected. |
 | **What is behind** | For one handler or all, on one stream or all: which has events still to handle, and how many the stream holds past its position. It gives the handler's start time, and counts apart the streams that the handler never began `[proposed]`. |
-| **What a delete would take** | For one stream: the handlers behind on it, the unsent messages, and the letters. |
+| **What a delete would take** | For one stream: the handlers behind on it, the unsent deletes, and the letters. |
 | **Is it shredded, is it deleted** | Yes or no, for subjects or streams (Sealing). |
 | **A stream's events** | What any reader is given (Platform and transports). It ends at an event that cannot be read, so an operator sees neither that event nor the later ones. |
 
@@ -66,7 +66,7 @@ its letter is the only copy. Any other delete is refused with "replay it or skip
 handled `[proposed]`.
 
 **Skip** gets a handler past an event that it can never handle: the next one on a stream, or one on which loading the handler's entry fails
-`[proposed]`. It can also give up a saved message, a handler's delete included. The operator names the event, since the handler may have moved on
+`[proposed]`. It can also give up a handler's saved delete. The operator names the event, since the handler may have moved on
 since he looked. He is told beforehand:
 - that **it is final**. No replay or backfill gives this handler the event again. Only a projector can be put right, under a new name with a backfill;
 - which messages will never be sent: none, these, or "not known", if the handler never answered `[proposed]`;

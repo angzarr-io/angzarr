@@ -13,7 +13,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | Word | Meaning here |
 |---|---|
 | **Step** | Handling one command or fact, one event for one handler, or one waiting message, up to its save. |
-| **Handler's records** | Its position, entry, letters, unsent messages, and the events that an operator had it skip. |
+| **Handler's records** | Its position, entry, letters, unsent deletes, and the events that an operator had it skip. |
 | **Deleted mark** | What is left of a deleted stream: that it was deleted, and at which sequence. |
 | **Format** | How angzarr itself writes things down, not the application's own message types. |
 
@@ -25,7 +25,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | **Position** | each handler and stream | replaced; it outlasts its stream |
 | **Entry**: the one thing angzarr keeps about a stream for a projector or reactor | each such handler and stream | replaced |
 | **Skipped sequences** | each projector that has an entry, and stream; loading the entry again passes over them | the stream is deleted |
-| **Unsent messages** | a handler with an outbox; in any handler, a delete that it sends | their target answers |
+| **Unsent deletes** | a handler that sends a delete | their target answers |
 | **Letters** | each event or message that failed for good | an operator deletes it, or its stream is deleted |
 | **Unfinished list** | each handler: the streams it has still to look at, with the last sequence of each | see *Writing* |
 | **Sensitive values**, encrypted, and an index of where each subject's are | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
@@ -49,12 +49,12 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | Step | In its one write |
 |---|---|
 | An aggregate decides | Its events, their sensitive values and index entries, and a snapshot if one is due |
-| A policy, projector or reactor has handled an event | Its position; its entry, if durable; its unsent messages, if it has an outbox; a delete that it sends, always |
+| A policy, projector or reactor has handled an event | Its position; its entry, if durable; a delete that it sends |
 | A process manager has | The same without an entry, and its own events. Told that a stream has ended, was deleted or holds shredded data, it makes one such write for each flow, and saves its position after the last |
 | A handler has failed on an event for good | The letter. The position stays before the event |
 | An operator has an event skipped | The new position, and the skipped sequence if it is a projector with an entry. If the event had only failed while an entry was loaded again, the position is beyond it and stays `[proposed]` |
-| A handler without an outbox is about to send a message with a sensitive value | The value. It goes in the write that moves the position past the event that caused the message |
-| A waiting message is answered | The message goes, together with what the handler made of a refusal. If it failed for good, its letter is saved, and it stays |
+| A handler is about to send a message with a sensitive value | The value. It goes in the write that moves the position past the event that caused the message |
+| A waiting delete is answered | It goes. If it failed for good, its letter is saved, and it stays |
 
 A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted.
 
@@ -91,7 +91,7 @@ what was deleted cannot be read again. The shared tests check a driver as a whol
 **Moving to another.** An export is one whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing, and
 gives the same store again: everything in *What is kept*, letters with their ids, deleted marks, and each event in the format it was written in.
 - An import into a store that holds anything is refused, since two histories cannot be merged.
-- An export is refused while messages are unsent, since both stores would send them `[proposed]`. One that failed for good needs an operator first.
+- An export is refused while deletes are unsent, since both stores would send them `[proposed]`. One that failed for good needs an operator first.
 - Keys are never in an export, so a value whose key was destroyed stays unreadable.
 - A store moves whole, and cannot be split among components on the way `[proposed]`.
 
@@ -182,7 +182,7 @@ broker still keeps. Putting one back brings the stream back, unnoticed.
 
 ## Relies on
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
-- **The bus**: *How it works* (BUS-STUCK-002) for letters, *Stops and crashes* (BUS-RUN-005), *The message outbox* (BUS-ORDER-003).
+- **The bus**: *How it works* (BUS-STUCK-002) for letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003).
 - **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Acting* (MANAGE-ANSWER-001), for letters, skips and the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).

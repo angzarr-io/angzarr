@@ -27,7 +27,6 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
 | The bus's options: that the unfinished list is not saved, or for which handlers in other processes it is saved too; the age at which letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | The list is saved unless the platform says otherwise, and then in every process that writes to that store; no age is set; the number is 128 |
 | A start time for a handler that sends, publishes or acts, when it is added to an application with history: a fixed date, the same at every start `[proposed]` | Gives it nothing that is older |
-| A message outbox around a handler's coordinator, if wanted | Keeps its messages through a crash |
 | Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values leaves a letter |
 | A publisher, for a projector that publishes | Hands it what is to be published |
 | The address of the admin application, if there is one | Makes each component known to it |

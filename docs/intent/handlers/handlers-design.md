@@ -51,17 +51,13 @@ twice, or the command be accepted the second time and stand beside what was sent
 target stream has ended or was deleted; that leaves a letter (Bus). Nor is it told of a rejected fact, one that needs a new
 value for a shredded subject (Sealing); its letter tells the operator.
 
-**With a message outbox** (Bus) a refusal is answered in a step of its own, so the event is not handled again for it, and
-only later messages to the same target wait. While the handler answers a refusal, a later event may change its entry. Its
-answer then rests on an old entry. So it is thrown away, with its messages, and the handler is asked again with the new one.
-
 **A process manager** joins the events of one flow from several aggregates, and records what it decides. Each event is given
 to it as a fact, so it cannot refuse. The correlation id says which flow an event belongs to; other ways are `[open]`.
 Events of different aggregates come in no fixed order. So an event that finds no flow is given with an empty memory, and
 recording something begins the flow. The events of one flow are decided one at a time, since each decision builds on the
 last. An event for a flow that has ended or was deleted is logged and passed over.
 
-Without a message outbox, its messages are taken before its own events are recorded, so nobody reads of a decision whose
+Its messages are taken before its own events are recorded, so nobody reads of a decision whose
 messages were lost. The cost: after a crash or a letter the event is decided again, perhaps differently, since the flow may
 have moved on. What was already sent stands.
 
@@ -72,8 +68,7 @@ may declare itself idempotent, and is not asked. A slow act can be done twice to
 So the act is handed a key, the same for every try of one event, by which the outside can recognise it.
 
 **"Already done" must bring all that is still owed:** the entry, and every message of the act that may not have arrived. One
-that had arrived does no harm. After a crash between the act and its messages, only this answer still brings them, with an
-outbox too.
+that had arrived does no harm. After a crash between the act and its messages, only this answer still brings them.
 
 ## The entry
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
@@ -132,7 +127,7 @@ history. Otherwise it would act on every old event.
 **Told of a delete.** A handler has copies of its own to erase. So a delete is given to every handler of the stream, as its
 last event, in place of the events it had not reached. What angzarr kept for the handler goes with the stream, in the same
 write (Store). If it is kept in another store, it goes when the handler is told. Until then an older event may still be
-given, a saved message sent, and a lookup answered; afterwards nothing. An answer that is still being made is dropped, but
+given, a saved delete sent, and a lookup answered; afterwards nothing. An answer that is still being made is dropped, but
 for messages already taken.
 
 **Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It goes
@@ -166,12 +161,12 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
-| A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: it is saved even without a message outbox |
+| A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
 | A shred reaches a process manager in the flows that the stream touched `[proposed]` | By its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
 | A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |
 
 ## Relies on
-- **Bus**: *What the handler is given*, for the start time; order, failures, waiting callers and the outbox: BUS-STUCK-001, -002, BUS-CALL-001, -002.
+- **Bus**: *What the handler is given*, for the start time; order, failures, waiting callers and a handler asked again: BUS-STUCK-001, -002, BUS-CALL-001, -002.
 - **Aggregates**: *Repeats and conflicts*, for a message's id; *Ended and deleted streams*, AGG-DELETE-001.
 - **Store**: *Writing*, for the position, the entry and skipped events; *Deleting a stream*, STORE-DELETE-001.
 - **Management**: *Acting*, for backfill, skip, suspend and the alias.

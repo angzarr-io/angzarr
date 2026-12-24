@@ -83,7 +83,7 @@ coordinator that got the answer encrypts it and stores it. Nothing is compared o
 |---|---|---|
 | An event | In its stream's store, in the same write | By a shred, in every build; or with the stream, in a delete build |
 | A snapshot, a kept entry | Beside it; for an entry kept only in memory, there, encrypted | When it is replaced |
-| A message in an outbox or a letter | With it | With it |
+| A message in a letter | With it | With it |
 | A message sent directly | In the sender's store, saved before sending, under the handler and the event it answers | When the handler's position moves past that event, or the event's stream is deleted |
 
 *Example.* Customer 7's email is stored with its event, in Customer's store. A policy is given the event and answers
