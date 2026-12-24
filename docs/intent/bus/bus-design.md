@@ -33,25 +33,25 @@ There is no central bus process. Each handler's coordinator does this for its ow
 ```mermaid
 flowchart LR
   store[(Event store)] -->|"1: something is new in order-1"| list["Unfinished list:<br/>order-1, order-7"]
-  list -->|"2: take a stream"| turn["A turn on order-1"]
-  store -->|"3: the events after the position"| turn
-  turn -->|"4: one event"| handler[Handler]
-  handler -->|"5: its answer"| turn
-  turn -->|"6: the new position"| pos[("Handler's records")]
+  list -->|"2: take a stream"| co["Coordinator,<br/>at work on order-1"]
+  store -->|"3: the events after the position"| co
+  co -->|"4: one event"| handler[Handler]
+  handler -->|"5: its answer"| co
+  co -->|"6: the new position"| pos[("Handler's records")]
 ```
 
 1. **A stream has something new.** Its name is put on the **unfinished list**, once, however often it is told.
-2. **A turn begins** on that stream. A stream has one turn at a time; many streams have theirs side by side.
-3. The turn reads the handler's **position** in the stream, and the events after it.
+2. **The coordinator takes up** that stream. It works on a stream only once at a time, and on many streams side by side.
+3. It reads the handler's **position** in the stream, and the events after it.
 4. It gives the handler the **first** of them.
 5. The handler answers: a change to its read model, or messages. The messages are sent, and their targets answer.
-6. The event is **handled**, and the new position is saved. If there are more events, the turn goes on at 4. If not, the
+6. The event is **handled**, and the new position is saved. If there are more events, it goes on at 4. If not, the
    stream's name leaves the list.
 
 **An example.** A projector stands at sequence 4 of order-1. Events 5 and 6 are recorded, one just after the other. The
-name order-1 is on the list once. The turn gives event 5, saves position 5, gives event 6, saves position 6, and is
+name order-1 is on the list once. The coordinator gives event 5, saves position 5, gives event 6, saves position 6, and is
 done. If event 5 fails, a letter is saved, the position stays at 4, and event 6 is not given. When event 7 is recorded,
-order-1 is on the list again, and the turn begins with event 5.
+order-1 is on the list again, and the coordinator begins with event 5.
 
 Everything else on this page is one of four questions about this loop: what puts a stream on the list, what the handler
 is given, what happens when step 4 or 5 fails, and what is left of the list when the process stops.
@@ -60,9 +60,10 @@ is given, what happens when step 4 or 5 fails, and what is left of the list when
 A commit in the same process, a gRPC message from the process that has the store, a message from a broker, an
 operator's replay or backfill, and at a start the list that was saved. All say the same: look at this stream. None is
 trusted to say where the handler stands; the position does. So a hint that comes twice, late or out of order does no
-harm. With the name goes the last sequence heard of, so that an event recorded during the turn's last step is not missed.
+harm. With the name goes the last sequence heard of, so that an event recorded during the last step is not missed.
 
-A **caller who waits** for a handler does not go through the list: his turn is the next free one on that stream (below).
+A **caller who waits** for a handler does not go through the list: the coordinator takes up that stream
+for the caller next (below).
 
 ### What the handler is given
 **The types it lists**, of the aggregates it follows. An event of another type is passed over: the position moves on
@@ -75,12 +76,12 @@ the same at every start. A handler that sends messages, publishes or acts on the
 application with history; without it, it would act on every old event `[proposed]`.
 
 **When it counts as handled.** The handler has answered, and each message it sent was answered by its target; a delete is saved
-for sending instead. So a later event's message cannot overtake an earlier one's. After each event the turn makes way if a
-caller is waiting for one. If something else moved the position meanwhile, the answer is not saved, and the turn reads
-again.
+for sending instead. So a later event's message cannot overtake an earlier one's. After each event the coordinator sees
+to a caller who waits for that stream, if there is one. If something else moved the position meanwhile, the answer is not saved, and the
+coordinator reads again.
 
 **A short cut** `[proposed]`. An event often arrives with its content, and then step 3 need not read the store. This holds
-only if a turn can begin at once, the position is directly before the event, and a projector's entry is at hand. Two
+only if nothing is at work on the stream, the position is directly before the event, and a projector's entry is at hand. Two
 cases need care:
 - The stream may have been deleted meanwhile. In the same store, the read of the position shows it. A handler
   elsewhere may still be given the event, and then the delete.
@@ -90,7 +91,7 @@ cases need care:
 ### When it fails
 **A failure.** A permanent failure leaves a letter at once. A transient is tried a few times with short pauses, and then leaves a
 letter too. The platform sets the number and the pause once for the whole application; it is three tries unless the
-platform says otherwise `[proposed]`. The letter raises an alert, and the turn ends. The position stays before the
+platform says otherwise `[proposed]`. The letter raises an alert, and the coordinator leaves the stream. The position stays before the
 failed event. A projector's entry that cannot be loaded is a failure of the event that needed it; the letter's
 cause names the event on which the load failed `[proposed]`.
 
@@ -171,11 +172,11 @@ already running.
 
 ### A caller who waits
 A call may name handlers of any kind and wait for their results.
-1. Before the call's events are written, it asks each named handler's coordinator for a turn on the stream. This
+1. Before the call's events are written, it tells each named handler's coordinator that a caller waits on the stream. This
    holds nothing up.
-2. The events are written. The caller's turn is the next free one, ahead of streams that nobody waits for. An earlier
-   event that had failed is given first, as in any turn.
-3. Each handler's result goes to the caller, whichever turn produced it. Sensitive values in it are closed (not shown); who wants
+2. The events are written. The coordinator takes up that stream next, ahead of streams that nobody waits for. An earlier
+   event that had failed is given first, as always.
+3. Each handler's result goes to the caller, also if the event was handled before the coordinator came to the caller. Sensitive values in it are closed (not shown); who wants
    them looks them up `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If

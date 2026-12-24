@@ -174,7 +174,7 @@ leaves a letter `[proposed]`, which an operator may delete, and the unsent delet
 Nothing is cleared.
 
 **Given a shred.** Destroying the key does not reach copies that a handler made in the clear. So the shred event, which
-names the subject by its id, is given in its turn to every handler of a stream that held such a value (Sealing). The handler
+names the subject by its id, is given in order to every handler of a stream that held such a value (Sealing). The handler
 erases its copies, those in its entry included. In what angzarr keeps for it, only that subject's values change: they read
 as erased. If the events it follows hold sensitive fields and its author wrote nothing for a shred, it fails with
 "unimplemented", which is a permanent failure.
