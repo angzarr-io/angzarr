@@ -29,7 +29,7 @@ generation). The words stand in the [high-level design](../../high-level-design.
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be; and whether the bus keeps its unfinished list at every write | Carries that store's events. The list is written at an orderly stop in any case; at every write, it outlives a crash too. Off unless the host says so, and then on in every process that writes to that store |
 | Ways to connect: to a broker, to business processes, and to the coordinators elsewhere: of targets, of those who send sensitive values here, of handlers that callers wait for, and of every handler that follows an aggregate here | Connects, and connects again when a connection drops. A target fetches the sensitive values of a command or fact from its sender's coordinator; with no connection to it, the message leaves a letter, to be replayed. A handler that an aggregate has no connection to cannot confirm that it erased its copies, so every purge that needs its word stays open |
 | An outbox around a handler's coordinator, if it wants one | Keeps messages through a crash; without one they are sent directly |
-| Tasks to run on, a clock, random numbers, files | Never makes its own. A client library elsewhere is handed its random numbers, for message ids, with its connection |
+| Tasks to run on, a clock, random numbers, files | Never makes its own. A client library elsewhere is handed its random numbers, for command ids, with its connection |
 | A server to answer on, and a check of who may see which stream | Adds its services; asks the check about each stream a client is about to be shown |
 | Where alerts, logs and measures go | Sends them there |
 
@@ -48,18 +48,18 @@ components** a message is the object it is, shared and read only: not encoded fo
 stored; one that comes from the store is decoded once. Both sides must use the same generated type `[inferred]`. A handler still reads from its position (the
 bus): it is given the objects just stored, while they are in memory, else the store's `[proposed]`. A child is sent bytes; an old form is translated first.
 
-**The supplied program.** Whoever writes no Rust uses the host that angzarr supplies, set up by one file. The file names the store, the bus, the key store,
-where to listen, the coordinators elsewhere, and for each component the command that launches its business process, or the address where it is. One component
-in it is the **distributed** form. All of an application's are the **local** one: it opens the store, SQLite usually, launches the children, runs the
-in-process bus between their coordinators, and answers commands and queries over local gRPC. Only the values differ; nothing forces a second form of file. No
-file can bring code: Rust logic takes part as a child, stores, brokers and key stores are those built in, and whoever may call may see all `[proposed]`.
+**One shell, driven in two ways.** The App is the one Rust shell around all components, and nothing sits beside it. A Rust application drives it in code, with
+its own components inside and children beside them. For whoever writes no Rust, **the supplied program** drives the same shell from a file: the store, the
+bus, the key store, where to listen, the coordinators elsewhere, and for each component the command that launches its business process, or its address. All
+that the file can say, code can say too; a Rust application may also read the file and add its own components `[proposed]`. Code can say more: with the file
+alone Rust logic is a child, stores, brokers and key stores are those built in, and whoever may call may see all `[proposed]`.
+
+**Local or distributed.** One component in the file is the **distributed** form, all of an application's the **local** one: one store, SQLite usually, the
+in-process bus, and children. Only the values differ. A person or a service manager starts the local program like any other; its users are ordinary clients
+over local gRPC. Its socket, like a child's, is in a directory that only its user can enter. Both need a machine with Unix sockets `[proposed]`.
 
 **Moving between the two** changes only what the host hands in. A handler keeps its place if its records move with it. A network brings delay and calls that
 fail. There the deployment platform starts and replaces processes. Whoever sets it up has logic in its own container stopped after its coordinator.
-
-**A local application** is the supplied program, a Rust shell with components in any language as its children. A person or a service manager starts and
-stops it like any other program. Whoever uses the application is an ordinary client over local gRPC. The socket, like a child's, is in a directory that only
-its user can enter. The local form needs a machine with Unix sockets `[proposed]`.
 
 ## Business logic, wherever it is
 **Described first.** Logic in another process is asked for its **description** (its kind, name, version, the message types it takes and sends, and the numbers
@@ -153,8 +153,8 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 
 ## Relies on
 - **Bus**: when a broker is told "done", and connecting again ("Transports", BUS-FEED-003, BUS-RUN-003); what it finishes and marks in a stop (BUS-RUN-002); what a failure leaves ("A failure", BUS-STUCK-002, -003); a call given up; how a handler reads ("A turn"); the unfinished list and the warnings ("An orderly stop", "Through a crash too", BUS-RUN-004); whom a caller waits for ("A caller who waits", BUS-CALL-001, -002).
-- **Aggregates**: a repeat is known by its id ("Repeats and conflicts", AGG-REPEAT-001); which snapshot is fit, and one event for one ("State, snapshots and old events", AGG-STATE-002).
+- **Aggregates**: the id of a fact, and that a repeat is known by its id ("Repeats and conflicts", AGG-REPEAT-001); which snapshot is fit, and one event for one ("State, snapshots and old events", AGG-STATE-002).
 - **Handlers**: a wipe, an end and a shred are given to business logic ("Wipes, ends and shreds"); an alias is for one process until a projector runs distributed `[proposed]` ("A new name, and the alias", HANDLER-NAME-001).
 - **Store**: which stores are refused, who starts an update, a server that comes back ("A store from another release", STORE-OPEN-002); kinds of failure (STORE-FAIL-001, -002).
 - **Management**: its calls come in through the same server ("How a call arrives"). **Purge**: what is included for it, and whom it waits for. **Sealing**: how values are fetched, and what waits while the key store is away; values are in the clear on the link to a business process, so the host secures it; a reader of events sees none (SEAL-VALUE-002).
-- **Code generation**: descriptions, message ids, the services, and the small program around logic in another language.
+- **Code generation**: descriptions, command ids, the services, and the small program around logic in another language.
