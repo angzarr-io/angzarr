@@ -146,7 +146,7 @@ start tries again, from the saved list.
 
 **A call given up** at its deadline may still be running.
 - *In the application's own process*, no other call for that stream begins until it ends. So there is no second try,
-  and the letter comes at once `[proposed]`.
+  and the letter comes at once.
 - *In another process*, the bus cannot see whether it has ended. The next try may run beside it, so logic must stop
   when it is told that its call is over.
 
@@ -159,7 +159,8 @@ and brings them up to date, those with a letter too `[proposed]`.
 
 **Taken down by its own failures** (BUS-STUCK-006). When 128 streams of one handler are stopped now, each by a permanent
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
-every aggregate it follows, and alerts. All other handlers go on. The platform can set another number. What does not
+every aggregate it follows, and alerts. All other handlers go on. The platform can set another number. It does not matter whether the handler or
+the target of its message failed, so a healthy policy may go down because of its target. What does not
 count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time
 `[proposed]`: an outage mends by itself. A stream counts until its failed event is handled.
 
