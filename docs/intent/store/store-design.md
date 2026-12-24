@@ -14,7 +14,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 |---|---|
 | **Step** | Handling one command or fact, one event for one handler, or one unsent delete, up to its save. |
 | **Handler's records** | Its position, entry, letters and unsent deletes. |
-| **Deleted mark** | What is left of a deleted stream: that it was deleted, and at which sequence. |
+| **Deleted mark** | What is left of a deleted stream: that it was deleted, at which sequence, and the delete's cause and correlation, which a handler that hears of it later is told `[proposed]`. |
 | **Format** | How angzarr itself writes things down, not the application's own message types. |
 
 ## What is kept
