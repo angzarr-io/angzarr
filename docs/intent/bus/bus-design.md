@@ -107,7 +107,7 @@ carries events, turns them to and from bytes, keeps no positions and decides not
 
 **Only NATS is answered.** "Done" means the bus is now responsible, not that the event was handled: the position or the
 mark is saved. If neither can be saved, the answer is "again later". A copy too damaged to say which stream it is of is
-"done", with an alert: to bring it again would not mend it. What sends events to NATS is a part of angzarr, not a
+"done", with an alert: to bring it again would not mend it. That is the one exception. What sends events to NATS is a part of angzarr, not a
 component, and may carry any aggregate; while NATS is away, its streams are stuck like a handler's.
 
 **What can be left behind.** An event never tried has no mark: after a crash, while a gRPC handler was away, before a
@@ -116,9 +116,11 @@ stream's next event, or for an operator, who can ask which streams are behind.
 
 ## The outbox
 
-Without an outbox, the handler is asked again after a crash. A repeated message is recognised and dropped if it recorded
-something; one that was refused is decided again, and may now be accepted. If the handler now answers differently, both
-answers stand.
+Without an outbox, the handler is asked again after a crash, and so it is by a replay. A repeated message is
+recognised and dropped if it recorded something; one that was refused is decided again, and may now be accepted. A
+corrected handler may answer differently. Another order changes nothing. A message of the same type to the same
+target, with other content, is dropped: the first stands. One to another target is new: both stand. What makes a
+message the same is Aggregates'.
 
 A host may give a handler's coordinator an outbox. It keeps the handler's messages, in the same write as the position and
 in the handler's own event store, and sends them afterwards. Each is kept until its target has answered, and none overtakes
@@ -132,7 +134,7 @@ The interface leaves room for a backend that cannot join the store's write.
 | Read the store from the position | Keep and sort arriving events in memory | One mechanism covers gaps, repeats and order. The cost is reading the store. |
 | Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. |
 | Save a mark only when a stream is stuck, left over or suspended | Save a note for each event on its way | Normal running writes nothing extra. The cost: what was never tried waits. |
-| Pass over a type the handler does not list `[proposed]` | Give every event of the aggregate | Logic need not answer for what it does not follow. The cost: a release that lists more types is given them only from its position on. |
+| Pass over a type the handler does not list `[proposed]` | Give every event of the aggregate | Logic need not answer for what it does not follow. The cost: a release that lists more types is given them only from its position on, and what an old copy passes over during a rollout is never given. |
 | Give up on a call at its deadline | Wait until it ends | One hang would hold its stream for ever. The cost: two calls for one stream may overlap. |
 | An exception that nobody caught is a crash | It is a bug | angzarr cannot tell a passing cause from a fault. The cost: a plain fault is tried without end, and alerts. |
 | When the store cannot be read, as when its owner is away, no stream is stuck: turns wait, and a broker is told "again later" `[inferred]` | Mark each stream | It is one failure, already told, not one for each stream. |
@@ -147,7 +149,7 @@ The interface leaves room for a backend that cannot join the store's write.
 - **Store**, *Writing* (STORE-KEEP-002, -003): position, mark, letter, entry and outbox messages land in one write,
   only on the position read; so do all marks of a stop. *Reading* (STORE-READ-001): a read shows every event the bus
   was told of. *When the store fails* (STORE-FAIL-001): while it cannot be written, no turn begins.
-- **Aggregates**, *Repeats and conflicts* (AGG-REPEAT-001): a repeat is known by its id; the bus sends a message again
+- **Aggregates**, *Repeats and conflicts* (AGG-REPEAT-001): a repeat is known by its id, whose recipe stands there; the bus sends a message again
   under the same one. *Failures* (AGG-FAIL-001): a target tells a refusal from a transient and from a bug. *Forks,
   ended and wiped streams* (AGG-OVER-001): the answer of a stream that is over is final.
 - **Handlers**, *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001): what is sent, and who
