@@ -15,7 +15,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 |---|---|
 | **Step** | Handling one command or fact, or one event for one handler, up to its save. |
 | **Handler's records** | Its place, mark, entry, letters, unsent messages, and the sequences it was made to skip. |
-| **Wiped mark** | The one thing left of a wiped stream. It says that the stream was wiped, and where. |
+| **Wiped mark** | The one thing left of a wiped root. It says that it was wiped, and at which sequence. |
 | **Format** | How angzarr itself writes things down. The application's own message types are the upcaster's business. |
 
 ## What is kept
@@ -30,7 +30,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 | **Sensitive values**, encrypted, and an index of where each subject's are | each stream that has some | a wipe; the values also after a shred, in a build made for wiping |
 | **Suspensions, aliases** | what an operator set | an operator changes it |
 
-A fork is a stream of its own that keeps only its own events, and stands in the store of its parent. A handler's records are in the store of its own
+A handler's records are in the store of its own
 coordinator, which need not be where the events are. So they are never compared with the events that the handler was given: a record may name a stream
 that this store has never seen. Ids are found in the recorded events themselves, by an index, so a repeat costs the same however long the stream is.
 Encrypted values are in a table of the same store, behind an interface that a store of files could fill too.
@@ -49,8 +49,7 @@ Encrypted values are in a table of the same store, behind an interface that a st
 
 **Only on what was read.** The write says how long the stream it adds to was, where the handler's place was, and which entry it was given. If another
 write has changed one of these or taken it away, in this process or another, all of it is refused. So is an answer to a stream that was wiped
-meanwhile, the handler's first one there included `[inferred]`. So is the first write of a fork whose parent was wiped meanwhile: a wipe and a new fork
-never pass each other, so either the wipe takes the fork or the fork is refused. What follows is the asker's. A handler that keeps its records
+meanwhile, the handler's first one there included `[inferred]`. What follows is the asker's. A handler that keeps its records
 in another store cannot see the wipe from there; what it saves is cleared when it is told. One overwrite is accepted: a reactor's slow old answer that
 comes after its entry was cleared may, rarely, be saved.
 
@@ -82,7 +81,9 @@ means for a backup first; without them the update goes ahead.
 **Who starts the update.** An earlier release that has the store open does not notice an update, and would go on writing in its own way. So the two
 must never overlap, and angzarr cannot see whether they do.
 - *angzarr's own program, on a shared database*, does not change the tables by itself. A new copy that finds an older store stops and says that an
-  update is needed; the store is untouched, and the old copies go on. An operator stops the old copies and starts the update.
+  update is needed; the store is untouched, and the old copies go on. An operator stops the old copies and
+  starts the update: the same program, told to update and nothing else, which then ends (Host and transports, *Start and stop*). Two started at once do no harm:
+  the update is one write, and the second finds it done.
 - *A host that embeds angzarr* gets the update when it opens the store, unless it refuses it. That suits an application with its own store, which
   replaces itself. One whose copies share a store refuses it, and makes the update a step of its own.
 
@@ -92,7 +93,8 @@ store was opened; if not, the application stops and says why, and updates nothin
 A store is refused, and left as it was, if it is newer than the release, notes no format, was changed by other hands, may not be upgraded, or is found
 damaged. The refusal says why, and for a store that notes no format, that an older release can open it and note one. The six earliest export formats are
 refused in the same way. One that is away or full is not refused: the application starts, not ready, keeps trying, alerts if it lasts, and goes on when
-it is back. If the store then proves to be one that must be refused, the application stops and says why. Opening does not search for damage,
+it is back. If the store then proves to be one that must be refused, the application stops and says why. An update never drops what is
+recorded: a store that holds something the present tables have no place for is refused as well, and so is such an export file. Opening does not search for damage,
 which would mean reading everything; a full check is a call of its own.
 
 ## When the store fails
@@ -115,18 +117,16 @@ restart mends one of our own, and does not mend another process that holds the s
 ## Wiping
 Only a build made for it holds the code that removes events. Any other build says that wiping is not enabled, and removes nothing.
 
-**In one write** a wipe takes a root, which is its main history and every fork, or one fork with the forks made from it; the root
-and its other streams then stay. A fork need not be ended first. For each stream it removes the events with their encrypted values and
+**In one write** a wipe takes a root, which is one stream, whether it has ended or not. It removes the events with their encrypted values and
 index entries, the snapshot, and every handler's place, entry and skipped sequences. Unsent messages that its events caused go too, and all letters about it: those of
 its events, of messages sent to it, and of messages that its events caused, whoever they were for. Such a message never arrives; it may hold what had
 to go.
 
-A wiped mark is left for each stream, so a wiped fork's name never starts again on that root. A handler that was stuck, suspended or left over there keeps a mark that says only that it has still to be told;
+A wiped mark is left. A handler that was stuck, suspended or left over there keeps a mark that says only that it has still to be told;
 it waits for no letter any more. A suspension stays. Nothing holds a wipe up: not a handler, a target that is away, or a slow reader. Wiping again
 changes nothing. Whoever asks may wait for handlers to say that they have heard; the write does not.
 
-**Not taken:** other streams' events, though a wiped event caused them, and what the wipe itself causes. Wiping one fork leaves in its parent the
-events that the fork took over; erasing those takes a wipe of the root. What a handler keeps in another store goes
+**Not taken:** other streams' events, though a wiped event caused them, and what the wipe itself causes. What a handler keeps in another store goes
 when the wipe reaches it.
 
 **The bytes.** Once the wipe is saved nobody who starts to read can see what it removed. A database only marks removed content as free, so SQLite is
@@ -140,7 +140,6 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | One write for each step | Several, repaired after a crash | Nothing to repair. The cost: a snapshot that cannot be saved fails its command. |
 | Compare only what was read | Lock the stream while deciding | Business logic may be slow, and a crash would leave the lock. The cost: deciding again. |
 | Never check a handler's records against events | Refuse or mend what disagrees | The events may be elsewhere. The cost: an older copy put back goes unnoticed. |
-| A fork stands beside its parent | A store of its own, perhaps in memory | One wipe covers both. The cost: a "what if" fills the real store. |
 | Read old formats for ever | Rewrite everything at an upgrade | What is recorded stays as it was. The cost: code for each old format. |
 | Refuse a store that notes no format, and the six earliest export formats | Guess the format, and read every one there ever was | A guess would write over what it misread, and the guessing is much code. The cost: such a store or backup must first be opened with an older release. |
 | On a shared database, angzarr's own program leaves the update to an operator | Update by itself, with a warning; or make every change readable by the release before | Old copies still running would write into tables they do not know. The cost: a short interruption and a manual step at each release that changes the tables. |
@@ -154,9 +153,6 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | Encrypted values in a table | In files beside the store | One write covers them. The interface leaves files possible. |
 | Only the newest snapshot | Several | An older one saves work only for questions about the past. |
 | Wiping needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
-| One fork may be wiped alone, with the forks made from it | Only a whole root | A finished "what if" need not stay as long as the real history. The cost: a wipe must say which stream it means, and one of a fork does not erase what its parent holds. |
-| A fork is wiped without being ended first | End it, then wipe it | The same as for a root, and one act less. The cost: a live "what if" can be wiped too. |
-| A wipe takes the forks made from what it wipes | Refuse while there are any | They show the events that go. The cost: a "what if" goes with its parent, wanted or not. |
 | Ready while at least one store can be used | Not ready if any fails | One full disk would stop unrelated work. The cost: it is still sent calls that it must turn away with "try again". |
 | A wipe takes letters that hold messages for other streams, as it takes unsent ones | Keep those letters | They would be copies of what had to go. The look before a wipe shows them. The cost: such a message is never sent. |
 | Removed bytes are overwritten | Leave them for the database to use again | They could be read from the file. The cost: a wipe writes more. |
@@ -164,8 +160,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 
 ## Relies on
 - **Aggregates**, *State, snapshots and old events* (AGG-STATE-002): says when a snapshot is due and whether it is usable.
-- **Aggregates**, *Forks, ended and wiped streams* (AGG-OVER-001, AGG-FORK-001): asks whether a stream has ended or was wiped, to refuse messages, and joins a fork's
-  events to its parent's.
+- **Aggregates**, *Ended and wiped streams* (AGG-OVER-001): asks whether a stream has ended or was wiped, to refuse messages.
 - **Aggregates**, *Repeats and conflicts* (AGG-SEQ-002): decides again after a refused write.
 - **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003): says what a mark and a letter mean, and gives handlers nothing while the store cannot
   be written.
