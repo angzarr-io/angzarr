@@ -64,7 +64,9 @@ Every command and fact has an id. Once a message is found well formed, its id is
 anything else is judged. If it is there, this is the same message again, whatever its content. Nothing runs, and the
 answer is "already applied", with the events it recorded, even if the stream has since moved on or ended. A handler that
 the call names is waited for only if it has still to handle them. So a sender whose answer was lost can safely send
-again.
+again. The content does not count, because a handler that is asked about an event again may answer a little differently, and
+would be stuck if that were refused. So an id must never be used for a second message: its sender hears "already applied",
+and the message is not looked at.
 
 The recorded events are the only memory of ids. A message that was refused, or that recorded nothing, is decided afresh
 when it comes again. So a late copy of a refused command may be accepted; a sender that must not have that states the
