@@ -8,7 +8,7 @@ prefix: HOST
 How an application is put together, started and stopped; how business logic is reached wherever it runs; what carries messages in and out; how recorded events
 are read; and what a process tells its supervisor. An ingester, which turns an outside feed into facts, is intended here and not designed yet.
 
-It does **not** decide order, retry or what a stuck stream does (the bus), what an operator sees or repairs (Management), or what is generated (Code
+It does **not** decide order, retry or what follows a failure (the bus), what an operator sees or repairs (Management), or what is generated (Code
 generation). The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@HOST-...` and `@HEALTH-...`.
 
 ## More words
@@ -25,7 +25,7 @@ generation). The words stand in the [high-level design](../../high-level-design.
 | Its components, or the name of each and where its business process is | Gives each a coordinator |
 | Open stores | Keeps events and each handler's records; the two may be in different stores |
 | A connection for the test write, if the host opened the store's connections itself | Finds out that a full store can be written again; without it the start is refused `[proposed]` |
-| One bus for each store, with any number of transports: in process, gRPC, NATS | Carries that store's events |
+| One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
 | Ways to connect: to a broker, to business processes, and to the coordinators elsewhere of targets and of handlers that callers wait for | Connects, and connects again when a connection drops |
 | An outbox around a handler's coordinator, if it wants one | Keeps messages through a crash; without one they are sent directly |
 | Tasks to run on, a clock, random numbers, files | Never makes its own |
@@ -33,15 +33,15 @@ generation). The words stand in the [high-level design](../../high-level-design.
 | Where alerts, logs and measures go | Sends them there |
 
 What is needed and missing stops the start; what is optional is off until given. The host also ensures what angzarr cannot see: that only one copy of a
-handler runs. An application is built, called and stopped through one type, the **App**. It also loads a stream, handles a command already in its own type,
-gives a digest of a state, and works on letters. What lies beneath it is not offered to applications.
+handler runs, in a release too: the old one is stopped before the new one starts. An application is built, called and stopped through one type, the **App**.
+It also loads a stream, handles a command already in its own type, gives a digest of a state, and works on letters. What lies beneath it is not offered.
 
 ## One process, or many
 **One coordinator for each component, always.** Embedded, they share a process and nothing else: each has tasks of its own, and reaches another only through
 its gRPC service. So one that hangs or is away holds up only its own streams, and what waits for its answer. A crash of the shared process still stops them
-all. **Logic that hangs** in the application's own process can be given up on, not ended: it keeps its thread. Nothing more of that stream is given to it
-until the call has ended (the bus). A command to such a stream is answered "try again", and starts no second call `[proposed]`. Many hanging streams can still
-take every thread, and stop every component; only a restart frees them. Logic that may hang belongs in a child.
+all. **Logic that hangs** in the application's own process can be given up on, not ended: it keeps its thread. The event leaves its letter at once, and the
+logic is given no more of that stream until the call ends (the bus). A command to such a stream is answered "try again", and starts no second call
+`[proposed]`. Many hanging streams can still take every thread, and stop every component; only a restart frees them. What may hang belongs in a child.
 
 **Distributed**, the host is a small program that angzarr supplies, the same for every kind of component. It reads its deployment's settings, the component's
 name among them, opens the store and the connections, and hands them to the same library. It learns the kind from the description. Starting and replacing
@@ -69,7 +69,8 @@ host is gone, even if the host crashed, and ends itself; one that is wholly bloc
 the component has now. It is asked only about the types it names, so current events never wait for it.
 
 ## Start and stop
-**A start** checks that the parts fit, opens itself to calls, and goes on with the streams saved as waiting. It waits for no component and no store server: it
+**A start** checks that the parts fit, opens itself to calls, and goes on with the streams that its last orderly stop saved. Without one, it passes on the
+bus's warning; two copies that overlap cause a false one, so the warning names both causes `[proposed]`. It waits for no component and no store server: it
 runs, not ready, tries on, and alerts if it lasts. It looks at every store that is there before it updates any, so a refused one leaves the others as they
 were, and fails the start. One that was away and is refused when it comes stops the application; others may be updated by then, and going back needs their
 backup. The host waits for the App's end, and learns the reason there. Parts do not fit if two components have one name, or an aggregate is out of reach.
@@ -80,8 +81,8 @@ The update is the same program with the same settings, told to update the store 
 on `[proposed]`. While the update runs nothing is ready, and callers try again.
 
 **A stop** has the time the host gives. The application is not ready, refuses new calls from outside, ends subscriptions and says so, answers the calls it
-has, and lets the bus finish what it can; what its own components send each other still goes through. When the time is up it cuts off what still runs, and
-ends its children. A caller cut off does not know whether its command was recorded; it sends it again under the same id.
+has, and lets the bus finish what it can and save the names of what is left, within that time; what its own components send each other still goes through.
+When the time is up it cuts off what still runs, and ends its children. A caller cut off sends its command again under the same id.
 
 ## Transports
 A transport connects, carries, and turns messages to and from bytes. The bus decides everything else.
@@ -90,7 +91,7 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 |---|---|---|
 | **In process** | events, commands and facts | handed over as they are |
 | **gRPC** | commands and facts, with their answers; a wait for a handler, with its output or error; events to a subscriber | a call to the coordinator of the target or the handler, never through the broker; one open connection for each subscriber |
-| **NATS** | events | one lasting consumer for each handler, named by the host, who removes one that will not come back; NATS removes one that is idle too long. The host says how long and how much NATS keeps, never "until all have it", or one missing consumer would block everyone |
+| **NATS**, a durable broker | events | one lasting consumer for each handler, named by the host, who removes one that will not come back; NATS removes one that is idle too long. The host says how long and how much NATS keeps, never "until all have it", or one missing consumer would block everyone |
 
 **Subscribing.** A subscriber names one stream, one aggregate, or one correlation within an aggregate. It is told when it is connected, and is sent what that
 process records there from then on; what came before, it reads. Whoever waits to be told and then reads has everything that process recorded, some of it
@@ -124,7 +125,7 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 | None of its stores can be used: full, away, damaged, or held by another process | no | yes |
 | Not yet started; stopping | no | yes |
 | The business logic of none of its components can be reached | no | yes |
-| Only some stores or components cannot be used, so only calls that need those fail; an upcaster is away; a handler is stuck, suspended or disconnected; a busy store | no | no |
+| Only some stores or components cannot be used, so only calls that need those fail; an upcaster is away; a handler is behind, suspended or disconnected, or has letters; a busy store | no | no |
 
 ## Decisions
 | Chosen | Refused | Why |
@@ -140,8 +141,7 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 | gRPC between angzarr's processes carries whatever the store takes | A largest size set by the host; a separate store for large contents | What was recorded could otherwise not be handled elsewhere, and a move to another process could break an application. The event store already has the content. The cost: such a message is held whole in memory at both ends. |
 
 ## Relies on
-- **Bus**: when a broker is told "done", and connecting again ("Transports", BUS-FEED-003, BUS-RUN-003); what it finishes and marks in a stop (BUS-RUN-002); tries, pauses and
-  alerts, which business processes follow too ("Stuck", BUS-STUCK-002, -003); a call given up; whom a caller waits for ("A caller who waits", BUS-CALL-001, -002).
+- **Bus**: when a broker is told "done", and connecting again ("Transports", BUS-FEED-003, BUS-RUN-003); what it finishes and marks in a stop (BUS-RUN-002); what a failure leaves ("A failure", BUS-STUCK-002, -003); a call given up; the stop record and the warning ("An orderly stop", BUS-RUN-004); whom a caller waits for ("A caller who waits", BUS-CALL-001, -002).
 - **Aggregates**: a repeat is known by its id ("Repeats and conflicts", AGG-REPEAT-001); which snapshot is fit, and one event for one ("State, snapshots and old events", AGG-STATE-002).
 - **Handlers**: a wipe, an end and a shred are given to business logic ("Wipes, ends and shreds"); an alias is for one process until a projector runs distributed
   `[proposed]` ("A new name, and the alias", HANDLER-NAME-001).
