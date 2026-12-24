@@ -159,8 +159,8 @@ It erases nothing: the original is still there. **`[open]`** How it is done for 
 ## Deleting a stream
 Deleting frees what is no longer needed or wanted. Personal data is erased by a shred instead (Sealing), which reaches every store.
 
-Only a **delete build** holds the code that removes events. Any other build says that deleting is not enabled, removes nothing, and still knows which
-streams were deleted before. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
+Only a **delete build** holds the code that removes events. Any other build says that deleting is not enabled, and removes nothing. A stream that
+is already deleted is answered as deleted, in every build. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
 - its events, its snapshot, and every handler's entry for it;
