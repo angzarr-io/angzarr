@@ -8,9 +8,9 @@ prefix: AGG
 An aggregate decides. It is given a command, and records events or refuses; or it is given a fact, and records it. This
 part covers everything from the arrival of a command or fact at the aggregate's coordinator to the answer. It does
 **not** decide who hears of the events (the bus), what a handler does with a refusal (Handlers), how bytes are kept or
-wiped (Store, Management), or who may send a command (the host). An aggregate may read the outside world, and never
-changes it. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files,
-as `@AGG-...`.
+removed (Store), or who may send a command (the host). An aggregate may read the outside world, and never changes it.
+The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as
+`@AGG-...`.
 
 ## More words
 | Word | Meaning here |
@@ -18,9 +18,8 @@ as `@AGG-...`.
 | **Client** | Whoever sends a command or fact and is not a handler. |
 | **Expected sequence** | The sequence at which a command's sender believes the stream's next event will land. Optional. |
 | **Conflict mode** | What a type of command wants done when it is outdated: the stream has moved past its expected sequence. |
-| **Ended** | Said of a stream that takes no new command or fact, because a person or the aggregate itself said so. Its events stay, and a shred is still recorded. |
-| **Subject** | What a sensitive value is encrypted for: a person, a company, a contract. Shredding destroys the key of one subject (Sealing). |
-| **Wiped** | Said of a root whose events were removed, in a purge build. It never starts again. |
+| **Ended** | Said of a stream that takes no new command or fact, because a person or the aggregate itself said so. Its events stay. |
+| **Deleted** | Said of a root whose events were removed, in a delete build. It never starts again. |
 
 ## From arrival to answer
 ```mermaid
@@ -29,7 +28,7 @@ flowchart LR
   form -->|no| err[Error]
   form -->|yes| id{Id already recorded here?}
   id -->|yes| rep[The events it recorded]
-  id -->|no| over{"Wiped, ended, or of a type it does not take?"}
+  id -->|no| over{"Deleted, ended, or of a type it does not take?"}
   over -->|yes| err
   over -->|no| seq{"Expected sequence holds, or its mode lets it pass?"}
   seq -->|no| serr[Sequence error]
@@ -48,10 +47,10 @@ its bug. It may record that the fact does not fit. The errors below meet a fact 
 which commands and facts it takes, which events each may record, and which refusals it may give. An answer outside that
 is its bug, and nothing is recorded: a wrong event would stay for ever. **Waiting for more.** A client may name handlers
 of any kind and wait for what each makes of the events. The bus brings it; this part only checks that each one named
-follows this aggregate, before anything runs. A handler that is not named is not waited for. **Without waiting:** in one
-process that call is handled as one that waits, but its sender learns only that it was handled; a refusal or a sequence
-error is in the log line alone. It is told if the command was malformed or met a failure. Between processes it is
-answered as not implemented. No aggregate has a queue.
+follows this aggregate, before anything runs. **Without waiting:** in one process that call is handled as one that
+waits, but its sender learns only that it was handled; a refusal or a sequence error is in the log line alone. It is
+told if the command was malformed or met a failure. Between processes it is answered as not implemented. No aggregate
+has a queue.
 
 ## Repeats and conflicts
 Once a message is well formed, its id is looked up before anything else is judged or any event is read. The same id is
@@ -71,9 +70,8 @@ name what happened, not what it happened to: the capture, not the payment. It mu
 systems that report to the same stream. Without one, the id is a hash of the fact, so the same fact again is a repeat.
 The target's coordinator makes it, of the stream, the fact's type and its bytes as received, so all languages agree
 `[proposed]`. Two real events that read the same are then taken for one, unless a field tells them apart; and a fact
-that holds the time of sending is new each time. A fact with a sensitive value and no outside id is refused
-as malformed: a hash of the value could be guessed, and would outlive a shred; a hash without it would take a second
-change of an email for a repeat, and lose it.
+that holds the time of sending is new each time. A fact with a sensitive value and no outside id is refused as
+malformed.
 
 **A handler's** id is made from the event, the handler's name, the target stream, the message's type, and its place
 among those of that type to that stream. So it stays the same when a corrected handler answers in another order or adds
@@ -109,19 +107,25 @@ Nor does angzarr's own event that says so, which no aggregate need declare.
 A client's command or fact that is malformed or meets a failure records nothing. The client is told, and told whether
 sending it again may help: yes for a transient, no for a bug. It still holds its message, so nothing is saved, but the
 log line says so. The one exception is a fact that needs a sensitive value of a shredded subject (Sealing). A bug also
-raises an alert, so that it is seen even if the client says nothing. angzarr does not try it again on the client's
-behalf. If the write itself broke off, it may have been recorded all the same: only the same id makes sending it again
-safe. Logic that crashes or hangs is a transient, whether or not its process lives. While a call that hangs still runs
-in the application's own process, a command or fact to its stream starts no second call: its sender is told to try
-again. A call cut short before its write records nothing; once the write has begun it is finished, and the same id finds
-it. A handler's message has nobody waiting: a bug that it meets leaves a letter with its sender's coordinator at once, a
-transient after a few tries (the bus).
+raises an alert. angzarr does not try it again on the client's behalf. If the write broke off, it may have been recorded
+all the same: only the same id makes sending it again safe. Logic that crashes or hangs is a transient, whether or not
+its process lives. While a call that hangs still runs in the application's own process, a command or fact to its stream
+starts no second call: its sender is told to try again. A call cut short before its write records nothing; a write that
+has begun is finished. A handler's message has nobody waiting: a bug that it meets leaves a letter with its sender's
+coordinator at once, a transient after a few tries (the bus). Sensitive values that cannot be fetched from its sender
+are a transient.
 
-## Ended streams and wiped roots
+## Ended and deleted streams
 A person can end a stream, or an aggregate its own, as the last event it records. Whether a stream has ended is asked of
 the store, not told from the events read. An ended stream still records that sensitive values in it were shredded. An
-ended stream or a wiped root answers every new command and fact with an error that says which, before the business
-logic. Handlers are told of both (the bus). Wiping itself is Management's.
+ended stream or a deleted root answers every new command and fact with an error that says which, before the business
+logic. Handlers are told of both (the bus).
+
+**A stream is deleted**, ended or not, by one call to its coordinator, from an operator, a program, or a handler that
+declares it. The call names the root. It may name handlers to wait for, as for an end, and state the expected sequence
+`[proposed]`: if the stream has moved, nothing changes. The business logic is not asked. The answer `[proposed]` is one
+of these: *deleted*, with how many events went, what each named handler made of it or its error, and what may be left
+(Store); *deleted before*, so the call can be repeated; *no such stream*; *moved on*; *not enabled in this build*.
 
 ## A cover as text
 Between components a cover is a message. Wherever a string is wanted, it has one text form, by the URI standard, RFC 3986:
@@ -161,32 +165,35 @@ never with a sensitive value.
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a refused command is decided afresh, and a late copy of it may be accepted. |
-| A handler's id rests on the event, the handler, the target stream, the type, and the place among those | The place in the whole answer; a name the author gives | With the first, a corrected handler repeats or loses messages; the second is one more thing to write, and a careless one does the same damage. The cost: of two messages of one type to one stream with different content, the first stands and the later is dropped. |
-| A fact without an outside id is known by a hash of it | Its sender must always name one; a random one | Not every source has an id, and a random one records each repeat. The cost: a real event that reads the same as an earlier one is lost, though its sender is told "already applied"; and a repeat written in other bytes, by another release or language or with a map in another order, is recorded twice. |
-| A fact with a sensitive value needs an outside id | Hash only the value's subject; hash the value with its subject's key | The first loses facts. With the second, a late fact has no id once the key is gone. The cost: a sender without one must make one up, the same at each try. |
+| Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a late copy of a refused command may be accepted. |
+| A handler's id rests on the event, the handler, the target stream, the type, and the place among those | The place in the whole answer; a name the author gives | With the first, or a careless name, a corrected handler repeats or loses messages. The cost: of two messages of one type to one stream with different content, the first stands and the later is dropped. |
+| A fact without an outside id is known by a hash of it | Its sender must always name one; a random one | Not every source has an id, and a random one records each repeat. The cost: a real event that reads the same as an earlier one is lost, though its sender is told "already applied"; and a repeat in other bytes, by another release or language, is recorded twice. |
+| A fact with a sensitive value needs an outside id | Hash the value, plainly or with its subject's key; hash the rest; a random id | A plain hash can be guessed, and outlives a shred; with the key, a late fact has no id. Without the value, a second change of an email passes for a repeat, and is lost. The cost: a sender without one must make one up, the same at each try. |
 | The sender keeps the ids of several outside systems apart `[proposed]` | A field that names the system | Ids meet only within one stream, and few streams hear from two systems. The cost: where they do, and the ids clash, the later fact is lost. |
 | Trust an id | Compare the contents too | Simpler. The cost: an id used for a second, different command or fact goes unnoticed. |
 | The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
 | One sequence error, whatever the mode, and no limit on how much the sender had not seen | An error of its own for a declared conflict; a limit after which every command is an error | The sender does the same in each case: read again, decide again. |
 | Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
-| An unknown type is a transient | A bug, left for a person | It passes by itself once a newer copy takes the stream. The cost: a handler's message that meets it leaves a letter after a few tries, and is sent again only at its stream's next event or by an operator, also once the newer copy is there. A type removed by mistake looks the same. |
-| An upcaster gives one event for one | It may split an old event into several, or merge or drop some | A sequence names one event. The cost: an old event that held two things stays one, so whoever handles the new kind also handles the old, combined one. |
-| An upcaster makes one new type of each old type `[proposed]` | It chooses among several by the event's content | Which old types reach a handler is known from the declarations alone. The cost: an old "status changed" cannot become "shipped" or "cancelled"; the logic goes on handling it. |
-| Drop a snapshot at any other version, patches included | Only at a new minor version, with authors told to raise it | A release may mend a sum, and an author who forgot would get a wrong state in silence. Versions need no comparing, and snapshots no upcasting. The cost: each stream is read whole once after every release, and more often while two versions run side by side. |
+| An unknown type is a transient | A bug, left for a person | It passes by itself once a newer copy takes the stream. The cost: a handler's message that meets it leaves a letter after a few tries, though the newer copy may soon be there. A type removed by mistake looks the same. |
+| An upcaster gives one event for one, and one new type for each old one `[proposed]` | It may split, merge or drop events; it may choose a type by the content | A sequence names one event, and the declarations alone say which old types reach a handler. The cost: an old event that held two things, or a "status changed", stays one kind, which the logic goes on handling. |
+| Drop a snapshot at any other version, patches included | Only at a new minor version, with authors told to raise it | A release may mend a sum, and an author who forgot would get a wrong state in silence. The cost: each stream is read whole once after every release, and more often while two versions run side by side. |
 | Snapshot in the events' write | A second write | One write, never out of order. |
 | A snapshot's own failure is logged, and the command stands | Fail the command | It only saves reading. The cost: a stream whose snapshot always fails is read ever longer, and each command logs it. |
-| Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing leaves a letter anyway. The cost: a crash that a client's message meets is told to the client and logged, and alerts nobody. |
+| Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing leaves a letter anyway. The cost: a crash that a client's message meets alerts nobody. |
 | A bug alerts a person, though the client is told | Tell only the client | It will meet every client, and none may say so. |
-| Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. The cost: the call itself works in one process only, so code that uses it does not run unchanged between processes. |
-| A stream can be ended | Only wipe it, or leave it open | Without it angzarr and the handlers could not tell that a stream is finished. |
+| Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. The cost: code that uses it does not run unchanged between processes. |
+| A stream can be ended | Only delete it, or leave it open | Without it angzarr and the handlers could not tell that a stream is finished. |
+| A delete may state the expected sequence `[proposed]` | Never; always | A program that prunes chose the stream by what it saw. The cost: it looks again if the stream moved. |
 | A text form beside the cover | The cover as a string on the wire | A message needs no parsing, and its fields are checked by type. |
-| `@` before the edition, `#` before the sequence | `?edition=trial` | Shells take `?` for a pattern. The cost: a few zsh users must quote an event's text. |
+| `@` before the edition, `#` before the sequence | `?edition=trial` | Shells take `?` for a pattern. |
 | Few characters in an aggregate's name `[proposed]` | Any but `:`, escaped in the text | An author chooses the name, and it also stands in topics, paths and tables. The cost: an application with another name must change it. |
 | Business logic answers with all its events | Decide in steps, each on the state after the last | The coordinator cannot see steps, and one answer is easier to check. |
 
 ## Relies on
-- A write lands only if the stream is where it was read, and wholly or not at all; a wipe leaves a sign that the stream
-  is spent (Store). A handler's repeated message has the same id; its failures leave a letter (Bus).
-- Business logic says whether its failure is a transient; logic that crashes or hangs is one (Running business code).
-- Upcasters are described, connected and checked (Running business code). Declarations are generated (Code generation).
+- **Store**: a write lands only if the stream is where it was read, and wholly or not at all (*Writing*); a delete leaves a
+  mark (*Deleting a stream*, STORE-DELETE-001).
+- **Bus**: a handler's repeated message has the same id; its failures leave a letter (*How it works*, BUS-STUCK-002).
+- **Sealing**: which facts are rejected, and that every coordinator records shred events (*The shred*).
+- **Host and transports**: business logic says whether its failure is a transient; upcasters are described, connected and
+  checked (*Business logic, wherever it is*).
+- **Code generation**: declarations are generated (*What an author declares*).
