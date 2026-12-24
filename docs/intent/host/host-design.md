@@ -53,8 +53,8 @@ the component's description; the name is among its settings. Starting and replac
 platform's work there.
 
 **Switching** changes only what the host hands in; the business logic and its description stay as they are. A handler
-keeps its place if its records move with it. What differs is what a network brings: time, a limit on size, and calls
-that fail.
+keeps its place if its records move with it. What differs is what a network brings: time, memory for large messages, and
+calls that fail.
 
 ## Business logic, wherever it is
 angzarr calls the gRPC service of the component's kind. In the same process the same service is called directly, with
@@ -127,12 +127,14 @@ before it shows it. What the host does not allow is left out, without a word; if
 with an error. A handler's coordinator is let in whole, or refused and alerted, since a handler must not miss events in
 silence. Whoever may see a fork sees the parent's events that it begins with.
 
-**What cannot be carried.** An event too large for its transport, or one that cannot be translated, is announced without
-its content. A handler's coordinator then reads it from the store. A command or fact that is too large is its sender's
-bug. An answer that is too large says what was recorded, by sequence, and leaves out the events and handlers' results;
-it is never a failure of the command. A call to business logic that is too large is alerted as a bug of the host's
-limit, not of the logic `[proposed]`. An error too long to carry keeps its name and arguments: the outermost layer
-shortens the longest text in it, and the log holds it whole.
+**Size.** Between angzarr's own processes, business processes and children included, gRPC carries whatever the store
+takes: events, answers, and calls with a long history. There is nothing to set, and nothing is refused for it. A client
+outside has a limit of its own, which angzarr cannot see. If it cannot take an answer, its command stands all the same:
+it raises its limit, or reads the stream `[proposed]`.
+
+**What cannot be carried.** An event too large for the broker, or one that cannot be translated, is announced without
+its content. A handler's coordinator then reads it through the coordinator that recorded it. An error too long to carry
+keeps its name and arguments: the outermost layer shortens the longest text in it, and the log holds it whole.
 
 **NATS.** The host says how long and how much NATS keeps, never "until all have it": one consumer that did not return
 would block everyone. It removes a consumer that will not come back; NATS removes one idle for the time the host set.
@@ -180,7 +182,8 @@ An ingester turns an outside feed into facts. It is intended, and not designed y
 | Subscribing shows only what is new | Start from a place the subscriber names | Everyone reconnecting would load the past at once. The cost: each client joins what it reads to what it is sent, and spots repeats and gaps. |
 | A subscriber too far behind is cut off | Switch it back to reading the past | angzarr would keep its place. The cost: the client connects and reads again. |
 | One component for each business process | Several in one | One that fails or is replaced takes no other with it. The cost: more processes. |
-| Announce what is too large | A separate store for large contents | The event store already has it. |
+| gRPC between angzarr's processes carries whatever the store takes | A largest size set by the host | What was recorded could otherwise not be handled elsewhere, and a move to another process could break an application. The cost: such a message is held whole in memory at both ends. |
+| Announce what is too large for the broker | A separate store for large contents | The event store already has it. |
 
 ## Relies on
 - **Bus**, "Transports": when a broker is told "done" (BUS-FEED-003); connecting again (BUS-RUN-003). Ours only connects and carries.
