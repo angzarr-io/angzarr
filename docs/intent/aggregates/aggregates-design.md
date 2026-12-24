@@ -99,7 +99,8 @@ behalf. If the write itself broke off, it may have been recorded all the same: o
 safe. Logic that crashes or hangs is a transient, whether or not its process lives. While a call that hangs still runs
 in the application's own process, a command or fact to its stream starts no second call: its sender is told to try
 again. A call cut short before its write records nothing; once the write has begun it is finished, and the same id finds
-it. A handler's message that fails is tried again or alerted by its sender's coordinator (the bus).
+it. A handler's message has nobody waiting: a bug that it meets leaves a letter with its sender's coordinator at once, a
+transient after a few tries (the bus).
 
 ## Ended streams and wiped roots
 A person can end a stream, or an aggregate its own, as the last event it records. Whether a stream has ended is asked of
@@ -122,12 +123,12 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 | The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
 | One sequence error, whatever the mode, and no limit on how much the sender had not seen | An error of its own for a declared conflict; a limit after which every command is an error | The sender does the same in each case: read again, decide again. |
 | Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
-| An unknown type is a transient | A bug, left for a person | It passes by itself once a newer copy takes the stream. The cost: a type removed by mistake is tried again, with alerts for a handler's message, until the release is mended. |
+| An unknown type is a transient | A bug, left for a person | It passes by itself once a newer copy takes the stream. The cost: a handler's message that meets it leaves a letter after a few tries, and is sent again only at its stream's next event or by an operator, also once the newer copy is there. A type removed by mistake looks the same. |
 | An upcaster gives one event for one | It may split an old event into several, or merge or drop some | A sequence names one event. The cost: an old event that held two things stays one, so whoever handles the new kind also handles the old, combined one. |
 | An upcaster may choose, by an event's content, among the types it names `[proposed]` | One new type for each old one | An old "status changed" can become "shipped" or "cancelled" and still be one for one. |
 | Drop a snapshot at any other version, patches included | Only at a new minor version, with authors told to raise it | A release may mend a sum, and an author who forgot would get a wrong state in silence. Versions need no comparing, and snapshots no upcasting. The cost: each stream is read whole once after every release, and more often while two versions run side by side. |
 | Snapshot in the events' write | A second write | One write, never out of order. The cost: a snapshot failure fails the command. |
-| Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing alerts anyway. The cost: a crash that a client's message meets is told to the client and logged, and alerts nobody. |
+| Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing leaves a letter anyway. The cost: a crash that a client's message meets is told to the client and logged, and alerts nobody. |
 | A bug alerts a person, though the client is told | Tell only the client | It will meet every client, and none may say so. |
 | Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. The cost: the call itself works in one process only, so code that uses it does not run unchanged between processes. |
 | A stream can be ended | Only wipe it, or leave it open | Without it angzarr and the handlers could not tell that a stream is finished. |
@@ -135,6 +136,6 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 
 ## Relies on
 - A write lands only if the stream is where it was read, and wholly or not at all; a wipe leaves a sign that the stream
-  is spent (Store). A handler's repeated message has the same id; its failures are tried again or alerted (Bus).
+  is spent (Store). A handler's repeated message has the same id; its failures leave a letter (Bus).
 - Business logic says whether its failure is a transient; logic that crashes or hangs is one (Running business code).
 - Upcasters are described, connected and checked (Running business code). Declarations are generated (Code generation).
