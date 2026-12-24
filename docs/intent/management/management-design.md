@@ -18,18 +18,19 @@ in the designs of the bus (place, mark, letter, suspended) and of the handlers (
 ## More words
 | Word | Meaning here |
 |---|---|
-| **Operator** | Whoever runs the system. A *person* is whoever the data is about. |
+| **Operator** | Whoever runs the system. |
+| **Subject** | What a sensitive value is encrypted for, and shredded by: a person, a company, a contract. |
 | **Look** | A question that changes nothing. |
 | **Act** | A call by which an operator changes something. |
 | **Waiting** | Said of a stream or a message that a handler is stuck on. It has a cause, and is either tried again or needs an operator. |
 | **Behind** | Said of a handler on a stream that holds events it has not finished, whatever the reason. |
-| **Alert** | An error in the host's log that carries, as fields, the handler, the stream, the event and the code of the cause. It quotes no other content, which could be personal. `[inferred]` |
+| **Alert** | An error in the host's log that carries, as fields, the handler, the stream, the event and the code of the cause. It quotes no other content, which could be sensitive. `[inferred]` |
 
 ## Looking
 | Look | Answers |
 |---|---|
 | **What waits** | For each handler: how many streams and messages wait and how many letters there are, a few of them, and the whole list by pages. A letter is listed even if nothing waits behind it, and an aggregate's letters too. Each says since which event, the cause, the target it waits for if there is one, whether it needs an operator, and its letter if it has one. Beside them: what is suspended, and whether the handler is disconnected. |
-| **A letter** | What failed, whole but for the personal values of whoever was shredded; for which handler or aggregate; and why, as it was at the first failure. |
+| **A letter** | What failed, whole but for the sensitive values of a shredded subject; for which handler or aggregate; and why, as it was at the first failure. |
 | **What is behind** | For one handler or all, on one stream or on all: which has events still to handle, and how many the stream holds past its place. A wipe, an end or a shred that it was not given counts. |
 | **What a wipe would take** | For one root, or one fork: the forks made from it, the handlers stuck or behind on it, the unsent messages, and the letters. Each handler's component answers for its own records, and one that could not be asked is named. |
 | **The forks** | Each fork, with the streams forked in it and the point where each began. |
@@ -51,15 +52,15 @@ second look finds it.
 | **Fork** | a stream, and the point where it begins | the event recorded | Aggregates |
 | **End** | a stream or a whole fork; handlers to wait for, if any | the event recorded; what each named handler answered | Aggregates |
 | **Wipe** | a root, or one fork of it; handlers to wait for, if any | that it is wiped, with the forks made from it; what each named handler answered | Store |
-| **Shred** | the person whose data it is; handlers to wait for, if any | the streams that recorded it; what each named handler answered | Sealing |
+| **Shred** | a subject; handlers to wait for, if any | each aggregate that was asked, and the streams that recorded it; what each named handler answered | Sealing |
 
 **Replay.** What failed is tried again as the letter holds it, by the one handler or aggregate whose letter it is. A message goes out again under the
 same id. The call waits for the outcome. All of a handler's letters are tried in order for each stream, and one that fails does not stop
 the others. Handled, the letter is gone and what waited goes on. Failed, there is an alert, and the
 letter stays as it was. Place and letter are saved in one write, so a crash leaves the letter either waiting or gone. What
 cannot be decoded can only be skipped, or wait for a release that can read it. Whoever wants something else sent, sends a new command.
-A fact about a shredded person is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that person's
-values; replayed, it is recorded with them erased.
+A fact that needs a value of a shredded subject is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that
+value; replayed, it is recorded with the value erased.
 **Skip.** It names the event, because the handler may have moved on since the operator looked, and must not skip the next one. A
 letter's deletion is the same act. The event stays in its stream. A skipped message is never sent.
 **Backfill.** Each stream is given in order from the handler's place, as an arriving event would bring it. One that gets stuck
@@ -81,7 +82,7 @@ does not apply, is told so, and nothing changes. Each act leaves one log line, w
 passes it on unchanged and passes back the component's own answer. It keeps no store and runs no component. Each component makes
 itself known to it at its start, and again every few seconds: one that has not done so for the time the host sets is shown as gone, and is
 asked nothing. An admin application that restarts has those that run back within one round, and no longer knows the others. A shred names
-a person, not a component: it goes to every aggregate the admin application knows, and the answer names each, also one that was not reached.
+a subject, not a component: it goes to every aggregate that has registered, and the answer names each, also one that was not reached.
 Asked again, it finishes. What a component can be asked is learned from the component, by standard gRPC
 reflection, never from a list kept by hand.
 angzarr does not check who asks. Whoever runs the application puts that check in front, and must: these calls can erase data.
@@ -96,7 +97,8 @@ angzarr does not check who asks. Whoever runs the application puts that check in
 | One list of what waits | Letters in one, stuck streams in another | It is one question. The cause says whose fault it is. |
 | After a wipe, the named handlers answer, and a look shows who is behind | Follow what each event caused, through every store | It uses what is already kept. The cost: it does not list what others recorded because of the wiped events, and the answer says so. |
 | One fork can be wiped alone, with those made from it | Only a whole root | A finished "what if" can be cleared away while the real history stays. The cost: a call must say which of the two it means. |
-| A fact about a shredded person waits as a letter, without the values | Record it at once with the values erased | An operator sees that such a fact came, and decides. The cost: until then what happened is not in the stream. |
+| A shred goes to every registered aggregate | The operator asks each one | One that is forgotten would keep the data unnoticed. The cost: one that never registered is not covered. |
+| A fact about a shredded subject waits as a letter, without the values | Record it at once with the values erased | An operator sees that such a fact came, and decides. The cost: until then what happened is not in the stream. |
 | A component that has gone stays in the list | Forget it | What waits in it would vanish from sight just when it matters. |
 
 ## Relies on
@@ -110,6 +112,6 @@ angzarr does not check who asks. Whoever runs the application puts that check in
 | Handlers | "Wipes, ends and shreds", `HANDLER-WIPE-001`, `HANDLER-SHRED-001` | Counts a handler not yet given the event as behind |
 | Store | "Wiping", `STORE-WIPE-001`, `-003` | Asks for the wipe, and passes on "not enabled" |
 | Store | awaits a line there | Each stream's last sequence, read without its events |
-| Sealing | "Shredding a person", `SEAL-SHRED-003`, `-004` | Passes on the call, and the streams it names |
+| Sealing | "Shredding a subject", `SEAL-SHRED-003`, `-004` | Passes on the call, and the streams it names |
 | Sealing | `SEAL-SHRED-005` | Shows and replays the letter of a rejected fact |
 | Host and transports | Reading events (awaited there) | Lets an operator read a stream's events |
