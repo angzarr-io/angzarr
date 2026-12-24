@@ -100,7 +100,7 @@ An event is known by its cover and its number in the stream, its **sequence**. A
 | **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
 | **Ingester** | turns an outside feed into facts | reads from it; never writes to it |
 
-Nothing outside ever writes to a projector. It is given events only, by its coordinator, and readers only read what it built. What comes from outside enters as a command or a fact, to an aggregate.
+**Nothing outside ever writes to a projector.** The outside world gives commands and facts to an aggregate. The aggregate records them as events, and the projector writes its read model from those events. There is no other way in.
 
 An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or kept entry into its current form, always one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
 
