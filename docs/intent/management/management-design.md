@@ -92,7 +92,7 @@ answer. Before a shred, *is it deleted* tells whether anything is recorded for t
 so, and nothing changes. Each act, done or not, leaves one line in the log. It carries the call's correlation, so that it can be matched with the log
 of whoever checked the caller `[inferred]`.
 
-**`[open]`** What is done about an event that ends the process at every start; how the records of a handler that is gone for good are cleared away;
+**`[open]`** How the records of a handler that is gone for good are cleared away;
 whether letters can be chosen by their cause.
 
 ## How a call arrives
