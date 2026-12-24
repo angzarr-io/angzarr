@@ -148,6 +148,13 @@ from the moment it is saved. Nothing is given or replayed there, but a skip is p
 calls that may still be running when the platform's time is up `[proposed]`. The resume finds which streams are behind
 and brings them up to date, those with a letter too `[proposed]`.
 
+**Taken down by bugs** (BUS-STUCK-006). When bugs have left letters on 128 streams of one handler, the release is bad, and
+not the data. The bus then suspends that handler on every aggregate it follows, and alerts. All other handlers go on.
+The platform can set another number. Transients do not count, since an outage mends by itself. It is a suspension like
+an operator's: it outlives a restart, and only an operator's resume ends it. After the resume the count begins anew
+`[proposed]`, and the streams with a letter are tried like all that are behind. If the bug is still there, the handler
+goes down again. A few letters more than the number may be left by calls that were already running.
+
 **A caller who waits.** A call may name handlers of any kind and wait for their results.
 1. Before the call's events are written, it asks each named handler's coordinator for a turn on the stream. This
    holds nothing up.
@@ -246,7 +253,7 @@ first. An operator can replay or skip it.
 | A letter after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly | Waiting work needs saved notes, a schedule and limits of its own. A quiet stream stays behind until an operator acts, or its letter is put back by age. |
 | Letters of transients may be put back by age | Never; always | A quiet stream mends without an operator. After a long outage many come back together, and what fails for ever is tried for ever. |
 | A failed event is given again before the next one, after a bug too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
-| However many streams fail, the others go on | Stop the whole handler, as Marten does | One stream's trouble stops no other. A bad release can leave a letter for every stream. |
+| Bugs on 128 streams take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a bug that calls itself a transient never counts. Axon and Marten have such a limit too. |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
 | In process, only an orderly stop saves the list, unless the platform wants more | Always save each event on its way; save nothing | Ordinary work writes nothing extra. What a crash cut off waits. |
 | One unfinished list, saved at a stop or written through | A record of the stop, and an outbox around the bus, side by side | Both would name the same streams. |

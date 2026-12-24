@@ -24,7 +24,7 @@ there too.
 | Look | Answers |
 |---|---|
 | **Letters** | Every letter of a handler, or of an aggregate that rejected a client's fact: which event or message, and its target; how often it failed, and why the first and the latest time; whether it is processed. A message is shown whole, but for its sensitive values. The list comes in pages, for one handler or for all, and can leave out what is processed. |
-| **How a handler stands** | How many of its letters are not processed; what is suspended, and since when; whether it is disconnected. |
+| **How a handler stands** | How many of its letters are not processed; what is suspended, by whom or by the bus, and since when; whether it is disconnected. |
 | **What is behind** | For one handler or all, on one stream or all: which has events still to handle, and how many the stream holds past its position. It gives the handler's start time, and counts apart the streams that the handler never began `[proposed]`. |
 | **What a delete would take** | For one stream: the handlers behind on it, the unsent messages, and the letters. |
 | **Is it shredded, is it deleted** | Yes or no, for subjects or streams (Sealing). |
@@ -82,7 +82,8 @@ start time, also on the streams it never began. So the operator is told their nu
 
 **Suspend.** A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the platform's time, with
 the calls that may still run `[proposed]`. Operators share it: any of them can end it. A stream can also be suspended together with its aggregate, and
-a resume ends only the suspension it names. Meanwhile a skip is possible, and a replay is not.
+a resume ends only the suspension it names. The bus sets one itself when too many streams of a handler are stopped by bugs (Bus);
+an operator resumes the handler once the corrected release runs. Meanwhile a skip is possible, and a replay is not.
 
 **End, delete, shred.** None can be undone, and asking "are you sure" is the operator's tool's. An end or a delete stands whatever the named handlers
 answer. Before a shred, *is it deleted* tells whether anything is recorded for that subject; a yes means that its id may be mistyped. Afterwards ask

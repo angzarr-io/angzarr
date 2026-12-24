@@ -29,7 +29,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | **Letters** | each event or message that failed for good | an operator deletes it, or its stream is deleted |
 | **Unfinished list** | each handler: the streams it has still to look at, with the last sequence of each | see *Writing* |
 | **Sensitive values**, encrypted, and an index of where each subject's are | whatever holds one | what holds them goes; an event's also by a shred, in a delete build, while its index entry stays |
-| **Suspensions, aliases** | what an operator set | an operator changes it |
+| **Suspensions, aliases** | what an operator set, and the bus's own suspensions | an operator changes it |
 
 **One snapshot.** An older one never replaces a newer. A question about the past reads from the first event.
 
