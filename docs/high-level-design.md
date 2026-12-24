@@ -106,28 +106,44 @@ An **upcaster** is a helper, not a component. It is business logic that turns an
 
 ### Components and coordinators
 
-Every component has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service. Components pass messages to each other through their coordinators, never directly: events over the **bus**, commands and facts by a gRPC call to the target's coordinator.
+How one event travels. Every arrow goes one way:
 
 ```mermaid
 flowchart LR
-  caller[Caller] -->|command| ac
-  subgraph A[Aggregate]
-    ac[Coordinator] <-->|gRPC service| al[Business logic]
-  end
-  ac <--> store[(Event store)]
-  ac -->|events| bus((Bus))
-  subgraph H[Policy, reactor, process manager]
-    hc[Coordinator] <-->|gRPC service| hl[Business logic]
-  end
-  subgraph P[Projector]
-    pc[Coordinator] <-->|gRPC service| pl[Business logic]
-  end
-  bus --> hc
-  bus --> pc
-  hc -->|"commands, facts (gRPC)"| ac
-  pl --> model[(Read model)]
-  reader[Reader] --> model
+  client[Client] -->|command| order[Aggregate: Order]
+  order -->|events| bus((Bus))
+  bus --> policy[Policy]
+  bus --> pm[Process manager]
+  bus --> reactor[Reactor]
+  bus --> projector[Projector]
+  policy -->|"command or fact"| shipping[Another aggregate: Shipping]
+  pm -->|"commands, facts"| shipping
+  reactor -->|"1. acts on"| ext[/External system/]
+  ext -->|"2. says what came of it"| reactor
+  reactor -->|"3. fact"| order
+  projector -->|writes| model[(Read model)]
+  model -->|is read by| reader[Reader]
 ```
+
+- **A policy** sends to another aggregate, never back to the one whose event it answers. What an aggregate does next is its own to decide.
+- **A process manager** hears the events of several aggregates, so Shipping's events reach it as well.
+- **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
+- **A projector** is a handler like the other three, but it sends no messages. What comes out of it is a read model.
+
+Every component, of any kind, has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service:
+
+```mermaid
+flowchart LR
+  in["Command, fact or event"] --> c
+  subgraph one[Any component]
+    c[Coordinator] -->|"1. asks, by gRPC"| l[Business logic]
+    l -->|"2. answers"| c
+  end
+  c -->|"saves"| store[("Store")]
+  c -->|"passes on"| out["Events, or messages"]
+```
+
+Components pass messages to each other through their coordinators, never directly: events over the **bus**, commands and facts by a gRPC call to the target's coordinator.
 
 ### Where it runs
 
