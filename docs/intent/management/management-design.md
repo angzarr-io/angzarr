@@ -24,7 +24,7 @@ there too.
 | Look | Answers |
 |---|---|
 | **Letters** | Every letter of a handler, or of an aggregate that rejected a client's fact: which event or message, and its target; how often it failed, and why the first and the latest time; whether it is processed. A message is shown whole, but for its sensitive values. The list comes in pages, for one handler or for all, and can leave out what is processed. |
-| **How a handler stands** | How many of its letters are not processed; what is suspended, by whom or by the bus, and since when; whether it is disconnected. |
+| **How a handler stands** | How many of its letters are not processed, and how old the oldest is; what is suspended, by whom or by the bus, and since when; whether it is disconnected. |
 | **What is behind** | For one handler or all, on one stream or all: which has events still to handle, and how many the stream holds past its position. It gives the handler's start time, and counts apart the streams that the handler never began `[proposed]`. |
 | **What a delete would take** | For one stream: the handlers behind on it, the unsent deletes, and the letters. |
 | **Is it shredded, is it deleted** | Yes or no, for subjects or streams (Sealing). |
@@ -34,6 +34,10 @@ The first two cost the same however long the history is. *What is behind* compar
 moment when the store may bear it least. So it runs only when asked. It reads no event. So a stream whose last event is older than the handler's start
 time is counted as never begun, though it holds nothing for this handler. Only this look finds a stream that is behind without a letter, as when a
 broker dropped its events.
+
+**Measures.** For each handler angzarr also reports, without being asked, how many letters are not processed, how old the oldest
+is, and whether it is suspended. They go out through OpenTelemetry, on the meter that the platform hands in. So a missed alert
+still shows. How far a handler is behind is not among them, since that compares every stream.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler.
 

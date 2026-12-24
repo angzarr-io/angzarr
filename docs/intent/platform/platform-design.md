@@ -32,7 +32,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | The address of the admin application, if there is one | Makes each component known to it |
 | Tasks to run on, a clock with its timer, random numbers, files | Never makes its own. |
 | A server to answer on, or two, so that management is apart; and a check of who may see which stream | Adds its services, and asks the check about each stream that a client is about to be shown |
-| Where alerts, logs and measures go | Sends them there |
+| Where alerts and logs go, and an OpenTelemetry meter for the measures (Management) | Sends them there |
 
 Whatever is needed and missing stops the start, but for a key store; what is optional is off until given.
 
