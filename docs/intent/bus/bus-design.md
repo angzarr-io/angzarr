@@ -15,7 +15,7 @@ target's coordinator. The words, and what a transient and a bug are, stand in th
 | Word | Meaning here |
 |---|---|
 | **Handler** | A projector, policy, reactor or process manager. The aggregate it names is a kind, such as "order", not one order. What sends events to NATS is none of these, but waits and gets stuck as they do. |
-| **Stream** | One aggregate, root and edition. A fork is a stream of its own: handlers are given what the fork itself recorded, not its parent's events again. |
+| **Stream** | One aggregate and one root. |
 | **Position** | How far one handler has got on one stream. A reactor's is always saved, even if its state is only in memory. |
 | **Mark** | A saved note beside the position: "this handler is not finished here", with the cause, and the target it waits for if there is one. A suspended stream on which something waits has one too. |
 | **Letter** | A record of a failed event or message, kept with the handler whose work it is, for an operator to replay or delete. Deleting it has the handler skip the event or, with an outbox, that message alone. |
@@ -160,9 +160,9 @@ The interface leaves room for a backend that cannot join the store's write.
 - **Store**, *Writing* (STORE-KEEP-002, -003): position, mark, letter, entry and outbox messages land in one write,
   only on the position read; so do all marks of a stop. *Reading* (STORE-READ-001): a read shows every event the bus
   was told of. *When the store fails* (STORE-FAIL-001): while it cannot be written, no turn begins.
-- **Aggregates**, *Repeats and conflicts* (AGG-REPEAT-001): a repeat is known by its id, whose recipe stands there; the bus sends a message again
-  under the same one. *Failures* (AGG-FAIL-001): a target tells a refusal from a transient and from a bug. *Forks,
-  ended and wiped streams* (AGG-OVER-001): the answer of a stream that is over is final.
+- **Aggregates**, *Repeats and conflicts* (AGG-REPEAT-001): a repeat is known by its id, whose recipe stands there;
+  the bus sends a message again under the same one. *Failures* (AGG-FAIL-001): a target tells a refusal from a
+  transient and from a bug. *Ended and wiped streams* (AGG-OVER-001): the answer of a stream that is over is final.
 - **Handlers**, *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001): what is sent, and who
   is told of a refusal. *The entry* (HANDLER-ENTRY-002): a missing one is made again, never beside a turn on its
   stream. *Wipes, ends and shreds* (HANDLER-WIPE-001): a handler is given a wipe, and nothing older.
