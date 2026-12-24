@@ -10,7 +10,7 @@ looked at, what can be asked for, and what the operator is told.
 
 It does **not** own what an act does to a stream or a handler (Bus, Aggregates, Handlers, Store, Sealing), who may ask (whoever
 runs the application), or the grouping of alerts (monitoring). angzarr never acts for the operator: it does not replay, skip,
-resume or wipe by itself.
+resume or wipe by itself. `[proposed]` marks what the owner has not decided.
 
 What a process tells its supervisor is Host and transports'. The words stand in the [high-level design](../../high-level-design.md), and
 in the designs of the bus (place, mark, letter, suspended) and of the handlers (entry, alias).
@@ -30,9 +30,9 @@ in the designs of the bus (place, mark, letter, suspended) and of the handlers (
 | Look | Answers |
 |---|---|
 | **What waits** | For each handler: how many streams and messages wait and how many letters there are, a few of them, and the whole list by pages. A letter is listed even if nothing waits behind it, and an aggregate's letters too. Each says since which event, the cause, the target it waits for if there is one, whether it needs an operator, and its letter if it has one. Beside them: what is suspended, and whether the handler is disconnected. |
-| **A letter** | What failed, whole but for the sensitive values of a shredded subject; for which handler or aggregate; and why, as it was at the first failure. |
+| **A letter** | What failed, whole but for the sensitive values of a shredded subject; for which handler or aggregate; and why, as it was at the first failure. Its sensitive values are shown as present, but closed. |
 | **What is behind** | For one handler or all, on one stream or on all: which has events still to handle, and how many the stream holds past its place. A wipe, an end or a shred that it was not given counts. |
-| **What a wipe would take** | For one root, or one fork: the forks made from it, the handlers stuck or behind on it, the unsent messages, and the letters. Each handler's component answers for its own records, and one that could not be asked is named. |
+| **What a wipe would take** | For one root, or one fork: the forks made from it, the handlers stuck or behind on it, the unsent messages, and the letters, those that hold a message for another stream included. Each handler's component answers for its own records, and one that could not be asked is named. |
 | **The forks** | Each fork, with the streams forked in it and the point where each began. |
 | **A stream's events** | The ordinary query, the same that any reader uses. Host and transports has it. |
 
@@ -56,7 +56,7 @@ second look finds it.
 
 **Replay.** What failed is tried again as the letter holds it, by the one handler or aggregate whose letter it is. A message goes out again under the
 same id. The call waits for the outcome. All of a handler's letters are tried in order for each stream, and one that fails does not stop
-the others. Handled, the letter is gone and what waited goes on. Failed, there is an alert, and the
+the others `[proposed]`. Handled, the letter is gone and what waited goes on. Failed, there is an alert, and the
 letter stays as it was. Place and letter are saved in one write, so a crash leaves the letter either waiting or gone. What
 cannot be decoded can only be skipped, or wait for a release that can read it. Whoever wants something else sent, sends a new command.
 A fact that needs a value of a shredded subject is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that
@@ -86,20 +86,22 @@ a subject, not a component: it goes to every aggregate that has registered, and 
 Asked again, it finishes. What a component can be asked is learned from the component, by standard gRPC
 reflection, never from a list kept by hand.
 angzarr does not check who asks. Whoever runs the application puts that check in front, and must: these calls can erase data.
+Business logic that wants a subject shredded makes the same call, from a reactor; angzarr has no message for it.
 
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| A letter goes when it is handled | Keep it with a history of its replays | One state fewer everywhere: a letter is there, or it is not. The cost: what was replayed stands only in the log. |
-| A replay is a call that waits | Note it and answer later | The operator learns the outcome at once, and nothing is left half done after a crash. |
-| A failed event is replayed as it is, in its place | Let an operator hand over an event out of order | A stuck stream lets nothing past, so no failed event can be older than its handler's place. Only the letter of a refusal can be. |
+| A letter goes when it is handled `[proposed]` | Keep it with a history of its replays | One state fewer everywhere: a letter is there, or it is not. The cost: what was replayed stands only in the log. |
+| A replay is a call that waits `[proposed]` | Note it and answer later | The operator learns the outcome at once, and nothing is left half done after a crash. |
+| A failed event is replayed only in its place `[proposed]` | Let an operator replay it out of order, with a warning | A stuck stream lets nothing past, so no failed event can be older than its handler's place. Only the letter of a refusal can be. |
 | "Behind" is asked, never shown by itself | A standing count | Counting compares the whole store, at the moment it can least bear it. |
 | One list of what waits | Letters in one, stuck streams in another | It is one question. The cause says whose fault it is. |
-| After a wipe, the named handlers answer, and a look shows who is behind | Follow what each event caused, through every store | It uses what is already kept. The cost: it does not list what others recorded because of the wiped events, and the answer says so. |
+| After a wipe, the named handlers answer, and a look shows who is behind `[proposed]` | Follow what each event caused, through every store | It uses what is already kept. The cost: it does not list what others recorded because of the wiped events, and the answer says so. |
 | One fork can be wiped alone, with those made from it | Only a whole root | A finished "what if" can be cleared away while the real history stays. The cost: a call must say which of the two it means. |
 | A shred goes to every registered aggregate | The operator asks each one | One that is forgotten would keep the data unnoticed. The cost: one that never registered is not covered. |
 | A fact about a shredded subject waits as a letter, without the values | Record it at once with the values erased | An operator sees that such a fact came, and decides. The cost: until then what happened is not in the stream. |
-| A component that has gone stays in the list | Forget it | What waits in it would vanish from sight just when it matters. |
+| A wipe takes the letters that hold messages for other streams | Keep them, so that they can still be sent | Copies of what was wiped would stay behind. The cost: such a message is never sent; the look beforehand shows it. |
+| A component that has gone stays in the list `[proposed]` | Forget it | What waits in it would vanish from sight just when it matters. |
 
 ## Relies on
 | Part | Where | What this part does with it |
@@ -107,11 +109,11 @@ angzarr does not check who asks. Whoever runs the application puts that check in
 | Bus | "How it works", "The outbox", `BUS-STUCK-001` to `-004` | Shows its marks and letters; asks it to replay, skip, suspend and resume, and answers with the outcome |
 | Bus | "A caller who waits", `BUS-CALL-001`, `-002` | Names handlers in a wipe, an end or a shred, and passes on what they answer |
 | Bus | "Transports", `BUS-FEED-001`, `BUS-RUN-001`, `BUS-RUN-003` | Asks it to backfill; shows a lost connection |
-| Aggregates | "Forks, ended streams and wiped roots", `AGG-FORK-001`, `AGG-OVER-001` | Passes on an operator's fork and end; lists forks |
+| Aggregates | "Forks, ended and wiped streams", `AGG-FORK-001`, `AGG-OVER-001` | Passes on an operator's fork and end; lists forks |
 | Handlers | "A new name, and the alias", `HANDLER-NAME-001` | Passes on the move; "behind" says whether the new projector is ready |
 | Handlers | "Wipes, ends and shreds", `HANDLER-WIPE-001`, `HANDLER-SHRED-001` | Counts a handler not yet given the event as behind |
 | Store | "Wiping", `STORE-WIPE-001`, `-003` | Asks for the wipe, and passes on "not enabled" |
-| Store | awaits a line there | Each stream's last sequence, read without its events |
 | Sealing | "Shredding a subject", `SEAL-SHRED-003`, `-004` | Passes on the call, and the streams it names |
+| Sealing | `SEAL-VALUE-002` | Shows a letter's sensitive values closed |
 | Sealing | `SEAL-SHRED-005` | Shows and replays the letter of a rejected fact |
-| Host and transports | Reading events (awaited there) | Lets an operator read a stream's events |
+| Host and transports | "Reading events", `HOST-READ-001`, `-002` | Lets an operator read a stream's events; compares each stream's last sequence with a handler's place |
