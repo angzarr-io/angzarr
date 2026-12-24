@@ -166,10 +166,13 @@ of its own. A failed command or fact is never a dead letter: the event that led 
 could not be done is one of its own, since the handler is past the event by then. Such a delete holds up no stream.
 
 **When it leaves.** By itself, once it is handled: an event in the write that moves the position past it, a delete when its
-target has done it. It also goes when its stream is deleted (Store). Nobody deletes it or marks it as done. Afterwards only
-the log tells of the failure.
+target has done it. It also goes when its stream is deleted (Store). Afterwards only the log tells of the failure.
 
-**Order stays.** The DLQ does not take the event out of its stream. The later events of that stream wait behind it.
+**Throwing one away** happens outside angzarr, with the tools of whatever holds the DLQ. An operator should not do it before a
+release copes with the event: logic that treats it as a no-op, or an upcaster. The event is still in the store and its stream still
+waits, but nothing shows that any more until the stream's next event has the failed one given again.
+
+**Order stays.** With most brokers the queue goes on past a dead letter. Here the event is not taken out of its stream: the later events of that stream wait behind it, for that handler.
 
 **Listing.** The list comes in pages: all dead letters, or those of one handler or one stream. Sensitive values are shown closed.
 
@@ -279,7 +282,7 @@ fails for good goes on the DLQ, and is sent again when it is put back.
 |---|---|---|
 | On the DLQ after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly | Waiting work needs saved notes, a schedule and limits of its own. A quiet stream stays behind until an operator acts, or its dead letter is put back by age. |
 | The rejected event itself goes on the DLQ, though the store still has it | Only its name | Who watches sees the event and the cause in one place, as in a broker's own queue. The cost: it exists twice, and a copy that went to a broker or a monitoring tool stays there after a delete. |
-| A dead letter leaves by itself once it is handled | A flag "processed", which an operator clears; deleting; choosing by error code | These are the standard semantics of a DLQ, and nobody has to tidy it. The cost: a repaired failure is only in the log. |
+| A dead letter leaves by itself once it is handled | A flag "processed", which an operator clears; a call to discard one; choosing by error code | Nobody has to tidy it. Discarding would not let the stream go on, since the event is still in the store. The cost: a repaired failure is only in the log. |
 | The bus manages its DLQ, and a broker its own | A management service for dead letters, over every bus | A broker's tools do it already. The cost: an operator works with other tools behind a broker than on angzarr's own bus. |
 | Dead letters of transients may be put back by age | Never; always | A quiet stream mends without an operator. After a long outage many come back together, and what fails for ever is tried for ever. |
 | A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
