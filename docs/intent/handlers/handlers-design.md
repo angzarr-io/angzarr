@@ -39,9 +39,10 @@ the answer is sent. A message that its target cannot read or does not know is it
 took before it stands. Only a policy may not send to the stream whose event it answers, but for a fact that answers a
 refusal.
 
-**The id of a message** is made of the event, the handler's name and the message's place in the answer. So the same answer
-given twice is recognised, message by message. An answer that changed is not: a message in a new place is recorded beside the
-first, and one that takes the place of another for the same stream is taken for it and lost.
+**The id of a message** is made of the event, the handler's name, the target stream, the message's type, and its place among
+the answer's messages of that type to that stream. So an answer given twice is recognised, message by message, though others
+were added, left out or moved. The cost: if the same type goes to the same target with other content, the first stands and
+the later one is dropped.
 
 **A refusal coming back.** The handler that sent the command is called once, with the event, the command and the refusal. The
 same call is made for a sequence error: angzarr never corrects the number. The handler's answer is sent like any other, and a
@@ -65,10 +66,10 @@ new entry, since the outside may have changed since it last looked. No answer: n
 failure. There is no "I cannot tell": the author chooses. A reactor whose action does no harm twice may declare itself
 idempotent, and is not asked. One must do either.
 
-**"Already done" must bring all that is still owed:** every message that the act owes, the same ones in the same order, and
-the entry. If a crash came between the act and its messages, this answer is the only thing that still brings them. Charge a
-card, crash, answer "already done" with nothing, and the order never learns that it was paid. An outbox does not help, as it
-saves the messages only after the act.
+**"Already done" must bring all that is still owed:** every message that the act owes and that may not have arrived, and the
+entry. One that had arrived does no harm. If a crash came between the act and its messages, this answer is the only thing
+that still brings them. Charge a card, crash, answer "already done" with nothing, and the order never learns that it was
+paid. An outbox does not help, as it saves the messages only after the act.
 
 **An act that is only slow** can be done twice without any crash: the host gives up a call that takes too long, and the
 reactor is asked again before the first act shows outside. The author closes this: the act gets a shorter time limit than the
@@ -159,6 +160,7 @@ each answers, or its error is given. One not named that was away hears when it i
 | A projector keeps a model or publishes | Both, publishing held back while it loads | A load can never send out old news |
 | A policy or a reactor follows one aggregate | Several | Each aggregate is a domain; reacting across them is a process manager's work |
 | A policy may not send to the stream it answers | It may | That is a decision of the stream's own aggregate, and invites loops `[inferred]` |
+| A message is known by its target, type and place among those | Its place in the whole answer; or a name that the author gives | A corrected handler would repeat or lose messages; a name is one more thing to write, and a careless one does the same damage |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | In a fork a flow has only what the fork holds | The event waits until a person forks the flow | Nothing hangs. The cost: what the flow knows on the main history is not seen |
 | A caller may wait for all four kinds | For projectors only | It learns who has heard of a wipe or a shred |
