@@ -39,9 +39,9 @@ handler expects, and should when the handler knows it.
 
 **A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared, a missing root, or a fact that
 states a sequence is found before any of the answer is sent. A message that its target cannot read or does not know is the
-handler's error too, not a refusal; what other targets took before it stands. A policy may not send to the stream whose event
-it answers, except for a delete, and for a fact that answers a refusal: what that stream does next is for its own aggregate
-to decide.
+handler's error too, not a refusal; what other targets took before it stands. A policy does not send
+back to the aggregate whose event it answers: what that does next is its own to decide. Three exceptions are valid: a fact
+to that stream that answers a refusal, a delete of that stream, and a message to another stream of the same aggregate.
 
 **A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
 with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence

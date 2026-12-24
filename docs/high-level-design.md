@@ -132,7 +132,7 @@ flowchart LR
   reactor -->|"3. fact"| order
 ```
 
-- **A policy** sends onward, not back into the stream whose event it answers: what that stream does next is for its own aggregate to decide. Two things may go back: the news that what it sent was refused, as a fact, and a delete. Another stream of the same aggregate is like any other target.
+- **A policy** sends to other aggregates, not back to the one whose event it answers: what an aggregate does next is its own to decide. There are three exceptions. It may tell the stream that what it sent was refused, as a fact; it may have the stream deleted; and it may send to another stream of the same aggregate, as when money moves between two accounts.
 - **A process manager** works across aggregates. It hears the events of several, here Order and Payment, remembers how far the whole has got, and sends to several, here Stock and Shipping.
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
 - **A projector** is a handler like the other three, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)

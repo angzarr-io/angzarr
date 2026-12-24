@@ -102,12 +102,12 @@ format it was written and is read in the present one, at the cost of code for ea
 them the update goes ahead. An update drops no event, and carries letters over. Older releases also saved a note for each handler that could not go
 on. The update removes it, since the position shows the same `[proposed]`.
 
-**Who starts the update.** An earlier release that has the store open does not notice an update, and would go on writing in its own way. angzarr
-cannot see that, so the two must never overlap.
+**Who starts the update.** An earlier release may still have the store open. So **every write checks** that the format is the one its program
+found at opening. If it is not, nothing is written, and the program stops and says that it must be restarted. Reads are not checked.
 - *angzarr's own program, on a shared database*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
   copies go on. An operator stops them and runs the update.
-- *A program that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It must do so if its
-  copies share a store, and nothing warns it `[proposed]`.
+- *A program that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It should do so if its
+  copies share a store, or the others stop at their next write `[proposed]`.
 
 **What is refused.** The application does not start on a store that is newer than the release, notes no format, was changed by other hands, may not be
 updated, holds what the present tables have no place for, or is found damaged. A guess would write over what it misread. The store is left as it was,
@@ -187,6 +187,7 @@ broker still keeps. Putting one back brings the stream back, unnoticed.
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
+| Every write checks the store's format | Check only at opening, and leave it to the platform that no old copy runs | An old program can never write its way into newer tables. The cost: one more condition in every write, and an old copy stops when the store is updated. |
 | Refuse a store that notes no format, and the six earliest export formats | Guess the format | Guessing is much code, and may guess wrong. The cost: such a store or backup must first be opened with an older release. |
 | On a shared database, an operator updates | angzarr's own program does it, with a warning; or every change stays readable by the release before | Old copies may still be writing. The cost: a short interruption and a manual step at each release that changes the tables. |
 | Deleting needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
