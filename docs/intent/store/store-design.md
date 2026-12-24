@@ -46,7 +46,8 @@ Encrypted values are in a table of the same store, behind an interface that a st
 
 **Only on what was read.** The write says how long the stream it adds to was, where the handler's place was, and which entry it was given. If another
 write has changed one of these or taken it away, in this process or another, all of it is refused. So is an answer to a stream that was wiped
-meanwhile, the handler's first one there included `[inferred]`. What follows is the asker's. A handler that keeps its records
+meanwhile, the handler's first one there included `[inferred]`. So is the first write of a fork whose parent was wiped meanwhile: a wipe and a new fork
+never pass each other, so either the wipe takes the fork or the fork is refused. What follows is the asker's. A handler that keeps its records
 in another store cannot see the wipe from there; what it saves is cleared when it is told. One overwrite is accepted: a reactor's slow old answer that
 comes after its entry was cleared may, rarely, be saved.
 
@@ -55,7 +56,9 @@ write. A host that sets its database otherwise gives this up knowingly.
 
 ## Reading
 A read shows the store as it was at one moment: each write whole or not at all, and every one answered before the read began. A long read holds up no
-writer. A stream is read in order from any sequence. A wiped one reads as its mark, so nobody takes the gap for lost events.
+writer. A stream is read in order from any sequence. A wiped one reads as its mark, so nobody takes the gap for lost events. Whether a
+stream has ended or was wiped is asked of the store, which knows it without reading the stream from its first event: a snapshot may cover the end, and
+the record of a shred may follow it.
 
 ## Choosing and moving the store
 The host opens the connections and hands them in. SQLite is one file, for one process or a few on one machine. Postgres is a server. One shared set of
@@ -145,7 +148,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 
 ## Relies on
 - **Aggregates**, *State, snapshots and old events* (AGG-STATE-002): says when a snapshot is due and whether it is usable.
-- **Aggregates**, *Forks, ended and wiped streams* (AGG-OVER-001, AGG-FORK-001): reads the wiped mark to refuse messages, and joins a fork's
+- **Aggregates**, *Forks, ended and wiped streams* (AGG-OVER-001, AGG-FORK-001): asks whether a stream has ended or was wiped, to refuse messages, and joins a fork's
   events to its parent's.
 - **Aggregates**, *Repeats and conflicts* (AGG-SEQ-002): decides again after a refused write.
 - **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003): says what a mark and a letter mean, and gives handlers nothing while the store cannot
