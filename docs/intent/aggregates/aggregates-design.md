@@ -42,25 +42,26 @@ flowchart LR
 ```
 
 The coordinator does all of this but the deciding. **A command** is accepted or refused. A refusal is an answer: nothing
-is recorded, and the sender is given the reason, as a message of its own type. **A fact** takes the same road, with no
-expected sequence, and the business logic may not refuse it: that is its bug. It may record that the fact does not fit.
-The errors below meet a fact too. **Declared.** An aggregate says which commands and facts it takes, which events each
-may record, and which refusals it may give. An answer outside that is its bug, and nothing is recorded: a wrong event
-would stay for ever. **Waiting for more.** A client may name handlers of any kind and wait for what each makes of the
-events. The bus brings it; this part only checks that each one named follows this aggregate, before anything runs. A
-handler that is not named is not waited for. **Without waiting:** in one process that call is handled as one that waits,
-but its sender learns only that it was handled; a refusal or a sequence error is in the log line alone. It is told if
-the command was malformed or met a failure. Between processes it is answered as not implemented. No aggregate has a
-queue.
+is recorded, and the sender is given the reason, as a message of its own type. Sensitive values in an answer are closed
+(Sealing). **A fact** takes the same road, with no expected sequence, and the business logic may not refuse it: that is
+its bug. It may record that the fact does not fit. The errors below meet a fact too. **Declared.** An aggregate says
+which commands and facts it takes, which events each may record, and which refusals it may give. An answer outside that
+is its bug, and nothing is recorded: a wrong event would stay for ever. **Waiting for more.** A client may name handlers
+of any kind and wait for what each makes of the events. The bus brings it; this part only checks that each one named
+follows this aggregate, before anything runs. A handler that is not named is not waited for. **Without waiting:** in one
+process that call is handled as one that waits, but its sender learns only that it was handled; a refusal or a sequence
+error is in the log line alone. It is told if the command was malformed or met a failure. Between processes it is
+answered as not implemented. No aggregate has a queue.
 
 ## Repeats and conflicts
 Once a message is well formed, its id is looked up before anything else is judged. The same id is answered as already
 applied, with the events it recorded, even if the stream has since moved on or ended, and whatever its content. If the
 call names a handler, it waits only if that handler has yet to handle those events; otherwise it is told that they are
 already handled, without the result. An id counts within one stream, and a fork is a stream with ids of its own. The
-recorded events are the only memory of ids: what was refused, or recorded nothing, is decided afresh. A sender that
-chooses no id is given one, but it cannot use that to repeat a call whose answer it never saw. A handler's id is the
-same each time.
+recorded events are the only memory of ids: what was refused, or recorded nothing, is decided afresh. So a late copy of
+a refused command may be accepted; a sender whose decision rests on what it saw, a handler too, should state the
+expected sequence, which stops that. A sender that chooses no id is given one, but it cannot use that to repeat a call
+whose answer it never saw. A handler's id is the same each time.
 
 | Conflict mode | What an outdated command meets |
 |---|---|
@@ -89,9 +90,9 @@ A client's command or fact that is malformed or meets a failure records nothing.
 sending it again may help: yes for a transient, no for a bug. It still holds its message, so nothing is saved, but the
 log line says so. The one exception is a fact that needs a sensitive value of a shredded subject (Sealing). A bug also
 raises an alert, so that it is seen even if the client says nothing. angzarr does not try it again on the client's
-behalf. A panic in the business logic is a bug; a process that dies or hangs is a transient. A call cut short before its
-write records nothing; once the write has begun it is finished, and the same id finds it. A handler's message that fails
-is tried again or alerted by its sender's coordinator (the bus).
+behalf. Logic that crashes or hangs is a transient, whether or not its process lives. A call cut short before its write
+records nothing; once the write has begun it is finished, and the same id finds it. A handler's message that fails is
+tried again or alerted by its sender's coordinator (the bus).
 
 ## Forks, ended and wiped streams
 A stream is forked when someone asks, at a stated point. The parent is the main history or another fork. The fork reads
@@ -112,13 +113,14 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a refused command is decided afresh. |
+| Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a refused command is decided afresh, and a late copy of it may be accepted. |
 | Trust an id | Compare the contents too | Simpler. The cost: an id used for a second, different command goes unnoticed. |
 | The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
 | One sequence error, whatever the mode, and no limit on how much the sender had not seen | An error of its own for a declared conflict; a limit after which every command is an error | The sender does the same in each case: read again, decide again. |
 | Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
 | Drop a snapshot at each new minor version | Keep it while its kind of state fits | A release may mend a sum, and an old snapshot would carry the mistake on unseen. The cost: each stream is read whole once. |
 | Snapshot in the events' write | A second write | One write, never out of order. The cost: a snapshot failure fails the command. |
+| Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing alerts anyway. The cost: a crash that a client's message meets is told to the client and logged, and alerts nobody. |
 | A bug alerts a person, though the client is told | Tell only the client | It will meet every client, and none may say so. |
 | Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. |
 | A stream can be ended | Only wipe it, or leave it open | Without it nothing could say that a fork is finished. |
@@ -127,6 +129,7 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 | Business logic answers with all its events | Decide in steps, each on the state after the last | The coordinator cannot see steps, and one answer is easier to check. |
 
 ## Relies on
-- A write lands only if the stream is where it was read, and wholly or not at all; a wipe leaves a sign that the stream is spent (Store). A handler's repeated message has the same id; its failures are tried again or alerted (Bus). - Business
-logic says whether its failure is a transient; a process that dies or hangs is one (Running business code). - Upcasters
-are described, connected and checked (Running business code). Declarations are generated (Code generation).
+- A write lands only if the stream is where it was read, and wholly or not at all; a wipe leaves a sign that the stream
+  is spent (Store). A handler's repeated message has the same id; its failures are tried again or alerted (Bus).
+- Business logic says whether its failure is a transient; logic that crashes or hangs is one (Running business code).
+- Upcasters are described, connected and checked (Running business code). Declarations are generated (Code generation).
