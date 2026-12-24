@@ -28,7 +28,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 | **Skipped sequences** | each projector that has an entry, for each stream | a wipe |
 | **Unsent messages** | a handler with an outbox | their target answers, or a wipe |
 | **Letters** | each event or message that failed for good | an operator deletes it, or a wipe |
-| **Stop record** | each handler that an orderly stop cut off, or that had nothing left | the next start |
+| **Unfinished list** | each handler, one name for each stream it has still to look at | the handler is up to date there, or has a letter |
 | **Sensitive values**, encrypted, and an index of where each subject's are | each stream that has some | a wipe; the values also after a shred, in a build made for wiping |
 | **Suspensions, aliases** | what an operator set | an operator changes it |
 
@@ -40,8 +40,9 @@ Encrypted values are in a table of the same store, behind an interface that a st
 **A letter** about an event names it and holds no copy, since the event is here `[proposed]`. One about a message holds the message. Whether an event's
 letter is processed follows from the handler's place, so nothing is written for it.
 
-**The stop record** names the streams that an orderly stop left. It is behind an interface of the bus, whose first form is a table of the event store.
-It is saved in one write of its own, and read and removed in one. Ordinary work writes nothing to it. A store that is away at the stop gets none.
+**The unfinished list** is the bus's: the names of the streams that a handler still has to look at, and whether the list is complete. It is behind an
+interface of the bus, whose first form is a table of the event store. An orderly stop always saves it, in one write of its own; a store that is away at
+the stop gets none. If the host turns it on, it is also kept at every write (see *Writing*). Otherwise ordinary work adds nothing to it.
 
 ## Writing
 **One write.** All that a step leaves in its store is saved together, or none of it is.
@@ -51,8 +52,12 @@ It is saved in one write of its own, and read and removed in one. Ordinary work 
 | An aggregate decides | Its events, their encrypted values and index entries, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its place, its entry if durable, its unsent messages if it has an outbox |
 | A process manager has | The same without an entry, and its own events, with a snapshot if due |
-| A handler has failed on an event for good | The letter; the place stays before the event |
+| A handler has failed on an event for good | The letter; the place stays before the event; the stream's name leaves the unfinished list |
 | An operator has an event skipped | The handler's new place, and the skipped sequence if it is a projector with an entry |
+
+With the unfinished list kept at every write, the write that records events, whoever asks for them, also puts the stream's name on the list of each handler
+that wants them. The name goes in the write that saves the handler's place at the end of the stream. If its places are in another store than the events,
+that is a small write of its own.
 
 **Only on what was read.** The write says how long the stream it adds to was, where the handler's place was, and which entry it was given. If another
 write has changed one of these or taken it away, in this process or another, all of it is refused. So is an answer to a stream that was wiped
@@ -75,7 +80,7 @@ tests holds both to the same rules. A store in memory exists for tests alone. An
 write spans two.
 
 **Moving to another.** An export is the whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing: the
-same events and sequences, handlers' places and skipped sequences, letters with their ids, stop records, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
+same events and sequences, handlers' places and skipped sequences, letters with their ids, unfinished lists, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
 histories cannot be merged. An export is refused while messages are unsent: two stores would each send them. The cost: a message that failed for good needs
 an operator first. Keys are never in it: a value whose key was destroyed stays unreadable.
 
@@ -171,7 +176,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 - **Aggregates**, *State, snapshots and old events* (AGG-STATE-002): says when a snapshot is due and whether it is usable.
 - **Aggregates**, *Ended and wiped streams* (AGG-OVER-001): asks whether a stream has ended or was wiped, to refuse messages.
 - **Aggregates**, *Repeats and conflicts* (AGG-SEQ-002): decides again after a refused write.
-- **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003, BUS-RUN-002): says what a letter and the stop record mean, and gives handlers nothing while the store cannot
+- **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003, BUS-RUN-002): says what a letter and the unfinished list mean, and gives handlers nothing while the store cannot
   be written.
 - **The bus**, *The outbox* (BUS-ORDER-003): sends the unsent messages kept here.
 - **Handlers**, *The entry* (HANDLER-ENTRY-001, -002): says which entries are durable, and what follows a refused one.
