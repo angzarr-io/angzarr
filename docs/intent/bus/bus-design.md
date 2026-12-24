@@ -19,13 +19,13 @@ design](../../high-level-design.md). The rules are in the feature files, as `@BU
 | **Stream** | One aggregate and one root. |
 | **Position** | How far one handler has got on one stream. A reactor's is always saved, even if its state is only in memory. |
 | **Behind** | Said of a handler whose position is not at the end of a stream. It does not matter why. |
-| **Unfinished list** | The saved names of the streams a handler still has to look at. It holds no event. |
+| **Unfinished list** | The names of the streams a handler still has to look at. It is held in memory, and saved at an orderly stop. It holds no event. |
 | **Letter** | A saved note that an event or message failed, and why, for an operator. It holds nothing up. |
 
 ## How it works
 
 There is no central bus process: each handler's coordinator does the bus's work for it. What it saves in ordinary
-work is a position for each stream, and letters; and, if the host wants, the names of unfinished streams.
+work is a position for each stream, and letters.
 
 ```mermaid
 flowchart LR
@@ -33,8 +33,8 @@ flowchart LR
   grpc[The same, over gRPC] --> list
   nats[NATS] <-->|"done, or again later"| list
   op[An operator] --> list
-  stopped[("The unfinished list")] -->|at a start| list
-  list[Streams to look at] --> turn[One turn on one stream]
+  saved[("The list, saved")] <-->|"at a stop, at a start"| list
+  list[The unfinished list] --> turn[One turn on one stream]
   call[A caller who waits] -->|goes first| turn
   store[(Event store)] -->|events after the position| turn
   turn <-->|"event, answer"| handler[Handler]
@@ -48,7 +48,8 @@ was wiped, ended or had a subject shredded, are always given. A stream new to a 
 event, or an operator asks: at its first event, or the first since a start time its host sets.
 
 **What arrives is a hint.** A commit, a gRPC message, a NATS message, a replay and a backfill all say the same thing:
-look at this stream. The coordinator notes the stream once, however often it is told. It keeps no queue of events.
+look at this stream. The coordinator puts the stream on its **unfinished list**, in memory, once, however often it is
+told. It keeps no queue of events. A stream leaves the list when it is up to date, or its letter is saved.
 
 **A turn.** Each stream has one turn at a time. It reads the position, reads the store from there, and gives the
 handler one event; the next only when that one is handled. It goes on until the stream is up to date, so an event that
@@ -97,7 +98,7 @@ are never sent, what was delivered stands, and the operator is told which before
 
 **When nothing could be given.** No event has failed if its handler's store, its key store or its business logic is
 away, or, for what sends to NATS, NATS itself. No turn begins, no letter is written, and there is one alert for each
-failed try to connect. The noted streams wait in memory, and go on when it is back; a broker is told "again later"
+failed try to connect. The streams on the list wait, and go on when it is back; a broker is told "again later"
 `[proposed]`. A target that is away is another matter: only some events need it, so each of them leaves its letter
 after a few tries.
 
@@ -130,26 +131,26 @@ the place back. What it tells is a hint like any other. One that does not answer
 caller is given an error for it, and it hears of the events as if nobody waited.
 
 **An orderly stop.** The bus works for the time the host allows, cuts off what still runs, the few tries of an event
-included, and tells the host which streams are left, with a warning in the log. What it had noted would be lost with
-the process. So each handler's coordinator saves the names of those streams in its **unfinished list**, in one write
-that also marks the list **complete**, though it may be empty. A handler fed by a broker needs no list: the broker
-brings its events again. The write belongs to the time given, so the work ends a little sooner `[proposed]`.
+included, and tells the host which streams are left, with a warning in the log. Then the stop is signalled to the
+unfinished list, and each handler's coordinator saves its own in one write, marked **complete**, though it may be
+empty. A list fed by a broker is never saved: the broker brings its events again. The write belongs to the time given,
+so the work ends a little sooner `[proposed]`. Ordinary work writes nothing for this.
 
-**A start** takes the mark "complete" away before any work, and goes on with exactly the streams on the list, by the
-ordinary turn. A name leaves the list in the write that brings the handler up to date there, or that saves a letter
-`[proposed]`. An event whose tries were cut off starts them anew. Every other stream goes on at its next event;
-besides, only a message outbox is read, and the letters if they are to be put back by age. A start that finds no mark,
-though the handler has a position somewhere, warns that streams may have been left behind; an operator can ask which.
-That is so after a crash, after a store that was away at the stop, or a stop that had no time left to save
-`[proposed]`. What is lost then is accepted.
+**A start** takes the saved list back into memory, and removes it with its mark, in one write before any work
+`[proposed]`. It goes on with exactly those streams, by the ordinary turn. An event whose tries were cut off starts
+them anew. Every other stream goes on at its next event; besides, only a message outbox is read, and the letters if
+they are to be put back by age. A start that finds no mark, though the handler has a position somewhere, warns that
+streams may have been left behind; an operator can ask which. That is so after a crash, after a crash just behind the
+start, after a store that was away at the stop, or a stop that had no time left to save `[proposed]`. What is lost
+then is accepted.
 
-**Through a crash too.** That is the host's choice for any bus, off unless it says so: the list is then **kept at
-every write** `[proposed]`. The write that records an event also puts the name of its stream on the list of each
-handler that wants it. Both are saved or neither, so no crash falls between them, and what was noted while a handler
-was away is safe as well. Nothing else changes: the same list, the same start. The list then says "kept at every
-write" where it would say nothing, and the warning after a crash is another: the stop was not orderly, these streams
-are unfinished and go on, and none is left behind. A backfill that the crash cut short is the exception: the operator
-asks again.
+**Through a crash too.** For any bus the host may have the same list **written through** `[proposed]`; it is off
+unless the host says so. The write that records an event then also saves the name of its stream, for each handler
+that wants it. Both are saved or neither, so no crash falls between them. A name goes from the saved list when it
+goes from memory, and a start leaves the saved list, marked as written through, where it is. After a crash the start
+goes on with it, and the warning is another: the stop was not orderly, these streams are unfinished and go on, and
+none is left behind. Only events are written through: what an operator had asked for and the crash cut short must be
+asked again.
 
 | | A handler in process | A handler over gRPC | What sends to a broker |
 |---|---|---|---|
@@ -164,7 +165,7 @@ that never comes back leaves one name for each stream, until the host removes it
 **Whose list.** Each handler has its own, with its other records, so several handlers or processes on one store do not
 meet `[proposed]`. The process that owns a store keeps one more for each handler that hears it over gRPC, and for what
 sends to a broker: the streams whose news it had not passed on. Those it passes on once that handler is connected
-again. A suspended stream on a list is not begun: the resume finds it. With the list kept at every write, the names
+again. A suspended stream on a list is not begun: the resume finds it. With the list written through, the names
 are in the event store, wherever a handler's other records are `[proposed]`.
 
 **What an operator sees.** The letters, and on asking, which streams are behind, with or without a letter. A handler
@@ -181,7 +182,7 @@ It carries events, turns them to and from bytes, keeps no positions and decides 
 | Who uses it | A handler beside the store; or in another process, which hears the same bus over a gRPC connection | Handlers in other processes |
 | How a handler hears | Each commit names its streams; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the host |
 | Durable | Through an orderly stop; through a crash if the host wants | Yes, as every broker transport must be |
-| Events a handler missed while away | Not sent later, unless the list is kept at every write | Brought again, unless older than the host lets the broker keep them |
+| Events a handler missed while away | Not sent later, unless the list is written through | Brought again, unless older than the host lets the broker keep them |
 
 **A broker must be durable**: it keeps an event for each handler until that handler's coordinator says "done". Every
 broker transport, NATS or a later one, has to pass the same shared tests.
@@ -193,7 +194,7 @@ What sends events to NATS is a part of angzarr, not a component, and may carry a
 
 **What can be left behind without a letter.** What was committed while a handler over gRPC was away, before a handler
 was added, or by a second process on the same store; what a broker dropped for its age; and, in process, what a crash
-cut off. It waits for the stream's next event, or for an operator. The list kept at every write saves the first and
+cut off. It waits for the stream's next event, or for an operator. A list written through saves the first and
 the last of these.
 
 ## The message outbox
@@ -221,14 +222,14 @@ interface leaves room for a backend that cannot join the store's write.
 | Flag a letter as processed when the position has reached it | Delete it by itself; let the operator find out | An operator sees what happened, and clears it in one act. The cost: letters stay until someone deletes them. |
 | A replay is only a hint that the stream has something to do | A way of its own, which gives the handler the letter's event | It could pass the order, or meet a turn on the same stream. The cost: the events behind it are given too, wanted or not. |
 | Few tries, one number for the application `[proposed]` | A number for each handler or target | There is little to tune in a few seconds. |
-| No letters while what every event needs is away `[proposed]` | A letter for each event | One failure would leave thousands of letters, and the store that keeps them may be what is away. The cost: a crash meanwhile leaves the noted streams behind without one. |
+| No letters while what every event needs is away `[proposed]` | A letter for each event | One failure would leave thousands of letters, and the store that keeps them may be what is away. The cost: a crash meanwhile leaves the streams on the list behind without one. |
 | Every broker transport is durable | Allow one that forgets | A broker is there to outlive a process. |
 | In process, only an orderly stop saves what is left, as names, unless the host wants more | Always save each event on its way; save nothing; save the events | Ordinary work writes nothing extra, and the events are in the store. The cost: what a crash cuts off waits for its stream's next event or an operator. |
-| One unfinished list, written at a stop or at every write `[proposed]` | A record of the stop, and an outbox around the bus beside it | Both name streams to look at, and a start does the same with them. Only when a name is written differs, and what the mark says. |
+| One unfinished list, in memory, saved at an orderly stop or written through `[proposed]` | Streams noted in memory, a record of the stop, and an outbox around the bus, side by side | All three name the streams to look at. Only when it is written differs. |
 | With the option on, the name is saved in the event's own write `[proposed]` | Save it before the write, in any storage | Before it, each write needs an entry of its own, kept until its outcome is known, by one process at a time; and a server may finish a write after its client died. In the same write all of that goes. The cost: only the event store can hold it. Files stay possible for the names of an orderly stop. |
 | The list is a table in the event store, behind an interface | Files | One write, in what is there already. The interface leaves room for files. |
-| Take the mark away before the work begins, and each name when its stream is done `[proposed]` | Take all away at the start | A crash meanwhile must not look like an orderly stop, and need not lose the names. |
-| A handler in another process without a broker hears the in-process bus over gRPC | A bus of its own | One bus fewer, and the same rules. The cost: what is committed while it is away is not sent later, unless the host wants the list kept at every write. |
+| Remove the saved list before the work begins, unless it is written through `[proposed]` | After each stream, or once all are done | A crash meanwhile would look like an orderly stop. The cost: that crash loses the names, and the next start warns. |
+| A handler in another process without a broker hears the in-process bus over gRPC | A bus of its own | One bus fewer, and the same rules. The cost: what is committed while it is away is not sent later, unless the list is written through. |
 | A transient's letter may be put back by age, if the host sets one `[proposed]` | Never by itself; always | A quiet stream then mends without an operator. The cost: each time that fails alerts again; after a long outage many come back together; and what fails for ever, as logic that always crashes, is tried for ever. |
 | A resume looks for what is behind `[proposed]` | Save each stream that waits | Nothing is written meanwhile. The cost: the resume of a whole aggregate compares every stream of it, once. |
 | Read the store from the position | Keep and sort arriving events in memory | One mechanism covers gaps, repeats and order. The cost is reading the store. |
