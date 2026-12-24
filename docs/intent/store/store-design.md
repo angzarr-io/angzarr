@@ -45,7 +45,8 @@ interface of the bus, whose first form is a table of the event store. An orderly
 the stop gets none. If the host turns it on, it is also kept at every write (see *Writing*). Otherwise ordinary work adds nothing to it.
 
 ## Writing
-**One write.** All that a step leaves in its store is saved together, or none of it is.
+**One write.** All that a step leaves in its store is saved together, or none of it is. Only a snapshot may be missing: if it cannot be made or saved, the
+rest is saved without it, still in one write, and that is logged.
 
 | Step | In its one write |
 |---|---|
@@ -149,7 +150,7 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| One write for each step | Several, repaired after a crash | Nothing to repair. The cost: a snapshot that cannot be saved fails its command. |
+| One write for each step | Several, repaired after a crash | Nothing to repair. The cost: an entry, letter or message that cannot be saved undoes its whole step. |
 | Compare only what was read | Lock the stream while deciding | Business logic may be slow, and a crash would leave the lock. The cost: deciding again. |
 | Never check a handler's records against events | Refuse or mend what disagrees | The events may be elsewhere. The cost: an older copy put back goes unnoticed. |
 | Read old formats for ever | Rewrite everything at an upgrade | What is recorded stays as it was. The cost: code for each old format. |
