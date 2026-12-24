@@ -60,7 +60,9 @@ its content. If the call names a handler, it waits only if that handler has yet 
 told that they are already handled, without the result. An id counts within one stream. The recorded events are the only
 memory of ids: what was refused, or recorded nothing, is decided afresh. So a late copy of a refused command may be
 accepted; a sender whose decision rests on what it saw, a handler too, should state the expected sequence, which stops
-that. A sender that chooses no id is given one, but it cannot use that to repeat a call whose answer it never saw. A
+that. The client library gives each new command an id when it is built, unless the caller sets one, so sending the same
+command again is safe; one built anew, after a crash or a double click, needs an id of the caller's own. A command that
+arrives without an id, from a client without the library, is given one, and its sender cannot safely send it again. A
 fact from outside takes its id from the name the outside system gives it, so whoever passes on facts of several systems
 must keep their names apart. A handler's id is made from the event, the handler's name, the target stream, the message's
 type, and its place among those of that type to that stream. So it stays the same when a corrected handler answers in
@@ -114,7 +116,8 @@ logic. Handlers are told of both (the bus). Wiping itself is Management's.
 Each event names what caused it, where that came from, and the version of the business logic that decided. **One log
 line** is written each time a well-formed command or fact arrives, when its handling ends, not for each try inside it:
 its id, kind and stream; the outcome (accepted, refused, repeated, sequence error, failed); the first and last sequence
-recorded; and the reason, if it was not accepted. A malformed one is logged with its error and what could be read of it.
+recorded; and the reason, if it was not accepted. A malformed one is logged with its error and what could be read of it,
+never with a sensitive value.
 
 ## Decisions
 | Decision | Refused | Why |
