@@ -35,10 +35,11 @@ flowchart LR
   other -->|"value, or erased"| handler[Its business logic]
 ```
 
-**Marking.** The author marks the field, and the business logic names a subject with each value. A marked list is one value of one subject; data of several
-subjects goes into a repeated message, with the mark inside it. A field marked only later protects only later events; what is already stored in the clear can
-only be wiped. A whole event cannot be marked, nor a marked value put inside another; both could be added later. An event that is sensitive throughout has one
-marked field that holds everything, and two values of different subjects stand side by side.
+**Marking.** Personal data is to be marked: its erasure is the shred, which reaches every copy that angzarr keeps, letters and unsent messages in any store too,
+as a wipe does not `[proposed]`. The author marks the field, and the business logic names a subject with each value. A marked list is one value of one subject;
+data of several subjects goes into a repeated message, with the mark inside it. A field marked only later protects only later events; what is already stored in
+the clear can only be wiped. A whole event cannot be marked, nor a marked value put inside another; both could be added later. An event that is sensitive
+throughout has one marked field that holds everything, and two values of different subjects stand side by side.
 
 **Nothing is left in the clear.** A sensitive value travels beside its message, with its subject, and its field in the message stays empty. A component's
 description names its marked fields by their numbers, those inside another message by the path to them, and the coordinator looks at these alone before it

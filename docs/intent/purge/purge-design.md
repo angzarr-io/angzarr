@@ -121,8 +121,9 @@ gives one time, that of completion.
   nothing new can be encrypted once the key is gone, so an event that lands after the streams were found holds only erased values.
 - **Several stores.** Each owner writes once in its own store, and no write spans two. A handler whose records are elsewhere clears them when told; until then a
   lookup may show, and an outbox may send, what was made from wiped content. The purge is not complete before that.
-- **Messages to the wiped root**, kept unsent or in a letter by a handler that does not follow it, in another store, are not taken, and "complete" does not
-  speak of them. `[open]`: whether it should.
+- **Messages to the wiped root**, kept unsent or in a letter by a handler that does not follow it, in another store, are not taken. The answer to a wipe says
+  that there may be some, for an operator to delete `[proposed]`. So a wipe is not the way to erase personal data: that is to be marked, and its erasure is the
+  shred, which reaches letters and unsent messages in every store.
 - **Copies that no handler holds.** Backups, exports, and a broker that keeps events for a time, keep a wiped stream's events. They are the host's to delete.
 - **What others recorded** because of the erased events stays, unless a policy or process manager carries the news on by an ordinary message.
 - **A handler that never confirms** keeps the purge open, with one letter, until an operator has it skip or retires it, and replays the letter.
