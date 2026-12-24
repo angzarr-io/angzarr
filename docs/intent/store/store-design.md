@@ -1,0 +1,145 @@
+---
+parent: high-level-design
+prefix: STORE
+---
+# The store
+
+## Purpose
+The store keeps what angzarr must not lose: the events, and separately what each handler has done and kept. This part covers how that is saved and
+read, what a wipe takes out, how an old store is opened, what happens when the store fails, and how it is moved. It does **not** decide on a command
+(Aggregates), deliver or retry (the bus), say what an entry means (Handlers), say what an operator may do (Management), or hold keys (Sealing). The
+words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@STORE-...`.
+
+## More words
+| Word | Meaning here |
+|---|---|
+| **Step** | Handling one command or fact, or one event for one handler, up to its save. |
+| **Handler's records** | Its place, mark, entry, letters and unsent messages. |
+| **Wiped mark** | The one thing left of a wiped stream. It says that the stream was wiped, and where. |
+| **Format** | How angzarr itself writes things down. The application's own message types are the upcaster's business. |
+
+## What is kept
+| | For | Kept until |
+|---|---|---|
+| **Events** | each stream | a wipe |
+| **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, a wipe, or a shred of a person's data in it |
+| **Place, mark, entry** | each handler and stream | replaced, or a wipe (a mark stays) |
+| **Unsent messages** | a handler with an outbox | their target answers, or a wipe |
+| **Letters** | each failure that waits for an operator | it is replayed or deleted, or a wipe |
+| **Encrypted values**, and an index of where each person's are | each stream that has some | a wipe; the values also after a shred, in a build made for wiping |
+| **Suspensions, aliases** | what an operator set | an operator changes it |
+
+A fork is a stream of its own that keeps only its own events, and stands in the store of its parent. A handler's records are in the store of its own
+coordinator, which need not be where the events are. So they are never compared with the events that the handler was given: a record may name a stream
+that this store has never seen. Ids are found in the recorded events themselves.
+
+## Writing
+**One write.** All that a step leaves in its store is saved together, or none of it is.
+
+| Step | In its one write |
+|---|---|
+| An aggregate decides | Its events, their encrypted values and index entries, and a snapshot if one is due |
+| A policy, projector or reactor has handled an event | Its place, its entry if durable, its unsent messages if it has an outbox |
+| A process manager has | The same without an entry, and its own events, with a snapshot if due |
+| A handler is stuck | Its mark, and a letter if an operator must act |
+
+**Only on what was read.** The write says how long the stream it adds to was, where the handler's place was, and which entry it was given. If another
+write has changed one of these or taken it away, in this process or another, all of it is refused. So is an answer to a stream that was wiped
+meanwhile, the handler's first one there included `[inferred]`. What follows is the asker's. One overwrite is accepted: a reactor's slow answer after
+a reset. A handler that keeps its records in another store cannot see the wipe from there; what it saves is cleared when it is told.
+
+**Saved means saved.** The store answers only when a crash or a loss of power can no longer undo the write. That costs a wait for the disk at each
+write. A host that sets its database otherwise gives this up knowingly.
+
+## Reading
+A read shows the store as it was at one moment: each write whole or not at all, and every one answered before the read began. A long read holds up no
+writer. A stream is read in order from any sequence. A wiped one reads as its mark, so nobody takes the gap for lost events.
+
+## Choosing and moving the store
+The host opens the connections and hands them in. SQLite is one file, for one process or a few on one machine. Postgres is a server. One shared set of
+tests holds both to the same rules. A store in memory exists for tests alone. An application may have several stores; each stands by itself, and no
+write spans two.
+
+**Moving to another.** An export is the whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing: the
+same events and sequences, letters with their ids, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
+histories cannot be merged. An export is refused while messages are unsent: two stores would each send them. The cost: a message that is stuck needs
+an operator first. Keys are never in it: a value whose key was destroyed stays unreadable.
+
+## A store from another release
+Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
+format it was written, and is read in the present one. Changes to the tables that were shipped stay for ever as they were shipped, since every store
+checks them; a correction is a further change. The cost: every noted format in which a store may still hold events stays readable. An earlier release
+must not go on using the store; the host sees to that. The host may refuse to upgrade, and may give the means for a backup first; without them the
+upgrade goes ahead.
+
+A store is refused, and left as it was, if it is newer than the release, notes no format, was changed by other hands, may not be upgraded, or is found
+damaged. One that is away or full is not refused: the application starts, not ready, and goes on when it is back. Opening does not search for damage,
+which would mean reading everything; a full check is a call of its own.
+
+## When the store fails
+| What | A caller who needs it is told | Its handlers | The application reports |
+|---|---|---|---|
+| **Busy**: others are writing | Try again later | Tried again | Nothing |
+| **Cannot be written now**: disk full, or server away | Try again later | Given nothing new until it is over | No restart needed |
+| **Damaged** | It is the store's fault; do not repeat | The stream met waits, with no letter | A repair is needed |
+| **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
+
+With several stores, the others go on. The application is not ready only when none can be used. While a store cannot be written, reads are still
+tried.
+
+**Finding out that it is over.** An application that is not ready is sent no calls, so none can show that there is room again. angzarr therefore makes
+a small test write, with growing pauses. It changes one value that exists, really reaches the disk, and is undone. The pauses start again only when a
+real write is saved. Each test that fails alerts, like any transient that lasts. A write that hangs for several times the usual wait is reported: a
+restart mends one of our own, and does not mend another process that holds the store.
+
+## Wiping
+Only a build made for it holds the code that removes events. Any other build says that wiping is not enabled, and removes nothing.
+
+**In one write** a wipe takes the root: its main history, each fork and their forks. For each it removes the events with their encrypted values and
+index entries, the snapshot, and every handler's place and entry. Unsent messages that its events caused go too, and all letters about it: those of
+its events, of messages sent to it, and of messages that its events caused, whoever they were for. Such a message never arrives; it may hold what had
+to go.
+
+A wiped mark is left for each stream. A handler that was stuck, suspended or left over there keeps a mark that says only that it has still to be told;
+it waits for no letter any more. A suspension stays. Nothing holds a wipe up: not a handler, a target that is away, or a slow reader. Wiping again
+changes nothing. Whoever asks may wait for handlers to say that they have heard; the write does not. One fork cannot be wiped alone.
+
+**Not taken:** other streams' events, though a wiped event caused them, and what the wipe itself causes. What a handler keeps in another store goes
+when the wipe reaches it.
+
+**The bytes.** Once the wipe is saved nobody who starts to read can see what it removed. A database only marks removed content as free, so SQLite is
+told to overwrite it, in its log too: at once, or, while somebody still reads, by the next wipe or at the close. The same is done for what a shred
+deletes. On Postgres this is the operator's. **Copies made earlier** (backups, exports, the one made before an upgrade) are the host's to delete, and
+the answer to a wipe says so. Putting one back brings the stream back, unnoticed.
+
+## Decisions
+| Decision | Refused | Why |
+|---|---|---|
+| One write for each step | Several, repaired after a crash | Nothing to repair. The cost: a snapshot that cannot be saved fails its command. |
+| Compare only what was read | Lock the stream while deciding | Business logic may be slow, and a crash would leave the lock. The cost: deciding again. |
+| Never check a handler's records against events | Refuse or mend what disagrees | The events may be elsewhere. The cost: an older copy put back goes unnoticed. |
+| A fork stands beside its parent | A store of its own, perhaps in memory | One wipe covers both. The cost: a "what if" fills the real store. |
+| Read old formats for ever | Rewrite everything at an upgrade | What is recorded stays as it was. The cost: code for each old format. One that a store does not note is not guessed. |
+| A test write | Ask how much room there is | Room is not permission: quotas, a read-only disk. |
+| Only the newest snapshot | Several | An older one saves work only for questions about the past. |
+| Wiping needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
+| A wipe takes the whole root | One fork alone, too | One meaning of the word. The cost: a finished "what if" stays as long as the real history. |
+| One store's failure stops only what needs it | The whole application is not ready | One full disk would stop unrelated work. The cost: the application says "ready" while some calls fail. |
+| A wipe waits for nobody | Wait until all is delivered | One handler that is away would hold it for ever. The cost: what was not yet sent is never sent. |
+
+## Relies on
+- **Aggregates**, *State, snapshots and old events* (AGG-STATE-002): says when a snapshot is due and whether it is usable.
+- **Aggregates**, *Forks, ended streams and wiped roots* (AGG-OVER-001, AGG-FORK-001): reads the wiped mark to refuse messages, and joins a fork's
+  events to its parent's.
+- **Aggregates**, *Repeats and conflicts* (AGG-SEQ-002): decides again after a refused write.
+- **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003): says what a mark and a letter mean, and gives handlers nothing while the store cannot
+  be written.
+- **The bus**, *The outbox* (BUS-ORDER-003): sends the unsent messages kept here.
+- **Handlers**, *The entry* (HANDLER-ENTRY-001, -002): says which entries are durable, and what follows a refused one.
+- **Handlers**, *Wipes, ends and shreds* (HANDLER-WIPE-001): tells each handler of a wipe, and clears its records in another store.
+- **Management**, *Acting* (MANAGE-ANSWER-001): takes an operator's wipe, deletion of a letter, or alias, and shows what is behind.
+- **Sealing**, *Shredding a person* (SEAL-REMAINS-001), and *The index*: a shred leaves every event as it is; encrypted values are kept beside their
+  event, and a purge build deletes them.
+- **Host and transports** (HEALTH-ASK-001, HEALTH-READY-001): shows "not ready", and asks for a restart only where one helps.
+- **Host and transports**, *What the host hands in* and *Start and stop* (HOST-START-001): connections, clock, the means for a backup, and which
+  failure stops a start.
