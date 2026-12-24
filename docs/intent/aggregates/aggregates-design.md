@@ -47,8 +47,9 @@ refuse it; doing so is its bug. It may record that the fact does not fit. The er
 **The business logic is pure.** It is fed facts and data from the outside world, and decides on what it knows: the
 message, the state and the time that it is given. It neither reads the outside world nor changes it. The coordinator
 may ask it again, when another write came first or after a crash, and must get the same answer to the same question.
-If a decision needs something from outside, such as today's price, the sender puts it in the command, or a reactor
-asks for it and reports it as a fact. So what was known at the time is on record too.
+If a decision needs data that is up to the second, such as a price, that data belongs in the command. What may be a
+little older can come as a fact, which a reactor or an ingester reports. An event can then keep what the decision
+rested on.
 
 **Only what is declared.** An aggregate declares which commands and facts it takes, which events each may record, and
 which refusals it may give. Any other answer is its bug, and nothing is recorded, since a wrong event would stay for
@@ -201,7 +202,7 @@ what could be read of it, never with a sensitive value.
 | Drop a snapshot at any other version | Only at a new minor version | An author who forgot to raise it would get a wrong state in silence. The cost: each stream is read whole once after every release. |
 | A snapshot's own failure is only logged | Fail the command | The cost: a stream whose snapshot always fails is read ever longer. |
 | Logic that crashes is a transient | A bug, after a count of crashes | A handler's message leaves a letter anyway. The cost: a crash that a client meets alerts nobody. |
-| The logic never reads outside | It may read, but not write | The same question gets the same answer, in a test, a second try or an edition. The cost: someone else has to ask first, and the answer may be a little old. angzarr cannot check that an author keeps to it. |
+| The logic never reads outside | It may read, but not write | The same question gets the same answer, in a test, a second try or an edition. The cost: whoever sends the command has to ask first. angzarr cannot check that an author keeps to it. |
 | Answer with all events at once | Decide in steps | The coordinator cannot see steps, and one answer is easier to check. |
 | A text form beside the cover | The cover as a string on the wire; `?edition=trial` | A message needs no parsing, and shells take `?` for a pattern. |
 
