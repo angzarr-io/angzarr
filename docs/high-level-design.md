@@ -33,7 +33,7 @@ The application writes small pieces of business logic: what to decide, and how t
 ## Target Users
 
 - **Teams building applications** in any language, who write business logic and choose where it runs. The first users are ctxloom, taskloom and cherenkov, which prove angzarr embedded.
-- **Enterprises**, which already run a broker, a database, a key service and monitoring of their own. angzarr is made to fit what they have: each of these is an interface that a driver or the platform fills.
+- **Large enterprises**, above all those that grow by merger and have to join systems that will never share a codebase: several languages, .NET and the JVM among them, and several platforms. They already run brokers, databases, a key service and monitoring of their own. angzarr is made to fit what they have: each of these is an interface that a driver or the platform fills.
 - **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not.
 
 ## Goals
