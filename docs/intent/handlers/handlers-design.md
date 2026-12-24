@@ -126,11 +126,13 @@ everything again under new ids. The application itself moves the readers of a pr
 it had not reached. What angzarr kept for it beside the stream is already gone: the entry, the unsent messages and the
 letters, those for other streams too, and for a suspended handler too. An answer still being made is dropped, but for
 messages already taken. What it answers to the wipe itself is sent as usual. **Sending one** is declared; without purge it
-is only logged.
+is only logged. A handler, a policy too, may wipe the stream it answers. The wipe goes last: it is saved as an unsent
+message in the write that saves the place and a process manager's own events, and is sent when everything else of the answer
+is taken `[proposed]`.
 
 **A handler whose records are in another store** cannot see the wipe from there: they go when it is told. Until then a
-message it had saved may still be sent, and a lookup may still answer from its entry. For such handlers the wipe is complete
-only when each has answered, so whoever wipes names them in the call.
+message it had saved may still be sent, and a lookup may still answer from its entry. The purge is complete only when each
+has answered; it knows whom to ask, and whoever asks for it names nobody.
 
 **Told of an end.** An end is an event too, given after all others but a later shred. Nothing is cleared. A process manager
 is told in every flow that holds an event because of that stream. angzarr finds them in its store. One flow that fails does
@@ -145,8 +147,9 @@ Each handler erases its own copies; a policy or a process manager may carry it o
 keeps for a handler loses only its encrypted values, which then read as erased. What an author kept there in the clear, the
 handler must take out.
 
-**Who has heard.** A wipe, an end or a shred may be asked for with a call that waits, and that names handlers of any kind:
-each answers, or its error is given. One not named that was away hears when it is resumed, or a person has it catch up.
+**Who has heard.** An end may be asked for with a call that waits, and that names handlers of any kind: each answers, or its
+error is given. For a wipe or a shred, the purge finds out. One not named that was away hears when it is resumed, or a
+person has it catch up.
 
 ## Decisions
 | Decision | Refused | Why |
@@ -159,7 +162,8 @@ each answers, or its error is given. One not named that was away hears when it i
 | A policy may not send to the stream it answers | It may | That is a decision of the stream's own aggregate, and invites loops `[inferred]` |
 | A message is known by its target, type and place among those | Its place in the whole answer; or a name that the author gives | A corrected handler would repeat or lose messages; a name is one more thing to write, and a careless one does the same damage |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
-| A caller may wait for all four kinds | For projectors only | It learns who has heard of a wipe or a shred |
+| A caller may wait for all four kinds | For projectors only | It learns who has heard of an end; the purge waits the same way |
+| A handler's wipe is sent last, and may be of the stream it answers `[proposed]` | Send it with the other messages; forbid it to a policy | The wipe would take the rest of the answer with it. The cost: one message is saved even without a message outbox |
 | A caller who waits for a process manager is told what it decided, recorded or not `[proposed]` | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
 | A shred finds a process manager's flows by the lookup that wipes and ends use `[proposed]` | Give it by its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
 | A transient reactor goes on empty once its entry is lost | Load its entry from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
