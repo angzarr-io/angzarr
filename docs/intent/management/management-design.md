@@ -58,7 +58,7 @@ same id. The call waits for the outcome. All of a handler's letters are tried in
 the others. Handled, the letter is gone and what waited goes on. Failed, there is an alert, and the
 letter stays as it was. Place and letter are saved in one write, so a crash leaves the letter either waiting or gone. What
 cannot be decoded can only be skipped, or wait for a release that can read it. Whoever wants something else sent, sends a new command.
-A fact about a shredded person is rejected by angzarr, and its sender is told. Its letter is the aggregate's, and holds the fact without that person's
+A fact about a shredded person is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that person's
 values; replayed, it is recorded with them erased.
 **Skip.** It names the event, because the handler may have moved on since the operator looked, and must not skip the next one. A
 letter's deletion is the same act. The event stays in its stream. A skipped message is never sent.
@@ -111,5 +111,5 @@ angzarr does not check who asks. Whoever runs the application puts that check in
 | Store | "Wiping", `STORE-WIPE-001`, `-003` | Asks for the wipe, and passes on "not enabled" |
 | Store | awaits a line there | Each stream's last sequence, read without its events |
 | Sealing | "Shredding a person", `SEAL-SHRED-003`, `-004` | Passes on the call, and the streams it names |
-| Sealing | `SEAL-SHRED-005`, awaiting its new words | Shows and replays the letter of a rejected fact |
+| Sealing | `SEAL-SHRED-005` | Shows and replays the letter of a rejected fact |
 | Host and transports | Reading events (awaited there) | Lets an operator read a stream's events |
