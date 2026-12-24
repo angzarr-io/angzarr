@@ -39,9 +39,9 @@ handler expects, and should when the handler knows it.
 
 **A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared, a missing root, or a fact that
 states a sequence is found before any of the answer is sent. A message that its target cannot read or does not know is the
-handler's error too, not a refusal; what other targets took before it stands. A policy does not send
-back to the aggregate whose event it answers: what that does next is its own to decide. Three exceptions are valid: a fact
-to that stream that answers a refusal, a delete of that stream, and a message to another stream of the same aggregate.
+handler's error too, not a refusal; what other targets took before it stands. A policy may send
+to any stream, the one whose event it answers included. angzarr does not look for messages that go round in circles; the author
+sees to that.
 
 **A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
 with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
@@ -169,7 +169,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
-| A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
+| A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
 | A shred reaches a process manager in the flows that the stream touched `[proposed]` | By its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
 | A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |
 
