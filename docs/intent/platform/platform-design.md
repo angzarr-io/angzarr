@@ -32,7 +32,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values leaves a letter |
 | A publisher, for a projector that publishes | Hands it what is to be published |
 | The address of the admin application, if there is one | Makes each component known to it |
-| Tasks to run on, a clock with its timer, random numbers, files | Never makes its own. A client library elsewhere is handed random numbers, for command ids, with its connection |
+| Tasks to run on, a clock with its timer, random numbers, files | Never makes its own. |
 | A server to answer on, and a check of who may see which stream | Adds its services, and asks the check about each stream that a client is about to be shown |
 | Where alerts, logs and measures go | Sends them there |
 
@@ -140,4 +140,4 @@ Sensitive values are fetched all the same whenever the store can be read, so a d
 - **Store**: "A store from another release", STORE-OPEN-002; "When the store fails", STORE-FAIL-001, -002.
 - **Management**: "How a call arrives", through the same server.
 - **Sealing**: "The claim check", SEAL-FETCH-001; "The shred", SEAL-SHRED-001; SEAL-VALUE-002, for readers.
-- **Scheduler**: "Where it runs". **Code generation**: descriptions, services, command ids.
+- **Scheduler**: "Where it runs". **Code generation**: descriptions, services.

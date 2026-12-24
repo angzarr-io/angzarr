@@ -76,19 +76,25 @@ expected sequence.
 
 | Message | Its id |
 |---|---|
-| **A command** | Made at random by the client library when the command is built, unless the caller sets one. One that arrives without an id is given one here, and its sender cannot safely send it again. |
+| **A command** | The one that its caller set, such as the number of the form that was sent. Without one, a hash of the command. |
 | **A fact from outside** | The id that the outside system gave it, if the sender names one, and it should. Without one, a hash of the fact. |
 | **A handler's command or fact** | Made from the event it answers, or the refused command, the handler's name, the target stream, the message's type, and its rank among those of that type to that stream. |
 
 **The outside id** must name what happened, not what it happened to: the capture, not the payment. The sender keeps the
 ids of several outside systems apart, since an id counts within one stream `[proposed]`.
 
-**The hash** is made by the target's coordinator, so all languages agree `[proposed]`. It covers the stream, the fact's
-type, and its bytes as received; in one process, the bytes that the client library would send. Two real events that read
-the same are taken for one, unless a field tells them apart. A fact that holds the time of sending is new each time.
+**The hash** is made by the target's coordinator, so all languages agree `[proposed]`. It covers the stream, the message's
+type, its bytes as received and, for a command that states one, the expected sequence `[proposed]`; in one process, the
+bytes that the client library would send. A message that holds the time of sending is new each time.
 
-**A client's fact with a sensitive value** must have an outside id. Without one it is refused as malformed, before
-anything is stored, with an error that says why.
+**Two messages that read the same are taken for one**, however far apart they are sent. The second is answered "already
+applied", and nothing happens. For a fact, a field or an outside id must tell two real events apart. For a command, the
+expected sequence does it: "add one apple", sent again on purpose, states the later sequence and is another command,
+while a copy of the first states the old one. A command that may rightly be sent twice, and states neither a sequence
+nor an id, loses the second: "close", "open", "close" ends open.
+
+**A client's fact or command with a sensitive value** must have an id from its sender (for a command `[proposed]`).
+Without one it is refused as malformed, before anything is stored, with an error that says why.
 
 **A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a command may state the
 expected sequence. A number ahead of the stream is always a sequence error. For an outdated command, its type says what
@@ -194,8 +200,8 @@ what could be read of it, never with a sensitive value.
 | Decision | Refused | Why, and the cost |
 |---|---|---|
 | A handler's id rests on its event, name, target, type and rank | The rank in the whole answer; a name the author gives | A corrected handler may answer in another order without repeating or losing a message. The cost: if it now sends other content under the same id, the first message stands. |
-| A fact without an outside id is known by a hash | An id is always required; a random one | Not every source has an id, and a random one records each repeat. The cost: a real event that reads like an earlier one is lost; a repeat in other bytes, from another release or language, is recorded twice. |
-| A fact with a sensitive value needs an outside id | A random id; a hash with a secret | A plain hash of an email can be guessed, and outlives a shred; a hash without it takes a second change of email for a repeat. The cost: a sender without an id must make one up, the same at each try. |
+| A command or fact without an id is known by a hash | An id is always required; a random one | Not every sender has an id, and a random one records each repeat: a second click, or a command built anew after a crash. The cost: a message that is meant, and reads like an earlier one, is lost; a repeat in other bytes, from another release or language, is recorded twice. |
+| A fact or command with a sensitive value needs an id from its sender | A random id; a hash with a secret | A plain hash of an email can be guessed, and outlives a shred; a hash without it takes a second change of email for a repeat. The cost: a sender without an id must make one up, the same at each try. |
 | Stop at an unknown event, as a transient | Pass over it; call it a bug | The cost: during a release old copies stop at such streams, and a type removed by mistake looks the same. |
 | One event for one in an upcaster | Split, merge or drop events | A sequence names one event. The cost: an old event that held two things stays one, and the logic goes on handling it. |
 | One new type for each old one `[proposed]` | Choose by the content | The declarations alone say which old types reach a handler. |

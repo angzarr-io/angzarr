@@ -137,22 +137,22 @@ It is small: only what is the same in every generated file, or what a caller of 
 - **It writes a cover, or an event, as text, and reads it back**, with one function that refuses any other spelling.
 - **It reads a failed call**: what went wrong, by its stable name, whether sending the same message again may help, and
   whether it may have been recorded.
-- **It holds the type `Sealed`**, and gives a command its id.
-- **It encodes maps in one order**, so that the same fact, sent again, is the same bytes and is known by its hash.
+- **It holds the type `Sealed`.**
+- **It encodes maps in one order**, so that the same message, sent again, is the same bytes and is known by its
+  hash.
 
-**What the caller hands it** is a connection, set up as the caller likes, and a source of random numbers. The library
-makes neither, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
+**What the caller hands it** is a connection, set up as the caller likes. The library
+makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
-**A command's id** is made when the command is built, not when it is sent. So a command in hand can be sent again, by
-the caller or by gRPC, and is never done twice, even when nobody knows whether the first attempt was recorded. One that
-is built anew, after a crash or by a second click, is another command, unless the caller sets an id of its own, such as
-the number of the form that was sent. Nothing else is added that the caller left out: a sequence that nobody chose would
-be judged as if chosen.
+**An id is never random.** The library adds nothing that the caller left out. A command or fact without an id is given a
+hash of itself by the target's coordinator (Aggregates). So it can be sent again, by the caller or by gRPC, or built anew
+after a crash or by a second click, and is not done twice. A sequence that nobody chose is not added either, since it
+would be judged as if chosen.
 
-**A fact's id** is never random, for the outside system may report the same thing again. The text beside each generated
-function says: use the outside system's id if there is one. Otherwise the library leaves it out, and the target's
-coordinator makes it. A fact with a sensitive value is refused without one, so for each fact type with a marked field,
-at any depth, the id is a required argument `[proposed]`.
+The text beside each generated function says: use the outside system's id, or one of your own, if there is one. Beside a
+command it adds: state the sequence you decided on, or an id, if the same command may rightly be sent twice. A message
+with a sensitive value is refused without an id, so for each command or fact type with a marked field, at any depth, the
+id is a required argument `[proposed]`.
 
 Reading events back needs no library: that is a plain gRPC service. Business logic is functions from values to values,
 so its tests need no helpers.
@@ -193,7 +193,7 @@ or the start, says is missing.
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | Both sides declare that two events do not conflict | One side is enough | Whoever changes either sees the promise. The cost: one more line. |
 | A sensitive field keeps its own type, and is marked | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
-| A command gets a random id when it is built | The caller must state one; none, with a clearer error | Sending it again is always safe, gRPC's own retry included. The cost: one built anew needs an id of the caller's. |
+| The library adds no id | A random one when a command is built; the caller must state one | The coordinator's hash makes sending again safe, for a command built anew too. The cost: a caller who means the same command twice must state a sequence or an id. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all `[proposed]` | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
 | An unwritten shred fails when it is first needed | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
