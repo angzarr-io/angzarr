@@ -57,6 +57,13 @@ handler one event; the next only when that one is handled. It goes on until the 
 arrives meanwhile is taken by the same turn. It gives up its place after any event if a caller is waiting for one. If
 the position moved meanwhile, the answer is not saved: the turn reads again.
 
+**Straight from the writer** `[proposed]`. After its commit, the writer hands the bus the events as well, as the shared
+objects they are, sensitive values still encrypted. A turn that begins at once, and whose position is directly before
+them, gives those; the read of the position also says whether the stream was wiped meanwhile. A handler that needs a
+sensitive value gets an opened copy of its own. A child gets the bytes just stored, or new ones if a value had to be
+opened. In every other case (the stream is busy, behind or suspended, or no turn is free) only its name is kept, and
+the turn reads the store. So no event waits in memory.
+
 **Handled** means that the handler has answered, and that each message it sent is answered by its target or saved for
 delivery. Normally the handler's coordinator calls the target and waits for its answer. A later event's message
 therefore cannot overtake an earlier one's.
@@ -225,7 +232,8 @@ interface leaves room for a backend that cannot join the store's write.
 | Decision | Refused | Why |
 |---|---|---|
 | A letter after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly, and go on after a restart | Waiting work needs saved notes, a schedule and limits of its own. The next event mends an outage without them. The cost: a stream that gets no further event stays behind until an operator replays its letter. |
-| A failed event keeps the position before it | Go on, and leave the event to the letter | The order would break. The cost: on a stream with a bug, each new event asks for the failed one again, and alerts. |
+| A failed event keeps the position before it, and the next event has it tried again, after a bug too | Go on, and leave the event to the letter; or, as Axon and Marten do, hold the later events of the stream without calling the logic | To go on would break the order. To hold them would need an operator on every stream, while a corrected release mends busy streams by itself; and the bus need not remember which failure was a bug. The cost: on a stream with a bug, each new event asks for the failed one again, and alerts. |
+| However many streams fail, the handler goes on with the others | A brake: Marten pauses the projection when many streams fail; Axon's queue fills up, and its processing waits | One stream's trouble stops no other. The cost: a bad release can leave a letter, with its alert, for each stream that has an event, until it is corrected or an operator suspends the handler. |
 | One letter for each failed event, counted `[proposed]` | A letter for each failure | A busy stream with a bug would fill the list. The cost: only the first cause and the latest are kept. |
 | Flag a letter as processed when the position has reached it | Delete it by itself; let the operator find out | An operator sees what happened, and clears it in one act. The cost: letters stay until someone deletes them. |
 | A replay is only a hint that the stream has something to do | A way of its own, which gives the handler the letter's event | It could pass the order, or meet a turn on the same stream. The cost: the events behind it are given too, wanted or not. |
@@ -242,7 +250,7 @@ interface leaves room for a backend that cannot join the store's write.
 | A handler in another process without a broker hears the in-process bus over gRPC | A bus of its own | One bus fewer, and the same rules. The cost: what is committed while it is away is not sent later, unless the list is written through. |
 | A transient's letter may be put back by age, if the host sets one `[proposed]` | Never by itself; always | A quiet stream then mends without an operator. The cost: each time that fails alerts again; after a long outage many come back together; and what fails for ever, as logic that always crashes, is tried for ever. |
 | A resume looks for what is behind `[proposed]` | Save each stream that waits | Nothing is written meanwhile. The cost: the resume of a whole aggregate compares every stream of it, once. |
-| Read the store from the position | Keep and sort arriving events in memory | One mechanism covers gaps, repeats and order. The cost is reading the store. |
+| Read the store from the position, but for events straight from the writer | Keep and sort arriving events in memory; a cache of decoded events | One mechanism covers gaps, repeats and order, and there is no size to set. The cost: a handler that is behind reads and decodes for itself. |
 | Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. |
 | Pass over a type the handler does not list `[proposed]` | Give every event of the aggregate | Logic need not answer for what it does not follow. The cost: a release that lists more types is given them only from its position on, and what an old copy passes over during a rollout is never given. |
 | Sent directly, a skip takes the whole event | Skip only the failed message | angzarr would have to remember what was skipped, and ask the handler again. The cost: a message with nothing wrong may never be sent. |
