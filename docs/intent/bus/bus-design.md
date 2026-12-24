@@ -16,7 +16,7 @@ rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]` and `
 
 | Word | Meaning here |
 |---|---|
-| **Handler** | A projector, policy, reactor or process manager. Two parts of angzarr follow the same rules without being handlers: what sends events to a broker, and each coordinator that follows the shreds. |
+| **Handler** | A projector, policy or reactor. Two parts of angzarr follow the same rules without being handlers: what sends events to a broker, and each coordinator that follows the shreds. |
 | **Position** | How far one handler has got on one stream. |
 | **Behind** | Said of a handler whose position is not at the end of a stream, whatever the reason. |
 | **Unfinished list** | The names of the streams that a handler still has to look at. It holds no events. |

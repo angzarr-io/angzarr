@@ -21,7 +21,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | | For | Kept until |
 |---|---|---|
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
-| **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, or a shred of a subject with a value in it |
+| **Newest snapshot** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
 | **Entry**: the one thing angzarr keeps about a stream for a projector or reactor | each such handler and stream | replaced |
 | **Unsent deletes** | a handler that sends a delete | their target answers |
@@ -49,7 +49,6 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 |---|---|
 | An aggregate decides | Its events, their sensitive values and index entries, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its position; its entry, if durable; a delete that it sends |
-| A process manager has | The same without an entry, and its own events. Told that a stream has ended, was deleted or holds shredded data, it makes one such write for each flow, and saves its position after the last |
 | A handler has failed on an event for good | The letter. The position stays before the event |
 | A handler is about to send a message with a sensitive value | The value. It goes in the write that moves the position past the event that caused the message |
 | A waiting delete is answered | It goes. If it failed for good, its letter is saved, and it stays |

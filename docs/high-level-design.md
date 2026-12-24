@@ -98,7 +98,6 @@ An event is known by its cover and its number in the stream, its **sequence**. A
 | **Aggregate** | decides on commands, records events | none: it is fed facts and data from it, in messages, and decides on what it knows |
 | **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
 | **Policy** | turns an event of its aggregate into commands or facts; remembers nothing | none |
-| **Process manager** | the same, across several aggregates and steps; remembers where it is. Elsewhere often called a saga | none |
 | **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
 | **Ingester** | turns an outside feed into facts | reads from it; never writes to it |
 
@@ -116,13 +115,14 @@ flowchart LR
   order -->|events| bus((Bus))
   payment[Aggregate: Payment] -->|events| bus
   bus -->|"Order's events"| policy[Policy]
-  bus -->|"Order's events"| pm[Process manager]
-  bus -->|"Payment's events"| pm
+  bus -->|"Payment's events"| policy2[Policy]
   bus -->|"Order's events"| projector[Projector]
   bus -->|"Order's events"| reactor[Reactor]
-  policy -->|"command or fact"| shipping[Aggregate: Shipping]
-  pm -->|"command or fact"| shipping
-  pm -->|"command or fact"| stock[Aggregate: Stock]
+  policy -->|"fact"| fulfilment[Integration aggregate: Fulfilment]
+  policy2 -->|"fact"| fulfilment
+  fulfilment -->|events| bus
+  bus -->|"Fulfilment's events"| policy3[Policy]
+  policy3 -->|"command or fact"| shipping[Aggregate: Shipping]
   projector -.->|"either: angzarr keeps it"| kept[("Read model in angzarr's store")]
   projector -.->|"or: the projector keeps it"| own[(Read model in its own database)]
   kept -->|is read by| reader[Reader]
@@ -133,9 +133,9 @@ flowchart LR
 ```
 
 - **A policy** usually sends to other aggregates, but may send to any stream, the one whose event it answers included. What an aggregate does next belongs in the aggregate itself wherever it can decide it.
-- **A process manager** works across aggregates. It hears the events of several, here Order and Payment, remembers how far the whole has got, and sends to several, here Stock and Shipping.
+- **An integration aggregate** joins several others. It is an ordinary aggregate, here Fulfilment: policies on Order and Payment give it facts, it records how far the whole has got, and a policy that follows it sends what comes next. Elsewhere this is often called a process manager or a saga ([Handlers](intent/handlers/handlers-design.md)).
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
-- **A projector** is a handler like the other three, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)
+- **A projector** is a handler like the other two, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)
 
 Every component, of any kind, has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service:
 
@@ -176,7 +176,7 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 | Part | Responsible for | Not responsible for |
 |---|---|---|
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
-| **Handlers** (projectors, policies, reactors, process managers) | Business reactions; choosing where their messages go | Delivery, order, retry |
+| **Handlers** (projectors, policies, reactors) | Business reactions; choosing where their messages go | Delivery, order, retry |
 | **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
 | **Platform and transports** (in process, gRPC, NATS) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
@@ -223,7 +223,7 @@ A person, or the aggregate itself, can end a stream. Its events stay and can be 
 angzarr keeps a handler's position in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a date the platform sets, when that stream next has an event, or when a person has it brought up to date (a **backfill**). That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name, is backfilled beside the old one, and readers are then moved over. Starting the old one again was the alternative; its model would be incomplete until the end.
 
 ### What reacts belongs to one aggregate
-Each aggregate is a domain of its own. A policy and a reactor each follow the events of exactly one. Only a **process manager** reacts to several: working across aggregates is its purpose. A policy, a reactor and a process manager may send commands and facts to any aggregate. Letting any handler react to several was the alternative; it joins domains where nobody sees it.
+Each aggregate is a domain of its own. A policy and a reactor each follow the events of exactly one. What joins several is an **integration aggregate**: policies feed it facts, and a policy that follows it sends. Its decision is thus saved before anything is sent because of it. A policy and a reactor may send commands and facts to any aggregate. Letting any handler react to several was the alternative; it joins domains where nobody sees it.
 
 A projector may follow several, because it decides nothing and sends no commands. Order holds within each stream; between aggregates none is promised.
 
@@ -253,13 +253,13 @@ Business logic chooses which aggregate and root a message is for. Everything aft
 An edition begins at one point in each stream, holds only what it changed, and shows everything else as it was at that point. What follows from a change carries the edition's name and stays in it. No real reactor is ever called for it: a stand-in is, or nobody, and the application can supply the answer. A copy of the whole application was the alternative; it holds far more than was changed, and needs a deployment for each question. Now, the edition's name only has its place in every address, and a message that names one is refused, so that no program built today can take a trial for the real thing. The feature follows later, embedded and distributed ([Editions](intent/editions/editions-design.md)).
 
 ### Waiting for a time is an aggregate's work
-angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy or process manager sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.
+angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.
 
 ### The platform is in control
 The **platform** is whatever an application runs on: one host, a Kubernetes cluster, or potentially a service such as Cloud Run or Lambda. angzarr meets it through one program, the application's own or the ready-made one, which hands in what the platform offers. As a library, angzarr opens no connections, reads no settings and starts nothing by itself. So a new platform changes that program and what it hands in, never the business logic. What a platform must offer is on the [Platform page](intent/platform/platform-design.md).
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
 
 ## What we give up
 
