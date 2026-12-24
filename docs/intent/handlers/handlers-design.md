@@ -164,7 +164,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 | Decision | Refused | Why |
 |---|---|---|
 | angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
-| angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up `[inferred]` |
+| angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
