@@ -46,11 +46,12 @@ applications.
 own, and reaches another only through its gRPC service. So one that hangs or is away holds up only its own streams, and
 what waits for its answer. A crash of the shared process still stops them all.
 
-**Logic that hangs** in the application's own process can be given up on, not ended: it keeps its thread. So while the
-call for an event still runs, that event is not given to the logic again. Each due try alerts instead, and the event is
-tried again once the call has ended. One hanging event thus costs one thread, not one for each try. Events that hang on
-many streams can still take every thread, and stop every component; only a restart frees them. Logic that may hang
-belongs in a child.
+**Logic that hangs** in the application's own process can be given up on, not ended: it keeps its thread. So while a
+call for a stream still runs, a handler is given nothing more of that stream: not the same event again, and not the next
+one after a skip. Each due try alerts instead, and the stream goes on once the call has ended. A command to a stream
+whose call has run past its limit is answered "try again", and starts no second call `[proposed]`. A hanging stream thus
+costs one thread, not one for each try. Many hanging streams can still take every thread, and stop every component; only
+a restart frees them. Logic that may hang belongs in a child.
 
 **Distributed**, the host is a small program that angzarr supplies, the same for every kind of component. It reads its
 deployment's settings, opens the store and the connections, and hands them to the same library. It learns the kind from
@@ -104,6 +105,17 @@ going back needs their backup. The host waits for the App's end, and is given th
 ends is its own choice. The program that angzarr supplies ends with it. Parts do not fit when, for instance, two
 components have one name, one store has two buses, or a handler follows an aggregate that is neither here nor reachable
 by a connection given.
+
+**A release that changes the tables.** The program that angzarr supplies never changes a store's tables on its way to
+serving, since copies of the earlier release may still use them. A new copy that finds older tables ends. Its message
+names the store, the form its tables have and the form this release needs; it says that nothing was changed and that the
+earlier copies can go on, and what to do: stop those, make a backup, run the update.
+
+The update is the same program with the same settings, told to update the store and nothing else: it opens the store
+with leave to upgrade, says what it did, and ends `[proposed]`. It serves nobody, so it cannot be left switched on. Then
+the new copies are started. Until then a new copy never says that it is ready and asks for no restart, though a platform
+that starts it again gets the same message; the old copies stay ready. While the update runs nothing is ready, and
+callers try again. An embedded application's host decides for itself.
 
 **A stop** has the time the host gives. The application says that it is not ready, then refuses new calls from outside,
 ends subscriptions and says so, answers the calls it has, and lets the bus finish what it can. What its own components
@@ -183,11 +195,12 @@ An ingester turns an outside feed into facts. It is intended, and not designed y
 | One library for embedded and distributed, with a host around it | Two implementations | They would drift, and applications could not move. |
 | A missing component does not stop the start | The whole application waits or fails | One part in trouble must not stop the others. The cost: only readiness and alerts show it. |
 | An application starts while its store server is away | Fail the start | Recovery would depend on whatever supervises it. The cost: a wrong address looks like a slow server. |
+| The supplied program changes tables only when an operator runs the update | By itself, with a warning; only changes that the release before can read | Copies of both releases run side by side in a rollout, and the old one would write in its own way. The cost: a short interruption and a step by hand at each such release. |
 | Ready while at least one store can be used | Not ready if any of them fails | One full disk would stop unrelated work. The cost: a load balancer keeps sending calls that must be answered "try again". |
 | A child is launched again without limit | Give up after some tries | It would stay down after the cause has passed. The cost: alerts until someone acts. |
 | Components always run on tasks | Run them inside the caller's own call as well | Two ways of running behave differently. The cost: the host must supply something to run tasks on. |
 | Logic that crashes or hangs is a transient | Call it a bug after some number of times | It alerts either way, and no count is kept. The cost: an event that always crashes it is tried until an operator has it skipped. |
-| In the application's own process, no second call for an event while the first still runs | Call again at each try; allow logic only in children | Each try would take one more thread, until none is left for any component. The cost: a call that never ends holds its event until a restart, and many of them can still take every thread. |
+| In the application's own process, no second call for a stream while the first still runs | Call again at each try; allow logic only in children | Each try would take one more thread, until none is left for any component. The cost: a call that never ends holds its stream until a restart, even after a skip, and many of them can still take every thread. |
 | One way in, the App | Offer the parts beneath it too | Each part offered would have to stay as it is `[inferred]`. |
 | Subscribing shows only what is new | Start from a place the subscriber names | Everyone reconnecting would load the past at once. The cost: each client joins what it reads to what it is sent, and spots repeats and gaps. |
 | A subscriber too far behind is cut off | Switch it back to reading the past | angzarr would keep its place. The cost: the client connects and reads again. |
