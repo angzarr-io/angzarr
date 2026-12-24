@@ -110,7 +110,7 @@ and each is reported as it ends. When the call ends, by a stop too, what has not
 again `[proposed]`.
 
 **A message to a stream that is over**, ended or deleted, was answered, and trying again would change nothing. So the event
-counts as handled, and there is no dead letter. A command raises an alert, and a fact is logged `[proposed]`.
+counts as handled, and there is no dead letter. A command raises an alert that names it and the stream, and a fact is logged.
 
 **Messages sent directly.** If one of several messages fails, only that one is tried again. If it still fails, the
 event that led to it is the dead letter, not the message. The whole event is given to the handler later, and it may decide
