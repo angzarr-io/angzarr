@@ -36,7 +36,7 @@ flowchart LR
   saved[("The list, saved")] <-->|"at a stop, at a start"| list
   list[The unfinished list] --> turn[One turn on one stream]
   call[A caller who waits] -->|goes first| turn
-  store[(Event store)] -->|events after the position| turn
+    store[(Event store)] -->|events after the position, unless given directly| turn
   turn <-->|"event, answer"| handler[Handler]
   turn <-->|"command or fact, by gRPC"| target[Target's coordinator]
   turn -->|"position, or letter"| pos[("Handler's records")]
@@ -48,21 +48,23 @@ was wiped, ended or had a subject shredded, are always given. A stream new to a 
 event, or an operator asks: at its first event, or the first since a start time its host sets.
 
 **What arrives is a hint.** A commit, a gRPC message, a NATS message, a replay and a backfill all say the same thing:
-look at this stream. The coordinator puts the stream on its **unfinished list**, in memory, once, however often it is
-told. It keeps no queue of events. A stream leaves the list when it is up to date, or its letter is saved; but only
-if the last sequence noted for it is no later than what the turn has read.
+look at this stream. The first three may bring the event too. The coordinator puts the stream on its **unfinished
+list**, in memory, once, however often it is told. It keeps no queue of events. A stream leaves the list when it is
+up to date, or its letter is saved; but only if the last sequence noted for it is no later than what the turn has
+read.
 
-**A turn.** Each stream has one turn at a time. It reads the position, reads the store from there, and gives the
-handler one event; the next only when that one is handled. It goes on until the stream is up to date, so an event that
-arrives meanwhile is taken by the same turn. It gives up its place after any event if a caller is waiting for one. If
-the position moved meanwhile, the answer is not saved: the turn reads again.
+**A turn.** Each stream has one turn at a time. It reads the position, reads the store from there if need be, and
+gives the handler one event; the next only when that one is handled. It goes on until the stream is up to date, so an
+event that arrives meanwhile is taken by the same turn. It gives up its place after any event if a caller is waiting
+for one. If the position moved meanwhile, the answer is not saved: the turn reads again.
 
-**Straight from the writer** `[proposed]`. After its commit, the writer hands the bus the events as well, as the shared
-objects they are, sensitive values still encrypted. A turn that begins at once, and whose position is directly before
-them, gives those; the read of the position also says whether the stream was wiped meanwhile. A handler that needs a
-sensitive value gets an opened copy of its own. A child gets the bytes just stored, or new ones if a value had to be
-opened. In every other case (the stream is busy, behind or suspended, or no turn is free) only its name is kept, and
-the turn reads the store. So no event waits in memory.
+**Given directly** `[proposed]`. An event may arrive with its content: from the writer after its commit, as the
+shared object it is, over gRPC, or from NATS; sensitive values are still encrypted. If a turn begins at once, and the
+position is directly before the event, the turn gives it without reading the store. Otherwise only the stream's name
+is kept, and the turn reads. If the stream was wiped meanwhile, the read of a position in the same store says so. A
+handler elsewhere may still be given the event, and then the wipe; once it has the wipe, its position is past both. A
+type that the handler does not list may be an old form, if a broker brought it: the store is read before it is passed
+over. A sensitive value is opened in a copy for each handler; a child gets the bytes as they came if none was.
 
 **Handled** means that the handler has answered, and that each message it sent is answered by its target or saved for
 delivery. Normally the handler's coordinator calls the target and waits for its answer. A later event's message
@@ -250,7 +252,7 @@ interface leaves room for a backend that cannot join the store's write.
 | A handler in another process without a broker hears the in-process bus over gRPC | A bus of its own | One bus fewer, and the same rules. The cost: what is committed while it is away is not sent later, unless the list is written through. |
 | A transient's letter may be put back by age, if the host sets one `[proposed]` | Never by itself; always | A quiet stream then mends without an operator. The cost: each time that fails alerts again; after a long outage many come back together; and what fails for ever, as logic that always crashes, is tried for ever. |
 | A resume looks for what is behind `[proposed]` | Save each stream that waits | Nothing is written meanwhile. The cost: the resume of a whole aggregate compares every stream of it, once. |
-| Read the store from the position, but for events straight from the writer | Keep and sort arriving events in memory; a cache of decoded events | One mechanism covers gaps, repeats and order, and there is no size to set. The cost: a handler that is behind reads and decodes for itself. |
+| Read the store from the position, but for an event given directly | Keep and sort arriving events in memory; a cache of decoded events | One mechanism covers gaps, repeats and order, and there is no size to set. The cost: a handler that is behind reads and decodes for itself. |
 | Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. |
 | Pass over a type the handler does not list `[proposed]` | Give every event of the aggregate | Logic need not answer for what it does not follow. The cost: a release that lists more types is given them only from its position on, and what an old copy passes over during a rollout is never given. |
 | Sent directly, a skip takes the whole event | Skip only the failed message | angzarr would have to remember what was skipped, and ask the handler again. The cost: a message with nothing wrong may never be sent. |
