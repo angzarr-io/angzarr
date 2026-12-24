@@ -62,7 +62,8 @@ cannot be decoded can only be skipped, or wait for a release that can read it. W
 A fact that needs a value of a shredded subject is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that
 value; replayed, it is recorded with the value erased.
 **Skip.** It names the event, because the handler may have moved on since the operator looked, and must not skip the next one. A
-letter's deletion is the same act. The event stays in its stream. A skipped message is never sent.
+letter's deletion is the same act. The event stays in its stream. A skipped message is never sent. **A skip is final**: no replay or backfill gives that
+handler the event again. So whatever shows a stuck event or its letter says so, before the operator acts.
 **Backfill.** Each stream is given in order from the handler's place, as an arriving event would bring it. One that gets stuck
 stops there, one that is suspended or already waits for an operator is left as it is, and the others go on. An operator who ends the
 call keeps what was done.
@@ -93,7 +94,7 @@ Business logic that wants a subject shredded makes the same call, from a reactor
 |---|---|---|
 | A letter goes when it is handled `[proposed]` | Keep it with a history of its replays | One state fewer everywhere: a letter is there, or it is not. The cost: what was replayed stands only in the log. |
 | A replay is a call that waits `[proposed]` | Note it and answer later | The operator learns the outcome at once, and nothing is left half done after a crash. |
-| A failed event is replayed only in its place `[proposed]` | Let an operator replay it out of order, with a warning | A stuck stream lets nothing past, so no failed event can be older than its handler's place. Only the letter of a refusal can be. |
+| A replay is always in order, and a skip is final | Let an operator replay an event out of order, with a warning; or a simpler form of that | A stuck stream lets nothing past, so only a skipped event could be replayed late. The cost: what a reactor or policy skipped cannot be done again through angzarr. |
 | "Behind" is asked, never shown by itself | A standing count | Counting compares the whole store, at the moment it can least bear it. |
 | One list of what waits | Letters in one, stuck streams in another | It is one question. The cause says whose fault it is. |
 | After a wipe, the named handlers answer, and a look shows who is behind `[proposed]` | Follow what each event caused, through every store | It uses what is already kept. The cost: it does not list what others recorded because of the wiped events, and the answer says so. |
