@@ -33,6 +33,7 @@ The application writes small pieces of business logic: what to decide, and how t
 ## Target Users
 
 - **Teams building applications** in any language, who write business logic and choose how it is hosted. The first users are ctxloom, taskloom and cherenkov, which prove angzarr embedded.
+- **Enterprises**, which already run a broker, a database, a key service and monitoring of their own. angzarr is made to fit what they have: each of these is an interface that a driver or the host fills.
 - **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not.
 
 ## Goals
@@ -71,6 +72,7 @@ What angzarr promises those who build on it:
 - **Close to bulletproof, without promising it.** Order, repeats, retries and recovery are hard in any system. angzarr takes them on once, so that no application has to. What will happen now and then in real use gets machinery. In a few limited situations, each needing a freak chain of events, it makes no such claim: they are named where they arise, and left for a person to repair, rather than given another moving part.
 - **Order over progress.** A stream waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
+- **Exchangeable over built in.** Where enterprises differ, such as in brokers, stores and keys, angzarr defines an interface and a shared set of tests, not one product.
 - **Standards over our own.** An existing standard is used before anything is invented.
 
 ## System Design
@@ -157,7 +159,7 @@ The host makes two separate choices, and the business logic knows neither:
 - **The bus**: in process, gRPC to another process, or a broker. NATS is the first broker, and RabbitMQ is next.
 - **The store**: SQLite is the first, and Postgres is next.
 
-Both are interfaces, and what stands behind them can be exchanged. More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr.
+Both are interfaces, and what stands behind them can be exchanged. More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
 
 | | Embedded | Distributed |
 |---|---|---|

@@ -85,6 +85,10 @@ The host opens the connections and hands them in. The store is an interface, and
 Postgres is next. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
+**A driver may keep a cache of its own.** How is up to the driver, and angzarr neither knows nor asks. What the store promises holds with the cache
+too: a write that was answered as saved survives a crash, a reader sees every write answered before it began, also one made by another process, and
+what was deleted cannot be read again. The shared tests check a driver as a whole, with its cache.
+
 **Moving to another.** An export is one whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing, and
 gives the same store again: everything in *What is kept*, letters with their ids, deleted marks, and each event in the format it was written in.
 - An import into a store that holds anything is refused, since two histories cannot be merged.
