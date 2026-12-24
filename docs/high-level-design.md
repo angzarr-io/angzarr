@@ -58,7 +58,7 @@ What angzarr promises those who build on it:
 ## Non-Goals
 
 - Giving a handler each event exactly once. After an interruption it may be given one again; a projector must recognise it, and a reactor's outside effect may be repeated.
-- Resolving bugs or long outages. angzarr retries and alerts; monitoring and people do the rest.
+- Resolving permanent failures or long outages. angzarr retries and alerts; monitoring and people do the rest.
 - Guaranteeing that only one copy of a component runs, or deciding who may command, replay or delete. The platform does.
 - A second implementation of angzarr in another language.
 - Storing encryption keys.
@@ -237,13 +237,13 @@ No component decides from a read model something that would be wrong if the mode
 ### One bus, with transports beneath it
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
-### Failures are transients or bugs
-A **transient** passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **bug** does not, such as a fault in the business logic or an event whose content cannot be decoded. A bug at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
+### Failures are transient or permanent
+A **transient** passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **permanent failure** does not pass until someone acts, such as a fault in the business logic or an event whose content cannot be decoded. A permanent failure at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
 
-While something that every event needs is away, such as a handler's own store or its business logic, no letters are written: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A bug met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
+While something that every event needs is away, such as a handler's own store or its business logic, no letters are written: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A permanent failure met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
 
 ### Order over progress
-After a failure the handler's position stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person replays its letter or has the handler skip the event; the platform can also have letters of transients tried again by age. Other streams go on. Only when bugs have stopped 128 streams of one handler, a number that the platform can change, is the whole handler suspended, until a person resumes it: then the release is bad, and not the data. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a bug, each new event asks for the failed one again.
+After a failure the handler's position stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person replays its letter or has the handler skip the event; the platform can also have letters of transients tried again by age. Other streams go on. Only when permanent failures have stopped 128 streams of one handler, a number that the platform can change, is the whole handler suspended, until a person resumes it: then most likely the release is wrong, and not one stream. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a permanent failure, each new event asks for the failed one again.
 
 ### Components communicate by passing messages
 Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate, by a gRPC call to its coordinator, and the answer comes back the same way: accepted, or refused. If the target is away, the message is tried a few times and then leaves a letter. Sending commands through a broker was the alternative; every aggregate would need a queue of its own, and a way back for refusals.

@@ -37,9 +37,9 @@ coordinator adds the rest: the id (Aggregates), the correlation, the cause, and 
 angzarr counts them, so that an endless ring can be seen, but never stops one. A command may state the sequence that its
 handler expects, and should when the handler knows it.
 
-**A wrong message is a bug.** A handler declares the types it sends. A type not declared, a missing root, or a fact that
+**A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared, a missing root, or a fact that
 states a sequence is found before any of the answer is sent. A message that its target cannot read or does not know is the
-handler's bug too, not a refusal; what other targets took before it stands. A policy may not send to the stream whose event
+handler's error too, not a refusal; what other targets took before it stands. A policy may not send to the stream whose event
 it answers, except for a delete, and for a fact that answers a refusal: what that stream does next is for its own aggregate
 to decide.
 
@@ -97,7 +97,7 @@ cause names the event on which the load failed, and an operator may have either 
 lookup begins the load again.
 
 **After a new release** the upcaster brings an old entry into its current form. A projector's entry that still does not fit
-is loaded again; a reactor's is a bug.
+is loaded again; a reactor's is a permanent failure.
 
 ## Reading a projector
 **Looking up.** One service, the same for every application, answers a lookup by projector and cover with the entry and the
@@ -147,7 +147,7 @@ Nothing is cleared.
 names the subject by its id, is given in its turn to every handler of a stream that held such a value (Sealing). The handler
 erases its copies, those in its entry included. In what angzarr keeps for it, only that subject's values change: they read
 as erased. If the events it follows hold sensitive fields and its author wrote nothing for a shred, it fails with
-"unimplemented", which is a bug.
+"unimplemented", which is a permanent failure.
 
 **A process manager** is told of all three in every flow that holds an event because of that stream. Those flows keep what
 they recorded. If telling one flow fails, the others are still told, and one letter is left for the event. A replay tells

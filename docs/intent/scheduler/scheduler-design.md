@@ -59,9 +59,9 @@ flowchart LR
 | `CancelAlarm {target, alarm_id}` | `AlarmCancelled`; if it is not set, no event is recorded |
 | `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired`, if the alarm is still as that event set it; else no event is recorded |
 
-**Setting and cancelling are never refused** `[proposed]`. A missing instant or name, or an unreadable target, is a bug
+**Setting and cancelling are never refused** `[proposed]`. A missing instant or name, or an unreadable target, is a permanent failure
 of the sender, with a letter and an alert. The target is written in the short form, `order/<uuid>`. The long form, with
-`angzarr:` in front, is such a bug too `[proposed]`: it would lead to a second stream for the same target.
+`angzarr:` in front, is such a failure too `[proposed]`: it would lead to a second stream for the same target.
 
 **Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads
 an event stream. Then it waits on the platform's timer until the next instant, but no longer than a pause that the platform may

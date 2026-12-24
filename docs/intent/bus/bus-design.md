@@ -9,7 +9,7 @@ prefix: BUS
 The bus brings recorded events to the handlers that want them. One handler gets a stream's events one after the
 other; different streams run side by side. The bus decides what a handler is given, in what order, and what happens
 when it fails. Commands and facts do not travel by the bus: they go by a gRPC call to their target's coordinator.
-The words, and what a transient and a bug are, stand in the [high-level design](../../high-level-design.md). The
+The words, and what a transient and a permanent failure are, stand in the [high-level design](../../high-level-design.md). The
 rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
@@ -73,7 +73,7 @@ hand. Otherwise the turn reads. Two cases need care:
 **Handled** means that the handler has answered, and that each message it sent was answered by its target or is saved
 for sending. So a later event's message cannot overtake an earlier one's.
 
-**A failure.** A bug leaves a letter at once. A transient is tried a few times with short pauses, and then leaves a
+**A failure.** A permanent failure leaves a letter at once. A transient is tried a few times with short pauses, and then leaves a
 letter too. The platform sets the number and the pause once for the whole application; it is three tries unless the
 platform says otherwise `[proposed]`. The letter raises an alert, and the turn ends. The position stays before the
 failed event. A projector's entry that cannot be loaded is a failure of the event that needed it; the letter's
@@ -99,8 +99,8 @@ and each is reported as it ends. When the call ends, by a stop too, what has not
 again `[proposed]`.
 
 **Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. A letter of a transient whose
-last failure is that old is then put back on the bus, again and again until its event or message is dealt with. A
-bug's letter never is, nor that of a fact rejected for a shredded subject. The bus looks for such letters from time
+last failure is that old is then put back on the bus, again and again until its event or message is dealt with. That of a permanent
+failure never is, nor that of a fact rejected for a shredded subject. The bus looks for such letters from time
 to time, on the platform's clock.
 
 **A letter is processed** when nothing is left that a replay could do. An event's letter is processed once the
@@ -148,11 +148,11 @@ from the moment it is saved. Nothing is given or replayed there, but a skip is p
 calls that may still be running when the platform's time is up `[proposed]`. The resume finds which streams are behind
 and brings them up to date, those with a letter too `[proposed]`.
 
-**Taken down by bugs** (BUS-STUCK-006). When bugs have left letters on 128 streams of one handler, the release is bad, and
-not the data. The bus then suspends that handler on every aggregate it follows, and alerts. All other handlers go on.
+**Taken down by permanent failures** (BUS-STUCK-006). When permanent failures have left letters on 128 streams of one handler, something is wrong
+for all of them, most likely the release. The bus then suspends that handler on every aggregate it follows, and alerts. All other handlers go on.
 The platform can set another number. Transients do not count, since an outage mends by itself. It is a suspension like
 an operator's: it outlives a restart, and only an operator's resume ends it. After the resume the count begins anew
-`[proposed]`, and the streams with a letter are tried like all that are behind. If the bug is still there, the handler
+`[proposed]`, and the streams with a letter are tried like all that are behind. If the cause is still there, the handler
 goes down again. A few letters more than the number may be left by calls that were already running.
 
 **A caller who waits.** A call may name handlers of any kind and wait for their results.
@@ -252,8 +252,8 @@ first. An operator can replay or skip it.
 |---|---|---|
 | A letter after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly | Waiting work needs saved notes, a schedule and limits of its own. A quiet stream stays behind until an operator acts, or its letter is put back by age. |
 | Letters of transients may be put back by age | Never; always | A quiet stream mends without an operator. After a long outage many come back together, and what fails for ever is tried for ever. |
-| A failed event is given again before the next one, after a bug too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
-| Bugs on 128 streams take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a bug that calls itself a transient never counts. Axon and Marten have such a limit too. |
+| A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
+| Permanent failures on 128 streams take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and one that calls itself a transient never counts. Axon and Marten have such a limit too. |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
 | In process, only an orderly stop saves the list, unless the platform wants more | Always save each event on its way; save nothing | Ordinary work writes nothing extra. What a crash cut off waits. |
 | One unfinished list, saved at a stop or written through | A record of the stop, and an outbox around the bus, side by side | Both would name the same streams. |

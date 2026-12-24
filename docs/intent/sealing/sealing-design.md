@@ -51,7 +51,7 @@ has one of them as its subject, or the deal between them.
 **Nothing is left in the clear.** Between logic and coordinator a value travels beside its message, and its field stays
 empty. The component's description names its marked fields, and the coordinator checks that these are empty, never what
 an answer means. It refuses a message in which one is filled in, or a value without a subject, before anything is
-stored, with an error that names the field and not what it holds. An answer like that is the logic's bug. A snapshot
+stored, with an error that names the field and not what it holds. An answer like that is the logic's error. A snapshot
 like that is not saved, which is logged, and its events stand `[inferred]`. A component whose description names no
 marked field is not covered.
 
@@ -112,8 +112,8 @@ store can be read, also while the logic is down.
 | Key store | Service | Outcome |
 |---|---|---|
 | Key destroyed, or the reference has no name | Not asked | Erased |
-| Key lives | Bytes | The value; a bug, if they fail the encryption's own check |
-| Key lives | Unknown | The key store is asked again, since a shred may have come between. If the key still lives, the value is lost. For an event that is a bug, unless its stream was deleted; it never passes for erased |
+| Key lives | Bytes | The value; a permanent failure, if they fail the encryption's own check |
+| Key lives | Unknown | The key store is asked again, since a shred may have come between. If the key still lives, the value is lost. For an event that is a permanent failure, unless its stream was deleted; it never passes for erased |
 | One of the two is away | The call fails | None yet |
 
 **While one of them is away**, or if the platform supplied no key store, an event that holds a sensitive value waits, with
@@ -162,7 +162,7 @@ build the bytes stay.
 **Afterwards** nothing new can be encrypted for that subject; the application gives a new id to whatever comes back.
 If a command's events need a new value for that subject, the command gets angzarr's own error, which is final and says
 why; a handler that sent the command is told as of a refusal `[proposed]`. If a handler's own answer holds a new value
-for that subject, that is the handler's bug, except in a fact, which is treated as below. A command that was on its
+for that subject, that is the handler's error, except in a fact, which is treated as below. A command that was on its
 way is given to the logic with the value erased. So is an old event that its upcaster turns into one with a sensitive
 value.
 
@@ -209,7 +209,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | The key first, then the event | The event first; the key last, once every handler has erased its copies | No slow handler keeps the data readable. The cost: after a crash between the two no stream is told, and nothing says so, until somebody asks again. |
 | Every coordinator follows one stream of shreds | A register of components, and a reactor that calls them all | It needs nothing of its own to go on after a failure. The cost: angzarr cannot say whether all have done it. |
 | The shred event stands in every stream concerned | In one place, each handler working out what it concerns | It arrives in order, like any event. The cost: a write for each stream. |
-| A shred only by the management call | A message that a handler declares, as for a delete | One handler's bug could erase many subjects for good. |
+| A shred only by the management call | A message that a handler declares, as for a delete | One handler's mistake could erase many subjects for good. |
 | Reject a late fact, and keep it as a letter | Record it at once with the value erased; have its stream wait | An operator decides whether it is kept. The cost: a replayed fact stands after later ones. |
 
 ## Relies on

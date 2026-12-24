@@ -42,7 +42,7 @@ The coordinator does all of this but the deciding. **A command** is accepted, an
 or it is refused, and nothing is recorded. The sender is given the reason, as a message of its own type.
 
 **A fact** takes the same road, without an expected sequence. It has already happened, so the business logic may not
-refuse it; doing so is its bug. It may record that the fact does not fit. The errors in the chart meet a fact too.
+refuse it; doing so is its error. It may record that the fact does not fit. The errors in the chart meet a fact too.
 
 **The business logic is pure.** It is fed facts and data from the outside world, and decides on what it knows: the
 message, the state and the time that it is given. It neither reads the outside world nor changes it. The coordinator
@@ -52,7 +52,7 @@ little older can come as a fact, which a reactor or an ingester reports. An even
 rested on.
 
 **Only what is declared.** An aggregate declares which commands and facts it takes, which events each may record, and
-which refusals it may give. Any other answer is its bug, and nothing is recorded, since a wrong event would stay for
+which refusals it may give. Any other answer is its error, and nothing is recorded, since a wrong event would stay for
 ever.
 
 **Waiting for more.** The answer does not wait for what others do with the events. But a client may name handlers, and
@@ -119,11 +119,11 @@ a limit that the platform sets; then its sender is told to try later.
 it need not know old ones.
 
 **An upcaster** turns an old event, command or fact into its current form when it is met. What is stored never changes.
-It makes one event of each event, and one new type of each old type `[proposed]`; anything else is its bug.
+It makes one event of each event, and one new type of each old type `[proposed]`; anything else is its error.
 
 **An event that must be read and cannot be** stops the decision, since a state that left it out would be wrong and
 nobody would know. An unknown type is a transient, because a newer copy of the application may have recorded it.
-Content that cannot be decoded is a bug. These stop nothing:
+Content that cannot be decoded is a permanent failure. These stop nothing:
 
 - an event that the logic declares but does not use for its state;
 - an event that a usable snapshot already covers;
@@ -136,7 +136,7 @@ stays due.
 
 ## Failures
 A client's command or fact that is malformed, or meets a failure, records nothing. The client is told, and told whether
-sending it again may help: yes for a transient, no for a bug. It still holds its message, so no letter is written. A bug
+sending it again may help: yes for a transient, no for a permanent failure. It still holds its message, so no letter is written. A permanent failure
 also raises an alert, since it will meet every client and none may say so. angzarr does not try again on the client's
 behalf.
 
@@ -148,7 +148,7 @@ behalf.
 - **A shredded subject.** A command whose events need a new value encrypted for one, or a fact that does, gets
   angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal `[proposed]`.
   Such a fact is kept as a letter, a client's too (Sealing).
-- **A handler's message** has nobody waiting. A bug leaves a letter with its sender's coordinator at once, a transient
+- **A handler's message** has nobody waiting. A permanent failure leaves a letter with its sender's coordinator at once, a transient
   after a few tries (Bus). Sensitive values that cannot be fetched are a transient.
 
 ## Ended and deleted streams
@@ -205,12 +205,12 @@ what could be read of it, never with a sensitive value.
 | Whether two events conflict goes by their types | By what each touches | Things that change independently are streams of their own. The cost: within one stream, all changes of a type stack, or none do. |
 | Stacked messages stand alone | A stack recorded whole or not at all | One message, one decision, one answer. What must happen together is one command. |
 | A command or fact without an id is known by a hash of the fields marked for it | A random id; a hash of the whole message | A random id records each repeat: a second click, or a command built anew after a crash. The whole message holds the id itself and the time of sending, and two people who send the same command would be taken for one. The cost: each type marks its parts, or each caller gives an id. |
-| Stop at an unknown event, as a transient | Pass over it; call it a bug | The cost: during a release old copies stop at such streams, and a type removed by mistake looks the same. |
+| Stop at an unknown event, as a transient | Pass over it; call it permanent | The cost: during a release old copies stop at such streams, and a type removed by mistake looks the same. |
 | One event for one in an upcaster | Split, merge or drop events | A sequence names one event. The cost: an old event that held two things stays one, and the logic goes on handling it. |
 | One new type for each old one `[proposed]` | Choose by the content | The declarations alone say which old types reach a handler. |
 | Drop a snapshot at any other version | Only at a new minor version | An author who forgot to raise it would get a wrong state in silence. The cost: each stream is read whole once after every release. |
 | A snapshot's own failure is only logged | Fail the command | The cost: a stream whose snapshot always fails is read ever longer. |
-| Logic that crashes is a transient | A bug, after a count of crashes | A handler's message leaves a letter anyway. The cost: a crash that a client meets alerts nobody. |
+| Logic that crashes is a transient | Permanent, after a count of crashes | A handler's message leaves a letter anyway. The cost: a crash that a client meets alerts nobody. |
 | The logic never reads outside | It may read, but not write | The same question gets the same answer, in a test, a second try or an edition. The cost: whoever sends the command has to ask first. angzarr cannot check that an author keeps to it. |
 | Answer with all events at once | Decide in steps | The coordinator cannot see steps, and one answer is easier to check. |
 | A text form beside the cover | The cover as a string on the wire; `?edition=trial` | A message needs no parsing, and shells take `?` for a pattern. |
