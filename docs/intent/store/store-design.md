@@ -76,9 +76,18 @@ an operator first. Keys are never in it: a value whose key was destroyed stays u
 ## A store from another release
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
 format it was written, and is read in the present one. Changes to the tables that were shipped stay for ever as they were shipped, since every store
-checks them; a correction is a further change. The cost: every noted format in which a store may still hold events stays readable. An earlier release
-must not go on using the store; the host sees to that. The host may refuse to upgrade, and may give the means for a backup first; without them the
-upgrade goes ahead.
+checks them; a correction is a further change. The cost: every noted format in which a store may still hold events stays readable. The host may give the
+means for a backup first; without them the update goes ahead.
+
+**Who starts the update.** An earlier release that has the store open does not notice an update, and would go on writing in its own way. So the two
+must never overlap, and angzarr cannot see whether they do.
+- *angzarr's own program, on a shared database*, does not change the tables by itself. A new copy that finds an older store stops and says that an
+  update is needed; the store is untouched, and the old copies go on. An operator stops the old copies and starts the update.
+- *A host that embeds angzarr* gets the update when it opens the store, unless it refuses it. That suits an application with its own store, which
+  replaces itself. One whose copies share a store refuses it, and makes the update a step of its own.
+
+**A server that comes back** after it was lost is asked for its format again before anything else is read or written. It must be the one found when the
+store was opened; if not, the application stops and says why, and updates nothing. `[proposed]`
 
 A store is refused, and left as it was, if it is newer than the release, notes no format, was changed by other hands, may not be upgraded, or is found
 damaged. The refusal says why, and for a store that notes no format, that an older release can open it and note one. The six earliest export formats are
@@ -134,6 +143,9 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | A fork stands beside its parent | A store of its own, perhaps in memory | One wipe covers both. The cost: a "what if" fills the real store. |
 | Read old formats for ever | Rewrite everything at an upgrade | What is recorded stays as it was. The cost: code for each old format. |
 | Refuse a store that notes no format, and the six earliest export formats | Guess the format, and read every one there ever was | A guess would write over what it misread, and the guessing is much code. The cost: such a store or backup must first be opened with an older release. |
+| On a shared database, angzarr's own program leaves the update to an operator | Update by itself, with a warning; or make every change readable by the release before | Old copies still running would write into tables they do not know. The cost: a short interruption and a manual step at each release that changes the tables. |
+| An embedding host gets the update at the opening | Ask every host for a step of its own | One application with its own store has no old copy running. The cost: a host whose copies share a store must know to refuse it. |
+| Ask a server that comes back for its format `[proposed]` | Trust it; or ask at each write | It may have been updated or replaced meanwhile. Asking at each write would slow all of them. The cost: an update made while the connection holds goes unnoticed. |
 | Start while the database server is away | Fail the start | Recovery would depend on whatever restarts the application. The cost: a wrong address looks like a slow server. |
 | A test write | Ask how much room there is | Room is not permission: quotas, a read-only disk. |
 | One connection for the test write | Share those that do the work | A test never waits behind real work, nor holds it up. The cost: a connection more, and none for a host that brings its own. |
