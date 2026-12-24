@@ -85,7 +85,7 @@ the same; the documentation warns about transient ones.
 
 | | Transient, in memory | Durable, in the store |
 |---|---|---|
-| After a restart, or dropped for want of room | a projector's is loaded again when needed; a reactor goes on from its place without | it is still there |
+| Lost at any time: at a restart, or dropped for want of room `[proposed]` | a projector's is loaded again when needed; a reactor goes on from its place without | it is still there |
 | Suits | early work, short streams, low traffic; reactors only if idempotent and able to forget | whatever must remember |
 
 **Loading.** A projector's missing entry is made by giving it the stream again from where it began, in the stream's ordinary
@@ -106,8 +106,8 @@ for instance; and one that was wiped, or whose events are all older than the pro
 entry never does. Such a projector answers its own readers, and has no entry. It saves each event's sequence with its rows,
 so an event given twice changes nothing. The place is saved after the answer: an event can come twice, never go missing.
 
-**A caller may wait** for handlers of any kind; the rules are the bus's (BUS-CALL-001 and -002), and C-1534 shows what each
-kind answers.
+**A caller may wait** for handlers of any kind; the rules are the bus's (BUS-CALL-001 and -002), and C-1534 shows what each kind
+answers. A process manager's answer is what it decided, though its flow may not have recorded it yet `[proposed]`.
 
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
 host's publisher; whoever needs to hear back is a reactor. A projector keeps a model or publishes, not both, so no old news
@@ -160,7 +160,9 @@ each answers, or its error is given. One not named that was away hears when it i
 | A message is known by its target, type and place among those | Its place in the whole answer; or a name that the author gives | A corrected handler would repeat or lose messages; a name is one more thing to write, and a careless one does the same damage |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A caller may wait for all four kinds | For projectors only | It learns who has heard of a wipe or a shred |
-| A transient reactor starts empty after a restart | Load its entry from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
+| A caller who waits for a process manager is told what it decided, recorded or not `[proposed]` | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
+| A shred finds a process manager's flows by the lookup that wipes and ends use `[proposed]` | Give it by its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
+| A transient reactor goes on empty once its entry is lost | Load its entry from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
 | A load that fails keeps nothing, and begins again `[proposed]` | Keep the half-made entry | One case less. The cost: a long stream is read again at each event or lookup until it is mended |
 
 ## Relies on
