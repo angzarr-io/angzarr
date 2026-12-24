@@ -80,15 +80,17 @@ was another copy of the same command, it is a repeat.
 ## State, snapshots and old events
 State is built from the stream's events in order. A snapshot saves reading them again and changes no decision. One made
 for another kind of state, or under any other version of the application, is not used: a new release may work out the
-same kind of state differently. A snapshot is never upcast. A due snapshot is part of the events' write, and if it
-cannot be stored, the command fails. An old event, command or fact is turned into its current form by the upcaster when
-it is met; what is stored is never changed. Each old event becomes exactly one current event: an upcaster that gives
-more or fewer has a bug. An event the business logic knows but does not use for its state is passed over, because its
-author chose so. An event that must be read, but is of a type this release does not know or cannot be read, stops the
-decision. An unknown type is a transient, since a newer copy may have recorded it; content of a known type that does not
-decode is a bug. An event that a usable snapshot already covers is not read, and stops the stream only once that
-snapshot is dropped. A shredded value reads as erased, in an event and in a snapshot, and stops nothing. Nor does
-angzarr's own event that says so, which no aggregate need declare.
+same kind of state differently. A snapshot is never upcast. A due snapshot is part of the events' write. If it cannot be
+made or saved, for its size or another reason of its own, the events are saved without it and that is logged; it stays
+due, so the next command tries again. One that cannot be read is logged too, and the events are read instead. Only a
+store that cannot be written fails the command. An old event, command or fact is turned into its current form by the
+upcaster when it is met; what is stored is never changed. Each old event becomes exactly one current event: an upcaster
+that gives more or fewer has a bug. An event the business logic knows but does not use for its state is passed over,
+because its author chose so. An event that must be read, but is of a type this release does not know or cannot be read,
+stops the decision. An unknown type is a transient, since a newer copy may have recorded it; content of a known type
+that does not decode is a bug. An event that a usable snapshot already covers is not read, and stops the stream only
+once that snapshot is dropped. A shredded value reads as erased, in an event and in a snapshot, and stops nothing. Nor
+does angzarr's own event that says so, which no aggregate need declare.
 
 ## Failures
 A client's command or fact that is malformed or meets a failure records nothing. The client is told, and told whether
@@ -127,7 +129,8 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 | An upcaster gives one event for one | It may split an old event into several, or merge or drop some | A sequence names one event. The cost: an old event that held two things stays one, so whoever handles the new kind also handles the old, combined one. |
 | An upcaster may choose, by an event's content, among the types it names `[proposed]` | One new type for each old one | An old "status changed" can become "shipped" or "cancelled" and still be one for one. |
 | Drop a snapshot at any other version, patches included | Only at a new minor version, with authors told to raise it | A release may mend a sum, and an author who forgot would get a wrong state in silence. Versions need no comparing, and snapshots no upcasting. The cost: each stream is read whole once after every release, and more often while two versions run side by side. |
-| Snapshot in the events' write | A second write | One write, never out of order. The cost: a snapshot failure fails the command. |
+| Snapshot in the events' write | A second write | One write, never out of order. |
+| A snapshot's own failure is logged, and the command stands | Fail the command | It only saves reading. The cost: a stream whose snapshot always fails is read ever longer, and each command logs it. |
 | Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing leaves a letter anyway. The cost: a crash that a client's message meets is told to the client and logged, and alerts nobody. |
 | A bug alerts a person, though the client is told | Tell only the client | It will meet every client, and none may say so. |
 | Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. The cost: the call itself works in one process only, so code that uses it does not run unchanged between processes. |
