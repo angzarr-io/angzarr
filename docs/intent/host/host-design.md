@@ -71,9 +71,9 @@ the component has now. It is asked only about the types it names, so current eve
 ## Start and stop
 **A start** checks that the parts fit, opens itself to calls, and goes on with the streams saved as waiting. It waits for no component and no store server: it
 runs, not ready, tries on, and alerts if it lasts. It looks at every store that is there before it updates any, so a refused one leaves the others as they
-were, and fails the start. One that was away and is refused when it comes stops the application; the others may be updated by then, and going back needs their
-backup. The host waits for the App's end, and learns the reason there. Parts do not fit when, for instance, two components have one name, or a handler follows
-an aggregate that cannot be reached from here.
+were, and fails the start. One that was away and is refused when it comes stops the application; others may be updated by then, and going back needs their
+backup. The host waits for the App's end, and learns the reason there. Parts do not fit if, say, two components have one name, or a handler's aggregate is out
+of reach.
 
 **A release that changes the tables.** A new copy of the supplied program that finds older tables ends, never ready and asking for no restart. Its message
 names the store and both forms, and says that nothing was changed, that the earlier copies go on, and what to do: stop those, make a backup, run the update.
