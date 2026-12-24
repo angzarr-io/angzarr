@@ -24,11 +24,12 @@ It does **not** decide order, retry or what a stuck stream does (the bus), what 
 ## What the host hands in
 | The host gives | angzarr does with it |
 |---|---|
-| Its components, or where their business processes are | Gives each a coordinator |
+| Its components, or the name of each and where its business process is | Gives each a coordinator |
 | Open stores | Keeps events and each handler's records; the two may be in different stores |
-| A bus for each store: in process, or a broker | Carries that store's events |
+| A connection for the test write, if the host opened the store's connections itself | Finds out that a full store can be written again; without it the start is refused `[proposed]` |
+| One bus for each store, with any number of transports: in process, gRPC, NATS | Carries that store's events |
 | Ways to connect: to a broker, to business processes, and to the coordinators elsewhere of targets and of handlers that callers wait for | Connects, and connects again when a connection drops |
-| An outbox around a bus or a handler's coordinator, if it wants one | Keeps messages through a crash; without one they are sent directly |
+| An outbox around a handler's coordinator, if it wants one | Keeps messages through a crash; without one they are sent directly |
 | Tasks to run on, a clock, random numbers, files | Never makes its own |
 | A server to answer on, and a check of who may see which stream | Adds its services; asks the check about each stream a caller is about to be shown |
 | Where alerts, logs and measures go | Sends them there |
@@ -48,20 +49,22 @@ up on, not ended; as a child it can be.
 
 **Distributed**, the host is a small program that angzarr supplies, the same for every kind of component. It reads its
 deployment's settings, opens the store and the connections, and hands them to the same library. It learns the kind from
-the component's description. Starting and replacing processes is the deployment platform's work there.
+the component's description; the name is among its settings. Starting and replacing processes is the deployment
+platform's work there.
 
 **Switching** changes only what the host hands in; the business logic and its description stay as they are. A handler
-keeps its place if its records move with it. What differs is what a network brings: time, and calls that fail.
+keeps its place if its records move with it. What differs is what a network brings: time, a limit on size, and calls
+that fail.
 
 ## Business logic, wherever it is
 angzarr calls the gRPC service of the component's kind. In the same process the same service is called directly, with
 nothing turned into bytes. An answer that does not come in the time the host allows is given up.
 
 **Described first.** Logic in another process is asked for its description before it is given work, and again whenever
-its process comes back. A new release may take or send other types; from then on they hold. One that now says it is
-another component, by kind or name, is refused. Until there is a good answer, its coordinator gives it no work, alerts,
-and answers a command for it "try again". Without an answer it asks again; after a refused one, when the process comes
-back. The other components start and run.
+its process comes back. A new release may take or send other types; from then on they hold. One of another name than the
+host gave, or of another kind than before, is refused. Until there is a good answer, its coordinator gives it no work,
+alerts, and answers a command for it "try again". Without an answer it asks again; after a refused one, when the process
+comes back. The other components start and run.
 
 **What a call says.** With each message comes its stream, its sequence once it has one, the message that caused it, and
 the time it was recorded or, for a command or fact, accepted. So the logic needs no clock, and decides the same when
@@ -73,9 +76,11 @@ is never counted into a bug. All else is a bug: an error it does not explain, or
 refusal is an answer, not a failure.
 
 **A child** is told one thing, where to listen, and is given work once it says that it is ready, through gRPC's standard
-health service. One that says "not ready" is given nothing and left running. One that ends, or misses several health
-checks in a row, is ended and launched again, with pauses that grow up to the host's limit, and no limit on tries, and
-an alert at each try after a few quick ones. A child ends when its host does, even if the host crashes.
+health service. One that says "not ready" is left running, and counts as not reached: for calls, for alerts and for
+health. One that ends, or misses several health checks in a row, is ended and launched again, with pauses that grow up
+to the host's limit, and no limit on tries, and an alert at each try after a few quick ones. The pauses begin short
+again once it has stayed well for as long as the longest pause. A child sees by the end of its input that its host is
+gone, even if the host crashed, and ends itself; one that is wholly blocked does not notice until it goes on.
 
 **An upcaster** is described like a component: the old types it takes, and the one type it makes of each. Each old type
 must lead, by one path, to one type the component has now. For each event it is given it answers exactly one; any other
@@ -83,14 +88,18 @@ answer is its bug. It is asked only about the types it names, so current events 
 
 ## Start and stop
 **A start** checks that the parts fit, opens itself to calls, and goes on with the streams saved as waiting. It waits
-for no component and no store server: it runs, not ready, until they are there, keeps trying, and alerts if it
-lasts. A store that is refused fails the start; one that was away and is refused when it comes stops the application,
-with the reason. Parts do not fit when, for instance, two components have one name, one store has two buses, or a
-handler follows an aggregate that is neither here nor reachable by a connection given.
+for no component and no store server: it runs, not ready, until they are there, keeps trying, and alerts if it lasts. It
+looks at every store that is there before it upgrades any, so a refused one leaves the others as they were, and fails
+the start. One that was away and is refused when it comes stops the application; the others may be upgraded by then, and
+going back needs their backup. The host waits for the App's end, and is given the reason there; whether its process then
+ends is its own choice. The program that angzarr supplies ends with it. Parts do not fit when, for instance, two
+components have one name, one store has two buses, or a handler follows an aggregate that is neither here nor reachable
+by a connection given.
 
-**A stop** has the time the host gives. The application says that it is not ready, then refuses new calls, answers those
-it has, and lets the bus finish what it can. When the time is up it cuts off what still runs, and ends its children. A
-caller cut off does not know whether its command was recorded; it sends it again under the same id.
+**A stop** has the time the host gives. The application says that it is not ready, then refuses new calls from outside,
+ends subscriptions and says so, answers the calls it has, and lets the bus finish what it can. What its own components
+send each other still goes through. When the time is up it cuts off what still runs, and ends its children. A caller cut
+off does not know whether its command was recorded; it sends it again under the same id.
 
 ## Transports
 A transport connects, carries, and turns messages to and from bytes. The bus decides everything else.
@@ -105,19 +114,25 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 each named handler's coordinator directly, not through the broker, and is told what it put out, or its error
 `[inferred]`.
 
-**Subscribing.** A subscriber names one stream, one aggregate or one correlation, and one edition if it wants no other.
-It is sent what is recorded there from then on; what came before, it reads from the store. Whoever connects first and
-reads second has everything, some of it perhaps twice. One that falls further behind than the host allows is cut off,
-and told so.
+**Subscribing.** A subscriber names one stream, one aggregate, or one correlation within an aggregate, and one edition
+if it wants no other. It is told when it is connected, and is sent what that process records there from then on; what
+came before, it reads. Whoever waits to be told and then reads has everything that process recorded, some of it perhaps
+twice. If a second process writes to the same store, its events are not sent: a client that sees a gap in the sequences
+reads again, and one that must miss nothing reads now and then. One that falls further behind than the host allows is
+cut off, and told so.
 
-**Who may.** Whether a call may be made is checked by the host, in front of angzarr's services. What a subscription, a
-correlation or a list is about to show cannot be seen from there, so angzarr asks the host about each stream before it
-shows it. What the host does not allow is left out, without a word.
+**Who may.** Whether a call may be made is checked by the host, in front of angzarr's services. What a client's
+subscription, correlation or list is about to show cannot be seen from there, so angzarr asks the host about each stream
+before it shows it. What the host does not allow is left out, without a word; if the host's check fails, the call ends
+with an error. A handler's coordinator is let in whole, or refused and alerted, since a handler must not miss events in
+silence. Whoever may see a fork sees the parent's events that it begins with.
 
 **What cannot be carried.** An event too large for its transport, or one that cannot be translated, is announced without
 its content. A handler's coordinator then reads it from the store. A command or fact that is too large is its sender's
-bug. An error too long to carry keeps its name and arguments: the outermost layer shortens the longest text in it, and
-the log holds it whole.
+bug. An answer that is too large says what was recorded, by sequence, and leaves out the events and handlers' results;
+it is never a failure of the command. A call to business logic that is too large is alerted as a bug of the host's
+limit, not of the logic `[proposed]`. An error too long to carry keeps its name and arguments: the outermost layer
+shortens the longest text in it, and the log holds it whole.
 
 **NATS.** The host says how long and how much NATS keeps, never "until all have it": one consumer that did not return
 would block everyone. It removes a consumer that will not come back; NATS removes one idle for the time the host set.
@@ -127,22 +142,23 @@ is a new version beside the old one, for as long as someone uses it. A process a
 bug.
 
 ## Reading events
-`[proposed]` as a task of this part. A reader is anyone the host lets ask: a client, a subscriber that wants the past, an operator's tool. The coordinator of
-an aggregate, or of a process manager, answers for its own streams: one stream or one correlation, all or a part, in the
-form the events have now. Only it knows the upcaster. The answer may begin with a snapshot. A list of streams gives the
-last sequence of each and reads no event. A correlation that spans several stores is asked of each `[inferred]`.
-Sensitive values stay closed.
+`[proposed]` as a task of this part. A reader is anyone the host lets ask: a client, a subscriber that wants the past,
+an operator's tool. The coordinator of an aggregate, or of a process manager, answers for its own streams, and no
+others: one stream or one correlation, all or a part, in the form the events have now. Who wants several aggregates asks
+each. An event that cannot be put in its present form ends the answer with an error that names it, after those before
+it. Only it knows the upcaster. The answer may begin with a snapshot. A list of streams gives the last sequence of each
+and reads no event. Sensitive values stay closed.
 
 ## Health
 A process answers two questions of whatever supervises it, by the standard gRPC health service.
 
 | | *Restart me* | *Send me no calls* |
 |---|---|---|
-| A store is lost until a restart; a write of our own never ends | yes | yes |
+| A store is lost until a restart; a write of our own never ends | yes | only if no other store can be used |
 | None of its stores can be used: full, away, damaged, or held by another process | no | yes |
 | Not yet started; stopping | no | yes |
-| The business logic of none of its components can be reached, or an upcaster that all of them need | no | yes |
-| Only some stores or components cannot be used; a handler is stuck, suspended or disconnected; a busy store | no | no |
+| The business logic of none of its components can be reached | no | yes |
+| Only some stores or components cannot be used; an upcaster is away; a handler is stuck, suspended or disconnected; a busy store | no | no |
 
 While only some cannot be used, only calls that need those fail. Asking for a restart in vain would restart the process
 for ever.
@@ -161,6 +177,8 @@ An ingester turns an outside feed into facts. It is intended, and not designed y
 | Components always run on tasks | Run them inside the caller's own call as well | Two ways of running behave differently. The cost: the host must supply something to run tasks on. |
 | Logic that crashes or hangs is a transient | Call it a bug after some number of times | It alerts either way, and no count is kept. The cost: an event that always crashes it is tried until an operator has it skipped. |
 | One way in, the App | Offer the parts beneath it too | Each part offered would have to stay as it is `[inferred]`. |
+| Subscribing shows only what is new | Start from a place the subscriber names | Everyone reconnecting would load the past at once. The cost: each client joins what it reads to what it is sent, and spots repeats and gaps. |
+| A subscriber too far behind is cut off | Switch it back to reading the past | angzarr would keep its place. The cost: the client connects and reads again. |
 | One component for each business process | Several in one | One that fails or is replaced takes no other with it. The cost: more processes. |
 | Announce what is too large | A separate store for large contents | The event store already has it. |
 
