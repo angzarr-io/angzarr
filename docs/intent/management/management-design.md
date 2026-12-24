@@ -29,11 +29,11 @@ in the designs of the bus (place, mark, letter, suspended) and of the handlers (
 ## Looking
 | Look | Answers |
 |---|---|
-| **What waits** | For each handler: how many streams and messages wait and how many letters there are, a few of them, and the whole list by pages. A letter is listed even if nothing waits behind it, and an aggregate's letters too. Each says since which event, the cause, the target it waits for if there is one, whether it needs an operator, and its letter if it has one. Beside them: what is suspended, and whether the handler is disconnected. |
+| **What waits** | For each handler: how many streams and messages wait and how many letters there are, a few of them, and the whole list by pages. A letter is listed even if nothing waits behind it, and an aggregate's letters too. Each says since which event, the cause, the target it waits for if there is one, whether it needs an operator, its letter if it has one, and what a skip would leave unsent. Beside them: what is suspended, and whether the handler is disconnected. |
 | **A letter** | What failed, whole but for the sensitive values of a shredded subject; for which handler or aggregate; and why, as it was at the first failure. Its sensitive values are shown as present, but closed. |
 | **What is behind** | For one handler or all, on one stream or on all: which has events still to handle, and how many the stream holds past its place. A wipe, an end or a shred that it was not given counts. |
 | **What a wipe would take** | For one root, or one fork: the forks made from it, the handlers stuck or behind on it, the unsent messages, and the letters, those that hold a message for another stream included. Each handler's component answers for its own records, and one that could not be asked is named. |
-| **The forks** | Each fork, with the streams forked in it and the point where each began. |
+| **The editions** | Each edition, the name that forks share, with the streams forked in it and the point where each fork began. |
 | **A stream's events** | The ordinary query, the same that any reader uses. Host and transports has it. |
 
 *What waits* can also be watched: the present state first, then each change. It is read from the handlers' own records and stays
@@ -45,12 +45,12 @@ second look finds it.
 | Act | What the operator names | What the operator is told | The effect belongs to |
 |---|---|---|---|
 | **Replay** | a letter, or a handler or aggregate for all of its letters | handled; or failed again, and why | the bus |
-| **Skip** | the handler and the event, or the letter | skipped; or that the handler is no longer stuck there | the bus |
+| **Skip** | the handler and the event, or the letter | before it, that it is final and which messages will never be sent; then skipped; or that the handler is no longer stuck there | the bus |
 | **Backfill** | a handler, and one stream or all | how each stream ended, as it ends | the bus |
 | **Suspend, resume** | a handler, and one stream or all of one aggregate | that nothing covered still runs; that it goes on | the bus |
 | **Move an alias** | the alias and the projector | which projector it stands for now | Handlers |
 | **Fork** | a stream, and the point where it begins | the event recorded | Aggregates |
-| **End** | a stream or a whole fork; handlers to wait for, if any | the event recorded; what each named handler answered | Aggregates |
+| **End** | a stream or a whole edition; handlers to wait for, if any | the event recorded; what each named handler answered | Aggregates |
 | **Wipe** | a root, or one fork of it; handlers to wait for, if any | that it is wiped, with the forks made from it; what each named handler answered | Store |
 | **Shred** | a subject; handlers to wait for, if any | each aggregate that was asked, and the streams that recorded it; what each named handler answered | Sealing |
 
@@ -62,8 +62,9 @@ cannot be decoded can only be skipped, or wait for a release that can read it. W
 A fact that needs a value of a shredded subject is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that
 value; replayed, it is recorded with the value erased.
 **Skip.** It names the event, because the handler may have moved on since the operator looked, and must not skip the next one. A
-letter's deletion is the same act. The event stays in its stream. A skipped message is never sent. **A skip is final**: no replay or backfill gives that
-handler the event again. So whatever shows a stuck event or its letter says so, before the operator acts.
+skip by the letter is the same act. The event stays in its stream. **It is final**: no replay or backfill gives that handler the event again.
+Whether it takes the whole event or one message is the bus's ("A skip"). So whatever shows a stuck event or its letter says that a skip is final,
+and names the messages that would then never be sent.
 **Backfill.** Each stream is given in order from the handler's place, as an arriving event would bring it. One that gets stuck
 stops there, one that is suspended or already waits for an operator is left as it is, and the others go on. An operator who ends the
 call keeps what was done.
@@ -110,9 +111,10 @@ Business logic that wants a subject shredded makes the same call, from a reactor
 | Part | Where | What this part does with it |
 |---|---|---|
 | Bus | "How it works", "The outbox", `BUS-STUCK-001` to `-004` | Shows its marks and letters; asks it to replay, skip, suspend and resume, and answers with the outcome |
+| Bus | "A skip" | Tells the operator beforehand what a skip would take |
 | Bus | "A caller who waits", `BUS-CALL-001`, `-002` | Names handlers in a wipe, an end or a shred, and passes on what they answer |
 | Bus | "Transports", `BUS-FEED-001`, `BUS-RUN-001`, `BUS-RUN-003` | Asks it to backfill; shows a lost connection |
-| Aggregates | "Forks, ended and wiped streams", `AGG-FORK-001`, `AGG-OVER-001` | Passes on an operator's fork and end; lists forks |
+| Aggregates | "Forks, ended and wiped streams", `AGG-FORK-001`, `AGG-OVER-001` | Passes on an operator's fork and end; lists editions and their forks |
 | Handlers | "A new name, and the alias", `HANDLER-NAME-001` | Passes on the move; "behind" says whether the new projector is ready |
 | Handlers | "Wipes, ends and shreds", `HANDLER-WIPE-001`, `HANDLER-SHRED-001` | Counts a handler not yet given the event as behind |
 | Store | "Wiping", `STORE-WIPE-001`, `-003` | Asks for the wipe, and passes on "not enabled" |
