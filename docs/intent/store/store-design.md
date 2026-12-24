@@ -13,7 +13,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | Word | Meaning here |
 |---|---|
 | **Step** | Handling one command or fact, one event for one handler, or one waiting message, up to its save. |
-| **Handler's records** | Its position, entry, letters, unsent deletes, and the events that an operator had it skip. |
+| **Handler's records** | Its position, entry, letters and unsent deletes. |
 | **Deleted mark** | What is left of a deleted stream: that it was deleted, and at which sequence. |
 | **Format** | How angzarr itself writes things down, not the application's own message types. |
 
@@ -24,7 +24,6 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
 | **Entry**: the one thing angzarr keeps about a stream for a projector or reactor | each such handler and stream | replaced |
-| **Skipped sequences** | each projector that has an entry, and stream; loading the entry again passes over them | the stream is deleted |
 | **Unsent deletes** | a handler that sends a delete | their target answers |
 | **Letters** | each event or message that failed for good | an operator deletes it, or its stream is deleted |
 | **Unfinished list** | each handler: the streams it has still to look at, with the last sequence of each | see *Writing* |
@@ -52,7 +51,6 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | A policy, projector or reactor has handled an event | Its position; its entry, if durable; a delete that it sends |
 | A process manager has | The same without an entry, and its own events. Told that a stream has ended, was deleted or holds shredded data, it makes one such write for each flow, and saves its position after the last |
 | A handler has failed on an event for good | The letter. The position stays before the event |
-| An operator has an event skipped | The new position, and the skipped sequence if it is a projector with an entry. If the event had only failed while an entry was loaded again, the position is beyond it and stays `[proposed]` |
 | A handler is about to send a message with a sensitive value | The value. It goes in the write that moves the position past the event that caused the message |
 | A waiting delete is answered | It goes. If it failed for good, its letter is saved, and it stays |
 
@@ -148,7 +146,7 @@ Only a **delete build** holds the code that removes events. Any other build says
 streams were deleted before. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
-- its events, its snapshot, and every handler's entry and skipped sequences for it;
+- its events, its snapshot, and every handler's entry for it;
 - the letters about its events;
 - the messages that its events caused, whoever they are for, and the messages sent to it, unsent or in letters: each may hold the deleted data;
 - the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly.
@@ -184,6 +182,6 @@ broker still keeps. Putting one back brings the stream back, unnoticed.
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
 - **The bus**: *How it works* (BUS-STUCK-002) for letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003).
 - **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
-- **Management**: *Acting* (MANAGE-ANSWER-001), for letters, skips and the look before a delete.
+- **Management**: *Acting* (MANAGE-ANSWER-001), for letters and the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).
 - **Platform and transports**: *What the platform hands in*, *Start and stop* (PLATFORM-START-001), *Health* (PLATFORM-HEALTH-ASK-001, PLATFORM-HEALTH-READY-001).

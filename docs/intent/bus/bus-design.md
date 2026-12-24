@@ -99,15 +99,10 @@ others in order. So the order holds, and an outage mends itself on every stream 
 behind until an operator acts. An event that fails again counts on the same letter, which keeps the first cause and
 the latest and alerts again `[proposed]`.
 
-**One mechanism.** An operator has the same few ways to move things on:
+**One mechanism.** An operator has the same two ways to move things on:
 - A **replay** puts a letter's event back on the bus, where it takes the ordinary way. If the position has passed the
   event, nothing is given.
 - A **backfill** does the same for a stream that is behind, with or without a letter, or for all of them.
-- A **skip** is different. It moves the position past one event for good, but never past a stream's deletion
-  (Management). The later events of the stream then follow at once `[proposed]`. Messages of that event which were
-  not delivered are never sent. A skip waits for the stream's turn. If the handler was given the event, did not
-  answer in time, and may still be working on it, the skip does not wait for it, and the operator is told that the
-  event may still take effect `[proposed]`. A skip may also name the event on which a load failed `[proposed]`.
 
 An operator who asks for one stream waits like any caller. Many streams take their ordinary place behind other work,
 and each is reported as it ends. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
@@ -119,8 +114,7 @@ failure never is, nor that of a fact rejected for a shredded subject. The bus lo
 to time, on the platform's clock.
 
 **A letter is processed** when nothing is left that a replay could do. An event's letter is processed once the
-position has passed the event, in whatever way. A message's letter is processed once the message was taken, was
-skipped, or was refused for good because its stream is over `[proposed]`. Processed letters stay until an operator
+position has passed the event. A message's letter is processed once the message was taken, or was refused for good because its stream is over `[proposed]`. Processed letters stay until an operator
 deletes them. Which others may be deleted is Management's.
 
 **Letters about a message.** Sometimes the handler is past the event and only a message failed. A replay then sends
@@ -159,7 +153,7 @@ start tries again, from the saved list.
 Logic that may hang, or bring its process down, belongs in a child process.
 
 **Suspended.** An operator can stop a handler on one stream, or on all streams of one aggregate. The suspension holds
-from the moment it is saved. Nothing is given or replayed there, but a skip is possible. The operator's answer names
+from the moment it is saved. Nothing is given or replayed there. The operator's answer names
 calls that may still be running when the platform's time is up `[proposed]`. The resume finds which streams are behind
 and brings them up to date, those with a letter too `[proposed]`.
 
@@ -167,7 +161,7 @@ and brings them up to date, those with a letter too `[proposed]`.
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
 every aggregate it follows, and alerts. All other handlers go on. The platform can set another number. What does not
 count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time
-`[proposed]`: an outage mends by itself. A stream counts until its failed event is handled or skipped.
+`[proposed]`: an outage mends by itself. A stream counts until its failed event is handled.
 
 It is a suspension like an operator's: it outlives a restart, and only an operator's resume ends it. After the resume
 the streams with a letter are tried first, and only when that is done is the number looked at again `[proposed]`. If
@@ -217,7 +211,7 @@ which streams are left.
 
 **A start** goes on with the saved streams, and with no others. It also sends every saved
 delete that has no letter `[proposed]`. One that fails there leaves a letter like any other. An event that ends the whole process is met again at every start, until a corrected release: logic that
-copes with it, or an upcaster that reads it differently. Nothing skips it before the start.
+copes with it, or an upcaster that reads it differently.
 
 **What can be left behind without a letter:**
 - what a second process on the same store recorded, until the next start;
@@ -255,7 +249,7 @@ differently. If it sends a message of the same type to the same target with othe
 message to another target is new, and both stand. What makes a message the same is Aggregates'.
 
 Only a delete that a handler sends is always saved, in the write that moves the position, and sent afterwards. One that
-fails leaves a letter and stays unsent until an operator replays or skips it.
+fails leaves a letter and stays unsent until an operator replays it.
 
 ## Decisions
 
@@ -266,7 +260,7 @@ fails leaves a letter and stays unsent until an operator replays or skips it.
 | A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
 | 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot leave a letter for every stream, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts. Axon and Marten draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
-| An event that ends the process waits for a corrected release | Skip or suspend before the start; count the crashes and stop by itself | What is stored is never rewritten, and an aggregate loads the event again with the next command, so a skip would not free it. The cost: the application stays down until the release. |
+| An event that ends the process waits for a corrected release | Suspend before the start; count the crashes and stop by itself | What is stored is never rewritten, and an aggregate loads the event again with the next command. The cost: the application stays down until the release. |
 | A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an outbox) | The ids stop a repeat, and no application needs more yet. The cost: a handler that now decides differently leaves both messages standing. |
 | The unfinished list is saved with every write, unless the platform turns that off | Save it only at an orderly stop; save it only if the platform asks | Work goes on after a crash by itself, and one way serves a stop and a crash. The cost: a small row for each handler in every write. With the saving off, an orderly stop loses the list too. |
 | The name is saved in the event's own write `[proposed]` | Save it before, in any storage | No crash falls between the two. Only the event store can hold it. |
@@ -275,7 +269,6 @@ fails leaves a letter and stays unsent until an operator replays or skips it.
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Read the store from the position | Sort arriving events in memory; a cache of decoded events | One way covers gaps, repeats and order. Each handler that is behind reads and decodes for itself. |
 | Pass over a type the handler does not list `[proposed]` | Give every event | Logic need not answer for what it does not follow. A release that lists more types is given them only from its position on. |
-| Sent directly, a skip takes the whole event | Skip only the failed message | angzarr would have to remember what was skipped. A message with nothing wrong may never be sent. |
 | In the application's own process, no second call while the first runs | Try again beside it; allow logic only in children | Two calls would overlap. A call that never ends holds its thread until a restart. |
 | A caller goes first | A fair queue | The caller sees his own write soon. A program that calls without pause can starve other streams. |
 
@@ -288,7 +281,7 @@ fails leaves a letter and stays unsent until an operator replays or skips it.
 - **Handlers:** *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001); *The entry*
   (HANDLER-ENTRY-002); *Deletes, ends and shreds* (HANDLER-DELETE-001, -002).
 - **Sealing:** *The shred* (SEAL-SHRED-005); *The claim check* (SEAL-FETCH-001).
-- **Management:** *Looking* and *Acting* (MANAGE-SEE-001, -003, MANAGE-REPLAY-001, MANAGE-SKIP-001,
+- **Management:** *Looking* and *Acting* (MANAGE-SEE-001, -003, MANAGE-REPLAY-001,
   MANAGE-BACKFILL-001).
 - **Platform and transports:** *Business logic, wherever it is* (PLATFORM-FAIL-001); *Start and stop* (PLATFORM-STOP-001); *What
   the platform hands in* (PLATFORM-GIVEN-001).

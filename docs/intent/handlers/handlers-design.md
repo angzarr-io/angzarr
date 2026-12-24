@@ -86,10 +86,9 @@ memory, and for a reactor that has none. So a reactor always knows which sequenc
 catch-up makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this already
 done?* is asked first. A reactor without an entry has to ask the outside, or be idempotent.
 
-**Loading.** A projector's missing entry is made by giving it the stream again from where it began, but for events that an
-operator had it skip. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The
+**Loading.** A projector's missing entry is made by giving it the stream again from where it began. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The
 lookup that asked for it gets the error, with an alert. An event that needed it has failed, like any other: its letter's
-cause names the event on which the load failed, and an operator may have either skipped `[proposed]`. The next event or
+cause names the event on which the load failed `[proposed]`. The next event or
 lookup begins the load again.
 
 **After a new release** the upcaster brings an old entry into its current form. A projector's entry that still does not fit
@@ -147,7 +146,7 @@ as erased. If the events it follows hold sensitive fields and its author wrote n
 
 **A process manager** is told of all three in every flow that holds an event because of that stream. Those flows keep what
 they recorded. If telling one flow fails, the others are still told, and one letter is left for the event. A replay tells
-all of them again; a flow that already recorded its answer ignores it. A skip gives up the flows that failed. A caller who
+all of them again; a flow that already recorded its answer ignores it. A caller who
 waits gets a result or an error for each flow.
 
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
@@ -157,7 +156,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 | Decision | Refused | Why |
 |---|---|---|
 | angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
-| angzarr alone keeps every position | A projector may keep its own | One way to be told, skip and catch up `[inferred]` |
+| angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up `[inferred]` |
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
@@ -168,7 +167,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 ## Relies on
 - **Bus**: *What the handler is given*, for the start time; order, failures, waiting callers and a handler asked again: BUS-STUCK-001, -002, BUS-CALL-001, -002.
 - **Aggregates**: *Repeats and conflicts*, for a message's id; *Ended and deleted streams*, AGG-DELETE-001.
-- **Store**: *Writing*, for the position, the entry and skipped events; *Deleting a stream*, STORE-DELETE-001.
-- **Management**: *Acting*, for backfill, skip, suspend and the alias.
+- **Store**: *Writing*, for the position and the entry; *Deleting a stream*, STORE-DELETE-001.
+- **Management**: *Acting*, for backfill, suspend and the alias.
 - **Code generation**: *What is made from it*, for the calls each kind must answer.
 - **Sealing**: *The shred*, SEAL-SHRED-002.
