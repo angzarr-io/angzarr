@@ -60,7 +60,7 @@ pass for an erasure.
 ## Shredding a subject
 **One purge, and one event for each stream.** A shred is asked for as a purge, which sees it through (the purge). Its request is recorded first and carries only
 the subject's id. Then the key is destroyed, before any stream is told, so whatever happens next, nothing can be read again. The cost: until then the values can
-still be read; if a crash comes between, until somebody takes the purge up. If the key store is away, no stream is told, and the purge leaves a letter.
+still be read; after a crash, until the purge goes on. If the key store is away, no stream is told, and the purge leaves a letter.
 
 Then each aggregate, asked by the purge, finds its own streams in the index and has each record the purge event, which carries the subject's id. The business
 logic is not asked, for nothing is left to refuse. An ended stream records it too, and so does a process manager's flow that recorded such a value. The event

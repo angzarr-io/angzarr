@@ -70,12 +70,12 @@ nothing older; so its own letter needs no replay. The last fact has the same id 
 
 | What happens before all have confirmed | What is left | What takes it up |
 |---|---|---|
-| An orderly stop | The bus's stop record | The next start, by itself |
-| A crash, once there is a letter | The letter | An operator who replays it, or a new request |
-| A crash before that | The request in its stream, and no letter | A start warns that something may have been left; an operator asks what is behind, and has it caught up; or somebody asks again |
+| An orderly stop; or a crash, if the host has the unfinished list kept at every write | The purge stream's name on the bus's unfinished list | The next start, by itself |
+| Any crash, once there is a letter | The letter | An operator who replays it, or a new request |
+| A crash before that, without that option | The request in its stream, and no letter | A start warns that something may have been left; an operator asks what is behind, and has it caught up; or somebody asks again |
 
-The last row is the weak spot. Until somebody looks, copies stay, and for a shred that had not begun the data itself can still be read. Whoever must be sure
-waits for "complete".
+The last row is the weak spot. Until somebody looks, copies stay, and for a shred that had not begun the data itself can still be read. A host that cannot
+accept this turns the option on. Whoever must be sure waits for "complete".
 
 ## Whom it asks
 The purge register is state of the purge aggregate, made of its events like any other state. It is one stream, beside those of the purges. Who registers, and
@@ -122,7 +122,7 @@ anything by itself.
 | Handlers are told through their streams, by the owner | The reactor calls each handler | Order, "already handled" and one form for authors come with it. The cost: the owner is asked again at each try. |
 | Record the request, then destroy the key `[proposed]` | Destroy the key first | A crash between them would leave a dead key, and no trace that anyone must still be told. The cost: until the reactor has run, the data can still be read. |
 | Treat an unfinished purge as any failure: a few tries, then a letter | Try without end; a timer over a list of open purges | It needs nothing of its own. The cost: a purge waits for an operator, even if the missing handler is back a minute later. Who has confirmed so far is in the letter, not in the stream. |
-| Accept that a crash before the letter leaves only the request | Save a note for the reactor together with the request | An orderly stop loses nothing, and the start after a crash warns. The cost: until somebody looks, such a purge lies. |
+| Leave it to the host whether a crash can cut off a purge before its letter | Save a note for the reactor with each request | The bus has that option for every event, so a purge needs none of its own. The cost: without it, such a purge lies until somebody looks. |
 | A register that lasts, kept by the purge aggregate | Ask those that run now; a list in the host's settings | One that is away would be forgotten, and the purge would look complete; a list kept by hand goes stale. The cost: whoever takes a handler away must retire it, or purges stay open. |
 | The register says whom to ask | Notes for each subject of where its values went, sent to the purge aggregate by a policy whenever such a value is recorded or handled | Notes cannot serve wipes, which name no subject, and cost a message for each event and each handler. The cost: a shred also asks those that never held a value of the subject. |
 | Everyone in the register is asked, and the asker names nobody | The asker names handlers | A forgotten one would keep its copy unnoticed. The cost: one slow handler keeps the answer at "not yet". |
@@ -135,7 +135,7 @@ anything by itself.
 | Store | Wiping, STORE-WIPE-001, -003 | The wipe itself |
 | Sealing | Shredding a subject; The index, SEAL-SHRED-001, -002 | Destroying the key; finding the streams; the event in each |
 | Handlers | Wipes, ends and shreds, HANDLER-WIPE-001, -SHRED-001 | What a handler is given, a process manager in each flow it concerns |
-| Bus | How it works, BUS-CALL-001, -002, BUS-STUCK-002, -003; an orderly stop and a start, BUS-RUN-001, -002, -004 | Naming handlers, "already handled", the few tries and the letter, what a stop saves, the warning after a crash |
+| Bus | How it works, BUS-CALL-001, -002, BUS-STUCK-002, -003; an orderly stop and a start, BUS-RUN-001, -002, -004 | Naming handlers, "already handled", the few tries and the letter, the unfinished list and its option, the warning after a crash |
 | Aggregates | Repeats and conflicts, AGG-REPEAT-001; Failures | A repeated request or fact is known by its id; refusals |
 | Management | Looking; Acting, MANAGE-REPLAY-001, -SEE-003, -SKIP-001 | Passes on a request and a retirement; shows and replays the letter; shows a purge that a crash cut off as behind |
 | Code generation | What an author declares | A wipe is a message that a handler declares |
