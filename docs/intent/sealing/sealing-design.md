@@ -87,7 +87,6 @@ coordinator that got the answer encrypts it and stores it. Nothing is compared o
 |---|---|---|
 | An event | In its stream's store, in the same write | By a shred, in every build; or with the stream, in a delete build |
 | A snapshot, a kept entry | Beside it; for an entry kept only in memory, there, encrypted | When it is replaced |
-| A message in a letter | With it | With it |
 | A message sent directly | In the sender's store, saved before sending, under the handler and the event it answers | When the handler's position moves past that event, or the event's stream is deleted |
 
 *Example.* Customer 7's email is stored with its event, in Customer's store. A policy is given the event and answers
@@ -125,9 +124,9 @@ does not bring it back, the way out is to shred its subject: the value then read
 cost is every other value of that subject.
 
 **While one of them is away**, or if the platform supplied no key store, an event that holds a sensitive value waits, with
-what follows it in its stream, an alert and no letter, and goes on by itself. So does an event whose answer holds one
+what follows it in its stream, an alert and no dead letter, and goes on by itself. So does an event whose answer holds one
 while there is no key store. A caller is told to try again. A target that cannot fetch the values of a command or fact
-tells its sender the same, and after a few tries the message leaves a letter there.
+tells its sender the same, and after a few tries the event that led to the message goes on the DLQ there.
 
 ## Keys
 There is one key for each subject. The platform writes the key store, or takes one, and keeps it apart from the event store
@@ -150,17 +149,17 @@ still be read, and angzarr goes on by itself, as it does after a crash. The answ
 the same.
 
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,
-a few tries and a letter. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
+a few tries and a dead letter. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
 1. has the key destroyed, if it still lives `[proposed]`. So a crash or an absent key store cannot lose a shred, and no
    value is deleted while its key lives. While the key store is away the coordinator
-   waits, without a letter, and goes on by itself (Bus);
+   waits, without a dead letter, and goes on by itself (Bus);
 2. records the shred event in each stream whose events held a value of the subject, ended ones included. The event's id is made from the request, so a try after a crash adds none twice. The same write deletes
    the values, and drops a snapshot that held one, since its state may have worked something out from it;
-3. deletes what its entries, messages and letters have of the subject.
+3. deletes what its entries and messages have of the subject.
 
 **Telling the handlers.** Each handler of such a stream is given the shred event in its order, and erases its own
 copies. If the events that it follows hold marked fields and its author wrote nothing for a shred, it fails, with a
-letter (Code generation). Where they hold none, unwritten code does nothing and the position moves on `[proposed]`.
+dead letter (Code generation). Where they hold none, unwritten code does nothing and the position moves on `[proposed]`.
 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled
@@ -171,16 +170,16 @@ unreadable.
 **Afterwards** nothing new can be encrypted for that subject; the application gives a new id to whatever comes back.
 If a command's events need a new value for that subject, the command gets angzarr's own error, which is final and says
 why; a handler that sent the command is told as of a refusal `[proposed]`. If a handler's own answer holds a new value
-for that subject, that is the handler's error, except in a fact, which is treated as below. A command that was on its
+for that subject, that is the handler's error, in a fact too (below). A command that was on its
 way is given to the logic with the value erased. So is an old event that its upcaster turns into one with a sensitive
 value.
 
 **A late fact**, such as a payment reported after the shred, is rejected by angzarr, not by the business logic. The
 coordinator that cannot encrypt its value rejects it, or the target, if the key went while the fact was on its way. The
-sender is told that sending it again does not help. The fact is kept as a letter without the value, a client's too, with
-an alert, and the same fact again is the same letter. A handler's fact leaves the letter with that handler, and the
-event counts as handled `[inferred]`. An operator who replays the letter has the fact recorded with the value erased,
-and so is what the aggregate's own logic adds for that subject `[inferred]`; one who deletes it lets the fact go.
+sender is told that sending it again does not help. A client still holds its fact, and may send it with the value erased.
+A handler's fact is a permanent failure of the event that led to it, which goes on the DLQ (Bus). When that event is given
+again, the values of that subject read as erased. A handler that passes one on sends the fact with the value erased, and
+it is recorded; one that makes a new value for that subject fails until it is corrected `[proposed]`.
 
 **What is left.** No encrypted bytes stay but in backups and copies, and in space not yet overwritten. If an older key
 store is put back, a value whose bytes are still there can be read again; one whose bytes are gone counts as lost, and
@@ -197,7 +196,7 @@ that follows *Shreds*.
 
 ## What a shred cannot reach
 The author must keep these free of sensitive data, or erase them when given the shred event:
-- unmarked fields, a root, and an application's own error texts, which end up in letters and logs;
+- unmarked fields, a root, and an application's own error texts, which end up in dead letters and logs;
 - an event from before its field had a mark. It reads as erased if an upcaster makes it sensitive, but the text stays in
   the store, and its stream is not told. Only deleting the stream removes it;
 - what a projector published or keeps in its own storage, and what a reactor sent outside. The value can no longer be
@@ -219,15 +218,15 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Every coordinator follows one stream of shreds | A register of components, and a reactor that calls them all | It needs nothing of its own to go on after a failure. The cost: angzarr cannot say whether all have done it. |
 | The shred event stands in every stream concerned | In one place, each handler working out what it concerns | It arrives in order, like any event. The cost: a write for each stream. |
 | A shred only by the management call | A message that a handler declares, as for a delete | One handler's mistake could erase many subjects for good. |
-| Reject a late fact, and keep it as a letter | Record it at once with the value erased; have its stream wait | An operator decides whether it is kept. The cost: a replayed fact stands after later ones. |
+| Reject a late fact; a handler's event that led to it goes on the DLQ `[proposed]` | Record it at once with the value erased; keep the fact itself as a dead letter | It fails like any other message, and the sender decides what is sent instead. The cost: the handler's stream waits until the event is handled, and a client's fact is recorded only if the client sends it again. |
 
 ## Relies on
 - **Aggregates**: a message's id (AGG-REPEAT-001); an ended stream takes the shred event (AGG-OVER-001); rejected
   facts (AGG-DECIDE-002, AGG-FAIL-001); dropped snapshots (AGG-STATE-001, -002).
-- **Bus**: positions, tries, letters and waiting (BUS-ORDER-003, BUS-STUCK-001, -002).
+- **Bus**: positions, tries, the DLQ and waiting (BUS-ORDER-003, BUS-STUCK-001, -002).
 - **Handlers**: the shred event (HANDLER-SHRED-001); a lookup opens values (HANDLER-READ-002).
 - **Store**: values and index are saved, moved and overwritten (STORE-KEEP-002, STORE-MOVE-001, STORE-DELETE-002).
-- **Management**: the call that shreds, *What is behind*, letters (MANAGE-SEE-003, MANAGE-REPLAY-001).
+- **Management**: the call that shreds, *What is behind* (MANAGE-SEE-003).
 - **Code generation**: the mark, and `Sealed` (GEN-SEALED-001).
 - **Platform and transports**: the key store, connections and TLS, who may shred, look or fetch, where *Shreds* runs
   (PLATFORM-CALL-001, PLATFORM-READ-001).

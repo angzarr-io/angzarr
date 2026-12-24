@@ -70,7 +70,7 @@ declared for that handler. A fact's function has no way to refuse.
 
 **A shred, a delete and an end** reach every handler of the stream. Where an event that a handler follows holds a marked
 field, its generated interface has a function for the shred, which fails with "unimplemented" until the author writes
-it. The project builds, and the first shred leaves a letter and an alert. This default is generated code, not a starter
+it. The project builds, and the first shred leaves a dead letter and an alert. This default is generated code, not a starter
 file, so it is there too when a marked field comes later. A delete, an end, and a shred where no followed event holds a
 marked field are passed over if nothing is written for them `[proposed]`.
 

@@ -87,6 +87,8 @@ A message travels with its **cover**, which says which stream it belongs to: the
 
 An event is known by its cover and its number in the stream, its **sequence**. A command or fact has no sequence yet, so it carries an **id**: the same id is the same message again, and is not applied twice. How far a handler has got in a stream is its **position**. A sender may give its command a **correlation** id, and every message and event that follows from it carries the same one. It shows what belongs together.
 
+What a handler failed on goes on the **DLQ**, short for dead letter queue. Each entry is a **dead letter**: the event itself, or a handler's delete that could not be done, with the cause.
+
 | Message | Means | Can it be refused? |
 |---|---|---|
 | **Command** | a request to an aggregate to do something | yes |
@@ -177,10 +179,10 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 |---|---|---|
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors) | Business reactions; choosing where their messages go | Delivery, order, retry |
-| **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
+| **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry; its DLQ, with listing and replay | Carrying bytes; business meaning |
 | **Platform and transports** (in process, gRPC, NATS) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
-| **Management** | What an operator does: look, replay, backfill, suspend, delete a stream, and ask for a shred | Anything automatic |
+| **Management** | What else an operator does: look, backfill, suspend, delete a stream, and ask for a shred | Anything automatic |
 | **Editions** (planned; only their name is built in now) | A what-if on changed data: where it diverges, what it changed, what stands in for the outside | Other business logic; accepting its outcome |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
 | **Sealing** | Keeping sensitive values apart from their messages, encrypted for their subject, so that destroying the subject's key erases them | Holding the keys |
@@ -236,15 +238,15 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transient or permanent
-A **transient failure**, or transient, passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **permanent failure** does not pass until someone acts, such as a fault in the business logic or an event whose content cannot be decoded. A permanent failure at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
+A **transient failure**, or transient, passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **permanent failure** does not pass until someone acts, such as a fault in the business logic or an event whose content cannot be decoded. A permanent failure at once, and a transient after those tries, puts the event on the DLQ with its cause, and is alerted as loudly as angzarr can. The event goes there itself, though the store still has it, so that who watches sees event and cause in one place. The bus manages its DLQ, and a dead letter leaves it by itself once it is handled. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
 
-While something that every event needs is away, such as a handler's own store or its business logic, no letters are written: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A permanent failure or a crash met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
+While something that every event needs is away, such as a handler's own store or its business logic, nothing goes on the DLQ: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A permanent failure or a crash met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
 
 ### Order over progress
-After a failure the handler's position stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person replays its letter; the platform can also have letters of transients tried again by age. Other streams go on. Only when 128 streams of one handler, a number that the platform can change, are stopped by permanent failures or crashes is the whole handler suspended, until a person resumes it: then most likely the release is wrong, and not one stream. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a permanent failure, each new event asks for the failed one again.
+After a failure the handler's position stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person has its dead letter put back (a **replay**); the platform can also have dead letters of transients put back by age. Other streams go on. Only when 128 streams of one handler, a number that the platform can change, are stopped by permanent failures or crashes is the whole handler suspended, until a person resumes it: then most likely the release is wrong, and not one stream. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a permanent failure, each new event asks for the failed one again.
 
 ### Components communicate by passing messages
-Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate, by a gRPC call to its coordinator, and the answer comes back the same way: accepted, or refused. If the target is away, the message is tried a few times and then leaves a letter. Sending commands through a broker was the alternative; every aggregate would need a queue of its own, and a way back for refusals.
+Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate, by a gRPC call to its coordinator, and the answer comes back the same way: accepted, or refused. If the target is away, the message is tried a few times, and then the event that led to it goes on the DLQ. Sending commands through a broker was the alternative; every aggregate would need a queue of its own, and a way back for refusals.
 
 ### The coordinator has the final say
 Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.

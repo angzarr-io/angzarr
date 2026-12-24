@@ -25,9 +25,9 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | Open stores, and a means to back one up if wanted | Keeps events and each handler's records, which may be in different stores |
 | A key store, if a component marks a field as sensitive | Encrypts and opens the marked values. Without it only what holds such a value waits, with an alert |
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
-| The bus's options: that the unfinished list is not saved, or for which handlers in other processes it is saved too; the age at which letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | The list is saved unless the platform says otherwise, and then in every process that writes to that store; no age is set; the number is 128 |
+| The bus's options: that the unfinished list is not saved, or for which handlers in other processes it is saved too; the age at which dead letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | The list is saved unless the platform says otherwise, and then in every process that writes to that store; no age is set; the number is 128 |
 | A start time for a handler that sends, publishes or acts, when it is added to an application with history: a fixed date, the same at every start `[proposed]` | Gives it nothing that is older |
-| Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values leaves a letter |
+| Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values cannot be recorded, and the event that led to it goes on the DLQ |
 | A publisher, for a projector that publishes | Hands it what is to be published |
 | The address of the admin application, if there is one | Makes each component known to it |
 | Tasks to run on, a clock with its timer, random numbers, files | Never makes its own. |
@@ -36,7 +36,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 
 Whatever is needed and missing stops the start, but for a key store; what is optional is off until given.
 
-**The App** is the one type through which an application is built, called and stopped. It also loads a stream, gives a digest of a state, works on letters, and says whether something is shredded or deleted. What lies beneath it is not offered.
+**The App** is the one type through which an application is built, called and stopped. It also loads a stream, gives a digest of a state, lists the DLQ and puts dead letters back, and says whether something is shredded or deleted. What lies beneath it is not offered.
 
 ***Shreds***, the small aggregate that records shreds (Sealing), is added by the App if a component marks a field, in the store that the platform gives it, unless the platform names where it is `[proposed]`. Distributed, the platform always names it, and it is one of the aggregates followed. It is kept for as long as a store holds sensitive values `[proposed]`.
 
@@ -77,7 +77,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 
 **What a call says.** With each message comes its stream, its sequence once it has one, its correlation if it has one, the message that caused it, and the time when it was recorded or, for a command or fact, accepted. So the logic needs no clock, and decides the same when it is asked again.
 
-**What a failure means.** A transient is what the logic itself calls one, or a crash, a hang past the platform's time, or, for a command or fact, logic that could not be reached. An event is then not given at all, and waits without a letter (Bus). All else is permanent, an answer that is not fit to be recorded included.
+**What a failure means.** A transient is what the logic itself calls one, or a crash, a hang past the platform's time, or, for a command or fact, logic that could not be reached. An event is then not given at all, and waits without a dead letter (Bus). All else is permanent, an answer that is not fit to be recorded included.
 
 **A child** is told where to listen, and is given work once it says that it is ready, by gRPC's standard health service. While it says "not ready" it is left running and counts as not reached. If it ends, or misses several health checks in a row, it is ended and launched again. The pauses between tries grow up to the platform's limit, and begin short again once it has stayed well for as long as the longest; after a few quick tries each one alerts. A single call that hangs does not end a child that still answers its checks. The end of its input tells a child that the program is gone, and it ends too, unless it is wholly blocked.
 
@@ -123,7 +123,7 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 | A store is lost until a restart; a write of our own never ends | yes | no |
 | Not yet started; stopping | no | yes |
 | The business logic of none of its components can be reached `[proposed]` | no | yes |
-| Stores, one or all, are full, away, damaged, busy, or held by another process; some components, or the key store, cannot be used, so only calls that need those fail; an upcaster is away; a handler is behind, suspended or disconnected, or has letters | no | no |
+| Stores, one or all, are full, away, damaged, busy, or held by another process; some components, or the key store, cannot be used, so only calls that need those fail; an upcaster is away; a handler is behind, suspended or disconnected, or has dead letters | no | no |
 
 **A store never makes a process unready.** It answers "try again", alerts, and the work that waits is tried again with growing pauses (Store). It is unready while the logic of all its components is gone, since angzarr sees by itself when that comes back, and needs no call for it. Sensitive values are fetched even then, so a deployment routes the management port to a process that is not ready too `[proposed]`.
 

@@ -135,7 +135,7 @@ stays due.
 
 ## Failures
 A client's command or fact that is malformed, or meets a failure, records nothing. The client is told, and told whether
-sending it again may help: yes for a transient, no for a permanent failure. It still holds its message, so no letter is written. A permanent failure
+sending it again may help: yes for a transient, no for a permanent failure. It still holds its message, so nothing goes on the DLQ. A permanent failure
 or a crash also raises an alert, since it will most likely meet every client and none may say so. angzarr does not try again on the client's
 behalf.
 
@@ -146,9 +146,9 @@ behalf.
   second call is started for its stream, and the sender is told to try again `[proposed]`.
 - **A shredded subject.** A command whose events need a new value encrypted for one, or a fact that does, gets
   angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal `[proposed]`.
-  Such a fact is kept as a letter, a client's too (Sealing).
-- **A handler's message** has nobody waiting. A permanent failure leaves a letter with its sender's coordinator at once, a transient
-  after a few tries (Bus). Sensitive values that cannot be fetched are a transient.
+  For a handler's fact it is a failure of the event that led to it (Sealing).
+- **A handler's message** has nobody waiting. The event that led to it goes on the DLQ of its sender: at a permanent failure at once, at a
+  transient after a few tries (Bus). Sensitive values that cannot be fetched are a transient.
 
 ## Ended and deleted streams
 **A stream is ended** by a person, or by its aggregate with the last event of an answer. Its events stay, and shreds are
@@ -211,7 +211,7 @@ what could be read of it, never with a sensitive value.
 | A snapshot every 100 events, unless the platform says otherwise | At every write | A large state is not written again each time. The cost: a command reads up to 99 events besides, and they travel to the business logic. |
 | Drop a snapshot at any other version | Only at a new minor version | An author who forgot to raise it would get a wrong state in silence. The cost: each stream is read whole once after every release. |
 | A snapshot's own failure is only logged | Fail the command | The cost: a stream whose snapshot always fails is read ever longer. |
-| Logic that crashes is a transient | Permanent, after a count of crashes | A handler's message leaves a letter anyway. One that a client meets is alerted, like a permanent failure. |
+| Logic that crashes is a transient | Permanent, after a count of crashes | A handler's message puts the event that led to it on the DLQ anyway. One that a client meets is alerted, like a permanent failure. |
 | The logic never reads outside | It may read, but not write | The same question gets the same answer, in a test, a second try or an edition. The cost: whoever sends the command has to ask first. angzarr cannot check that an author keeps to it. |
 | Answer with all events at once | Decide in steps | The coordinator cannot see steps, and one answer is easier to check. |
 | A text form beside the cover | The cover as a string on the wire; `?edition=trial` | A message needs no parsing, and shells take `?` for a pattern. |
@@ -219,7 +219,7 @@ what could be read of it, never with a sensitive value.
 ## Relies on
 - **Store**, *Writing*, *Deleting a stream* (STORE-DELETE-001): one whole write, only on what was read; the mark of a
   delete.
-- **Bus**, *How it works* (BUS-STUCK-002, BUS-CALL-001): letters for handlers' messages; waiting for handlers.
+- **Bus**, *The DLQ*, *A caller who waits* (BUS-STUCK-002, BUS-CALL-001): what follows when a handler's message fails; waiting for handlers.
 - **Handlers**, *Deletes, ends and shreds*: which deletes a handler may send, and what it hears of them.
 - **Sealing**, *The shred* (SEAL-SHRED-002, -005): shred events; late commands and facts.
 - **Platform and transports**, *Business logic, wherever it is*: what counts as a transient; how an upcaster is described.

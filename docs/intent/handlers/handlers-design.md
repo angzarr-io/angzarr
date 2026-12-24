@@ -43,15 +43,15 @@ to any stream, the one whose event it answers included. angzarr does not look fo
 sees to that.
 
 **A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
-is an alert, no letter, and the event counts as handled `[proposed]`. One such target must not stop a handler that serves all.
+is an alert, no dead letter, and the event counts as handled `[proposed]`. One such target must not stop a handler that serves all.
 
 **A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
 with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
 error, because angzarr never corrects the number, and for a command that its target cannot record because the subject of a
 value was shredded (Sealing). If this call fails, the whole event is handled again later. The refusal may then be told
 twice, or the command be accepted the second time and stand beside what was sent to undo it. The logic is not told that the
-target stream has ended or was deleted; that leaves a letter (Bus). Nor is it told of a rejected fact, one that needs a new
-value for a shredded subject (Sealing); its letter tells the operator.
+target stream has ended or was deleted; that raises an alert, and the event counts as handled (Bus). Nor is it told of a
+rejected fact, one that needs a new value for a shredded subject; the event that led to it goes on the DLQ (Sealing).
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
 logic is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages
@@ -59,7 +59,7 @@ and a new entry. Without an answer nothing is done, and that is an ordinary fail
 may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
 So the act is handed a key, the same for every try of one event, by which the outside can recognise it.
 
-**A reactor does one act for each event.** Two acts are two reactors, each with a key, tries and letters of its own, so that
+**A reactor does one act for each event.** Two acts are two reactors, each with a key, tries and dead letters of its own, so that
 one can fail without the other. If the second must follow the first, it follows an event that the first one's message led to.
 
 **An act that takes long is only started.** While a reactor acts, its stream waits, and at the platform's deadline the call is
@@ -97,7 +97,7 @@ policy. When an integration aggregate has a fact handler for another aggregate's
 aggregate, wraps each such event as a fact, and gives it to its own aggregate.
 
 - It is a policy like any other, through the same interface; only, the coordinator of the aggregate that is fed runs it.
-  Order, tries, letters and the position are a policy's.
+  Order, tries, dead letters and the position are a policy's.
 - Nothing is declared: it follows from the handler. The aggregate's generated page lists the foreign events it takes,
   since a change of such an event reaches this aggregate too.
 - The fact's id comes from the event `[proposed]`. The root is the event's correlation id `[proposed]`.
@@ -123,7 +123,7 @@ catch-up makes it act on them again. Only an event whose handling a crash cut of
 done?* is asked first. A reactor without an entry has to ask the outside, or be idempotent.
 
 **Loading.** A projector's missing entry is made by giving it the stream again from where it began. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The
-lookup that asked for it gets the error, with an alert. An event that needed it has failed, like any other: its letter's
+lookup that asked for it gets the error, with an alert. An event that needed it has failed, like any other: its dead letter's
 cause names the event on which the load failed `[proposed]`. The next event or
 lookup begins the load again.
 
@@ -168,7 +168,7 @@ for messages already taken.
 last: it is saved together with the position, and sent when every other message of the answer has been dealt with, after a
 crash too `[proposed]`. It states no sequence, and the logic is not told what became of it. *No such stream* and *deleted
 before* count as done. A build that cannot delete does not send it, and logs that; if only the target's build cannot, that
-leaves a letter `[proposed]`, which an operator may delete, and the unsent delete with it (Management).
+leaves a dead letter `[proposed]`, which stays until a build that can delete has done it (Bus, *The DLQ*).
 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
 Nothing is cleared.
@@ -189,8 +189,8 @@ connects again, if the saved list or a broker holds the stream for it, or else w
 | angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
 | angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
-| What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a process manager, a saga) | Such a kind sends on a decision that is not saved yet; after a crash or a letter it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
-| Wrapped events are a policy, run by the coordinator of the aggregate that is fed | A way into the aggregate of their own | Order, tries, letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
+| What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a process manager, a saga) | Such a kind sends on a decision that is not saved yet; after a crash or a failure it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
+| Wrapped events are a policy, run by the coordinator of the aggregate that is fed | A way into the aggregate of their own | Order, tries, dead letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
 | A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
 | A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |

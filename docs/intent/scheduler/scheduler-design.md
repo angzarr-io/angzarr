@@ -60,7 +60,7 @@ flowchart LR
 | `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired`, if the alarm is still as that event set it; else no event is recorded |
 
 **Setting and cancelling are never refused** `[proposed]`. A missing instant or name, or an unreadable target, is a permanent failure
-of the sender, with a letter and an alert. The target is written in the short form, `order/<uuid>`. The long form, with
+of the sender: the event that led to it goes on the DLQ, with an alert. The target is written in the short form, `order/<uuid>`. The long form, with
 `angzarr:` in front, is such a failure too `[proposed]`: it would lead to a second stream for the same target.
 
 **Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads
@@ -104,7 +104,7 @@ option on, and turns on the second. The scheduler runs without them too, at the 
 | Option | Where | Without it |
 |---|---|---|
 | **The unfinished list is saved**, as it is unless turned off | in the scheduler's program, and wherever the setting policies run or their events are recorded | A stop or a crash can lose an alarm at any step, with only a general warning at the next start |
-| **Letters of transients put back by age** | where the setting policies run, and where Delivery runs | If the scheduler or a target is away for longer than a few tries, the message waits for an operator |
+| **Dead letters of transients put back by age** | where the setting policies run, and where Delivery runs | If the scheduler or a target is away for longer than a few tries, the event that led to the message waits for an operator |
 
 **The list's storage.** The list has a file or connection of its own, never the event store's file (the store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
