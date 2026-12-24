@@ -29,7 +29,7 @@ letters.
 ```mermaid
 flowchart LR
   commit[A commit in this process] --> list
-  grpc[gRPC feed] --> list
+  grpc[The same, over gRPC] --> list
   nats[NATS] <-->|"done, or again later"| list
   op[An operator] --> list
   list[Streams to look at] --> turn[One turn on one stream]
@@ -73,6 +73,11 @@ the gap, the order, the few tries, and the letter again if it fails. If the posi
 is given. A backfill does the same for one stream, or for each that it finds behind, letter or not; a resume is a
 backfill of what was suspended. Whoever asks and wants the outcome waits as any caller does. Only a skip is another
 act: it moves the position past one event, for good.
+
+**Put back by age** `[proposed]`. The host may set an age, and none is set at first. A transient's letter whose last
+failure is that old is then put back on the bus as an operator would do it, again and again until it is handled. A
+bug's never is. This needs one thing more than a replay: a look through the letters from time to time, on the host's
+clock.
 
 **A letter is dealt with** once the position has reached its event, by whatever way. It is then flagged as processed,
 and stays until an operator deletes it. To delete a letter changes nothing else: it is not a skip `[proposed]`. A
@@ -122,9 +127,10 @@ coordinator for the place, writes, and then tells each one the sequences, or tha
 the place back. What it tells is a hint like any other. One that does not answer does not hold up the write: the
 caller is given an error for it, and it hears of the events as if nobody waited.
 
-**Start and stop.** A start looks for nothing: each stream goes on at its next event. Only an outbox is read. At a
-stop the bus works for the time the host allows, cuts off what still runs, the few tries of an event included, and
-names to the host every stream that it knows is left. Nothing is saved for them: they are behind `[proposed]`.
+**Start and stop.** A start looks for no stream: each goes on at its next event. Only an outbox is read, and the
+letters if they are to be put back by age. At a stop the bus works for the time the host allows, cuts off what still
+runs, the few tries of an event included, and tells the host, with a warning in the log, every stream that it knows is
+left. In process nothing is saved for them: they are behind. A broker brings its events again.
 
 **What an operator sees.** The letters, and on asking, which streams are behind, with or without a letter. A handler
 reports how many letters it has that are not processed, and whether it is suspended or disconnected. A letter makes no
@@ -135,20 +141,24 @@ handler and no process "not ready" `[proposed]`.
 A transport connects, and connects again until it succeeds, with an alert at every failed try after a few quick ones.
 It carries events, turns them to and from bytes, keeps no positions and decides nothing.
 
-| | In process | gRPC feed | NATS |
-|---|---|---|---|
-| Who uses it | A handler beside the store | A handler in another process, without a broker | Handlers in other processes, through a broker |
-| How the bus hears | Each commit names its streams | The store's owner sends each commit | A durable consumer for each handler, named by the host |
-| Events it missed while away | Not sent later | Not sent later | Delivered, unless older than the host lets NATS keep them |
+| | The in-process bus | A broker: NATS |
+|---|---|---|
+| Who uses it | A handler beside the store; or in another process, which hears the same bus over a gRPC connection | Handlers in other processes |
+| How a handler hears | Each commit names its streams; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the host |
+| Durable | No | Yes, as every broker transport must be |
+| Events a handler missed while away or cut off | Not sent later | Brought again, unless older than the host lets the broker keep them |
 
-**Only NATS is answered.** "Done" means the bus is now responsible: the event is handled, its stream's letter is
+**A broker must be durable**: it keeps an event for each handler until that handler's coordinator says "done". Every
+broker transport, NATS or a later one, has to pass the same shared tests.
+
+**Only a broker is answered.** "Done" means the bus is now responsible: the event is handled, its stream's letter is
 saved, or the handler is suspended there. Otherwise, a stop included, the answer is "again later". A copy too damaged
 to say which stream it is of is "done", with an alert: to bring it again would not mend it. That is the one exception.
 What sends events to NATS is a part of angzarr, not a component, and may carry any aggregate.
 
-**What can be left behind without a letter.** What was committed while a gRPC handler was away, before a handler was
-added, or by a second process on the same store; what NATS dropped for its age; and what a crash or a stop cut off. It
-waits for the stream's next event, or for an operator.
+**What can be left behind without a letter.** What was committed while a handler over gRPC was away, before a handler
+was added, or by a second process on the same store; what a broker dropped for its age; and what a crash or a stop cut
+off. It waits for the stream's next event, or for an operator.
 
 ## The outbox
 
@@ -174,7 +184,9 @@ leaves room for a backend that cannot join the store's write.
 | A replay is only a hint that the stream has something to do | A way of its own, which gives the handler the letter's event | It could pass the order, or meet a turn on the same stream. The cost: the events behind it are given too, wanted or not. |
 | Few tries, one number for the application `[proposed]` | A number for each handler or target | There is little to tune in a few seconds. |
 | No letters while what every event needs is away `[proposed]` | A letter for each event | One failure would leave thousands of letters, and the store that keeps them may be what is away. The cost: a crash meanwhile leaves the noted streams behind without one. |
-| A stop saves nothing for what is left `[proposed]` | A letter for each stream; a saved list | A stop would need time for it, and a crash leaves the same. The cost: what a stop cuts off waits for its stream's next event, unless a broker brings it again. |
+| Every broker transport is durable, and the in-process bus is not | Save what a stop leaves in process too; allow a broker that forgets | A stop would need time for it, and a crash leaves the same. A broker is there to outlive a process. The cost: in process, what a stop cuts off waits for its stream's next event or an operator. |
+| A handler in another process without a broker hears the in-process bus over gRPC | A bus of its own | One bus fewer, and the same rules. The cost: what is committed while it is away is not sent later. |
+| A transient's letter may be put back by age, if the host sets one `[proposed]` | Never by itself; always | A quiet stream then mends without an operator. The cost: each time that fails alerts again; after a long outage many come back together; and what fails for ever, as logic that always crashes, is tried for ever. |
 | A resume looks for what is behind `[proposed]` | Save each stream that waits | Nothing is written meanwhile. The cost: the resume of a whole aggregate compares every stream of it, once. |
 | Read the store from the position | Keep and sort arriving events in memory | One mechanism covers gaps, repeats and order. The cost is reading the store. |
 | Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. |
