@@ -59,10 +59,6 @@ ever.
 wait for what each makes of the events (Bus). Each one named must follow this aggregate; that is checked before anything
 runs.
 
-**Without waiting.** In one process a sender may ask to learn only that its command was handled. A refusal or a sequence
-error then stands in the log line alone; a malformed command or a failure is told. Between processes this call is not
-implemented, because nobody should come to rely on what it cannot give there.
-
 ## Repeats and conflicts
 Every command and fact has an id. Once a message is found well formed, its id is looked up in its stream, before
 anything else is judged. If it is there, this is the same message again, whatever its content. Nothing runs, and the
