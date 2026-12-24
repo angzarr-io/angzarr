@@ -19,7 +19,7 @@ as `@AGG-...`.
 | **Expected sequence** | The sequence at which a command's sender believes the stream's next event will land. Optional. |
 | **Conflict mode** | What a type of command wants done when it is outdated: the stream has moved past its expected sequence. |
 | **Ended** | Said of a stream or a fork that takes no new command or fact, because a person or the aggregate itself said so. Its events stay, and a shred is still recorded. |
-| **Wiped** | Said of a root whose events were removed, in a purge build. It never starts again. |
+| **Wiped** | Said of a stream whose events were removed, in a purge build. It never starts again. Wiping a root's main history wipes its forks too; one fork can be wiped alone, with the forks made from it. |
 
 ## From arrival to answer
 ```mermaid
@@ -45,19 +45,21 @@ is recorded, and the sender is given the reason, as a message of its own type. *
 expected sequence, and the business logic may not refuse it: that is its bug. It may record that the fact does not fit.
 The errors below meet a fact too. **Declared.** An aggregate says which commands and facts it takes, which events each
 may record, and which refusals it may give. An answer outside that is its bug, and nothing is recorded: a wrong event
-would stay for ever. **Waiting for more.** A client may name projectors whose result it also wants. The bus brings it;
-this part only checks that the projectors named follow this aggregate, before anything runs. No call waits for other
-handlers. **Without waiting:** in one process that call is handled as one that waits, but its sender learns only that it
-was handled; a refusal is in the log line alone. It is told if the command was malformed or met a failure. Between
-processes it is answered as not implemented. No aggregate has a queue.
+would stay for ever. **Waiting for more.** A client may name handlers of any kind and wait for what each makes of the
+events. The bus brings it; this part only checks that each one named follows this aggregate, before anything runs. A
+handler that is not named is not waited for. **Without waiting:** in one process that call is handled as one that waits,
+but its sender learns only that it was handled; a refusal or a sequence error is in the log line alone. It is told if
+the command was malformed or met a failure. Between processes it is answered as not implemented. No aggregate has a
+queue.
 
 ## Repeats and conflicts
 Once a message is well formed, its id is looked up before anything else is judged. The same id is answered as already
 applied, with the events it recorded, even if the stream has since moved on or ended, and whatever its content. If the
-call names a projector, it waits only if that projector has yet to handle those events; otherwise it is told that the
-projection is unavailable. An id counts within one stream, and a fork is a stream with ids of its own. The recorded
-events are the only memory of ids: what was refused, or recorded nothing, is decided afresh. A sender that chooses no id
-is given one, but it cannot use that to repeat a call whose answer it never saw. A handler's id is the same each time.
+call names a handler, it waits only if that handler has yet to handle those events; otherwise it is told that they are
+already handled, without the result. An id counts within one stream, and a fork is a stream with ids of its own. The
+recorded events are the only memory of ids: what was refused, or recorded nothing, is decided afresh. A sender that
+chooses no id is given one, but it cannot use that to repeat a call whose answer it never saw. A handler's id is the
+same each time.
 
 | Conflict mode | What an outdated command meets |
 |---|---|
@@ -78,24 +80,27 @@ current form by the upcaster when it is met; what is stored is never changed. On
 then told apart by its part, beside the sequence. An event the business logic knows but does not use for its state is
 passed over, because its author chose so. An event that must be read, but is of a type this release does not know or
 cannot be read, stops the decision. One that a usable snapshot already covers is not read. A shredded value reads as
-erased, in an event and in a snapshot, and stops nothing.
+erased, in an event and in a snapshot, and stops nothing. Nor does angzarr's own event that says so, which no aggregate
+need declare.
 
 ## Failures
 A client's command or fact that is malformed or meets a failure records nothing. The client is told, and told whether
 sending it again may help: yes for a transient, no for a bug. It still holds its message, so nothing is saved, but the
-log line says so. A bug also raises an alert, so that it is seen even if the client says nothing. angzarr does not try
-it again on the client's behalf `[inferred]`. A call cut short before its write records nothing; once the write has
-begun it is finished, and the same id finds it. A handler's message that fails is tried again or alerted by its sender's
-coordinator (the bus).
+log line says so. The one exception is a fact that needs a value of a shredded person (Sealing). A bug also raises an
+alert, so that it is seen even if the client says nothing. angzarr does not try it again on the client's behalf. A panic
+in the business logic is a bug; a process that dies or hangs is a transient. A call cut short before its write records
+nothing; once the write has begun it is finished, and the same id finds it. A handler's message that fails is tried
+again or alerted by its sender's coordinator (the bus).
 
-## Forks, ended streams and wiped roots
+## Forks, ended and wiped streams
 A stream is forked when someone asks, at a stated point. The parent is the main history or another fork. The fork reads
 its parent's events up to there, then its own. It holds the personal data it inherits, so a shred reaches it too
 (Sealing owns the index). Nothing done in it reaches the parent, which knows nothing of it. A message to a stream not
-forked in that edition is an error. A fork of an ended stream is live: the end is its parent's. A person can end a
-stream or a whole fork; an aggregate can end its own stream, as the last event it records. An ended or wiped stream
-answers every new command and fact with an error that says which, before the business logic. Handlers are told of both
-(the bus). Wiping itself is Management's.
+forked in that edition is an error. A fork of a stream that was ended, or is ended later, is live: the end is its
+parent's. A person can end a stream or a whole fork; an aggregate can end its own stream, as the last event it records.
+An ended stream still records that a person's data in it was shredded. An ended or wiped stream answers every new
+command and fact with an error that says which, before the business logic. Handlers are told of both (the bus). Wiping
+itself is Management's.
 
 ## What is kept about each message
 Each event names what caused it, where that came from, and the version of the business logic that decided. **One log
@@ -107,14 +112,21 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 | Decision | Refused | Why |
 |---|---|---|
 | Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a refused command is decided afresh. |
-
-| The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
-| Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
-| Snapshot in the events' write | A second write | One write, never out of order. The cost: a snapshot failure fails the command. |
 | Trust an id | Compare the contents too | Simpler. The cost: an id used for a second, different command goes unnoticed. |
+| The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
+| One sequence error, whatever the mode, and no limit on how much the sender had not seen | An error of its own for a declared conflict; a limit after which every command is an error | The sender does the same in each case: read again, decide again. |
+| Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
+| Drop a snapshot at each new minor version | Keep it while its kind of state fits | A release may mend a sum, and an old snapshot would carry the mistake on unseen. The cost: each stream is read whole once. |
+| Snapshot in the events' write | A second write | One write, never out of order. The cost: a snapshot failure fails the command. |
+| A bug alerts a person, though the client is told | Tell only the client | It will meet every client, and none may say so. |
+| Without waiting, tell the sender only that it was handled | Tell it of a refusal, or queue the command | An application must not rely, in one process, on what it would not get between processes. |
+| A stream can be ended | Only wipe it, or leave it open | Without it nothing could say that a fork is finished. |
+| Forks go on when their parent ends | End them with it | The parent knows nothing of its forks, and an aggregate that ends itself would stop every "what if" on it. The cost: a forgotten fork stays open. |
+| One fork can be wiped alone | Only a whole root | A "what if" can be erased without touching what is. |
+| Business logic answers with all its events | Decide in steps, each on the state after the last | The coordinator cannot see steps, and one answer is easier to check. |
 
 ## Relies on
 - A write lands only if the stream is where it was read, and wholly or not at all; a wipe leaves a sign that the root is
-  spent (Store). A handler's repeated message has the same id; its failures are tried again or alerted (Bus).
-- Business logic says whether its failure is a transient; a crash or a hang is one (Running business code).
-- Upcasters are described, connected and checked (Running business code). Declarations are generated (Code generation).
+spent (Store). A handler's repeated message has the same id; its failures are tried again or alerted (Bus). - Business
+logic says whether its failure is a transient; a process that dies or hangs is one (Running business code). - Upcasters
+are described, connected and checked (Running business code). Declarations are generated (Code generation).
