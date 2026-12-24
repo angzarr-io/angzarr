@@ -63,7 +63,7 @@ Each stream is reported as it ends, and one that fails does not stop the others.
 
 **Delete letters.** A letter can be deleted if it is processed, or if nothing else can settle it, as with a rejected fact that nobody wants recorded:
 its letter is the only copy. Any other delete is refused with "replay it or skip it". Otherwise a failure could vanish while its event is still to be
-handled `[proposed]`.
+handled.
 
 **Skip** gets a handler past an event that it can never handle: the next one on a stream, or one on which loading the handler's entry fails
 `[proposed]`. It can also give up a handler's saved delete. The operator names the event, since the handler may have moved on
@@ -74,7 +74,7 @@ since he looked. He is told beforehand:
 
 A skip waits for the call that is giving the event. If the handler did not answer in time and may still be working, the skip is made at once, and the
 operator is told that the event may still take effect. A stream's delete cannot be skipped: nothing waits behind it, and the handler would only look
-as if it had erased its copy `[proposed]`.
+as if it had erased its copy.
 
 **Backfill** gives a handler all that it is behind on, for one stream or for each. A handler that sends or acts does so for every old event since its
 start time, also on the streams it never began. So the operator is told their number first `[proposed]`. A stream that is suspended is left as it is.
