@@ -91,14 +91,16 @@ An event is known by its cover and its number in the stream, its **sequence**. A
 | **Fact** | something that already happened elsewhere, given to an aggregate to record | not by its business logic. In a few cases angzarr itself does not take it, for instance if the stream has ended |
 | **Event** | what an aggregate recorded; never changed | no |
 
-| Component | Its business logic | The outside world |
+| Component | Its business logic | What it does with the outside world |
 |---|---|---|
-| **Aggregate** | decides on commands, records events | may read it, never changes it |
-| **Projector** | builds a read model from events, or publishes them outside | only writes to it, and expects no answer |
+| **Aggregate** | decides on commands, records events | may read from it; never writes to it |
+| **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
 | **Policy** | turns an event of its aggregate into commands or facts for any other; remembers nothing | none |
 | **Process manager** | the same, across several aggregates and steps; remembers where it is. Elsewhere often called a saga | none |
-| **Reactor** | does something outside, then reports what it found | acts on it and hears back |
-| **Ingester** | turns an outside feed into facts | only reads it |
+| **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
+| **Ingester** | turns an outside feed into facts | reads from it; never writes to it |
+
+Nothing outside ever writes to a projector. It is given events only, by its coordinator, and readers only read what it built. What comes from outside enters as a command or a fact, to an aggregate.
 
 An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or kept entry into its current form, always one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
 
