@@ -95,6 +95,11 @@ is computed alike everywhere, and for good: another result would start a second 
 key must not be sensitive data: a root made from an email address points to its owner in every event, for ever, and no
 shred reaches it.
 
+**The parts of an id.** An author may mark the fields of a command or fact that say which one it is, as the field that
+names its stream is marked. A message sent without an id is then known by those fields alone (Aggregates). A sensitive
+field cannot be such a part, since its hash could be guessed. To change the marks of a released type is a break: a copy
+sent before and one sent after would count as two `[proposed]`.
+
 **The typed client** gives a caller one function for each command and fact. The caller names the root, and may state
 an id and, for a command, a sequence. A command's answer is accepted, with its events, or refused, with one of the
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
@@ -145,14 +150,14 @@ It is small: only what is the same in every generated file, or what a caller of 
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
 **An id is never random.** The library adds nothing that the caller left out. A command or fact without an id is given a
-hash of itself by the target's coordinator (Aggregates). So it can be sent again, by the caller or by gRPC, or built anew
+hash, of its marked fields or else of the whole, by the target's coordinator (Aggregates). So it can be sent again, by the caller or by gRPC, or built anew
 after a crash or by a second click, and is not done twice. A sequence that nobody chose is not added either, since it
 would be judged as if chosen.
 
 The text beside each generated function says: use the outside system's id, or one of your own, if there is one. Beside a
-command it adds: state the sequence you decided on, or an id, if the same command may rightly be sent twice. A message
-with a sensitive value is refused without an id, so for each command or fact type with a marked field, at any depth, the
-id is a required argument `[proposed]`.
+command whose type marks no part of an id it adds: state the sequence you decided on, or an id, if the same command may
+rightly be sent twice. Where a type has a sensitive field, at any depth, and marks no part of an id, the id is a required
+argument `[proposed]`.
 
 Reading events back needs no library: that is a plain gRPC service. Business logic is functions from values to values,
 so its tests need no helpers.
