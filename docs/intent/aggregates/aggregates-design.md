@@ -8,7 +8,7 @@ prefix: AGG
 An aggregate decides. It is given a command, and records events or refuses; or it is given a fact, and records it.
 This part covers everything from the arrival of a command or fact at the aggregate's coordinator to the answer. It
 does **not** decide who hears of the events (the bus), what a handler does with a refusal (Handlers), how bytes are
-kept or removed (Store), or who may send a command (the host). The words stand in the [high-level
+kept or removed (Store), or who may send a command (the platform). The words stand in the [high-level
 design](../../high-level-design.md). The rules are in the feature files, as `@AGG-...`. What `[proposed]`, `[open]`
 and `[inferred]` mean stands there too.
 
@@ -104,7 +104,7 @@ A command without an expected sequence, and every fact, is decided on the stream
 the stream conflicts with nothing, and is not shown.
 
 If another write lands first, the message goes back to the look for its id. It is decided again on the new state, up to
-a limit that the host sets; then its sender is told to try later.
+a limit that the platform sets; then its sender is told to try later.
 
 ## State, snapshots and old events
 **State** is built from the stream's events, in order. The business logic is given all of them in their current form, so
@@ -212,5 +212,5 @@ what could be read of it, never with a sensitive value.
 - **Bus**, *How it works* (BUS-STUCK-002, BUS-CALL-001): letters for handlers' messages; waiting for handlers.
 - **Handlers**, *Deletes, ends and shreds*: which deletes a handler may send, and what it hears of them.
 - **Sealing**, *The shred* (SEAL-SHRED-002, -005): shred events; late commands and facts.
-- **Host and transports**, *Business logic, wherever it is*: what counts as a transient; how an upcaster is described.
+- **Platform and transports**, *Business logic, wherever it is*: what counts as a transient; how an upcaster is described.
 - **Code generation**, *What an author declares*: the declarations.

@@ -48,7 +48,7 @@ are always given: a stream was deleted, a stream has ended, a subject was shredd
 wrote nothing for one, Code generation says.
 
 A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins at its first
-event, or at the first one since the handler's **start time**. That is a fixed date which the host sets, the same at
+event, or at the first one since the handler's **start time**. That is a fixed date which the platform sets, the same at
 every start. A handler that sends messages, publishes or acts on the outside gets one when it is added to an application with
 history; without it, it would act on every old event `[proposed]`.
 
@@ -74,8 +74,8 @@ hand. Otherwise the turn reads. Two cases need care:
 for sending. So a later event's message cannot overtake an earlier one's.
 
 **A failure.** A bug leaves a letter at once. A transient is tried a few times with short pauses, and then leaves a
-letter too. The host sets the number and the pause once for the whole application; it is three tries unless the
-host says otherwise `[proposed]`. The letter raises an alert, and the turn ends. The position stays before the
+letter too. The platform sets the number and the pause once for the whole application; it is three tries unless the
+platform says otherwise `[proposed]`. The letter raises an alert, and the turn ends. The position stays before the
 failed event. A projector's entry that cannot be loaded is a failure of the event that needed it; the letter's
 cause names the event on which the load failed `[proposed]`.
 
@@ -98,10 +98,10 @@ An operator who asks for one stream waits like any caller. Many streams take the
 and each is reported as it ends. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
 again `[proposed]`.
 
-**Put back by age** (BUS-STUCK-005). A host may set an age; none is set at first. A letter of a transient whose
+**Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. A letter of a transient whose
 last failure is that old is then put back on the bus, again and again until its event or message is dealt with. A
 bug's letter never is, nor that of a fact rejected for a shredded subject. The bus looks for such letters from time
-to time, on the host's clock.
+to time, on the platform's clock.
 
 **A letter is processed** when nothing is left that a replay could do. An event's letter is processed once the
 position has passed the event, in whatever way. A message's letter is processed once the message was taken, was
@@ -125,7 +125,7 @@ wait, there is an alert for each failed try to connect, no letter is written, an
 is back `[proposed]`. A broker is told "again later". What counts as away:
 - the handler's own store, also if the database says that its file is damaged, or its business logic; for what
   sends to a broker, the broker. Then everything waits.
-- the coordinator that keeps the events, or a sensitive value of one; or the key store, also if the host never
+- the coordinator that keeps the events, or a sensitive value of one; or the key store, also if the platform never
   supplied one. Then only the events wait that need it, with what follows them in their streams. Behind a broker,
   many that wait can hold back other streams too.
 
@@ -145,7 +145,7 @@ Logic that may hang, or bring its process down, belongs in a child process.
 
 **Suspended.** An operator can stop a handler on one stream, or on all streams of one aggregate. The suspension holds
 from the moment it is saved. Nothing is given or replayed there, but a skip is possible. The operator's answer names
-calls that may still be running when the host's time is up `[proposed]`. The resume finds which streams are behind
+calls that may still be running when the platform's time is up `[proposed]`. The resume finds which streams are behind
 and brings them up to date, those with a letter too `[proposed]`.
 
 **A caller who waits.** A call may name handlers of any kind and wait for their results.
@@ -167,9 +167,9 @@ not processed, and whether it is suspended or disconnected.
 
 ## Stops and crashes
 
-The unfinished list is kept in memory. A host chooses how much of it outlives the process.
+The unfinished list is kept in memory. A platform chooses how much of it outlives the process.
 
-**An orderly stop.** The bus works on for the time the host allows, cuts off what still runs, and tells the host
+**An orderly stop.** The bus works on for the time the platform allows, cuts off what still runs, and tells the platform
 which streams are left. Then each handler's coordinator saves its list in one write, with a mark that the list is
 **complete**. It adds its names to any that are there already `[proposed]`. A list fed by a broker is not saved,
 since the broker brings its events again.
@@ -183,7 +183,7 @@ A start that finds no mark warns that streams may have been left behind; an oper
 after a crash, or after a stop that could not save. A handler that has never run does not warn, nor does one that a
 broker feeds. If two copies of a handler share a store, the mark of one hides the crash of the other `[proposed]`.
 
-**Through a crash too** (BUS-RUN-005). A host may have the list **written through**; this is off at first. The write
+**Through a crash too** (BUS-RUN-005). A platform may have the list **written through**; this is off at first. The write
 that records an event, or deletes a stream, then also saves the stream's name for each handler. Both are saved or
 neither. The name is removed in the write that moves the position or saves the letter, unless a later event was
 recorded meanwhile. After a crash, the start goes on with the names and warns that the stop was not orderly.
@@ -194,8 +194,8 @@ recorded meanwhile. After a crash, the start goes on with the names and warns th
 | Removed | With the position | By one small write, when the handler's coordinator says up to which sequence it is done | With its position |
 | What it gains | What a crash cut off goes on | The same; and what was recorded while it was away is given when it connects | What a crash kept from the broker is sent |
 
-Every process that writes to the store must have this turned on. The host names the handlers for which it is done,
-those in other processes too `[proposed]`. A name stays there until its handler comes, or the host removes it. What
+Every process that writes to the store must have this turned on. The platform names the handlers for which it is done,
+those in other processes too `[proposed]`. A name stays there until its handler comes, or the platform removes it. What
 an operator had asked for is not on this list.
 
 **What can be left behind without a letter:**
@@ -217,11 +217,11 @@ credential included `[proposed]`.
 | | The in-process bus | A broker: NATS |
 |---|---|---|
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection | Handlers in other processes |
-| How a handler hears | Each commit names its stream; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the host |
-| Events a handler missed while away | Not sent later, unless the list is written through | Brought again, unless they are past the age or amount that the host lets the broker keep |
+| How a handler hears | Each commit names its stream; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the platform |
+| Events a handler missed while away | Not sent later, unless the list is written through | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable:** it keeps an event for each handler until that handler's coordinator says "done",
-within the limits of age and amount that the host sets. NATS is the first, and RabbitMQ is next; others are added
+within the limits of age and amount that the platform sets. NATS is the first, and RabbitMQ is next; others are added
 as they are needed, and each passes the same shared tests.
 
 **When a broker is told "done".** "Done" means that the bus is now responsible: the event is handled, its stream's
@@ -234,7 +234,7 @@ Without an outbox, a handler whose event was cut off by a crash or left a letter
 differently. If it sends a message of the same type to the same target with other content, the first one stands. A
 message to another target is new, and both stand. What makes a message the same is Aggregates'.
 
-A host may give a handler's coordinator a **message outbox**. The handler's messages are then saved in the write that
+A platform may give a handler's coordinator a **message outbox**. The handler's messages are then saved in the write that
 moves the position, and sent afterwards. The handler is not asked again. Messages to one target stream go one at a
 time and in order. One that fails leaves a letter and stays unsent, and the next message to that target has it sent
 first. An operator can replay or skip it.
@@ -248,7 +248,7 @@ first. An operator can replay or skip it.
 | A failed event is given again before the next one, after a bug too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
 | However many streams fail, the others go on | Stop the whole handler, as Marten does | One stream's trouble stops no other. A bad release can leave a letter for every stream. |
 | Nothing searches for missed events at a start | Compare every stream | It would load everything just when everything restarts. |
-| In process, only an orderly stop saves the list, unless the host wants more | Always save each event on its way; save nothing | Ordinary work writes nothing extra. What a crash cut off waits. |
+| In process, only an orderly stop saves the list, unless the platform wants more | Always save each event on its way; save nothing | Ordinary work writes nothing extra. What a crash cut off waits. |
 | One unfinished list, saved at a stop or written through | A record of the stop, and an outbox around the bus, side by side | Both would name the same streams. |
 | The name is saved in the event's own write `[proposed]` | Save it before, in any storage | No crash falls between the two. Only the event store can hold it. |
 | A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away is not sent later, unless the list is written through. |
@@ -258,7 +258,7 @@ first. An operator can replay or skip it.
 | Pass over a type the handler does not list `[proposed]` | Give every event | Logic need not answer for what it does not follow. A release that lists more types is given them only from its position on. |
 | Sent directly, a skip takes the whole event | Skip only the failed message | angzarr would have to remember what was skipped. A message with nothing wrong may never be sent. |
 | In the application's own process, no second call while the first runs | Try again beside it; allow logic only in children | Two calls would overlap. A call that never ends holds its thread until a restart. |
-| A caller goes first | A fair queue | The caller sees his own write soon. A host that calls without pause can starve other streams. |
+| A caller goes first | A fair queue | The caller sees his own write soon. A program that calls without pause can starve other streams. |
 
 ## Relies on
 
@@ -271,7 +271,7 @@ first. An operator can replay or skip it.
 - **Sealing:** *The shred* (SEAL-SHRED-005); *The claim check* (SEAL-FETCH-001).
 - **Management:** *Looking* and *Acting* (MANAGE-SEE-001, -003, MANAGE-REPLAY-001, MANAGE-SKIP-001,
   MANAGE-BACKFILL-001).
-- **Host and transports:** *Business logic, wherever it is* (HOST-FAIL-001); *Start and stop* (HOST-STOP-001); *What
-  the host hands in* (HOST-GIVEN-001).
+- **Platform and transports:** *Business logic, wherever it is* (PLATFORM-FAIL-001); *Start and stop* (PLATFORM-STOP-001); *What
+  the platform hands in* (PLATFORM-GIVEN-001).
 - **Code generation:** *What an author declares*, for the types a handler lists.
 - **NATS:** a durable consumer brings again what was not answered (JetStream documentation, Consumers).

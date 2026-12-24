@@ -9,7 +9,7 @@ An author declares components in message definitions (`.proto` files) and writes
 everything between the two, a typed client for callers, and a new project to start from.
 
 It does **not** decide what happens to a message when the component runs (Aggregates, Handlers, Bus), how a component
-joins a running system (Host), or how sensitive data is encrypted (Sealing). Nothing it makes holds a rule of
+joins a running system (Platform), or how sensitive data is encrypted (Sealing). Nothing it makes holds a rule of
 angzarr's. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files,
 as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
@@ -123,8 +123,8 @@ runs. So a program built today can never take a trial for the real thing ([Editi
 
 ## When a declaration is wrong
 The check looks at all the definitions of one generation, before anything is written. An error names the declaration and
-the mistake, by the same stable name that a host uses when it meets that mistake at a start. What only the whole
-application shows, such as one name used by two separately built components, is the host's to find.
+the mistake, by the same stable name that a platform uses when it meets that mistake at a start. What only the whole
+application shows, such as one name used by two separately built components, is the platform's to find.
 
 A declaration that works, but is seldom meant, is generated with a warning: a command that can never be refused (is it a
 fact?), a ring of handlers that feed each other, or an aggregate that takes and records nothing. A ring may be meant, as
@@ -176,12 +176,12 @@ whose first folder, `io`, is Python's own.
 
 ## A new project
 One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and, in Rust,
-a small host that starts. A project in another language gets instead the program that serves its components, and the
-file that sets up the host angzarr supplies. It has no Rust in it. The project names the version of the generator that
+a small program that starts. A project in another language gets instead the program that serves its components, and the
+file that sets up the program angzarr supplies. It has no Rust in it. The project names the version of the generator that
 wrote it, for everything it takes from angzarr.
 
 Starter files are the author's at once. A second command writes them for one component that the author names, and
-refuses if one is there already. The host's file is a starter file too, so that command shows the lines to add to it
+refuses if one is there already. The platform's file is a starter file too, so that command shows the lines to add to it
 `[proposed]`. A build never writes, changes or deletes one. A message added later shows up as a function that the build,
 or the start, says is missing.
 
@@ -198,7 +198,7 @@ or the start, says is missing.
 | One version for all `[proposed]` | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
 | An unwritten shred fails when it is first needed | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
 | An unwritten delete or end is passed over `[proposed]` | It fails too | Most handlers have nothing to do then. The cost: one that should have acted says nothing. |
-| Another language's project gets a file for the supplied host | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
+| Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
 | Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
 | The version comes from the sources `[proposed]` | The package's number | A forgotten number would keep wrong snapshots. The cost: snapshots go after any rebuild from changed sources, and versions have no order. |
 
@@ -210,4 +210,4 @@ or the start, says is missing.
 | Bus | How it works, BUS-ORDER-001, -002, BUS-CALL-001 | One event in each call; order; waiting |
 | Sealing | Marking; What the logic is given, SEAL-VALUE-001, SEAL-ERASED-001; The shred, SEAL-SHRED-001 | What may be marked; `Sealed` |
 | Scheduler | How it works | A fact that any aggregate may take |
-| Host and transports | What the host hands in, HOST-GIVEN-001; One process, or many, HOST-OBJECT-001, HOST-PROGRAM-001; Business logic, wherever it is, HOST-DESC-001, -CALL-001, -UPCAST-001, -CHILD-001; Start and stop, HOST-START-001; Reading events | The supplied host; the description; what a call says |
+| Platform and transports | What the platform hands in, PLATFORM-GIVEN-001; One process, or many, PLATFORM-OBJECT-001, PLATFORM-PROGRAM-001; Business logic, wherever it is, PLATFORM-DESC-001, -CALL-001, -UPCAST-001, -CHILD-001; Start and stop, PLATFORM-START-001; Reading events | The supplied program; the description; what a call says |

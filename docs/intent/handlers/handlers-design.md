@@ -68,7 +68,7 @@ have moved on. What was already sent stands.
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
 logic is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages
 and a new entry. Without an answer nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
-may declare itself idempotent, and is not asked. A slow act can be done twice too, if the host gives up the call meanwhile.
+may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
 So the act is handed a key, the same for every try of one event, by which the outside can recognise it.
 
 **"Already done" must bring all that is still owed:** the entry, and every message of the act that may not have arrived. One
@@ -77,7 +77,7 @@ outbox too.
 
 ## The entry
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
-apart for each handler. The host chooses where each handler's entries live; the logic is the same.
+apart for each handler. The platform chooses where each handler's entries live; the logic is the same.
 
 | | Transient, in memory | Durable, in the store |
 |---|---|---|
@@ -111,7 +111,7 @@ position is saved after its answer, so an event can come twice, but never go mis
 sequence with its rows, and so an event given twice changes nothing.
 
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
-publisher that the host supplies. A projector keeps a model or publishes, not both, so that loading a model never sends out
+publisher that the platform supplies. A projector keeps a model or publishes, not both, so that loading a model never sends out
 old news. A crash can publish an event twice, under the same id. Whether sensitive values leave in the clear is `[open]`.
 
 **A caller may wait** for handlers of any kind (Bus). A process manager's answer is what it decided, though its flow may not
@@ -162,7 +162,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 |---|---|---|
 | angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
 | angzarr alone keeps every position | A projector may keep its own | One way to be told, skip and catch up `[inferred]` |
-| A person moves the alias, live | A setting of the host | No restart. The cost: a saved record and a call |
+| A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
 | A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: it is saved even without a message outbox |

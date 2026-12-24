@@ -7,8 +7,8 @@ prefix: MANAGE
 ## Purpose
 Management is what an operator sees of a running application and does to it. This part owns the asking and the answer.
 
-It does **not** own what an act does (the part named beside it), who may ask (the host), or the grouping of alerts (monitoring). angzarr never
-replays, skips, resumes, deletes or shreds by itself; letters that the host lets go back on the bus by age are the bus's. The words stand in the
+It does **not** own what an act does (the part named beside it), who may ask (the platform), or the grouping of alerts (monitoring). angzarr never
+replays, skips, resumes, deletes or shreds by itself; letters that the platform lets go back on the bus by age are the bus's. The words stand in the
 [high-level design](../../high-level-design.md) and in the designs of the bus and of sealing. What `[proposed]`, `[open]` and `[inferred]` mean stands
 there too.
 
@@ -18,7 +18,7 @@ there too.
 | **Operator** | Whoever runs the system. |
 | **Look**, **act** | A look is a question that changes nothing. An act changes something. |
 | **Processed** | Said of a letter when a replay would have nothing left to do. For an event: its handler has passed it. For a message: it was taken, was skipped, or was refused for good because the target stream is over `[proposed]`. It does not tell a handled event from a skipped one. |
-| **Alert** | An error in the host's log with the handler, the stream, the event and the code of the cause. It quotes nothing else, which could be sensitive `[inferred]`. |
+| **Alert** | An error in the platform's log with the handler, the stream, the event and the code of the cause. It quotes nothing else, which could be sensitive `[inferred]`. |
 
 ## Looking
 | Look | Answers |
@@ -28,7 +28,7 @@ there too.
 | **What is behind** | For one handler or all, on one stream or all: which has events still to handle, and how many the stream holds past its position. It gives the handler's start time, and counts apart the streams that the handler never began `[proposed]`. |
 | **What a delete would take** | For one stream: the handlers behind on it, the unsent messages, and the letters. |
 | **Is it shredded, is it deleted** | Yes or no, for subjects or streams (Sealing). |
-| **A stream's events** | What any reader is given (Host and transports). It ends at an event that cannot be read, so an operator sees neither that event nor the later ones. |
+| **A stream's events** | What any reader is given (Platform and transports). It ends at an event that cannot be read, so an operator sees neither that event nor the later ones. |
 
 The first two cost the same however long the history is. *What is behind* compares every stream of an aggregate with the handler's positions, at a
 moment when the store may bear it least. So it runs only when asked. It reads no event. So a stream whose last event is older than the handler's start
@@ -80,7 +80,7 @@ as if it had erased its copy `[proposed]`.
 **Backfill** gives a handler all that it is behind on, for one stream or for each. A handler that sends or acts does so for every old event since its
 start time, also on the streams it never began. So the operator is told their number first `[proposed]`. A stream that is suspended is left as it is.
 
-**Suspend.** A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the host's time, with
+**Suspend.** A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the platform's time, with
 the calls that may still run `[proposed]`. Operators share it: any of them can end it. A stream can also be suspended together with its aggregate, and
 a resume ends only the suspension it names. Meanwhile a skip is possible, and a replay is not.
 
@@ -96,9 +96,9 @@ of whoever checked the caller `[inferred]`.
 whether letters can be chosen by their cause.
 
 ## How a call arrives
-**Embedded**, the host makes the calls in its own process. **Distributed**, one **admin application** stands before all components. It passes a call on to the
+**Embedded**, the platform makes the calls in its own process. **Distributed**, one **admin application** stands before all components. It passes a call on to the
 component it names, and passes back that component's own answer. It has no store. Each component makes itself known to it at its start and every few seconds after `[proposed]`,
-and is itself asked what it can do, by gRPC reflection. One that has been silent for longer than the host allows is shown as gone, since its letters would otherwise vanish from sight `[proposed]`. After a restart the admin application knows
+and is itself asked what it can do, by gRPC reflection. One that has been silent for longer than the platform allows is shown as gone, since its letters would otherwise vanish from sight `[proposed]`. After a restart the admin application knows
 only the components that are running.
 
 angzarr does not check who asks. Whoever runs the application must put that check in front, since these calls can erase data. With what tool an
@@ -117,4 +117,4 @@ operator acts, and who supplies the admin application, is `[open]`.
 - **Handlers**: the alias (`HANDLER-NAME-001`).
 - **Store**: what a delete takes (`STORE-DELETE-001`).
 - **Sealing**: closed values, the shred, the rejected fact, the two looks (`SEAL-VALUE-002`, `SEAL-SHRED-001`, `-005`, `-006`, `SEAL-LOOK-001`).
-- **Host and transports**: reading a stream, and the last sequence of each (`HOST-READ-001`, `-002`).
+- **Platform and transports**: reading a stream, and the last sequence of each (`PLATFORM-READ-001`, `-002`).

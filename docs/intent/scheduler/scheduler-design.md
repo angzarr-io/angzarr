@@ -8,7 +8,7 @@ prefix: SCHED
 The scheduler lets an application wait for a time: "if no payment arrives within 15 minutes, cancel the order". It is
 a **package of ordinary components** that angzarr brings, for whoever wants alarms. angzarr's core and bus know
 nothing of it. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
-the time (the host). The words stand in the [high-level design](../../high-level-design.md); the rules will be in the
+the time (the platform). The words stand in the [high-level design](../../high-level-design.md); the rules will be in the
 feature files, as `@SCHED-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
@@ -39,7 +39,7 @@ more time would be cancelled by the alarm for the old deadline.
 flowchart LR
   pol[Author's policy] -->|"set, cancel"| agg[Scheduler aggregate]
   agg -->|events| list[(The list)]
-  time[Host's time] --> clock[Clock]
+  time[Platform's time] --> clock[Clock]
   list <--> clock
   clock -->|"fact: due"| agg
   agg -->|"AlarmFired"| del[Delivery]
@@ -64,7 +64,7 @@ of the sender, with a letter and an alert. The target is written in the short fo
 `angzarr:` in front, is such a bug too `[proposed]`: it would lead to a second stream for the same target.
 
 **Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads
-an event stream. Then it waits on the host's timer until the next instant, but no longer than a pause that the host may
+an event stream. Then it waits on the platform's timer until the next instant, but no longer than a pause that the platform may
 set, a minute if it does not `[proposed]`. The pause covers a computer that slept, or a time that was changed. A new row
 wakes the clock at once.
 
@@ -87,7 +87,7 @@ harmless.
 **Lyrics.** The clock may log a cheerful line at each firing, from a collection of lyrics that angzarr has permission to
 use `[proposed]`.
 
-## What the host does for alarms
+## What the platform does for alarms
 **A start time.** A policy that sets alarms, when it is renamed or added to an application with history, gets a start
 time: a fixed date, the same at every start. It lies before the day the policy is added, by more than the longest
 deadline. Without one the policy goes through the old events, and each old deadline fires at once, often before the
@@ -95,7 +95,7 @@ cancel that follows it.
 
 **Two options of the bus.** A handler that was cut off hears nothing more until its stream's next event. An order that
 nobody pays has none: the alarm was to cause it. So whoever uses alarms turns on both options. The scheduler runs
-without them too, at the host's risk.
+without them too, at the platform's risk.
 
 | Option | Where | Without it |
 |---|---|---|
@@ -105,7 +105,7 @@ without them too, at the host's risk.
 **The list's storage.** The list has a file or connection of its own, never the event store's file (the store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
 together: an empty table whose positions are at the end looks complete, and no alarm in it would ever fire. An export
-does not hold the table. After a move, a loss, or a release that changes its columns, the host gives the list **a new
+does not hold the table. After a move, a loss, or a release that changes its columns, the platform gives the list **a new
 name and backfills it**. Until that is done, alarms set earlier do not fire.
 
 ## Where it runs
@@ -140,7 +140,7 @@ An alarm does not start a program that is closed.
 - **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *A cover as text*; *Ended and
   deleted streams*, AGG-OVER-001.
 - **Handlers**: *Reading a projector*, for storage of its own; *A new name, and the alias*.
-- **Host and transports**: *What the host hands in*; *One process, or many*. Until the ingester is designed, the
-  clock is an ordinary client on the host's task.
+- **Platform and transports**: *What the platform hands in*; *One process, or many*. Until the ingester is designed, the
+  clock is an ordinary client on the platform's task.
 - **Store**: *Choosing and moving the store*, for exports and a projector's own tables.
 - **Code generation**: *What an author declares*, for a fact that any aggregate may take.

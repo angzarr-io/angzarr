@@ -10,7 +10,7 @@ contract's terms or a deal's price. So a sensitive value is taken out of its mes
 of its subject, and the message carries a reference to it. Destroying the key erases all of the subject's values at
 once, and no event is touched.
 
-This part does **not** keep keys or decide who may shred (the host does), erase the copies that a handler made (its
+This part does **not** keep keys or decide who may shred (the platform does), erase the copies that a handler made (its
 author does), or delete streams (Store). The words stand in the [high-level design](../../high-level-design.md); the
 rules are in the feature files, as `@SEAL-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
@@ -22,7 +22,7 @@ rules are in the feature files, as `@SEAL-...`. What `[proposed]`, `[open]` and 
 | **Reference** | What a message carries in place of a value: its subject's id and a random name. If a value was already erased when the message was made, its reference has no name, since nothing was stored. |
 | **Shredded**, **erased** | A subject is shredded: its key is destroyed. Its values then read as erased, which differs from "never set". |
 | **Shred event** | angzarr's own event in a stream that held a value of a shredded subject. It carries the subject's id, and no reason `[proposed]`. |
-| **Key store** | Where the keys are. The host supplies it. |
+| **Key store** | Where the keys are. The platform supplies it. |
 
 ## Marking
 
@@ -116,13 +116,13 @@ store can be read, also while the logic is down.
 | Key lives | Unknown | The key store is asked again, since a shred may have come between. If the key still lives, the value is lost. For an event that is a bug, unless its stream was deleted; it never passes for erased |
 | One of the two is away | The call fails | None yet |
 
-**While one of them is away**, or if the host supplied no key store, an event that holds a sensitive value waits, with
+**While one of them is away**, or if the platform supplied no key store, an event that holds a sensitive value waits, with
 what follows it in its stream, an alert and no letter, and goes on by itself. So does an event whose answer holds one
 while there is no key store. A caller is told to try again. A target that cannot fetch the values of a command or fact
 tells its sender the same, and after a few tries the message leaves a letter there.
 
 ## Keys
-There is one key for each subject. The host writes the key store, or takes one, and keeps it apart from the event store
+There is one key for each subject. The platform writes the key store, or takes one, and keeps it apart from the event store
 and its backups, since a copy of both would undo an erasure. It must promise:
 - one subject has one key, even if two processes first use it at the same moment;
 - a destroyed key is unusable in every process as soon as the key store says so; opening a value therefore asks it each
@@ -132,7 +132,7 @@ and its backups, since a copy of both would undo an erasure. It must promise:
 
 ## The shred
 **Asking.** angzarr brings one small aggregate, *Shreds*, with **one stream for the whole application** `[proposed]`,
-which cannot be deleted. Where it runs is Host's to say. A shred is asked for by a management call: by an operator, a
+which cannot be deleted. Where it runs is Platform's to say. A shred is asked for by a management call: by an operator, a
 program or a reactor. No handler can send it in an answer.
 
 **The key first, then the event.** *Shreds'* coordinator has the key destroyed, and then records *ShredRequested*, with
@@ -195,7 +195,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 - what a projector published or keeps in its own storage, and what a reactor sent outside. The value can no longer be
   read when the shred event comes, so a handler must find its copy by the stream, or by an id that says nothing by
   itself. A reactor that found a value outside is told only if it had reported it to its stream;
-- backups, exports and copies that the host made;
+- backups, exports and copies that the platform made;
 - a stream that gets its first value of the subject just after its coordinator looked. It reads as erased, but is not
   told until the shred is asked for again, and in a delete build its bytes stay until then.
 
@@ -220,5 +220,5 @@ The author must keep these free of sensitive data, or erase them when given the 
 - **Store**: values and index are saved, moved and overwritten (STORE-KEEP-002, STORE-MOVE-001, STORE-DELETE-002).
 - **Management**: the call that shreds, *What is behind*, letters (MANAGE-SEE-003, MANAGE-REPLAY-001).
 - **Code generation**: the mark, and `Sealed` (GEN-SEALED-001).
-- **Host and transports**: the key store, connections and TLS, who may shred, look or fetch, where *Shreds* runs
-  (HOST-CALL-001, HOST-READ-001).
+- **Platform and transports**: the key store, connections and TLS, who may shred, look or fetch, where *Shreds* runs
+  (PLATFORM-CALL-001, PLATFORM-READ-001).

@@ -58,8 +58,8 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 
 A shred is one such write for each stream: the shred event, the snapshot dropped and, in a delete build, the values deleted.
 
-**The unfinished list** has one write of its own at an orderly stop. If the host has it written through, the write that records events or deletes a
-stream also saves the stream's name, for each handler that the host names. The name goes with the write that saves the position at the end of the
+**The unfinished list** has one write of its own at an orderly stop. If the platform has it written through, the write that records events or deletes a
+stream also saves the stream's name, for each handler that the platform names. The name goes with the write that saves the position at the end of the
 stream, or a letter; if the handler keeps its records elsewhere, in a write of its own. It stays if it names a later sequence than the handler has
 read. The rest is the bus's (*Stops and crashes*).
 
@@ -71,7 +71,7 @@ decides again. Two cases escape:
 - A reactor's slow old answer may, rarely, be saved after its entry was cleared. Preventing it would take a counter that is kept for good.
 
 **Saved means saved.** The store answers only when neither a crash nor a loss of power can undo the write, since there is no other copy of the events.
-A host whose database is set to answer sooner gives this up knowingly. So does one whose server hands over to a standby that may lag behind.
+A platform whose database is set to answer sooner gives this up knowingly. So does one whose server hands over to a standby that may lag behind.
 
 ## Reading
 A read shows the store as it was at one moment: each write whole or not at all, and every one that was answered before the read began. A handler that
@@ -81,7 +81,7 @@ A deleted stream reads as its mark, so nobody takes the gap for lost events. Whe
 worked out from what was read: a snapshot may cover the end.
 
 ## Choosing and moving the store
-The host opens the connections and hands them in. The store is an interface, and others are added as they are needed: SQLite is the first, and
+The platform opens the connections and hands them in. The store is an interface, and others are added as they are needed: SQLite is the first, and
 Postgres is next. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
@@ -101,7 +101,7 @@ up every event `[proposed]`. An export does not hold them, and says so.
 
 ## A store from another release
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
-format it was written and is read in the present one, at the cost of code for each old format. The host may supply the means for a backup; without
+format it was written and is read in the present one, at the cost of code for each old format. The platform may supply the means for a backup; without
 them the update goes ahead. An update drops no event, and carries letters over. Older releases also saved a note for each handler that could not go
 on. The update removes it, since the position shows the same `[proposed]`.
 
@@ -109,7 +109,7 @@ on. The update removes it, since the position shows the same `[proposed]`.
 cannot see that, so the two must never overlap.
 - *angzarr's own program, on a shared database*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
   copies go on. An operator stops them and runs the update.
-- *A host that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It must do so if its
+- *A program that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It must do so if its
   copies share a store, and nothing warns it `[proposed]`.
 
 **What is refused.** The application does not start on a store that is newer than the release, notes no format, was changed by other hands, may not be
@@ -139,7 +139,7 @@ tried even while a store cannot be written.
 **Finding out that it is over.** An application that is not ready is sent no calls that could show it. So angzarr makes a small test write, with
 growing pauses, and alerts at each that fails. Asking how much room there is would not do, since a quota or a read-only disk refuses all the same. The
 test changes and saves one value kept for this alone: a write that is undone, or changes nothing, never reaches the disk. The pauses start afresh only
-after a real write. The test has a connection of its own, so that it never waits behind real work. A host that brings its own connections hands one
+after a real write. The test has a connection of its own, so that it never waits behind real work. A program that brings its own connections hands one
 in, or its start is refused `[proposed]`.
 
 A write that hangs is reported too. A restart helps if it is our own, and does not if another process holds the store.
@@ -171,7 +171,7 @@ stay there; the answer says that there may be some, for an operator to delete `[
 file would still show it. So SQLite is told to overwrite it, in its log too: at once or, while somebody still reads, by the next delete or when its
 last connection closes. The answer says whether that is done yet. The same holds for what a shred deletes. On Postgres this is its operator's task.
 
-**Copies made earlier** are the host's to delete, and the answer says that too: backups, exports, the copy made before an update, and events that a
+**Copies made earlier** are the platform's to delete, and the answer says that too: backups, exports, the copy made before an update, and events that a
 broker still keeps. Putting one back brings the stream back, unnoticed.
 
 ## Decisions
@@ -189,4 +189,4 @@ broker still keeps. Putting one back brings the stream back, unnoticed.
 - **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Acting* (MANAGE-ANSWER-001), for letters, skips and the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).
-- **Host and transports**: *What the host hands in*, *Start and stop* (HOST-START-001), *Health* (HEALTH-ASK-001, HEALTH-READY-001).
+- **Platform and transports**: *What the platform hands in*, *Start and stop* (PLATFORM-START-001), *Health* (HEALTH-ASK-001, HEALTH-READY-001).

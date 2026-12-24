@@ -62,7 +62,7 @@ feature exists it is always empty `[proposed]`.
 | What | Where |
 |---|---|
 | The name is part of the key of all that is kept for a stream | Store |
-| The name stays on every message, and in a broker's subject | Bus; Host and transports |
+| The name stays on every message, and in a broker's subject | Bus; Platform and transports |
 | A message, read, subscription or import that names an edition is refused as "unknown edition", and nothing is recorded | wherever an address comes in |
 | The generated code of every handler refuses it as well | Code generation |
 | Whoever names no edition gets the real history, and nothing else | everywhere |
