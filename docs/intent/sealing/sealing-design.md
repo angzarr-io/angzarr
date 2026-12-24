@@ -53,13 +53,14 @@ model that angzarr keeps, at each read. Whoever is shown events, or answered wit
 there, not what it is. Between the business logic and its coordinator values travel in the clear, so the host secures that link.
 
 **Reading an erased value** is ordinary. The logic is told "erased", decides, and may pass it on; it stays erased wherever it arrives. An erased value never
-stops a stream. Every other value that cannot be opened does, as any failure: a key store that is away, or that the host did not supply, is a transient; a key
-that was lost without a shred, or a damaged value, is a bug. So the key store must remember which keys it destroyed, or damage would pass for an erasure.
+stops a stream. Every other value that cannot be opened does. While a key store is away, or if the host supplied none, a handler is given nothing, and a caller
+is told to try again. A key that was lost without a shred, or a damaged value, is a bug. So the key store must remember which keys it destroyed, or damage would
+pass for an erasure.
 
 ## Shredding a subject
 **One purge, and one event for each stream.** A shred is asked for as a purge, which sees it through (the purge). Its request is recorded first and carries only
-the subject's id. Then the key is destroyed, before any stream is told, so whatever happens next, nothing can be read again. The cost: until then, which after a
-crash means until the next start, the values can still be read. A key store that is away is a transient: no stream is told, and the purge tries again.
+the subject's id. Then the key is destroyed, before any stream is told, so whatever happens next, nothing can be read again. The cost: until then the values can
+still be read; if a crash comes between, until somebody takes the purge up. If the key store is away, no stream is told, and the purge leaves a letter.
 
 Then each aggregate, asked by the purge, finds its own streams in the index and has each record the purge event, which carries the subject's id. The business
 logic is not asked, for nothing is left to refuse. An ended stream records it too, and so does a process manager's flow that recorded such a value. The event
@@ -69,8 +70,10 @@ gives no reason; its correlation leads back to the request. The command to each 
 handler confirmed shows that it handled the event, not that angzarr looked into its storage. Who is asked, how long it goes on, and what whoever asked is told
 are the purge's.
 
-**Afterwards** nothing new can be encrypted for that subject. A command that needs it is refused. A handler whose answer needs it, but for a fact it sends, has a
-bug, and its stream waits. An old event that its upcaster turns into one with a sensitive value reads as erased. What comes back is given a new id by the application.
+**Afterwards** nothing new can be encrypted for that subject. A command that needs it is refused. A handler whose answer needs it, but for a fact it sends, has
+a bug, and leaves a letter. The purge event is the next of its stream, so it is given the event that failed once more, now with the value erased. Logic that
+finds the value outside once more fails again, and an operator has the event skipped. An old event that its upcaster turns into one with a sensitive value reads
+as erased. What comes back is given a new id by the application.
 
 **A late fact** that needs it, such as a payment reported after the shred, is rejected by angzarr, not by the business logic, by the coordinator that finds the
 key gone. Its sender is told, and told that sending it again does not help. That coordinator keeps the fact as a letter without the subject's values, and alerts.
@@ -141,14 +144,14 @@ The author must keep these free of sensitive data, or erase them when given the 
 ## Relies on
 | Part | Heading, rule | What this part does with it |
 |---|---|---|
-| Aggregates | Repeats and conflicts, AGG-REPEAT-001 | A purge that tries again records nothing twice |
+| Aggregates | Repeats and conflicts, AGG-REPEAT-001 | A purge that is tried again records nothing twice |
 | Aggregates | Ended and wiped streams, AGG-OVER-001 | An ended stream takes the purge event, though no other message |
 | Aggregates | From arrival to answer, AGG-DECIDE-002 | The business logic refuses no fact; here it is angzarr that rejects one |
 | Aggregates | Failures, AGG-FAIL-001 | A late fact is the one failed message of a client that is kept |
 | Aggregates | State, snapshots and old events, AGG-STATE-001, -002 | An erased value counts as read; a dropped snapshot changes no decision |
-| The purge | How it works; What the asker learns, PURGE-ASK-001, -DONE-001, -ANSWER-001 | Records the request, has the key destroyed and each aggregate asked, tries again, and answers |
+| The purge | How it works; What the asker learns, PURGE-ASK-001, -DONE-001, -ANSWER-001 | Records the request, has the key destroyed and each aggregate asked, goes on when replayed, and answers |
 | Bus | How it works, BUS-ORDER-003 | A rejected fact is an answered one, as for a stream that is over, so nothing waits |
-| Bus | Stuck, BUS-STUCK-002 | A key store that is away is a transient |
+| Bus | How it works, BUS-STUCK-001, -002 | Nothing is given while a key store is away; an event that failed is given again before the purge event |
 | Handlers | Wipes, ends and shreds; The entry, HANDLER-SHRED-001, -READ-002 | Gives the purge event to each handler and flow; a lookup opens values |
 | Store | One write; Moving to another; Wiping, STORE-KEEP-002, -MOVE-001, -WIPE-001, -002 | Values and index are saved, exported and wiped with their stream; what a shred deletes is overwritten too |
 | Management | Looking; Acting, MANAGE-SEE-001, -REPLAY-001 | Shows, replays and deletes the letter of a late fact |
