@@ -29,7 +29,7 @@ in the designs of the bus (place, mark, letter, suspended) and of the handlers (
 ## Looking
 | Look | Answers |
 |---|---|
-| **What waits** | For each handler: how many streams and messages wait and how many letters there are, a few of them, and the whole list by pages. A letter is listed even if nothing waits behind it `[proposed]`, and an aggregate's letters too. Each says since which event, the cause, the target it waits for if there is one, whether it needs an operator, and its letter if it has one. Beside them: what is suspended, and whether the handler is disconnected. |
+| **What waits** | For each handler: how many streams and messages wait and how many letters there are, a few of them, and the whole list by pages. A letter is listed even if nothing waits behind it, and an aggregate's letters too. Each says since which event, the cause, the target it waits for if there is one, whether it needs an operator, and its letter if it has one. Beside them: what is suspended, and whether the handler is disconnected. |
 | **A letter** | What failed, whole but for the sensitive values of a shredded subject; for which handler or aggregate; and why, as it was at the first failure. Its sensitive values are shown as present, but closed. |
 | **What is behind** | For one handler or all, on one stream or on all: which has events still to handle, and how many the stream holds past its place. A wipe, an end or a shred that it was not given counts. |
 | **What a wipe would take** | For one root, or one fork: the forks made from it, the handlers stuck or behind on it, the unsent messages, and the letters, those that hold a message for another stream included. Each handler's component answers for its own records, and one that could not be asked is named. |
@@ -56,7 +56,7 @@ second look finds it.
 
 **Replay.** What failed is tried again as the letter holds it, by the one handler or aggregate whose letter it is. A message goes out again under the
 same id. The call waits for the outcome. All of a handler's letters are tried in order for each stream, and one that fails does not stop
-the others `[proposed]`. Handled, the letter is gone and what waited goes on. Failed, there is an alert, and the
+the others. Handled, the letter is gone and what waited goes on. Failed, there is an alert, and the
 letter stays as it was. Place and letter are saved in one write, so a crash leaves the letter either waiting or gone. What
 cannot be decoded can only be skipped, or wait for a release that can read it. Whoever wants something else sent, sends a new command.
 A fact that needs a value of a shredded subject is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that
@@ -92,7 +92,9 @@ Business logic that wants a subject shredded makes the same call, from a reactor
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| A letter goes when it is handled `[proposed]` | Keep it with a history of its replays | One state fewer everywhere: a letter is there, or it is not. The cost: what was replayed stands only in the log. |
+| A letter goes when it is handled, and the log says so | Keep it with a history of its replays | One state fewer everywhere: a letter is there, or it is not. The cost: the history stands only in the host's log. |
+| One call can replay all letters of a handler or aggregate | One letter for each call | One bug can leave thousands. Each can fail again and stay. |
+| Every letter is in the list | Only those that something waits behind | For the others a single alert would be all there is. |
 | A replay is a call that waits `[proposed]` | Note it and answer later | The operator learns the outcome at once, and nothing is left half done after a crash. |
 | A replay is always in order, and a skip is final | Let an operator replay an event out of order, with a warning; or a simpler form of that | A stuck stream lets nothing past, so only a skipped event could be replayed late. The cost: what a reactor or policy skipped cannot be done again through angzarr. |
 | "Behind" is asked, never shown by itself | A standing count | Counting compares the whole store, at the moment it can least bear it. |
