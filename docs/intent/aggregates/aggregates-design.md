@@ -78,9 +78,9 @@ State is built from the stream's events in order. A snapshot saves reading them 
 for another kind of state that no upcaster can turn into the present one, or by a release whose major or minor version
 differs, is not used: a new release may work out the same kind of state differently. A due snapshot is part of the
 events' write, and if it cannot be stored, the command fails. An old event, command, fact or snapshot is turned into its
-current form by the upcaster when it is met; what is stored is never changed. One old event may become several; each is
-then told apart by its part, beside the sequence. An event the business logic knows but does not use for its state is
-passed over, because its author chose so. An event that must be read, but is of a type this release does not know or
+current form by the upcaster when it is met; what is stored is never changed. Each old event becomes exactly one current
+event: an upcaster that gives more or fewer has a bug. An event the business logic knows but does not use for its state
+is passed over, because its author chose so. An event that must be read, but is of a type this release does not know or
 cannot be read, stops the decision. One that a usable snapshot already covers is not read. A shredded value reads as
 erased, in an event and in a snapshot, and stops nothing. Nor does angzarr's own event that says so, which no aggregate
 need declare.
@@ -118,6 +118,7 @@ recorded; and the reason, if it was not accepted. A malformed one is logged with
 | The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
 | One sequence error, whatever the mode, and no limit on how much the sender had not seen | An error of its own for a declared conflict; a limit after which every command is an error | The sender does the same in each case: read again, decide again. |
 | Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
+| An upcaster gives one event for one | It may split an old event into several, or merge or drop some | A sequence names one event. The cost: an old event that held two things stays one, so whoever handles the new kind also handles the old, combined one. |
 | Drop a snapshot at each new minor version | Keep it while its kind of state fits | A release may mend a sum, and an old snapshot would carry the mistake on unseen. The cost: each stream is read whole once. |
 | Snapshot in the events' write | A second write | One write, never out of order. The cost: a snapshot failure fails the command. |
 | Logic that crashes or hangs is a transient | Call it a bug, after a count of crashes | A handler's message that keeps failing alerts anyway. The cost: a crash that a client's message meets is told to the client and logged, and alerts nobody. |
