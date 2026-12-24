@@ -213,7 +213,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Reject a late fact, and keep it as a letter | Record it at once with the value erased; have its stream wait | An operator decides whether it is kept. The cost: a replayed fact stands after later ones. |
 
 ## Relies on
-- **Aggregates**: a fact's outside id (AGG-REPEAT-001); an ended stream takes the shred event (AGG-OVER-001); rejected
+- **Aggregates**: a message's id (AGG-REPEAT-001); an ended stream takes the shred event (AGG-OVER-001); rejected
   facts (AGG-DECIDE-002, AGG-FAIL-001); dropped snapshots (AGG-STATE-001, -002).
 - **Bus**: positions, tries, letters and waiting (BUS-ORDER-003, BUS-STUCK-001, -002).
 - **Handlers**: the shred event (HANDLER-SHRED-001); a lookup opens values (HANDLER-READ-002).

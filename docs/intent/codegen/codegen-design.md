@@ -96,9 +96,9 @@ key must not be sensitive data: a root made from an email address points to its 
 shred reaches it.
 
 **The parts of an id.** An author may mark the fields of a command or fact that say which one it is, as the field that
-names its stream is marked. A message sent without an id is then known by those fields alone (Aggregates). A sensitive
-field cannot be such a part, since its hash could be guessed. To change the marks of a released type is a break: a copy
-sent before and one sent after would count as two `[proposed]`.
+names its stream is marked `[proposed]`. A message sent without an id is then known by those fields (Aggregates). A
+sensitive field cannot be a part, since its value could be guessed from the hash. Changing the marks of a released type
+is a break: a copy sent before and one sent after would count as two.
 
 **The typed client** gives a caller one function for each command and fact. The caller names the root, and may state
 an id and, for a command, a sequence. A command's answer is accepted, with its events, or refused, with one of the
@@ -143,21 +143,15 @@ It is small: only what is the same in every generated file, or what a caller of 
 - **It reads a failed call**: what went wrong, by its stable name, whether sending the same message again may help, and
   whether it may have been recorded.
 - **It holds the type `Sealed`.**
-- **It encodes maps in one order**, so that the same message, sent again, is the same bytes and is known by its
-  hash.
 
 **What the caller hands it** is a connection, set up as the caller likes. The library
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
-**An id is never random.** The library adds nothing that the caller left out. A command or fact without an id is given a
-hash, of its marked fields or else of the whole, by the target's coordinator (Aggregates). So it can be sent again, by the caller or by gRPC, or built anew
-after a crash or by a second click, and is not done twice. A sequence that nobody chose is not added either, since it
-would be judged as if chosen.
-
-The text beside each generated function says: use the outside system's id, or one of your own, if there is one. Beside a
-command whose type marks no part of an id it adds: state the sequence you decided on, or an id, if the same command may
-rightly be sent twice. Where a type has a sensitive field, at any depth, and marks no part of an id, the id is a required
-argument `[proposed]`.
+**An id is never random**, and the library makes none. If a type marks the parts of its id, a caller may leave the id
+out, and the target's coordinator makes it from them. If it marks none, the id is a required argument `[proposed]`. So a
+message can always be sent again, by the caller or by gRPC, and is not done twice. The text beside each generated
+function says: use the outside system's id if there is one. A sequence that the caller left out is not added either,
+since it would be judged as if chosen.
 
 Reading events back needs no library: that is a plain gRPC service. Business logic is functions from values to values,
 so its tests need no helpers.
@@ -198,7 +192,7 @@ or the start, says is missing.
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | Both sides declare that two events do not conflict | One side is enough | Whoever changes either sees the promise. The cost: one more line. |
 | A sensitive field keeps its own type, and is marked | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
-| The library adds no id | A random one when a command is built; the caller must state one | The coordinator's hash makes sending again safe, for a command built anew too. The cost: a caller who means the same command twice must state a sequence or an id. |
+| An id comes from the caller or from marked fields | A random one when a command is built; always the caller's | Sending again is safe, for a command built anew too. The cost: a type with neither asks each caller for an id. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all `[proposed]` | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
 | An unwritten shred fails when it is first needed | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
