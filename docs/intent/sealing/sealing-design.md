@@ -41,10 +41,10 @@ only be wiped. A whole event cannot be marked, nor a marked value put inside ano
 marked field that holds everything, and two values of different subjects stand side by side.
 
 **Nothing is left in the clear.** A sensitive value travels beside its message, with its subject, and its field in the message stays empty. A component's
-description names its marked fields by number, and the coordinator looks at these alone before it stores or sends anything. A command, fact, event, kept entry
-or message to send in which one is filled in, or a value that names no subject, is refused, with an error that names the field and never what it holds. A
-snapshot with one is not saved, which is logged as the logic's bug, and its events stand `[inferred]`. A component written by hand whose description names no
-such field is not covered.
+description names its marked fields by their numbers, those inside another message by the path to them, and the coordinator looks at these alone before it
+stores or sends anything. A command, fact, event, kept entry or message to send in which one is filled in, or a value that names no subject, is refused, with an
+error that names the field and never what it holds. A snapshot with one is not saved, which is logged as the logic's bug, and its events stand `[inferred]`. A
+component written by hand whose description names no such field is not covered.
 
 **No copy stays behind.** A client is told that its message is malformed; nothing of it is kept, and the log names the field. Otherwise it is the logic's bug:
 its answer is dropped whole, and the letter names the event, the field and the cause, not the answer. If only the target knows that the field is marked, it
@@ -60,21 +60,23 @@ that the application gives it. A shred then erases its sensitive values, and its
 **Encrypting and opening** is the coordinator's work, for every component. Business logic never holds a key. A value is encrypted before it is stored or put on
 the bus, in an event, a snapshot, an entry, a letter or a waiting message alike. It is opened for business logic, for an upcaster, and for a reader of a read
 model that angzarr keeps, at each read. Whoever is shown events, or answered with events or with messages that a handler decided to send, sees that a value is
-there, not what it is. Between the business logic and its coordinator values travel in the clear, so the host secures that link.
+there, not what it is. What a projector publishes to the outside leaves opened. Between the business logic and its coordinator values travel in the clear, so
+the host secures that link.
 
 **Reading an erased value** is ordinary. The logic is told "erased", decides, and may pass it on; it stays erased wherever it arrives. An erased value never
-stops a stream. Every other value that cannot be opened does. While a key store is away, or if the host supplied none, a handler is given nothing, and a caller
-is told to try again. A key that was lost without a shred, or a damaged value, is a bug. So the key store must remember which keys it destroyed, or damage would
-pass for an erasure.
+stops a stream. Every other value that cannot be opened does. While a key store is away, or if the host supplied none, an event with a sensitive value, or whose
+answer has one, waits with what follows it in its stream; there is an alert and no letter, and it goes on by itself. All other events are given. A caller is
+told to try again. A key that was lost without a shred, or a damaged value, is a bug.
 
 ## Shredding a subject
 **One purge, and one event for each stream.** A shred is asked for as a purge, which sees it through (the purge). Its request is recorded first and carries only
 the subject's id. Then the key is destroyed, before any stream is told, so whatever happens next, nothing can be read again. The cost: until then the values can
-still be read; after a crash, until the purge goes on. If the key store is away, no stream is told, and the purge leaves a letter.
+still be read; after a crash, until the purge goes on. While the key store is away, no stream is told, and the purge waits.
 
 Then each aggregate, asked by the purge, finds its own streams in the index and has each record the purge event, which carries the subject's id. The business
 logic is not asked, for nothing is left to refuse. An ended stream records it too, and so does a process manager's flow that recorded such a value. The event
-gives no reason; its correlation leads back to the request. The command to each stream has the same id at every try `[inferred]`, so nothing is recorded twice.
+gives no reason; its correlation leads back to the request. The command to each stream takes its id from the request `[inferred]`: a further try records
+nothing, and a new request for the same subject one event more in each stream.
 
 **Handlers** are given the event as any other, in order. One that is behind is first given what it missed, in which the values already read as erased. That a
 handler confirmed shows that it handled the event, not that angzarr looked into its storage. Who is asked, how long it goes on, and what whoever asked is told
@@ -86,15 +88,16 @@ finds the value outside once more fails again, and an operator has the event ski
 as erased. What comes back is given a new id by the application.
 
 **A late fact** that needs it, such as a payment reported after the shred, is rejected by angzarr, not by the business logic, by the coordinator that finds the
-key gone. Its sender is told, and told that sending it again does not help. That coordinator keeps the fact as a letter without the subject's values, and alerts.
-A client's fact is kept too, though a client's failed messages otherwise are not: this one did happen, and its sender cannot mend it. The same fact sent again
-is the same letter. If a handler sent it, the letter is with that handler; the rejection is final, so the event counts as handled and nothing waits
-`[inferred]`. An operator who replays the letter has the fact recorded with the values erased; one who deletes it lets it go.
+key gone. Its sender is told, and told that sending it again does not help. That coordinator keeps the fact as a letter without the subject's values, and
+alerts. A client's fact is kept too, though a client's failed messages otherwise are not: this one did happen, and its sender cannot mend it. The same fact sent
+again is the same letter. If a handler sent it, the letter is with that handler; the rejection is final, so the event counts as handled and nothing waits
+`[inferred]`. An operator who replays the letter has the fact recorded with the values erased; the replayed fact says so, and then a value that the aggregate's
+own logic adds for that subject is recorded erased too `[inferred]`; one who deletes it lets it go.
 
 ## The index
-Each event store keeps, for each subject's key, where values encrypted with it are, written in the same write as the value. A shred reads that subject's part of
-it and never searches the store. An event's entry in it goes only when its stream is wiped, not when a shred deletes the value, so asking again finds the same
-streams. An export takes values and index along, and never a key.
+Each event store keeps, for each subject's key, where values encrypted with it are, written in the same write as the value, one that is erased already included.
+A shred reads that subject's part of it and never searches the store. An event's entry in it goes only when its stream is wiped, not when a shred deletes the
+value, so asking again finds the same streams. An export takes values and index along, and never a key.
 
 | Place | Names a stream that records the purge event? |
 |---|---|
@@ -116,19 +119,29 @@ because it is large, unencrypted: that is a second mark on the same mechanism.
 a subject out of it when given the purge event. The opaque id, event types, times, sequences and every unmarked field stay, and stay searchable.
 
 ## Keys
-One key for each subject, in the host's key store, kept apart from the event store and its backups: a copy of both would undo an erasure. A destroyed key is
-unusable in every process as soon as the key store says so, so none may go on using a copy. The cost is that opening values asks the key store. If a key store
-is restored from an older copy, its shreds since then are asked for again at once; the purge's record names them. A copy of the data for another deploy must not
-be given a key store that can destroy the real keys.
+One key for each subject, in the host's key store, kept apart from the event store and its backups: a copy of both would undo an erasure. The host writes the
+key store, or takes one, and it must promise:
+
+- one subject has one key, even if two processes first use it at the same moment;
+- a destroyed key is unusable in every process as soon as it says so, so none may go on using a copy; opening values therefore asks it each time;
+- it remembers which subjects were shredded, or damage would pass for an erasure;
+- a subject can be shredded that never had a key.
+
+If a key store is restored from an older copy, its shreds since then are asked for again at once; the purge's record names them. A copy of the data for another
+deploy must not be given a key store that can destroy the real keys.
 
 ## What a shred cannot reach
 The author must keep these free of sensitive data, or erase them when given the purge event:
 - unmarked fields, a root, and an application's own error texts, which end up in letters and logs;
+- an old event from before its field was marked. The upcaster makes it one with a sensitive value, which reads as erased after the shred, but the text is still
+  in the store, and neither its stream nor its handlers are told. Only a wipe removes it;
 - a projector's own storage, and what a projector published or a reactor sent outside. The value can no longer be read when the purge event comes, so
   a handler must be able to find its copy by the stream, or by an id that says nothing by itself;
 - copies of a value that a reactor found outside and that no event of the stream it follows holds. angzarr's own copy, in the entry, reads as erased, but no
   purge event tells the reactor, and in a purge build the unreadable bytes stay until the entry is replaced or its stream wiped. A reactor that keeps copies
-  outside first reports the value to that stream, in a message that is recorded there as an event; the purge event then comes to it like any other.
+  outside first reports the value to that stream, in a message that is recorded there as an event; the purge event then comes to it like any other;
+- a stream in which a value of the subject lands only after the key was destroyed, from a step or a message already under way. Its handlers only ever see it
+  erased. The stream is not told, and a snapshot saved by that very step stays until the next one, or until the shred is asked for again.
 
 ## Decisions
 | Decision | Refused | Why |
@@ -149,6 +162,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Keep the values in the event store, beside the events | In files, or a store of their own | They are saved in the event's own write. The cost: a large value makes the store large. |
 | Locate a value kept elsewhere, once that is possible, by a URI, as `PayloadReference` does | An interface of its own for such values | One way of locating serves both. The cost: a value that moves needs a new URI. |
 | Leave room for large unencrypted values, as a second mark | Include the mark now; include it together with files | Nobody uses it yet, and it needs no other mechanism. The cost: until then a large value stays in its event. |
+| A new event in each stream for each request | One event for each subject, whatever is asked | After an older key store came back, or a purge build was installed, everyone must be told again. The cost: one event more in each stream when somebody asks again. |
 | Drop the snapshot | Keep it, as is done for handlers | It can be made again; what a reactor remembers cannot. |
 | No lookup by an encrypted value | A searchable fingerprint beside it | A fingerprint of an email identifies its owner, and would outlive the key. |
 
