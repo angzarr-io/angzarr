@@ -36,10 +36,20 @@ flowchart LR
 ```
 
 **Marking.** The author marks the field, and the business logic names a subject with each value. A marked list is one value of one subject; data of several
-subjects goes into a repeated message, with the mark inside it. A value without a subject is the logic's bug, and nothing is recorded: it could never be erased.
-A field marked only later protects only later events; what is already stored in the clear can only be wiped. A whole event cannot be marked, nor a marked value
-put inside another; both could be added later. An event that is sensitive throughout has one marked field that holds everything, and two values of different
-subjects stand side by side.
+subjects goes into a repeated message, with the mark inside it. A field marked only later protects only later events; what is already stored in the clear can
+only be wiped. A whole event cannot be marked, nor a marked value put inside another; both could be added later. An event that is sensitive throughout has one
+marked field that holds everything, and two values of different subjects stand side by side.
+
+**Nothing is left in the clear.** A sensitive value travels beside its message, with its subject, and its field in the message stays empty. A component's
+description names its marked fields by number, and the coordinator looks at these alone before it stores or sends anything. A command, fact, event, kept entry
+or message to send in which one is filled in, or a value that names no subject, is refused, with an error that names the field and never what it holds. A
+snapshot with one is not saved, which is logged as the logic's bug, and its events stand `[inferred]`. A component written by hand whose description names no
+such field is not covered.
+
+**No copy stays behind.** A client is told that its message is malformed; nothing of it is kept, and the log names the field. Otherwise it is the logic's bug:
+its answer is dropped whole, and the letter names the event, the field and the cause, not the answer. If only the target knows that the field is marked, it
+refuses the message, and the sender's coordinator empties that field in whatever it had saved, an unsent message or its letter; such a letter can only be
+deleted `[proposed]`.
 
 **Choosing a subject** is the application's; angzarr treats all alike. Everything of one subject becomes unreadable together and for good, so the subject should
 be something that is over when it is shredded: the contract, not the company, when a contract ends. Its id must differ from every other subject's of any kind,
@@ -134,6 +144,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | The purge event carries the subject's opaque id | It says only that something was shredded; or it lists the erased values | A stream may tell of several subjects, and a handler must know whose copies to erase. The cost: the id stays for ever, so it must say nothing by itself. |
 | Sensitive values stay closed in the events and messages that an answer carries, and are read in a read model | Open them to the sender | Copies would end up where a shred cannot reach. The cost: a sender that needs the value names a projector. |
 | A reactor asks for a shred by the operator's call | A message that a handler declares, as for a wipe | One handler's bug could erase many subjects for good, and it would be one thing more to build. |
+| The coordinator checks the marked fields that the component's description names | Trust the generated code; search every message for marks | Code that ignores the mark would leave the value in the clear for ever. The cost: a look at each marked field, and a component whose description names none is not covered. |
 | Mark single fields, one level deep | Mark whole events, or values inside values | An event stays routable, and one shred never hides another subject's value. What is given up can be written with one marked field, or two side by side. |
 | Keep the values in the event store, beside the events | In files, or a store of their own | They are saved in the event's own write. The cost: a large value makes the store large. |
 | Locate a value kept elsewhere, once that is possible, by a URI, as `PayloadReference` does | An interface of its own for such values | One way of locating serves both. The cost: a value that moves needs a new URI. |
@@ -155,5 +166,5 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Handlers | Wipes, ends and shreds; The entry, HANDLER-SHRED-001, -READ-002 | Gives the purge event to each handler and flow; a lookup opens values |
 | Store | One write; Moving to another; Wiping, STORE-KEEP-002, -MOVE-001, -WIPE-001, -002 | Values and index are saved, exported and wiped with their stream; what a shred deletes is overwritten too |
 | Management | Looking; Acting, MANAGE-SEE-001, -REPLAY-001 | Shows, replays and deletes the letter of a late fact |
-| Code generation | What an author declares | The mark on a field; "erased" as a value of its own |
+| Code generation | What an author declares | The mark on a field, and its number in the component's description; "erased" as a value of its own |
 | Host and transports | What a call says, HOST-CALL-001; reading events | Values reach business logic opened, over a link the host secures, and a reader of events unopened |
