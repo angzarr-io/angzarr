@@ -70,10 +70,10 @@ the component has now. It is asked only about the types it names, so current eve
 
 ## Start and stop
 **A start** checks that the parts fit, opens itself to calls, and goes on with the streams on the bus's unfinished list. If the last stop was not orderly, it
-passes on the bus's warning; two copies that overlap cause a false one, so the warning names both causes `[proposed]`. It waits for no component and no store
+passes on the bus's warning; two copies that overlap cause a false one, so the warning names both causes `[proposed]`. It waits for no component or store
 server: it runs, not ready, tries on, and alerts if it lasts. It looks at every store that is there before it updates any, so a refused one leaves the others
-as they were, and fails the start. One that was away and is refused when it comes stops the application; others may be updated by then. The host waits for the
-App's end, and learns the reason there. Parts do not fit if two components have one name, or an aggregate is out of reach.
+as they were, and fails the start. One that was away and is refused when it comes stops the application; others may be updated by then, and going back needs
+their backup. The host learns the reason at the App's end. Parts do not fit if two components have one name, or an aggregate is out of reach.
 
 **A release that changes the tables.** A new copy of the supplied program that finds older tables ends, never ready and asking for no restart. Its message
 names the store and both forms, and says that nothing was changed, that the earlier copies go on, and what to do: stop those, make a backup, run the update.
@@ -96,8 +96,7 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 **Subscribing.** A subscriber names one stream, one aggregate, or one correlation within an aggregate. It is told when it is connected, and is sent what that
 process records there from then on; what came before, it reads (what a handler's coordinator is sent of it is the bus's). Whoever waits to be told and then
 reads has everything that process recorded, some of it perhaps twice. If a second process writes to the same store, its events are not sent: a client that
-sees a gap in the sequences reads again, and one that must miss nothing reads now and then. One that falls further behind than the host allows is cut off and
-told.
+sees a gap reads again, and one that must miss nothing reads now and then. One that falls further behind than the host allows is cut off and told.
 
 **Who may.** Whether a call may be made is checked by the host, in front of angzarr's services. What a subscription, correlation or list will show cannot be
 seen from there, so angzarr asks about each stream before it shows it to a client. What the host does not allow is left out, without a word; if the check
