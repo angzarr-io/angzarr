@@ -24,13 +24,14 @@ alias), of sealing (subject) and of the purge (purge, register).
 | **Act** | A call by which an operator changes something. |
 | **Waiting** | Said of a stream or a message that a handler is stuck on. It has a cause, and is either tried again or needs an operator. |
 | **Behind** | Said of a handler on a stream that holds events it has not finished, whatever the reason. |
+| **Processed** | The flag of a letter whose event lies at or before its handler's place in that stream. The handler will not be given the event again. |
 | **Alert** | An error in the host's log that carries, as fields, the handler, the stream, the event and the code of the cause. It quotes no other content, which could be sensitive. `[inferred]` |
 
 ## Looking
 | Look | Answers |
 |---|---|
 | **What waits** | For each handler: how many streams and messages wait and how many letters there are, a few of them, and the whole list by pages. A letter is listed even if nothing waits behind it, and an aggregate's letters too. Each says since which event, the cause, the target it waits for if there is one, whether it needs an operator, its letter if it has one, and what a skip would leave unsent. Beside them: what is suspended, and whether the handler is disconnected. |
-| **A letter** | What failed, whole but for the sensitive values of a shredded subject; for which handler or aggregate; and why, as it was at the first failure. Its sensitive values are shown as present, but closed. |
+| **A letter** | What failed, whole but for the sensitive values of a shredded subject; for which handler or aggregate; and why, as it was at the first failure. Its sensitive values are shown as present, but closed. And whether it is processed. |
 | **What is behind** | For one handler or all, on one stream or on all: which has events still to handle, and how many the stream holds past its place. |
 | **What a wipe would take** | For one root: the handlers stuck or behind on it, the unsent messages, and the letters, those that hold a message for another stream included. Each handler's component answers for its own records, and one that could not be asked is named. |
 | **A stream's events** | The ordinary query, the same that any reader uses. Host and transports has it. |
@@ -44,7 +45,8 @@ second look finds it.
 | Act | What the operator names | What the operator is told | The effect belongs to |
 |---|---|---|---|
 | **Replay** | a letter, or a handler or aggregate for all of its letters | handled; or failed again, and why | the bus |
-| **Skip** | the handler and the event, or the letter | before it, that it is final and which messages will never be sent; then skipped; or that the handler is no longer stuck there | the bus |
+| **Delete letters** | those selected; one call selects all that are processed | how many were deleted | this part |
+| **Skip** | the handler and the event | before it, that it is final and which messages will never be sent; then skipped; or that the handler is no longer stuck there | the bus |
 | **Backfill** | a handler, and one stream or all | how each stream ended, as it ends | the bus |
 | **Suspend, resume** | a handler, and one stream or all of one aggregate | that nothing covered still runs; that it goes on | the bus |
 | **Move an alias** | the alias and the projector | which projector it stands for now | Handlers |
@@ -54,13 +56,19 @@ second look finds it.
 
 **Replay.** What failed is tried again as the letter holds it, by the one handler or aggregate whose letter it is. A message goes out again under the
 same id. The call waits for the outcome. All of a handler's letters are tried in order for each stream, and one that fails does not stop
-the others. Handled, the letter is gone and what waited goes on. Failed, there is an alert, and the
-letter stays as it was. Place and letter are saved in one write, so a crash leaves the letter either waiting or gone. What
+the others. Handled, the
+handler's place passes the event, so the letter is processed. Failed, there is an alert, and the letter stays as it was. Replaying a processed
+letter runs nothing, and the operator is told so. What
 cannot be decoded can only be skipped, or wait for a release that can read it. Whoever wants something else sent, sends a new command.
 A fact that needs a value of a shredded subject is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that
 value; replayed, it is recorded with the value erased.
-**Skip.** It names the event, because the handler may have moved on since the operator looked, and must not skip the next one. A
-skip by deleting its letter is the same act; a letter that stops nothing is only deleted. The event stays in its stream. **It is final**: no replay or backfill gives that handler the event again.
+**Processed letters.** Each look compares a letter's event with the handler's place, so the flag is never saved and never stale. However the place
+got there, by a replay, by ordinary delivery or by a skip, the letter is of no more use to the handler. angzarr deletes none by itself. A wipe
+takes the stream's letters, so none is left to flag. The letter of a **command, a fact or a refusal** that failed apart from its event has no place to be
+compared with: it is never flagged, and the operator deletes it by hand once a replay has told him the outcome `[proposed]`. Replaying it twice does
+no harm, as the message keeps its id. Deleting a letter deletes only the letter: it skips nothing, and an event that is still to be handled leaves a new one if it
+fails again `[proposed]`.
+**Skip.** It names the event, because the handler may have moved on since the operator looked, and must not skip the next one. The event stays in its stream. **It is final**: no replay or backfill gives that handler the event again.
 Whether it takes the whole event or one message is the bus's ("A skip"). So whatever shows a stuck event or its letter says that a skip is final,
 and names the messages that would then never be sent. Skipping a wipe or a shred counts as confirming it, and the operator is told that too `[proposed]`.
 **Backfill.** Each stream is given in order from the handler's place, as an arriving event would bring it. One that gets stuck
@@ -87,7 +95,8 @@ angzarr does not check who asks. Whoever runs the application puts that check in
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| A letter goes when it is handled, and the log says so | Keep it with a history of its replays | One state fewer everywhere: a letter is there, or it is not. The cost: the history stands only in the host's log. |
+| A letter stays until an operator deletes it, or a wipe does; processed ones are flagged | Delete it when it is handled; keep it with a history of its replays | An operator sees what failed, also after it was put right, and clears it in two steps. The cost: the list grows until someone does, and what was replayed when stands only in the host's log. |
+| The flag is the handler's place, compared at each look | Save an outcome with each letter | Nothing more is kept. The cost: it does not tell a handled event from a skipped one, and letters of messages have no flag. |
 | One call can replay all letters of a handler or aggregate | One letter for each call | One bug can leave thousands. Each can fail again and stay. |
 | Every letter is in the list | Only those that something waits behind | For the others a single alert would be all there is. |
 | A replay is a call that waits `[proposed]` | Note it and answer later | The operator learns the outcome at once, and nothing is left half done after a crash. |
@@ -106,7 +115,7 @@ angzarr does not check who asks. Whoever runs the application puts that check in
 | Bus | "Transports", `BUS-FEED-001`, `BUS-RUN-001`, `BUS-RUN-003` | Asks it to backfill; shows a lost connection |
 | Aggregates | the paragraphs on ending a stream, `AGG-OVER-001` | Passes on an operator's end |
 | Handlers | "A new name, and the alias", `HANDLER-NAME-001` | Passes on the move; "behind" says whether the new projector is ready |
-| Store | "Wiping", `STORE-WIPE-001` | Shows beforehand what a wipe would take |
+| Store | "Wiping", `STORE-WIPE-001` | Shows beforehand what a wipe would take, letters included |
 | The purge | "Asking", "Whom it asks", "What the asker learns", `PURGE-ASK-001`, `-WHO-001`, `-ANSWER-001` | Passes on a request and a retirement, and the answers; shows an open purge among what waits |
 | Sealing | `SEAL-VALUE-002` | Shows a letter's sensitive values closed |
 | Sealing | `SEAL-SHRED-005` | Shows and replays the letter of a rejected fact |
