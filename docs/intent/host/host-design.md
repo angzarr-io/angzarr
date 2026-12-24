@@ -25,7 +25,7 @@ generation). The words stand in the [high-level design](../../high-level-design.
 | Its components, or the name of each and where its business process is | Gives each a coordinator |
 | Open stores | Keeps events and each handler's records; the two may be in different stores |
 | A connection for the test write, if the host opened the store's connections itself | Finds out that a full store can be written again; without it the start is refused `[proposed]` |
-| One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
+| One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be; and whether the bus keeps its unfinished list at every write | Carries that store's events. The list is written at an orderly stop in any case; at every write, it outlives a crash too. Off unless the host says so, and then on in every process that writes to that store |
 | Ways to connect: to a broker, to business processes, and to the coordinators elsewhere of targets and of handlers that callers wait for | Connects, and connects again when a connection drops |
 | An outbox around a handler's coordinator, if it wants one | Keeps messages through a crash; without one they are sent directly |
 | Tasks to run on, a clock, random numbers, files | Never makes its own |
@@ -69,11 +69,12 @@ host is gone, even if the host crashed, and ends itself; one that is wholly bloc
 the component has now. It is asked only about the types it names, so current events never wait for it.
 
 ## Start and stop
-**A start** checks that the parts fit, opens itself to calls, and goes on with the streams that its last orderly stop saved. Without one, it passes on the
-bus's warning; two copies that overlap cause a false one, so the warning names both causes `[proposed]`. It waits for no component and no store server: it
-runs, not ready, tries on, and alerts if it lasts. It looks at every store that is there before it updates any, so a refused one leaves the others as they
-were, and fails the start. One that was away and is refused when it comes stops the application; others may be updated by then, and going back needs their
-backup. The host waits for the App's end, and learns the reason there. Parts do not fit if two components have one name, or an aggregate is out of reach.
+**A start** checks that the parts fit, opens itself to calls, and goes on with the streams on the bus's unfinished list. If the last stop was not orderly, it
+passes on the bus's warning; two copies that overlap cause a false one, so the warning names both causes `[proposed]`. It waits for no component and no store
+server: it runs, not ready, tries on, and alerts if it lasts. It looks at every store that is there before it updates any, so a refused one leaves the others
+as they were, and fails the start. One that was away and is refused when it comes stops the application; others may be updated by then, and going back needs
+their backup. The host waits for the App's end, and learns the reason there. Parts do not fit if two components have one name, or an aggregate is out of
+reach.
 
 **A release that changes the tables.** A new copy of the supplied program that finds older tables ends, never ready and asking for no restart. Its message
 names the store and both forms, and says that nothing was changed, that the earlier copies go on, and what to do: stop those, make a backup, run the update.
@@ -81,8 +82,8 @@ The update is the same program with the same settings, told to update the store 
 on `[proposed]`. While the update runs nothing is ready, and callers try again.
 
 **A stop** has the time the host gives. The application is not ready, refuses new calls from outside, ends subscriptions and says so, answers the calls it
-has, and lets the bus finish what it can and save the names of what is left, within that time; what its own components send each other still goes through.
-When the time is up it cuts off what still runs, and ends its children. A caller cut off sends its command again under the same id.
+has, and lets the bus finish what it can and save its unfinished list, within that time; what its own components send each other still goes through. When the
+time is up it cuts off what still runs, and ends its children. A caller cut off sends its command again under the same id.
 
 ## Transports
 A transport connects, carries, and turns messages to and from bytes. The bus decides everything else.
@@ -94,9 +95,10 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 | **NATS**, a durable broker | events | one lasting consumer for each handler, named by the host, who removes one that will not come back; NATS removes one that is idle too long. The host says how long and how much NATS keeps, never "until all have it", or one missing consumer would block everyone |
 
 **Subscribing.** A subscriber names one stream, one aggregate, or one correlation within an aggregate. It is told when it is connected, and is sent what that
-process records there from then on; what came before, it reads. Whoever waits to be told and then reads has everything that process recorded, some of it
-perhaps twice. If a second process writes to the same store, its events are not sent: a client that sees a gap in the sequences reads again, and one that must
-miss nothing reads now and then. One that falls further behind than the host allows is cut off, and told so.
+process records there from then on; what came before, it reads (what a handler's coordinator is sent of it is the bus's). Whoever waits to be told and then
+reads has everything that process recorded, some of it perhaps twice. If a second process writes to the same store, its events are not sent: a client that
+sees a gap in the sequences reads again, and one that must miss nothing reads now and then. One that falls further behind than the host allows is cut off, and
+told so.
 
 **Who may.** Whether a call may be made is checked by the host, in front of angzarr's services. What a subscription, correlation or list will show cannot be
 seen from there, so angzarr asks about each stream before it shows it to a client. What the host does not allow is left out, without a word; if the check
@@ -141,7 +143,7 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 | gRPC between angzarr's processes carries whatever the store takes | A largest size set by the host; a separate store for large contents | What was recorded could otherwise not be handled elsewhere, and a move to another process could break an application. The event store already has the content. The cost: such a message is held whole in memory at both ends. |
 
 ## Relies on
-- **Bus**: when a broker is told "done", and connecting again ("Transports", BUS-FEED-003, BUS-RUN-003); what it finishes and marks in a stop (BUS-RUN-002); what a failure leaves ("A failure", BUS-STUCK-002, -003); a call given up; the stop record and the warning ("An orderly stop", BUS-RUN-004); whom a caller waits for ("A caller who waits", BUS-CALL-001, -002).
+- **Bus**: when a broker is told "done", and connecting again ("Transports", BUS-FEED-003, BUS-RUN-003); what it finishes and marks in a stop (BUS-RUN-002); what a failure leaves ("A failure", BUS-STUCK-002, -003); a call given up; the unfinished list and the warnings ("An orderly stop", "Through a crash too", BUS-RUN-004); whom a caller waits for ("A caller who waits", BUS-CALL-001, -002).
 - **Aggregates**: a repeat is known by its id ("Repeats and conflicts", AGG-REPEAT-001); which snapshot is fit, and one event for one ("State, snapshots and old events", AGG-STATE-002).
 - **Handlers**: a wipe, an end and a shred are given to business logic ("Wipes, ends and shreds"); an alias is for one process until a projector runs distributed
   `[proposed]` ("A new name, and the alias", HANDLER-NAME-001).
