@@ -202,12 +202,12 @@ A caller that must see its own write names the projector in its command, and is 
 ### A caller may wait for any handler, within one stream
 A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as sent, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
 
-### Transient first, durable when it is needed
-What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. The entry may be transient, in memory, or durable. The platform chooses, and no business logic changes. A projector that must list or search keeps its own storage instead.
+### In memory first, durable when it is needed
+What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. The entry may be kept in memory, or be durable, in the store. The platform chooses, and no business logic changes. A projector that must list or search keeps its own storage instead.
 
 **A reactor never forgets which events it has handled, even if it forgets everything else.** Its position in each stream, the last sequence it finished, is always saved, whichever the platform chose for the entry. So a restart, a replay or a catch-up does not make it act again on what it had finished. Only an event that a crash cut off is given again, and then the reactor is first asked whether the act was already done.
 
-Transient is the usual choice early on, and may stay the right one where streams are short, since a projector's miss reads a whole stream. What a transient reactor knew of a stream is gone after a restart, so **a reactor that must remember more than its position is durable**.
+In memory is the usual choice early on, and may stay the right one where streams are short, since a projector's miss reads a whole stream. What an in-memory reactor knew of a stream is gone after a restart, so **a reactor that must remember more than its position is durable**.
 
 ### A reactor is asked before it acts
 After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
@@ -238,7 +238,7 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transient or permanent
-A **transient** passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **permanent failure** does not pass until someone acts, such as a fault in the business logic or an event whose content cannot be decoded. A permanent failure at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
+A **transient failure**, or transient, passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **permanent failure** does not pass until someone acts, such as a fault in the business logic or an event whose content cannot be decoded. A permanent failure at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
 
 While something that every event needs is away, such as a handler's own store or its business logic, no letters are written: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A permanent failure met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
 
