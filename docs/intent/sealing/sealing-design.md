@@ -144,7 +144,8 @@ the same.
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,
 a few tries and a letter. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
 1. has the key destroyed, if it still lives `[proposed]`. So a crash or an absent key store cannot lose a shred, and no
-   value is deleted while its key lives. Until this succeeds, it is an ordinary transient failure;
+   value is deleted while its key lives. While the key store is away the coordinator
+   waits, without a letter, and goes on by itself (Bus);
 2. records the shred event in each stream whose events held a value of the subject, ended ones and a process manager's
    flows included. The event's id is made from the request, so a try after a crash adds none twice. The same write deletes
    the values, and drops a snapshot that held one, since its state may have worked something out from it;

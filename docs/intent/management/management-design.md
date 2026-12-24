@@ -104,7 +104,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| A letter stays until an operator deletes it, or its stream is deleted | Delete it when it is handled; keep a history of its replays | An operator also sees what failed and was put right. The cost: the list grows until someone clears it, and only the log says what was replayed when. |
+| A letter stays until an operator deletes it, its stream is deleted, or its handler is forgotten | Delete it when it is handled; keep a history of its replays | An operator also sees what failed and was put right. The cost: the list grows until someone clears it, and only the log says what was replayed when. |
 | A replay is always in order | An operator replays an event out of order, with a warning | A handler never has to expect it. |
 | Nobody can have a handler skip an event | An operator skips it for good | The event stays in the history, so whatever loads that history meets it again; and he would decide without knowing what the handler then lacks. Logic that copes with the event, or an upcaster, does it for every stream at once. The cost: the stream waits until the corrected release. |
 | An operator has a retired handler forgotten | Remove what belongs to a name that is missing at a start | A handler left out by mistake, or run elsewhere, must not lose its place. The cost: old records stay until someone asks. |

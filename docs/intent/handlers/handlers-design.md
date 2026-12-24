@@ -158,7 +158,8 @@ all of them again; a flow that already recorded its answer ignores it. A caller 
 waits gets a result or an error for each flow.
 
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
-A call that shreds waits for none (Sealing). A handler that was away hears when it is resumed, or a person has it catch up.
+A call that shreds waits for none (Sealing). A handler that was suspended hears when it is resumed; one that was away, when it
+connects again, if the saved list or a broker holds the stream for it, or else when an operator has it catch up.
 
 ## Decisions
 | Decision | Refused | Why |

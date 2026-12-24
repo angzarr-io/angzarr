@@ -97,7 +97,7 @@ An event is known by its cover and its number in the stream, its **sequence**. A
 |---|---|---|
 | **Aggregate** | decides on commands, records events | none: it is fed facts and data from it, in messages, and decides on what it knows |
 | **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
-| **Policy** | turns an event of its aggregate into commands or facts for others; remembers nothing | none |
+| **Policy** | turns an event of its aggregate into commands or facts; remembers nothing | none |
 | **Process manager** | the same, across several aggregates and steps; remembers where it is. Elsewhere often called a saga | none |
 | **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
 | **Ingester** | turns an outside feed into facts | reads from it; never writes to it |

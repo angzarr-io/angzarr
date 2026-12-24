@@ -12,7 +12,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 ## More words
 | Word | Meaning here |
 |---|---|
-| **Step** | Handling one command or fact, one event for one handler, or one waiting message, up to its save. |
+| **Step** | Handling one command or fact, one event for one handler, or one unsent delete, up to its save. |
 | **Handler's records** | Its position, entry, letters and unsent deletes. |
 | **Deleted mark** | What is left of a deleted stream: that it was deleted, and at which sequence. |
 | **Format** | How angzarr itself writes things down, not the application's own message types. |
@@ -124,10 +124,10 @@ is asked for its format again first; if that has changed, the application stops 
 | **Busy**: others are writing | Try again later | Tried again | Nothing |
 | **Cannot be written now**: disk full, or server away | Try again later | Given nothing new until it is over, but for one try at a time (below) | No restart needed |
 | **Too large**: one step leaves more than the store takes | Do not repeat | A letter, as for any permanent failure | The component's error |
-| **Damaged**: the database says that its own file is broken | It is the store's fault; do not repeat | That stream waits, with no letter | A repair is needed |
+| **Damaged**: the database says that its own file is broken | It is the store's fault; do not repeat | Wait, with no letter | A repair is needed |
 | **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
 
-A letter for damage would blame a handler for the store's fault. The stream is tried again at its next event, or when an operator asks. An event that
+A letter for damage would blame a handler for the store's fault. The work goes on by itself once the store can be used again (Bus). An event that
 the database returns and nobody can decode is a permanent failure instead, with a letter.
 
 With several stores, the others go on. The application stays ready whatever its stores do (Platform). Reads are tried even while a store cannot be

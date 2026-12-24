@@ -74,8 +74,8 @@ at its first event, or at the first one since the handler's **start time**. That
 the same at every start. A handler that sends messages, publishes or acts on the outside gets one when it is added to an
 application with history; without it, it would act on every old event `[proposed]`.
 
-**When it counts as handled.** The handler has answered, and each message it sent was answered by its target or is saved
-for sending. So a later event's message cannot overtake an earlier one's. After each event the turn makes way if a
+**When it counts as handled.** The handler has answered, and each message it sent was answered by its target; a delete is saved
+for sending instead. So a later event's message cannot overtake an earlier one's. After each event the turn makes way if a
 caller is waiting for one. If something else moved the position meanwhile, the answer is not saved, and the turn reads
 again.
 
@@ -266,7 +266,7 @@ fails leaves a letter and stays unsent until an operator replays it.
 | The unfinished list is saved with every write, unless the platform turns that off | Save it only at an orderly stop; save it only if the platform asks | Work goes on after a crash by itself, and one way serves a stop and a crash. The cost: a small row for each handler in every write. With the saving off, an orderly stop loses the list too. |
 | The name is saved in the event's own write `[proposed]` | Save it before, in any storage | No crash falls between the two. Only the event store can hold it. |
 | A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits on the saved list. |
-| A resume looks for what is behind `[proposed]` | Note each stream that waits | Nothing is written meanwhile. The resume of a whole aggregate compares every stream of it, once. |
+| A resume looks for what is behind `[proposed]` | Go by the saved list | It works also where the list is not saved. The resume of a whole aggregate compares every stream of it, once. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Read the store from the position | Sort arriving events in memory; a cache of decoded events | One way covers gaps, repeats and order. Each handler that is behind reads and decodes for itself. |
 | Pass over a type the handler does not list `[proposed]` | Give every event | Logic need not answer for what it does not follow. A release that lists more types is given them only from its position on. |
