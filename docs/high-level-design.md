@@ -68,7 +68,7 @@ What angzarr promises those who build on it:
 ## Tenets
 
 - **Small enough to hold in one head.** One person can know the whole design: this document and one short design for each part.
-- **Cover the uncommon, not the far-fetched.** What will happen now and then in real use gets machinery. What takes a freak chain of events is documented and left for a person to repair, rather than given another moving part. The line may move if angzarr ever has to be bulletproof, which is hard to reach in an event-sourced system.
+- **Close to bulletproof, without promising it.** Order, repeats, retries and recovery are hard in any system. angzarr takes them on once, so that no application has to. What will happen now and then in real use gets machinery. In a few limited situations, each needing a freak chain of events, it makes no such claim: they are named where they arise, and left for a person to repair, rather than given another moving part.
 - **Order over progress.** A stream waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
 - **Standards over our own.** An existing standard is used before anything is invented.
