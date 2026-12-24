@@ -17,7 +17,7 @@ What the owner has not decided is marked `[proposed]`. The words stand in the [h
 ## More words
 | Word | Meaning here |
 |---|---|
-| **Purge** | One erasure: a wipe of a root or of one fork, or a shred of one subject. |
+| **Purge** | One erasure: a wipe of one root, or a shred of one subject. |
 | **Owner** | The coordinator of the aggregate, or of the process manager, whose stream it is. |
 | **To confirm** | Said of a handler: it was given the wipe or the shred of a stream, and handled it. |
 | **Purge register** | The list of every owner and handler that has ever started, less those that an operator retired. The purge aggregate keeps it. |
@@ -40,10 +40,10 @@ flowchart LR
 angzarr brings an aggregate and a reactor of its own, which run together in one store. The host includes them if it will ever purge: embedded in its process;
 distributed as one more component `[proposed]`. They are ordinary ones: the bus, waiting, retry, letters and looks are those of any handler.
 
-**Asking.** A request is a command to the purge aggregate. Each root, fork or subject has one purge stream, whose root angzarr works out from what is to be
-erased `[proposed]`. Accepted means recorded: from then on the purge is carried out, whoever goes away. Nothing is erased yet. An operator asks for either kind.
-A handler may send a wipe, declared like any message it sends; angzarr makes it name the edition that the handler is working in, so a "what if" can wipe only
-itself `[proposed]`. A handler has no message for a shred: a reactor makes the operator's call, and must not wait in it, since it would wait for itself.
+**Asking.** A request is a command to the purge aggregate. Each root or subject has one purge stream, whose root angzarr works out from what is to be erased
+`[proposed]`. Accepted means recorded: from then on the purge is carried out, whoever goes away. Nothing is erased yet. An operator asks for either kind. A
+handler may send a wipe, declared like any message it sends. It has no message for a shred: a reactor makes the operator's call, and must not wait in it, since
+it would wait for itself.
 
 **What cannot be done is refused**, and nothing is recorded: a wipe where the owner's build cannot wipe, an aggregate that is not in the register, or a purge of
 the purge aggregate's own streams `[proposed]`. A shred works in every build. A root that has no stream is no refusal, for a handler may still hold a copy; the
@@ -77,17 +77,18 @@ the **request mark**. It is the mark that the bus writes at a stop; a start then
 | all confirmed, and the fact was not sent, or not known to be recorded | Asked again, all say "already"; the fact has the same id, and is recorded once |
 
 ## Whom it asks
-The purge register is state of the purge aggregate, made of its events like any other state. It is one stream, beside those of the purges.
+The purge register is state of the purge aggregate, made of its events like any other state. It is one stream, beside those of the purges. Who registers, and
+what takes a handler off the list, is `[proposed]`:
 
 | Command | Who sends it | Event |
 |---|---|---|
 | **Register** | The coordinator of each owner and handler, at each start: its name, what it owns or follows, whether it can wipe | *Registered*, the first time; *Registration changed*, if it says something new; *Registered again*, after it was retired; none, if all is known |
 | **Retire** | An operator | *Retired* |
 
-**Nothing leaves by itself.** A handler of any kind counts, running or not, since a database outlives its program. An operator retires it once its copies are
-gone: one taken out of the application, or a projector replaced under a new name. The purge reactor reads the register anew at each try, so open purges then
-complete without it. If it starts again, it counts again, but hears nothing of the purges completed meanwhile. The register's history shows who was on it at any
-past purge.
+**Nothing leaves by itself** `[proposed]`. A handler of any kind counts, running or not, since a database outlives its program. An operator retires it once its
+copies are gone: one taken out of the application, or a projector replaced under a new name. The purge reactor reads the register anew at each try, so open
+purges then complete without it. If it starts again, it counts again, but hears nothing of the purges completed meanwhile. The register's history shows who was
+on it at any past purge.
 
 **Two weak spots.** In one process a handler is registered before it is given any event. Between processes the command is sent until it is taken, and events do
 not wait for that: a brand-new handler is not asked by a purge that completes just then, though its stream still brings it the event. And a handler that was
@@ -105,9 +106,8 @@ A purge stream stays for ever, in every build. It holds only what was erased, by
 anything by itself.
 
 ## Meanwhile, and at the edges
-- **A stream that is written to while its purge runs.** Until the owner wipes it, it takes events, and they go too; afterwards it refuses them. A fork made meanwhile goes
-  too or is refused. For a shred nothing new can be encrypted once the key is gone, so an event that lands after the streams were found holds only erased values.
-- **A fork wiped alone** is a purge of its own, for that fork and those made from it. The root can still be wiped later; what is gone counts as confirmed.
+- **A stream that is written to while its purge runs.** Until the owner wipes it, it takes events, and they go too; afterwards it refuses them. For a shred
+  nothing new can be encrypted once the key is gone, so an event that lands after the streams were found holds only erased values.
 - **Several stores.** Each owner writes once in its own store, and no write spans two. A handler whose records are elsewhere clears them when told; until then a
   lookup may show, and an outbox may send, what was made from wiped content. The purge is not complete before that.
 - **What others recorded** because of the erased events stays, unless a policy or process manager carries the news on by an ordinary message.

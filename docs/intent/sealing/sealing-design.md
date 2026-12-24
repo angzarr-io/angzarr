@@ -45,7 +45,7 @@ subjects stand side by side.
 be something that is over when it is shredded: the contract, not the company, when a contract ends. Its id must differ from every other subject's of any kind,
 or shredding contract 7 would erase customer 7. A value has one subject. If it concerns two, such as a price agreed between a buyer and a seller, the
 application picks one or makes the deal a subject of its own; shredding any other leaves the value readable. A whole stream can be a subject too, under an id
-that the application gives it. A shred then erases its sensitive values, in its forks too, and its events stay; a wipe removes the events.
+that the application gives it. A shred then erases its sensitive values, and its events stay; a wipe removes the events.
 
 **Encrypting and opening** is the coordinator's work, for every component. Business logic never holds a key. A value is encrypted before it is stored or put on
 the bus, in an event, a snapshot, an entry, a letter or a waiting message alike. It is opened for business logic, for an upcaster, and for a reader of a read
@@ -80,13 +80,12 @@ is the same letter. If a handler sent it, the letter is with that handler; the r
 
 ## The index
 Each event store keeps, for each subject's key, where values encrypted with it are, written in the same write as the value. A shred reads that subject's part of
-it and never searches the store. An event's entry in it goes only when its stream is wiped, a fork wiped alone taking only its own, not when a shred deletes the
-value, so asking again finds the same streams. An export takes values and index along, and never a key.
+it and never searches the store. An event's entry in it goes only when its stream is wiped, not when a shred deletes the value, so asking again finds the same
+streams. An export takes values and index along, and never a key.
 
 | Place | Names a stream that records the purge event? |
 |---|---|
 | An event, in any stream, a flow's own included | Yes |
-| A fork that reads such an event from its parent | Yes, the fork records its own `[inferred]`: its handlers made copies too |
 | A snapshot | No: its stream is already named by its events |
 | What is kept for a projector or a reactor | No: its stream is named by its events, unless a reactor found the value outside (see What a shred cannot reach) |
 | A letter, or a message waiting in an outbox | No: it reads as erased, and its target then records an erased value |
@@ -106,7 +105,8 @@ a subject out of it when given the purge event. The opaque id, event types, time
 ## Keys
 One key for each subject, in the host's key store, kept apart from the event store and its backups: a copy of both would undo an erasure. A destroyed key is
 unusable in every process as soon as the key store says so, so none may go on using a copy. The cost is that opening values asks the key store. If a key store
-is restored from an older copy, its shreds since then are asked for again at once; the purge's record names them.
+is restored from an older copy, its shreds since then are asked for again at once; the purge's record names them. A copy of the data for another deploy must not
+be given a key store that can destroy the real keys.
 
 ## What a shred cannot reach
 The author must keep these free of sensitive data, or erase them when given the purge event:
@@ -142,7 +142,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Part | Heading, rule | What this part does with it |
 |---|---|---|
 | Aggregates | Repeats and conflicts, AGG-REPEAT-001 | A purge that tries again records nothing twice |
-| Aggregates | Forks, ended and wiped streams, AGG-OVER-001 | An ended stream takes the purge event, though no other message |
+| Aggregates | Ended and wiped streams, AGG-OVER-001 | An ended stream takes the purge event, though no other message |
 | Aggregates | From arrival to answer, AGG-DECIDE-002 | The business logic refuses no fact; here it is angzarr that rejects one |
 | Aggregates | Failures, AGG-FAIL-001 | A late fact is the one failed message of a client that is kept |
 | Aggregates | State, snapshots and old events, AGG-STATE-001, -002 | An erased value counts as read; a dropped snapshot changes no decision |
