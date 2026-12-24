@@ -14,7 +14,7 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 | Word | Meaning here |
 |---|---|
 | **Step** | Handling one command or fact, or one event for one handler, up to its save. |
-| **Handler's records** | Its place, mark, entry, letters, unsent messages, and the sequences it was made to skip. |
+| **Handler's records** | Its place, entry, letters, unsent messages, and the sequences it was made to skip. |
 | **Wiped mark** | The one thing left of a wiped root. It says that it was wiped, and at which sequence. |
 | **Format** | How angzarr itself writes things down. The application's own message types are the upcaster's business. |
 
@@ -23,10 +23,12 @@ words stand in the [high-level design](../../high-level-design.md). The rules ar
 |---|---|---|
 | **Events** | each stream | a wipe |
 | **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, a wipe, or a shred of a subject with a value in it |
-| **Place, mark, entry** | each handler and stream | replaced, or a wipe (a mark stays) |
+| **Place** | each handler and stream | replaced; it outlasts a wipe |
+| **Entry** | each projector and reactor, and stream | replaced, or a wipe |
 | **Skipped sequences** | each projector that has an entry, for each stream | a wipe |
 | **Unsent messages** | a handler with an outbox | their target answers, or a wipe |
-| **Letters** | each failure that waits for an operator | it is replayed or deleted, or a wipe |
+| **Letters** | each event or message that failed for good | an operator deletes it, or a wipe |
+| **Stop record** | each handler that an orderly stop cut off, or that had nothing left | the next start |
 | **Sensitive values**, encrypted, and an index of where each subject's are | each stream that has some | a wipe; the values also after a shred, in a build made for wiping |
 | **Suspensions, aliases** | what an operator set | an operator changes it |
 
@@ -34,6 +36,12 @@ A handler's records are in the store of its own
 coordinator, which need not be where the events are. So they are never compared with the events that the handler was given: a record may name a stream
 that this store has never seen. Ids are found in the recorded events themselves, by an index, so a repeat costs the same however long the stream is.
 Encrypted values are in a table of the same store, behind an interface that a store of files could fill too.
+
+**A letter** about an event names it and holds no copy, since the event is here `[proposed]`. One about a message holds the message. Whether an event's
+letter is processed follows from the handler's place, so nothing is written for it.
+
+**The stop record** names the streams that an orderly stop left. It is behind an interface of the bus, whose first form is a table of the event store.
+It is saved in one write of its own, and read and removed in one. Ordinary work writes nothing to it. A store that is away at the stop gets none.
 
 ## Writing
 **One write.** All that a step leaves in its store is saved together, or none of it is.
@@ -43,9 +51,8 @@ Encrypted values are in a table of the same store, behind an interface that a st
 | An aggregate decides | Its events, their encrypted values and index entries, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its place, its entry if durable, its unsent messages if it has an outbox |
 | A process manager has | The same without an entry, and its own events, with a snapshot if due |
-| A handler is stuck | Its mark, and a letter if an operator must act |
-| An operator has an event skipped | The handler's new place, the skipped sequence if it is a projector with an entry, and the mark and letter gone |
-| A stop leaves streams unfinished | The marks of all of them, however many: a write for each could outlast the time that the host gives |
+| A handler has failed on an event for good | The letter; the place stays before the event |
+| An operator has an event skipped | The handler's new place, and the skipped sequence if it is a projector with an entry |
 
 **Only on what was read.** The write says how long the stream it adds to was, where the handler's place was, and which entry it was given. If another
 write has changed one of these or taken it away, in this process or another, all of it is refused. So is an answer to a stream that was wiped
@@ -68,7 +75,7 @@ tests holds both to the same rules. A store in memory exists for tests alone. An
 write spans two.
 
 **Moving to another.** An export is the whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing: the
-same events and sequences, handlers' places, marks and skipped sequences, letters with their ids, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
+same events and sequences, handlers' places and skipped sequences, letters with their ids, stop records, suspensions, and streams known as wiped. It is refused where anything is kept already, since two
 histories cannot be merged. An export is refused while messages are unsent: two stores would each send them. The cost: a message that is stuck needs
 an operator first. Keys are never in it: a value whose key was destroyed stays unreadable.
 
@@ -118,12 +125,12 @@ restart mends one of our own, and does not mend another process that holds the s
 Only a build made for it holds the code that removes events. Any other build says that wiping is not enabled, and removes nothing.
 
 **In one write** a wipe takes a root, which is one stream, whether it has ended or not. It removes the events with their encrypted values and
-index entries, the snapshot, and every handler's place, entry and skipped sequences. Unsent messages that its events caused go too, and all letters about it: those of
+index entries, the snapshot, and every handler's entry and skipped sequences. Unsent messages that its events caused go too, and all letters about it: those of
 its events, of messages sent to it, and of messages that its events caused, whoever they were for. Such a message never arrives; it may hold what had
 to go.
 
-A wiped mark is left. A handler that was stuck, suspended or left over there keeps a mark that says only that it has still to be told;
-it waits for no letter any more. A suspension stays. Nothing holds a wipe up: not a handler, a target that is away, or a slow reader. Wiping again
+A wiped mark is left, and each handler's place. So a handler whose place is before the mark has still to be told, and is found behind there like
+anywhere else. A suspension stays. Nothing holds a wipe up: not a handler, a target that is away, or a slow reader. Wiping again
 changes nothing. Whoever asks may wait for handlers to say that they have heard; the write does not.
 
 **Not taken:** other streams' events, though a wiped event caused them, and what the wipe itself causes. What a handler keeps in another store goes
@@ -156,13 +163,15 @@ the answer to a wipe says so. Putting one back brings the stream back, unnoticed
 | Ready while at least one store can be used | Not ready if any fails | One full disk would stop unrelated work. The cost: it is still sent calls that it must turn away with "try again". |
 | A wipe takes letters that hold messages for other streams, as it takes unsent ones | Keep those letters | They would be copies of what had to go. The look before a wipe shows them. The cost: such a message is never sent. |
 | Removed bytes are overwritten | Leave them for the database to use again | They could be read from the file. The cost: a wipe writes more. |
+| A wipe leaves each handler's place | Remove it, and note who has still to be told | The place already says it. The cost: a number for each handler stays. |
+| A letter names its event | Copy the event into the letter | One copy to wipe, and none to grow old. The cost: a letter says little without its store. |
 | A wipe waits for nobody | Wait until all is delivered | One handler that is away would hold it for ever. The cost: what was not yet sent is never sent. |
 
 ## Relies on
 - **Aggregates**, *State, snapshots and old events* (AGG-STATE-002): says when a snapshot is due and whether it is usable.
 - **Aggregates**, *Ended and wiped streams* (AGG-OVER-001): asks whether a stream has ended or was wiped, to refuse messages.
 - **Aggregates**, *Repeats and conflicts* (AGG-SEQ-002): decides again after a refused write.
-- **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003): says what a mark and a letter mean, and gives handlers nothing while the store cannot
+- **The bus**, *How it works* (BUS-STUCK-002, BUS-STUCK-003, BUS-RUN-002): says what a letter and the stop record mean, and gives handlers nothing while the store cannot
   be written.
 - **The bus**, *The outbox* (BUS-ORDER-003): sends the unsent messages kept here.
 - **Handlers**, *The entry* (HANDLER-ENTRY-001, -002): says which entries are durable, and what follows a refused one.
