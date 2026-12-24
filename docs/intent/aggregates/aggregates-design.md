@@ -136,7 +136,7 @@ stays due.
 ## Failures
 A client's command or fact that is malformed, or meets a failure, records nothing. The client is told, and told whether
 sending it again may help: yes for a transient, no for a permanent failure. It still holds its message, so no letter is written. A permanent failure
-also raises an alert, since it will meet every client and none may say so. angzarr does not try again on the client's
+or a crash also raises an alert, since it will most likely meet every client and none may say so. angzarr does not try again on the client's
 behalf.
 
 - **If the write broke off**, the events may have been recorded all the same. Only the same id makes sending it again
@@ -211,7 +211,7 @@ what could be read of it, never with a sensitive value.
 | A snapshot every 100 events, unless the platform says otherwise | At every write | A large state is not written again each time. The cost: a command reads up to 99 events besides, and they travel to the business logic. |
 | Drop a snapshot at any other version | Only at a new minor version | An author who forgot to raise it would get a wrong state in silence. The cost: each stream is read whole once after every release. |
 | A snapshot's own failure is only logged | Fail the command | The cost: a stream whose snapshot always fails is read ever longer. |
-| Logic that crashes is a transient | Permanent, after a count of crashes | A handler's message leaves a letter anyway. The cost: a crash that a client meets alerts nobody. |
+| Logic that crashes is a transient | Permanent, after a count of crashes | A handler's message leaves a letter anyway. One that a client meets is alerted, like a permanent failure. |
 | The logic never reads outside | It may read, but not write | The same question gets the same answer, in a test, a second try or an edition. The cost: whoever sends the command has to ask first. angzarr cannot check that an author keeps to it. |
 | Answer with all events at once | Decide in steps | The coordinator cannot see steps, and one answer is easier to check. |
 | A text form beside the cover | The cover as a string on the wire; `?edition=trial` | A message needs no parsing, and shells take `?` for a pattern. |
