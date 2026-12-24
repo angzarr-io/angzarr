@@ -14,7 +14,7 @@ Few teams work this way, because the plumbing is hard: getting every event to ev
 
 angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
 
-It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. The embedded host is a Rust program; logic in another language runs as its child process. The interfaces are the same gRPC services in both.
+It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. Embedded, angzarr is a Rust shell that holds every coordinator. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies drives it from a configuration file. Either way, components in other languages run as its children. The interfaces are the same gRPC services in both.
 
 The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 
@@ -42,14 +42,14 @@ What angzarr promises those who build on it:
 
 \* Unless someone deliberately erases it:
 
-- **Sensitive data** that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data; personal data is the leading case, not the only one. In a purge build, the unreadable remains are then deleted too. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
-- **An aggregate root** can be wiped, in a purge build only: by a person, or by a handler that declares that it sends wipes. In any other build its coordinator sends none.
+- **Sensitive data** that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data; personal data is the leading case, not the only one. In a **delete build**, a build with the feature `delete`, the unreadable remains are then deleted too. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
+- **A whole stream** that is no longer needed or wanted can be deleted, in a delete build only: by a person, or by a handler that declares that it sends deletes. In any other build its coordinator sends none.
 
 ## Non-Goals
 
 - Giving a handler each event exactly once. After an interruption it may be given one again; a projector must recognise it, and a reactor's outside effect may be repeated.
 - Resolving bugs or long outages. angzarr retries and alerts; monitoring and people do the rest.
-- Guaranteeing that only one copy of a component runs, or deciding who may command, replay or wipe. The host does.
+- Guaranteeing that only one copy of a component runs, or deciding who may command, replay or delete. The host does.
 - A second implementation of angzarr in another language.
 - Storing encryption keys.
 - Noticing that a store was restored from an older copy. Its handlers' places in the streams must go back with it.
@@ -141,9 +141,10 @@ Every bus passes one shared set of tests, and so does every store.
 | **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
 | **Host and transports** (in process, gRPC, NATS) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
-| **Management** | What an operator does: look, replay, skip, backfill, suspend, wipe, and ask for a shred | Anything automatic |
+| **Management** | What an operator does: look, replay, skip, backfill, suspend, delete a stream, and ask for a shred | Anything automatic |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
-| **Sealing** | Encrypting sensitive data for its subject, so that destroying the subject's key erases it | Holding the keys |
+| **Sealing** | Keeping sensitive values apart from their messages, encrypted for their subject, so that destroying the subject's key erases them | Holding the keys |
+| **Scheduler**, for those who want it | Telling an aggregate that a time it asked for is reached | What that means; anything in the core |
 
 ## Key Design Decisions
 
@@ -159,7 +160,7 @@ A reader never asks for a read model to be brought up to date. There are two kin
 A caller that must see its own write uses the synchronous command and names the projector, whose result comes with the answer. If the projector cannot answer, its error comes instead, and the command stands. Sent again with the same id, the command is not applied twice: the answer holds the events it recorded, and the projector's result only if the projector had still to handle them. Otherwise it says that they were already handled, and the caller reads the read model.
 
 ### A caller may wait for any handler, within one stream
-A synchronous command, or the call for a wipe, an end or a shred, may name handlers of any kind to wait for. Each answers with what it made of the event: a projector its projection, a reactor what it did, a process manager what it recorded, and all but a projector what they decided to send; or with its error, which stops none of the others. The wait does not leave the stream: a message to another stream is reported as sent, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
+A synchronous command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event: a projector its projection, a reactor what it did, a process manager what it recorded, and all but a projector what they decided to send; or with its error, which stops none of the others. The wait does not leave the stream: a message to another stream is reported as sent, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
 
 ### Transient first, durable when it is needed
 What a projector or a reactor knows of one stream may be transient, in memory, or durable, kept as a snapshot is. Changing between them is the host's choice and changes no business logic. That storage is limited on purpose: one entry for each stream, found by its cover. angzarr hands the handler its last entry with each event, keeps the new one, and answers readers who look up a projector's entry. A projector that must list or search keeps its own storage, and saves each event's sequence with its rows, so that it recognises one given twice.
@@ -169,8 +170,11 @@ Transient is the usual choice for prototyping and early development, and may sta
 ### A reactor is asked before it acts
 After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
 
+### A sensitive value never travels with its message
+The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference. Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
+
 ### Shredding destroys a key, and is recorded
-The key is destroyed first, so nothing can read the data again; it then reads as erased, and never as a failure. Then angzarr records a sensitive-data purge event in every stream that held the data, one that has ended included. It finds them in an index of where encrypted values are. The event names the subject's id and nothing of its data. It reaches every handler as any other does, and a policy or process manager may carry it further. What angzarr keeps for a handler loses only the encrypted values. A shred cut short is finished by asking again. Destroying the key alone was the alternative; copies that handlers made in the clear would stay.
+The key is destroyed first, so nothing can read the subject's values again; they then read as erased, and never as a failure. Then the shred is recorded, and each coordinator, as it hears of it, records a shred event in every stream of its own that held such a value. The event names the subject's id and nothing of its data, and reaches every handler as any other does, so that each erases its own copies. The caller is answered once the key is destroyed, and waits for nobody else. Destroying the key alone was the alternative; copies that handlers made in the clear would stay.
 
 ### A stream can be ended
 A person, or the aggregate itself, can end a stream. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; angzarr and the handlers could then not tell that a stream is finished.
@@ -192,10 +196,12 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transients or bugs
-A **transient** passes by itself, such as a database that is away: angzarr tries again, with growing pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read: it is not tried again, but saved with its cause, alerted, and left for a person: after a corrected release they replay it, or have the handler skip it. A restart does neither. Logic that crashes or hangs is retried like any transient, and alerts like one. Trying everything again was the alternative; it repeats a bug, and a reactor's outside effect, for nothing. A refused command is neither: it is an answer, given to its sender. A bug met by a client's own call is alerted too, but nothing is saved: the client gets the error and still holds its command. Once a failure is a bug, or a transient has outlasted a few quick tries, angzarr alerts as loudly as it can, at every failure. Grouping and quieting alerts is monitoring's work.
+A **transient** passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A **bug** does not, such as a fault in the business logic or an event it cannot read. A bug at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Grouping and quieting alerts is monitoring's work. Logic that crashes or hangs is treated like a transient. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own. While something that every event needs is away, such as a handler's own store, no letters are written: angzarr alerts, and goes on by itself when it is back.
 
-### A stuck stream waits, and says so
-While an event or message is stuck, everything behind it in that stream waits, for that handler alone; readiness shows it. The bus hands over the next one only when the handler has acknowledged the one before. One that arrives ahead of its turn is answered "out of sequence": a synchronous call then brings the handler up to date first, and an asynchronous one waits behind what is blocking it. Nothing passes a stuck message until it is handled, or a person has the handler skip it. No failure stops a whole handler; only a person may suspend one.
+A refused command is neither: it is an answer, given to its sender. A bug met by a client's own call is alerted too, but nothing is saved: the client gets the error and still holds its command.
+
+### Order over progress
+After a failure the handler's place in that stream stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person replays its letter, or has the handler skip the event. Other streams go on, and no failure stops a whole handler; only a person may suspend one. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a bug, each new event asks for the failed one again, and one bad release can leave a letter for every stream.
 
 ### Components communicate by passing messages
 Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate, by a gRPC call to its coordinator, and the answer comes back the same way: accepted, or refused. If the target is away, the message waits and is tried again; an outbox keeps it through a crash. Sending commands through a broker was the alternative; every aggregate would need a queue of its own, and a way back for refusals.
@@ -210,7 +216,7 @@ angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a c
 angzarr opens no connections, reads no settings and starts nothing by itself. The host hands these in.
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, process manager, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
 
 ## Success Metrics
 
