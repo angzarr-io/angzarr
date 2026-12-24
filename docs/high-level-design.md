@@ -14,7 +14,12 @@ Few teams work this way, because the plumbing is hard: getting every event to ev
 
 angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
 
-It runs in two ways: **embedded**, inside the application's own process, and **distributed**, across many. Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. Embedded, angzarr is a Rust shell that holds every coordinator. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies drives it from a configuration file. Either way, components in other languages run as its children. The interfaces are the same gRPC services in both.
+Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. angzarr runs in two ways, and the interfaces are the same gRPC services in both:
+
+- **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts, or some of each, so components in any language can take part. A few such programs may also share one store.
+- **Distributed**: each component has its coordinator in a process of its own, on as many machines as needed.
+
+Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies drives it from a configuration file.
 
 The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 
@@ -26,7 +31,7 @@ The application writes small pieces of business logic: what to decide, and how t
 
 ## Target Users
 
-- **Teams building applications** in any language, who write business logic and choose how it is hosted. The first users are ctxloom, taskloom and cherenkov, which prove angzarr embedded in one process.
+- **Teams building applications** in any language, who write business logic and choose how it is hosted. The first users are ctxloom, taskloom and cherenkov, which prove angzarr embedded.
 - **Operators**, who watch alerts and readiness, and repair by hand what angzarr could not.
 
 ## Goals
@@ -129,8 +134,9 @@ The host makes two separate choices, and the business logic knows neither:
 
 | | Embedded | Distributed |
 |---|---|---|
-| Coordinators | all in the application's process | one process beside each component |
-| Calls to business logic | the gRPC service, without the network | the gRPC service, over the network |
+| Coordinators | all in one program | one process beside each component |
+| Business logic | in the same program, in child processes, or both | in a process of its own for each component |
+| Calls to business logic | the gRPC service: a direct call inside the program, local gRPC to a child | the gRPC service, over the network |
 | Usual bus | in process | a broker |
 | Usual store | SQLite | Postgres |
 

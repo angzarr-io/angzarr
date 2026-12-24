@@ -109,7 +109,7 @@ does not hold the table. After a move, a loss, or a release that changes its col
 name and backfills it**. Until that is done, alarms set earlier do not fire.
 
 ## Where it runs
-Everything above holds in one process without a broker, as it does distributed, and the author's code is the same.
+Everything above holds embedded, without a broker, as it does distributed, and the author's code is the same.
 
 - **From a file:** the supplied program contains the package, switched off. The file switches it on, and names the
   list's storage and the pause. So an application in Python alone has alarms.
