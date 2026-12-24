@@ -18,7 +18,7 @@ target's coordinator. The words, and what a transient and a bug are, stand in th
 | **Stream** | One aggregate, root and edition. A fork is a stream of its own: handlers are given what the fork itself recorded, not its parent's events again. |
 | **Position** | How far one handler has got on one stream. A reactor's is always saved, even if its state is only in memory. |
 | **Mark** | A saved note beside the position: "this handler is not finished here", with the cause, and the target it waits for if there is one. A suspended stream on which something waits has one too. |
-| **Letter** | A record of a failed event or message, kept with the handler whose work it is, for an operator to replay or delete. Deleting it has the handler skip the event. |
+| **Letter** | A record of a failed event or message, kept with the handler whose work it is, for an operator to replay or delete. Deleting it has the handler skip the event or, with an outbox, that message alone. |
 
 | Four ways to **wait** | Why | At a restart |
 |---|---|---|
@@ -79,6 +79,10 @@ that its call is over; angzarr cannot make it.
 that was ended or wiped, of a fact that needs a shredded subject's value, and, with an outbox, of a refusal that the
 handler failed to take. Deleting one skips no event.
 
+**A skip** takes the whole event when its messages are sent directly: those not yet delivered are never sent, and what
+was delivered stands. The operator is told beforehand which will never be sent. With an outbox each message is saved,
+and skipped, on its own.
+
 **A caller who waits.** A call may name handlers, of any kind, and wait for their results. Before its events are
 written, it takes its place with each of them. The place holds nothing up: whichever turn handles them, the result goes
 to the caller. Its turn is the next free one, ahead of the streams nobody waits for, after what the stream had waiting.
@@ -135,6 +139,7 @@ The interface leaves room for a backend that cannot join the store's write.
 | Give one event in each call | Give several in one book | A failure then belongs to one event. The cost is more calls when catching up. |
 | Save a mark only when a stream is stuck, left over or suspended | Save a note for each event on its way | Normal running writes nothing extra. The cost: what was never tried waits. |
 | Pass over a type the handler does not list `[proposed]` | Give every event of the aggregate | Logic need not answer for what it does not follow. The cost: a release that lists more types is given them only from its position on, and what an old copy passes over during a rollout is never given. |
+| Sent directly, a skip takes the whole event | Skip only the failed message | angzarr would have to remember what was skipped, and ask the handler again. The cost: a message with nothing wrong may never be sent. |
 | Give up on a call at its deadline | Wait until it ends | One hang would hold its stream for ever. The cost: two calls for one stream may overlap. |
 | An exception that nobody caught is a crash | It is a bug | angzarr cannot tell a passing cause from a fault. The cost: a plain fault is tried without end, and alerts. |
 | When the store cannot be read, as when its owner is away, no stream is stuck: turns wait, and a broker is told "again later" `[inferred]` | Mark each stream | It is one failure, already told, not one for each stream. |
