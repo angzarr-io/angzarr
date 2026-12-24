@@ -45,14 +45,13 @@ other is passed over: the position moves on without a call `[proposed]`. angzarr
 was wiped, ended or had a subject shredded, are always given. A stream new to a handler begins when it next has an
 event, or an operator asks: at its first event, or the first since a start time its host sets.
 
-**What arrives is a hint.** A commit, a gRPC message or a NATS message all say the same thing: this stream has events
-up to here. The coordinator notes the stream once, however often it is told. It keeps no queue of events.
+**What arrives is a hint.** A commit, a gRPC message, a NATS message, a replay and a backfill all say the same thing:
+look at this stream. The coordinator notes the stream once, however often it is told. It keeps no queue of events.
 
 **A turn.** Each stream has one turn at a time. It reads the position, reads the store from there, and gives the
 handler one event; the next only when that one is handled. It goes on until the stream is up to date, so an event that
-arrives meanwhile is taken by the same turn. It gives up its place after any event if a caller is waiting for one. So
-a gap, a repeat, a late event, a catch-up and a replay are all the same thing: read on from the position. If the
-position moved meanwhile, the answer is not saved: the turn reads again.
+arrives meanwhile is taken by the same turn. It gives up its place after any event if a caller is waiting for one. If
+the position moved meanwhile, the answer is not saved: the turn reads again.
 
 **Handled** means that the handler has answered, and that each message it sent is answered by its target or saved for
 delivery. Normally the handler's coordinator calls the target and waits for its answer. A later event's message
@@ -65,10 +64,15 @@ failed event, and nothing tries it again by itself.
 
 **What comes next.** The stream's next event finds the handler behind, and brings it up to date: the failed event
 first, then the others in order. So the order holds, nothing is passed over, and an outage mends itself on every
-stream that goes on. If the event fails again, the same letter counts it, keeps the first cause and the latest, and
-alerts again `[proposed]`; the later events are not given. An operator need not wait for an event: a replay has the
-stream caught up now, and a backfill does so with or without a letter. A skip moves the position past one event, for
-good.
+stream that goes on. A stream that stays quiet stays behind, until an operator puts its letter back on the bus. If the
+event fails again, the same letter counts it, keeps the first cause and the latest, and alerts again `[proposed]`; the
+later events are not given.
+
+**One mechanism.** A replay puts the letter's event back on the bus, where it takes the ordinary way: the position,
+the gap, the order, the few tries, and the letter again if it fails. If the position has passed it meanwhile, nothing
+is given. A backfill does the same for one stream, or for each that it finds behind, letter or not; a resume is a
+backfill of what was suspended. Whoever asks and wants the outcome waits as any caller does. Only a skip is another
+act: it moves the position past one event, for good.
 
 **A letter is dealt with** once the position has reached its event, by whatever way. It is then flagged as processed,
 and stays until an operator deletes it. To delete a letter changes nothing else: it is not a skip `[proposed]`. A
@@ -76,8 +80,8 @@ letter about an event names it, and does not copy it: the event is in the store 
 
 **Letters about a message.** In four cases the position has passed the event, and the letter speaks of a message: with
 an outbox, one that failed, or a refusal that the handler failed to take; a fact that needs a shredded subject's
-value; and a command to a stream that was ended or wiped. The first three are flagged once a replay has delivered
-them. The last can only be deleted `[proposed]`.
+value; and a command to a stream that was ended or wiped. A replay sends the message, or gives the refusal, again;
+once it is taken, the letter is flagged. The last can only be deleted `[proposed]`.
 
 **Messages sent directly**, where some were delivered. The few tries repeat only the message that failed. After the
 letter, the whole event is given to the handler again, a reactor's question "already done?" first. What was recorded
@@ -167,6 +171,7 @@ leaves room for a backend that cannot join the store's write.
 | A failed event keeps the position before it | Go on, and leave the event to the letter | The order would break. The cost: on a stream with a bug, each new event asks for the failed one again, and alerts. |
 | One letter for each failed event, counted `[proposed]` | A letter for each failure | A busy stream with a bug would fill the list. The cost: only the first cause and the latest are kept. |
 | Flag a letter as processed when the position has reached it | Delete it by itself; let the operator find out | An operator sees what happened, and clears it in one act. The cost: letters stay until someone deletes them. |
+| A replay is only a hint that the stream has something to do | A way of its own, which gives the handler the letter's event | It could pass the order, or meet a turn on the same stream. The cost: the events behind it are given too, wanted or not. |
 | Few tries, one number for the application `[proposed]` | A number for each handler or target | There is little to tune in a few seconds. |
 | No letters while what every event needs is away `[proposed]` | A letter for each event | One failure would leave thousands of letters, and the store that keeps them may be what is away. The cost: a crash meanwhile leaves the noted streams behind without one. |
 | A stop saves nothing for what is left `[proposed]` | A letter for each stream; a saved list | A stop would need time for it, and a crash leaves the same. The cost: what a stop cuts off waits for its stream's next event, unless a broker brings it again. |
