@@ -44,20 +44,21 @@ the answer's messages of that type to that stream. So an answer given twice is r
 were added, left out or moved. The cost: if the same type goes to the same target with other content, the first stands and
 the later one is dropped.
 
-**A refusal coming back.** The handler that sent the command is called once, with the event, the command and the refusal. The
-same call is made for a sequence error: angzarr never corrects the number. The handler's answer is sent like any other, and a
-reactor may answer with a new entry too. A target that failed is no refusal; the bus deals with it. If this call fails, the
-event waits, and a replay runs the whole step again; a refusal may be told twice. After a crash the command may even be
-accepted the second time, and then it stands beside what the handler sent to undo it; an outbox prevents that. With an
-outbox, only later messages to that target wait. A rejected fact is not told to the logic: its letter tells the operator.
+**A refusal coming back.** The handler that sent the command is called once, with the event, the command and the refusal.
+The same call is made for a sequence error: angzarr never corrects the number. The handler's answer is sent like any other,
+and a reactor may answer with a new entry too. A target that failed is no refusal; the bus deals with it. If this call
+fails, the letter is the event's, and the whole step runs again when the event comes back; a refusal may be told twice. The
+command may even be accepted the second time, and then it stands beside what the handler sent to undo it; an outbox prevents
+that. With an outbox, only later messages to that target wait. A rejected fact is not told to the logic: its letter tells
+the operator.
 
 **A process manager** gathers one flow's events from several aggregates, and records what it decides. It is given each event
 as a fact and cannot refuse. A flow's events are decided one at a time. Its messages are taken before its own events are
-recorded, so nobody reads of a decision whose messages were lost. The cost: after a crash, or if its flow moved on while a
-target was away, it may decide differently, and what was already sent stands. The correlation id says which flow an event
-belongs to; any other way is still open. Events of different aggregates come in no fixed order, so one that finds no flow is
-given with an empty memory: recording something begins the flow. A flow that has ended or was wiped takes no more: an event
-for it is logged and passed over.
+recorded, so nobody reads of a decision whose messages were lost. The cost: after a crash, or a letter, the event is decided
+again; the flow may have moved on with events of other streams, so the answer may differ, and what was already sent stands.
+The correlation id says which flow an event belongs to; any other way is still open. Events of different aggregates come in
+no fixed order, so one that finds no flow is given with an empty memory: recording something begins the flow. A flow that
+has ended or was wiped takes no more: an event for it is logged and passed over.
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before it acts its own logic
 is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages and a
@@ -66,9 +67,10 @@ failure. There is no "I cannot tell": the author chooses. A reactor whose action
 idempotent, and is not asked. One must do either.
 
 **"Already done" must bring all that is still owed:** every message that the act owes and that may not have arrived, and the
-entry. One that had arrived does no harm. If a crash came between the act and its messages, this answer is the only thing
-that still brings them. Charge a card, crash, answer "already done" with nothing, and the order never learns that it was
-paid. An outbox does not help, as it saves the messages only after the act.
+entry. One that had arrived does no harm. If a crash came between the act and its messages, or one of them left a letter,
+the event comes back whole, this question first, and this answer is the only thing that still brings them. Charge a card,
+crash, answer "already done" with nothing, and the order never learns that it was paid. An outbox does not help, as it saves
+the messages only after the act.
 
 **An act that is only slow** can be done twice without any crash, when the reactor runs in another process: the host gives
 up a call that takes too long, and the reactor is asked again before the first act shows outside. The author closes this:
@@ -87,15 +89,18 @@ being the same; the documentation warns about transient ones.
 | Suits | early work, short streams, low traffic; reactors only if idempotent and able to forget | whatever must remember |
 
 **Loading.** A projector's missing entry is made by giving it the stream again from where it began, in the stream's ordinary
-turn. Its place stays until the load passes it; what follows is new. An event that a person had it skip is passed over again,
-since the store remembers it, and the load stops at one that is stuck. **After a new release** the upcaster brings an old
-entry into its current form. A projector's that does not fit is loaded again. A reactor's that cannot be read is a bug.
+turn. Its place stays until the load passes it; what follows is new. An event that an operator had it skip is passed over
+again, since the store remembers it. A failure on the way is like any other: a letter for that event, though the place is
+beyond it. Nothing of the load is kept, no later event is given, and the stream's next event, a lookup or a replay begins
+the load again. The letter is dealt with once a load has passed its event `[proposed]`. **After a new release** the upcaster
+brings an old entry into its current form. A projector's that does not fit is loaded again. A reactor's that cannot be read
+is a bug.
 
 ## Reading a projector
 **Looking up.** One service, the same for every application, answers a lookup by projector and cover with the entry and the
 sequence it reaches. It may be behind. Only if no entry is kept is the stream loaded first, and the reader sees no
-difference. "Does not exist" is said only after the event store was asked; "cannot be loaded", if suspended for instance; and
-one that was wiped, or whose events are all older than the projector's start time, is said to be so.
+difference. "Does not exist" is said only after the event store was asked; "cannot be loaded", if it is suspended or fails
+for instance; and one that was wiped, or whose events are all older than the projector's start time, is said to be so.
 
 **Own storage** (a database, files) is for a model that lists, searches or joins streams, of one aggregate or several; an
 entry never does. Such a projector answers its own readers, and has no entry. It saves each event's sequence with its rows,
@@ -129,9 +134,10 @@ only when each has answered, so whoever wipes names them in the call.
 
 **Told of an end.** An end is an event too, given after all others but a later shred. Nothing is cleared. A process manager
 is told in every flow that holds an event because of that stream. angzarr finds them in its store. One flow that fails does
-not keep the others from being told: the letter comes when all have been, and a skip gives up only those that failed. A
-caller who named the process manager gets a result or an error for each flow. The same holds for a wipe, and what a flow
-recorded stays. For a flow that has itself ended or was wiped, it is only logged.
+not keep the others from being told: the letter comes when all have been. When it is given again, those who recorded
+something for it are recognised; a skip takes the whole event, so those that failed never hear of it. A caller who named the
+process manager gets a result or an error for each flow. The same holds for a wipe, and what a flow recorded stays. For a
+flow that has itself ended or was wiped, it is only logged.
 
 **Given a shred.** Every stream that held a sensitive value of the shredded subject records a sensitive-data purge event,
 which names the subject by its id. It reaches every kind of handler as any event does, and a process manager as an end does.
@@ -155,6 +161,7 @@ each answers, or its error is given. One not named that was away hears when it i
 | Any event may begin a flow | Declared types only, others passed over | Events come in no fixed order; one passed over is lost |
 | A caller may wait for all four kinds | For projectors only | It learns who has heard of a wipe or a shred |
 | A transient reactor starts empty after a restart | Load its entry from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
+| A load that fails keeps nothing, and begins again `[proposed]` | Keep the half-made entry | One case less. The cost: a long stream is read again at each event or lookup until it is mended |
 
 ## Relies on
 - One event in each call, in order; failures and waiting (Bus). Sequences, repeats found by id, and an old event brought into
