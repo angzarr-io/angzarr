@@ -76,21 +76,20 @@ expected sequence.
 
 | Message | Its id |
 |---|---|
-| **A client's command** | The one that its caller set, such as the number of the form that was sent. Without one, a hash of the fields that its type marks as the parts of its id. |
-| **A fact from outside** | The id that the outside system gave it, if the sender names one, and it should. Without one, the same hash. |
+| **A client's command** | The one that its caller set, such as the number of the form that was sent. It must have one. |
+| **A fact from outside** | The id that the outside system gave it, if the sender names one, and it should. Without one, a hash of the fields that its type marks as the parts of its id. |
 | **A handler's command or fact** | Made from the event it answers, or the refused command, the handler's name, the target stream, the message's type, and its rank among those of that type to that stream. |
 
 **The outside id** must name what happened, not what it happened to: the capture, not the payment. The sender keeps the
 ids of several outside systems apart, since an id counts within one stream `[proposed]`.
 
-**The hash** is a name-based UUID (version 5), as a stream's root is when it is made from a business key. It covers the
-stream, the message's type, and the fields that the author marked as the parts of the id `[proposed]`: the payment's
+**The hash of a fact's parts** is a name-based UUID (version 5), as a stream's root is when it is made from a business key. It covers the stream, the fact's type, and the fields that the author marked as the parts of the id `[proposed]`: the payment's
 number and the attempt, say. Nothing else counts, so the time of sending may differ. The target's coordinator makes it,
-so all languages agree `[proposed]`. The parts must tell apart what may rightly be sent twice: if a price
-change is known by the new price alone, a later return to an earlier price is taken for a repeat, and lost.
+so all languages agree `[proposed]`. The parts must tell apart what may rightly be reported twice: if a price change is known by the new
+price alone, a later return to an earlier price is taken for a repeat, and lost.
 
-**With neither an id nor marked fields** that hold something, a client's message is refused as malformed, before anything
-is stored, with an error that says why `[proposed]`.
+**A client's command without an id** is refused as malformed, before anything is stored, with an error that says why. So
+is a fact with neither an id nor marked fields that hold something `[proposed]`.
 
 **A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a command may state the
 expected sequence. A number ahead of the stream is always a sequence error. For an outdated command, its type says what
@@ -204,7 +203,8 @@ what could be read of it, never with a sensitive value.
 | A handler's id rests on its event, name, target, type and rank | The rank in the whole answer; a name the author gives | A corrected handler may answer in another order without repeating or losing a message. The cost: if it now sends other content under the same id, the first message stands. |
 | Whether two events conflict goes by their types | By what each touches | Things that change independently are streams of their own. The cost: within one stream, all changes of a type stack, or none do. |
 | Stacked messages stand alone | A stack recorded whole or not at all | One message, one decision, one answer. What must happen together is one command. |
-| A command or fact without an id is known by a hash of the fields marked for it | A random id; a hash of the whole message | A random id records each repeat: a second click, or a command built anew after a crash. The whole message holds the id itself and the time of sending, and two people who send the same command would be taken for one. The cost: each type marks its parts, or each caller gives an id. |
+| A client's command brings its own id | A random id; a hash of its content or of marked fields | A random id records each repeat: a second click, or a command built anew after a crash. A hash takes a command that is rightly sent twice for a repeat, and loses it for good. The cost: each caller must have an id to give. |
+| A fact without an id is known by a hash of the fields marked for it | A hash of the whole fact | It has already happened, so its own fields can say which one it is. The whole holds the time of sending too. The cost: the wrong parts lose a fact. |
 | Stop at an unknown event, as a transient | Pass over it; call it permanent | The cost: during a release old copies stop at such streams, and a type removed by mistake looks the same. |
 | One event for one in an upcaster | Split, merge or drop events | A sequence names one event. The cost: an old event that held two things stays one, and the logic goes on handling it. |
 | One new type for each old one `[proposed]` | Choose by the content | The declarations alone say which old types reach a handler. |

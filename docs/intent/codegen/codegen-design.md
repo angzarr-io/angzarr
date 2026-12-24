@@ -95,13 +95,14 @@ is computed alike everywhere, and for good: another result would start a second 
 key must not be sensitive data: a root made from an email address points to its owner in every event, for ever, and no
 shred reaches it.
 
-**The parts of an id.** An author may mark the fields of a command or fact that say which one it is, as the field that
-names its stream is marked `[proposed]`. A message sent without an id is then known by those fields (Aggregates). A
+**The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
+stream is marked `[proposed]`. A fact sent without an id is then known by those fields (Aggregates). A command's fields
+cannot be marked so: its caller gives the id. A
 sensitive field cannot be a part, since its value could be guessed from the hash. Changing the marks of a released type
 is a break: a copy sent before and one sent after would count as two.
 
-**The typed client** gives a caller one function for each command and fact. The caller names the root, and may state
-an id and, for a command, a sequence. A command's answer is accepted, with its events, or refused, with one of the
+**The typed client** gives a caller one function for each command and fact. The caller names the root and the id, and may
+state a sequence for a command. A command's answer is accepted, with its events, or refused, with one of the
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
 error.
 
@@ -147,8 +148,9 @@ It is small: only what is the same in every generated file, or what a caller of 
 **What the caller hands it** is a connection, set up as the caller likes. The library
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
-**An id is never random**, and the library makes none. If a type marks the parts of its id, a caller may leave the id
-out, and the target's coordinator makes it from them. If it marks none, the id is a required argument `[proposed]`. So a
+**An id is never random**, and the library makes none. For a command it is a required argument. So it is for
+a fact, unless its type marks the parts of its id: then a caller may leave the id out, and the target's coordinator makes
+it from them `[proposed]`. So a
 message can always be sent again, by the caller or by gRPC, and is not done twice. The text beside each generated
 function says: use the outside system's id if there is one. A sequence that the caller left out is not added either,
 since it would be judged as if chosen.
@@ -192,7 +194,7 @@ or the start, says is missing.
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | Both sides declare that two events do not conflict | One side is enough | Whoever changes either sees the promise. The cost: one more line. |
 | A sensitive field keeps its own type, and is marked | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
-| An id comes from the caller or from marked fields | A random one when a command is built; always the caller's | Sending again is safe, for a command built anew too. The cost: a type with neither asks each caller for an id. |
+| A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all `[proposed]` | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
 | An unwritten shred fails when it is first needed | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
