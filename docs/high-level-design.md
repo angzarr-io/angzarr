@@ -202,12 +202,10 @@ A caller that must see its own write names the projector in its command, and is 
 ### A caller may wait for any handler, within one stream
 A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as sent, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
 
-### In memory first, durable when it is needed
-What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. The entry may be kept in memory, or be durable, in the store. The platform chooses, and no business logic changes. A projector that must list or search keeps its own storage instead.
+### A read model may be in memory, what a reactor knows is durable
+What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. A projector's entry may be kept in memory, or be durable, in the store. The platform chooses, and no business logic changes. In memory is the usual choice early on, and may stay the right one where streams are short, since a miss reads a whole stream. A projector that must list or search keeps its own storage instead.
 
-**A reactor never forgets which events it has handled, even if it forgets everything else.** Its position in each stream, the last sequence it finished, is always saved, whichever the platform chose for the entry. So a restart, a replay or a catch-up does not make it act again on what it had finished. Only an event that a crash cut off is given again, and then the reactor is first asked whether the act was already done.
-
-In memory is the usual choice early on, and may stay the right one where streams are short, since a projector's miss reads a whole stream. What an in-memory reactor knew of a stream is gone after a restart, so **a reactor that must remember more than its position is durable**.
+**A reactor never forgets.** An entry that it declares is always durable, since only its author knows whether it may be lost; one that needs none declares none. Its position in each stream, the last sequence it finished, is always saved. So a restart, a replay or a catch-up does not make it act again on what it had finished. Only an event that a crash cut off is given again, and then the reactor is first asked whether the act was already done.
 
 ### A reactor is asked before it acts
 After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.

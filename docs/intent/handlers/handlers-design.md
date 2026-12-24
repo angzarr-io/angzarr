@@ -23,7 +23,7 @@ design](../../high-level-design.md). The rules are in the feature files, as `@HA
 | | Follows | Given with each event | Answers | Remembers |
 |---|---|---|---|---|
 | **Policy** | one aggregate | nothing more | messages | nothing |
-| **Reactor** | one aggregate | its last entry | messages, and its new entry | its entry |
+| **Reactor** | one aggregate | its last entry, if it declares one | messages, and its new entry | its entry, or nothing |
 | **Projector** | one aggregate or more | its last entry | its new entry, which is also its result; or what to publish | its entry, its own storage, or nothing |
 | **Process manager** | several | the state of its flow | messages, and events of its own | its events |
 
@@ -77,18 +77,19 @@ outbox too.
 
 ## The entry
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
-apart for each handler. The platform chooses where each handler's entries live; the logic is the same.
+apart for each handler. **A reactor's entry is always durable.** Only its author knows whether it may forget: one that must
+remember declares an entry, and one that need not declares none. A projector's entry can be made again from its stream, so
+there the platform chooses, and the logic is the same:
 
 | | In memory | Durable, in the store |
 |---|---|---|
-| May be lost | at any time: at a restart, or for want of room `[proposed]` | no |
-| Once lost | a projector's is loaded again when needed; a reactor goes on from its position without it | - |
-| Suits | early work, short streams, low traffic; a reactor only if it is idempotent and can forget | whatever must remember |
+| May be lost | at any time: at a restart, or for want of room `[proposed]`; it is loaded again when needed | no |
+| Suits | early work, short streams, low traffic | long streams, many lookups |
 
-**The position is not part of the entry.** It is always saved in the store, also for a handler whose entries are only in
-memory. So a reactor that lost what it knew still knows which sequences it has finished, and no restart, replay or catch-up
-makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this already done?* is
-asked first. An in-memory reactor cannot answer that from its entry; it has to ask the outside, or be idempotent.
+**The position is not part of the entry.** It is always saved in the store, also for a projector whose entries are only
+in memory, and for a reactor that has none. So a reactor always knows which sequences it has finished, and no restart,
+replay or catch-up makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this
+already done?* is asked first. A reactor without an entry has to ask the outside, or be idempotent.
 
 **Loading.** A projector's missing entry is made by giving it the stream again from where it began, but for events that an
 operator had it skip. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The
@@ -167,7 +168,7 @@ A call that shreds waits for none (Sealing). A handler that was away hears when 
 | A process manager's caller is told what it decided, recorded or not | Only what it recorded | That would wait for another stream's target. The cost: if a target is away, the event is decided again later, perhaps differently |
 | A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages; forbid it to a policy | The delete would take the rest of the answer with it. The cost: it is saved even without a message outbox |
 | A shred reaches a process manager in the flows that the stream touched `[proposed]` | By its correlation, as any event | It would begin a flow of the request, and the flows concerned would not hear |
-| An in-memory reactor goes on empty once its entry is lost | Load it from the stream, as for a projector | It would run again on old events. The cost: one that must remember has to be durable |
+| A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |
 
 ## Relies on
 - **Bus**: *What the handler is given*, for the start time; order, failures, waiting callers and the outbox: BUS-STUCK-001, -002, BUS-CALL-001, -002.

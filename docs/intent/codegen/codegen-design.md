@@ -24,7 +24,7 @@ as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there to
 ## What an author declares
 | About | Declared | Needed because |
 |---|---|---|
-| **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry) | the name keeps its position in each stream |
+| **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry; a reactor that must remember declares one) | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
 | **An event** | the one aggregate or process manager that records it | the aggregate a handler follows is worked out from it |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
