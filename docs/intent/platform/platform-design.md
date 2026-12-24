@@ -132,6 +132,7 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 |---|---|---|
 | A component or store server that is away does not stop the start | The application waits or fails | One part in trouble must not stop the others. The cost: only alerts show it, and a wrong address looks like a slow server. |
 | Ready whatever its stores do | Not ready while one of them, or all, cannot be used | Only one copy runs, so nobody else would answer. The caller gets a clear "try again" and not a lost connection, and the calls themselves show when the store is back. The cost: only alerts show the trouble. |
+| A read or a subscription is of streams | Everything of one correlation, across streams | It would need an index written with every event, and has no true order. A projector can build that view. The cost: whoever follows a flow across streams needs one, or the log. |
 | A child is launched again without limit `[proposed]` | Give up after some tries | It would stay down after the cause has passed. The cost: alerts until someone acts. |
 | A ready-made program with one form of file | A binding of angzarr inside each language | One program serves every language. The cost: it is built for each operating system and processor, and there are at least two processes. |
 | Subscribing shows only what is new | Start from a place that the subscriber names | Everyone who reconnects would load the past at once. The cost: each client joins what it reads to what it is sent. |
