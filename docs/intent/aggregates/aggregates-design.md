@@ -71,8 +71,8 @@ name what happened, not what it happened to: the capture, not the payment. It mu
 systems that report to the same stream. Without one, the id is a hash of the fact, so the same fact again is a repeat.
 The target's coordinator makes it, of the stream, the fact's type and its bytes as received, so all languages agree
 `[proposed]`. Two real events that read the same are then taken for one, unless a field tells them apart; and a fact
-that holds the time of sending is new each time. A fact with a sensitive value and no outside id is malformed
-`[proposed]`: a hash of the value could be guessed, and would outlive a shred; a hash without it would take a second
+that holds the time of sending is new each time. A fact with a sensitive value and no outside id is refused
+as malformed: a hash of the value could be guessed, and would outlive a shred; a hash without it would take a second
 change of an email for a repeat, and lose it.
 
 **A handler's** id is made from the event, the handler's name, the target stream, the message's type, and its place
@@ -164,7 +164,7 @@ never with a sensitive value.
 | Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a refused command is decided afresh, and a late copy of it may be accepted. |
 | A handler's id rests on the event, the handler, the target stream, the type, and the place among those | The place in the whole answer; a name the author gives | With the first, a corrected handler repeats or loses messages; the second is one more thing to write, and a careless one does the same damage. The cost: of two messages of one type to one stream with different content, the first stands and the later is dropped. |
 | A fact without an outside id is known by a hash of it | Its sender must always name one; a random one | Not every source has an id, and a random one records each repeat. The cost: a real event that reads the same as an earlier one is lost, though its sender is told "already applied"; and a repeat written in other bytes, by another release or language or with a map in another order, is recorded twice. |
-| A fact with a sensitive value needs an outside id `[proposed]` | Hash only the value's subject; hash the value with its subject's key | The first loses facts. With the second, a late fact has no id once the key is gone. The cost: a sender without one must make one up, the same at each try. |
+| A fact with a sensitive value needs an outside id | Hash only the value's subject; hash the value with its subject's key | The first loses facts. With the second, a late fact has no id once the key is gone. The cost: a sender without one must make one up, the same at each try. |
 | The sender keeps the ids of several outside systems apart `[proposed]` | A field that names the system | Ids meet only within one stream, and few streams hear from two systems. The cost: where they do, and the ids clash, the later fact is lost. |
 | Trust an id | Compare the contents too | Simpler. The cost: an id used for a second, different command or fact goes unnoticed. |
 | The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
