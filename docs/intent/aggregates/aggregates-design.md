@@ -60,13 +60,24 @@ its content. If the call names a handler, it waits only if that handler has yet 
 told that they are already handled, without the result. An id counts within one stream. The recorded events are the only
 memory of ids: what was refused, or recorded nothing, is decided afresh. So a late copy of a refused command may be
 accepted; a sender whose decision rests on what it saw, a handler too, should state the expected sequence, which stops
-that. The client library gives each new command an id when it is built, unless the caller sets one, so sending the same
+that.
+
+**A command** is given an id by the client library when it is built, unless the caller sets one, so sending the same
 command again is safe; one built anew, after a crash or a double click, needs an id of the caller's own. A command that
-arrives without an id, from a client without the library, is given one, and its sender cannot safely send it again. A
-fact from outside takes its id from the name the outside system gives it, so whoever passes on facts of several systems
-must keep their names apart. A handler's id is made from the event, the handler's name, the target stream, the message's
-type, and its place among those of that type to that stream. So it stays the same when a corrected handler answers in
-another order or adds other messages.
+arrives without an id, from a client without the library, is given one, and its sender cannot safely send it again.
+
+**A fact from outside** has the id that the outside system gave it, if its sender names one, and it should. That id must
+name what happened, not what it happened to: the capture, not the payment. It must also differ from those of other
+systems that report to the same stream. Without one, the id is a hash of the fact, so the same fact again is a repeat.
+The target's coordinator makes it, of the stream, the fact's type and its bytes as received, so all languages agree
+`[proposed]`. Two real events that read the same are then taken for one, unless a field tells them apart; and a fact
+that holds the time of sending is new each time. A fact with a sensitive value and no outside id is malformed
+`[proposed]`: a hash of the value could be guessed, and would outlive a shred; a hash without it would take a second
+change of an email for a repeat, and lose it.
+
+**A handler's** id is made from the event, the handler's name, the target stream, the message's type, and its place
+among those of that type to that stream. So it stays the same when a corrected handler answers in another order or adds
+other messages.
 
 | Conflict mode | What an outdated command meets |
 |---|---|
@@ -86,13 +97,13 @@ same kind of state differently. A snapshot is never upcast. A due snapshot is pa
 made or saved, for its size or another reason of its own, the events are saved without it and that is logged; it stays
 due, so the next command tries again. One that cannot be read is logged too, and the events are read instead. Only a
 store that cannot be written fails the command. An old event, command or fact is turned into its current form by the
-upcaster when it is met; what is stored is never changed. Each old event becomes exactly one current event: an upcaster
-that gives more or fewer has a bug. An event the business logic knows but does not use for its state is passed over,
-because its author chose so. An event that must be read, but is of a type this release does not know or cannot be read,
-stops the decision. An unknown type is a transient, since a newer copy may have recorded it; content of a known type
-that does not decode is a bug. An event that a usable snapshot already covers is not read, and stops the stream only
-once that snapshot is dropped. A shredded value reads as erased, in an event and in a snapshot, and stops nothing. Nor
-does angzarr's own event that says so, which no aggregate need declare.
+upcaster when it is met; what is stored is never changed. An upcaster makes one new type of one old type, and one event
+of each event; anything else is its bug. An event the business logic knows but does not use for its state is passed
+over, because its author chose so. An event that must be read, but is of a type this release does not know or cannot be
+read, stops the decision. An unknown type is a transient, since a newer copy may have recorded it; content of a known
+type that does not decode is a bug. An event that a usable snapshot already covers is not read, and stops the stream
+only once that snapshot is dropped. A shredded value reads as erased, in an event and in a snapshot, and stops nothing.
+Nor does angzarr's own event that says so, which no aggregate need declare.
 
 ## Failures
 A client's command or fact that is malformed or meets a failure records nothing. The client is told, and told whether
@@ -152,13 +163,16 @@ never with a sensitive value.
 |---|---|---|
 | Remember ids in the recorded events | A store of used ids | Nothing extra to write or clean up. The cost: a refused command is decided afresh, and a late copy of it may be accepted. |
 | A handler's id rests on the event, the handler, the target stream, the type, and the place among those | The place in the whole answer; a name the author gives | With the first, a corrected handler repeats or loses messages; the second is one more thing to write, and a careless one does the same damage. The cost: of two messages of one type to one stream with different content, the first stands and the later is dropped. |
+| A fact without an outside id is known by a hash of it | Its sender must always name one; a random one | Not every source has an id, and a random one records each repeat. The cost: a real event that reads the same as an earlier one is lost, though its sender is told "already applied"; and a repeat written in other bytes, by another release or language or with a map in another order, is recorded twice. |
+| A fact with a sensitive value needs an outside id `[proposed]` | Hash only the value's subject; hash the value with its subject's key | The first loses facts. With the second, a late fact has no id once the key is gone. The cost: a sender without one must make one up, the same at each try. |
+| The sender keeps the ids of several outside systems apart `[proposed]` | A field that names the system | Ids meet only within one stream, and few streams hear from two systems. The cost: where they do, and the ids clash, the later fact is lost. |
 | Trust an id | Compare the contents too | Simpler. The cost: an id used for a second, different command or fact goes unnoticed. |
 | The type of command chooses the conflict mode | The sender chooses | The author knows which changes conflict. |
 | One sequence error, whatever the mode, and no limit on how much the sender had not seen | An error of its own for a declared conflict; a limit after which every command is an error | The sender does the same in each case: read again, decide again. |
 | Stop at an unknown event | Skip it, as if unused | A skipped event is a silent failure. The cost: while a release is rolled out, old copies stop at streams where new ones wrote a new type. |
 | An unknown type is a transient | A bug, left for a person | It passes by itself once a newer copy takes the stream. The cost: a handler's message that meets it leaves a letter after a few tries, and is sent again only at its stream's next event or by an operator, also once the newer copy is there. A type removed by mistake looks the same. |
 | An upcaster gives one event for one | It may split an old event into several, or merge or drop some | A sequence names one event. The cost: an old event that held two things stays one, so whoever handles the new kind also handles the old, combined one. |
-| An upcaster may choose, by an event's content, among the types it names `[proposed]` | One new type for each old one | An old "status changed" can become "shipped" or "cancelled" and still be one for one. |
+| An upcaster makes one new type of each old type `[proposed]` | It chooses among several by the event's content | Which old types reach a handler is known from the declarations alone. The cost: an old "status changed" cannot become "shipped" or "cancelled"; the logic goes on handling it. |
 | Drop a snapshot at any other version, patches included | Only at a new minor version, with authors told to raise it | A release may mend a sum, and an author who forgot would get a wrong state in silence. Versions need no comparing, and snapshots no upcasting. The cost: each stream is read whole once after every release, and more often while two versions run side by side. |
 | Snapshot in the events' write | A second write | One write, never out of order. |
 | A snapshot's own failure is logged, and the command stands | Fail the command | It only saves reading. The cost: a stream whose snapshot always fails is read ever longer, and each command logs it. |
