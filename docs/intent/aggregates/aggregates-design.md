@@ -58,8 +58,9 @@ implemented, because nobody should come to rely on what it cannot give there.
 ## Repeats and conflicts
 Every command and fact has an id. Once a message is found well formed, its id is looked up in its stream, before
 anything else is judged. If it is there, this is the same message again, whatever its content. Nothing runs, and the
-answer is "already applied", with the events it recorded, even if the stream has since moved on or ended. So a sender
-whose answer was lost can safely send again.
+answer is "already applied", with the events it recorded, even if the stream has since moved on or ended. A handler that
+the call names is waited for only if it has still to handle them. So a sender whose answer was lost can safely send
+again.
 
 The recorded events are the only memory of ids. A message that was refused, or that recorded nothing, is decided afresh
 when it comes again. So a late copy of a refused command may be accepted; a sender that must not have that states the
@@ -69,7 +70,7 @@ expected sequence.
 |---|---|
 | **A command** | Made at random by the client library when the command is built, unless the caller sets one. One that arrives without an id is given one here, and its sender cannot safely send it again. |
 | **A fact from outside** | The id that the outside system gave it, if the sender names one, and it should. Without one, a hash of the fact. |
-| **A handler's command or fact** | Made from the event it answers, the handler's name, the target stream, the message's type, and its rank among those of that type to that stream. |
+| **A handler's command or fact** | Made from the event it answers, or the refused command, the handler's name, the target stream, the message's type, and its rank among those of that type to that stream. |
 
 **The outside id** must name what happened, not what it happened to: the capture, not the payment. The sender keeps the
 ids of several outside systems apart, since an id counts within one stream `[proposed]`.
