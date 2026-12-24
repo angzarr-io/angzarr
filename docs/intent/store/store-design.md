@@ -81,9 +81,9 @@ A deleted stream reads as its mark, so nobody takes the gap for lost events. Whe
 worked out from what was read: a snapshot may cover the end.
 
 ## Choosing and moving the store
-The host opens the connections and hands them in. SQLite is one file, for one process or a few on one machine. Postgres is a server. Both pass one
-shared set of tests, and business logic is the same on either. A store in memory is for tests alone. An application may have several stores; no write
-spans two.
+The host opens the connections and hands them in. The store is an interface, and others are added as they are needed: SQLite is the first, and
+Postgres is next. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
+business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
 **Moving to another.** An export is one whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing, and
 gives the same store again: everything in *What is kept*, letters with their ids, deleted marks, and each event in the format it was written in.

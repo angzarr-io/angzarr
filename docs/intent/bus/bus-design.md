@@ -221,7 +221,8 @@ credential included `[proposed]`.
 | Events a handler missed while away | Not sent later, unless the list is written through | Brought again, unless they are past the age or amount that the host lets the broker keep |
 
 **A broker must be durable:** it keeps an event for each handler until that handler's coordinator says "done",
-within the limits of age and amount that the host sets. Every broker transport passes the same shared tests.
+within the limits of age and amount that the host sets. NATS is the first; others are added as they are needed, and
+each passes the same shared tests.
 
 **When a broker is told "done".** "Done" means that the bus is now responsible: the event is handled, its stream's
 letter is saved, or the handler is suspended there. Otherwise the answer is "again later". There is one exception. A

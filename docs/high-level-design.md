@@ -154,8 +154,10 @@ Components pass messages to each other through their coordinators, never directl
 
 The host makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process, or a broker.
-- **The store**: SQLite, or Postgres.
+- **The bus**: in process, gRPC to another process, or a broker. NATS is the first broker.
+- **The store**: SQLite is the first, and Postgres is next.
+
+Both are interfaces, and what stands behind them can be exchanged. More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr.
 
 | | Embedded | Distributed |
 |---|---|---|
@@ -165,7 +167,7 @@ The host makes two separate choices, and the business logic knows neither:
 | Usual bus | in process | a broker |
 | Usual store | SQLite | Postgres |
 
-Every bus passes one shared set of tests, and so does every store.
+Every bus passes one shared set of tests, and so does every store. That is what makes one as good as another, a new one included.
 
 ### The parts
 
