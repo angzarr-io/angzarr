@@ -53,8 +53,8 @@ always of one type.
 component answers with it unchanged, and its business logic is not involved.
 
 **The version** must differ whenever the logic does. A snapshot of any other version is dropped, so an unchanged number
-would keep a state that a mended release works out differently. So the build takes the version from the sources, not
-from the package's number, which people forget to raise.
+would keep a state that a mended release works out differently. So the application's build injects its version, and
+angzarr uses it as it is. A build that adds the commit to the number cannot forget to raise it `[proposed]`.
 
 **Functions to fill in.** There is one for each message a component takes, with that message's own type, and one for
 each further question its kind is asked, such as what follows a refusal, or whether an outside effect already happened.
@@ -199,7 +199,7 @@ or the start, says is missing.
 | An unwritten delete or end is passed over `[proposed]` | It fails too | Most handlers have nothing to do then. The cost: one that should have acted says nothing. |
 | Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
 | Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
-| The version comes from the sources | The package's number | A forgotten number would keep wrong snapshots. The cost: snapshots go after any rebuild from changed sources, and versions have no order. |
+| The application's build injects its version | angzarr works one out as a hash of the source code | It is the version that people know, and says which build ran. The cost: a build that does not raise it keeps snapshots that may be wrong. |
 
 ## Relies on
 | Part | Heading, rule | For |

@@ -51,6 +51,7 @@ since it holds only components that made themselves known.
 | **Delete letters** | those selected; one call selects all that are processed | how many were deleted | this part |
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Suspend, resume** | a handler, and one stream or all of one aggregate | what may still run; that it goes on | Bus |
+| **Forget a handler** | the handler's name | beforehand, what would go; then, that it is gone | this part |
 | **Move an alias** | the alias and the projector | which projector it stands for now | Handlers |
 | **End, or delete, a stream** | the stream; handlers to wait for, if any; for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
 | **Shred** | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
@@ -76,6 +77,10 @@ with the calls that may still run `[proposed]`. Operators share it: any of them 
 aggregate, and a resume ends only the suspension it names. The bus sets one itself when too many streams of a handler are stopped by permanent
 failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
 
+**Forget a handler** removes all that is kept under the name of one that no longer exists: positions, entries, letters, unsent deletes, suspensions
+and its place on the saved list. Events are not touched. It is refused while the handler is part of the running application. Under the same name a
+handler would begin anew.
+
 **End, delete, shred.** None can be undone, and asking "are you sure" is the operator's tool's. An end or a delete stands whatever the named handlers
 answer. Before a shred, *is it deleted* tells whether anything is recorded for that subject; a yes means that its id may be mistyped. Afterwards ask
 *what is behind*, first for the coordinators in the stream of shreds and then for the handlers: one that has not been told yet does not look behind.
@@ -87,8 +92,7 @@ or the stream is deleted. No operator can have it skipped for one handler. Blank
 so, and nothing changes. Each act, done or not, leaves one line in the log. It carries the call's correlation, so that it can be matched with the log
 of whoever checked the caller `[inferred]`.
 
-**`[open]`** How the records of a handler that is gone for good are cleared away;
-whether letters can be chosen by their cause.
+**`[open]`** Whether letters can be chosen by their cause.
 
 ## How a call arrives
 **Embedded**, the platform makes the calls in its own process. **Distributed**, one **admin application** stands before all components. It passes a call on to the
@@ -105,6 +109,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 | A letter stays until an operator deletes it, or its stream is deleted | Delete it when it is handled; keep a history of its replays | An operator also sees what failed and was put right. The cost: the list grows until someone clears it, and only the log says what was replayed when. |
 | A replay is always in order | An operator replays an event out of order, with a warning | A handler never has to expect it. |
 | Nobody can have a handler skip an event | An operator skips it for good | The event stays in the history, so whatever loads that history meets it again; and he would decide without knowing what the handler then lacks. Logic that copes with the event, or an upcaster, does it for every stream at once. The cost: the stream waits until the corrected release. |
+| An operator has a retired handler forgotten | Remove what belongs to a name that is missing at a start | A handler left out by mistake, or run elsewhere, must not lose its place. The cost: old records stay until someone asks. |
 | Before a delete, a look shows what it would take `[proposed]` | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on
