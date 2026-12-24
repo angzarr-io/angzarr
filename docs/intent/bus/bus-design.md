@@ -44,11 +44,12 @@ flowchart LR
 
 **Who wants an event.** A handler names one or more aggregates, and lists the types of event it wants. An event of
 another type is passed over: the position moves on without a call `[proposed]`. angzarr's own events are always
-given: a stream was deleted, a stream has ended, a subject was shredded.
+given: a stream was deleted, a stream has ended, a subject was shredded. What happens if the author wrote nothing for
+one, Code generation says.
 
 A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins at its first
 event, or at the first one since the handler's **start time**. That is a fixed date which the host sets, the same at
-every start. A handler that sends messages or acts on the outside gets one when it is added to an application with
+every start. A handler that sends messages, publishes or acts on the outside gets one when it is added to an application with
 history; without it, it would act on every old event `[proposed]`.
 
 **What arrives is a hint.** A commit, a gRPC message, a message from a broker, a replay and a backfill all say the

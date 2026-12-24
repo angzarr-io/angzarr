@@ -74,7 +74,7 @@ what to do, and one that is passed on stays erased wherever it arrives.
 **Whoever is no business logic is shown values closed**: the reader of events, an operator, and a caller, whatever he is
 answered with, the projection he waited for included `[proposed]`. The field is empty, and an enum beside the message
 says `CLOSED` or `ERASED`. Whoever wants a value looks it up: a read model that angzarr keeps is stored encrypted and
-read opened, until the shred. What a projector publishes to the outside leaves opened `[proposed]`.
+read opened, until the shred. What a projector publishes is `[open]` (Handlers, *Publishing*).
 
 ## Where a value is
 **One rule:** whatever the logic puts into a marked field of an answer is that event's or message's own value. The
@@ -151,7 +151,7 @@ a few tries and a letter. The logic is not asked, for nothing is left to refuse.
 
 **Telling the handlers.** Each handler of such a stream is given the shred event in its order, and erases its own
 copies. If the events that it follows hold marked fields and its author wrote nothing for a shred, it fails, with a
-letter (Code generation). Where they hold none, the event is passed over `[proposed]`.
+letter (Code generation). Where they hold none, unwritten code does nothing and the position moves on `[proposed]`.
 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled

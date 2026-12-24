@@ -26,7 +26,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | A key store, if a component marks a field as sensitive | Encrypts and opens the marked values. Without it only what holds such a value waits, with an alert |
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
 | The bus's options: that the unfinished list is written through, and for which handlers; the age at which letters of transients are put back | Both are off unless the host says so. The first must be on in every process that writes to that store |
-| A start time for a handler that sends or acts, when it is added to an application with history: a fixed date, the same at every start `[proposed]` | Gives it nothing that is older |
+| A start time for a handler that sends, publishes or acts, when it is added to an application with history: a fixed date, the same at every start `[proposed]` | Gives it nothing that is older |
 | A message outbox around a handler's coordinator, if wanted | Keeps its messages through a crash |
 | Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values leaves a letter |
 | A publisher, for a projector that publishes | Hands it what is to be published |
@@ -56,7 +56,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 
 **Local or distributed.** One component in the file is the distributed form. All of an application's are the local form: one store, usually SQLite, the in-process bus, and children. Only the values in the file differ. The local program is started like any other, and its users are clients over local gRPC. Its socket, like a child's, is in a directory that only its user can enter, so the machine must have Unix sockets `[proposed]`.
 
-**Moving between the two** changes only what the host hands in. A store moves whole, and a handler keeps its place if its records move too. What sends to a broker is new after the move, and gets a start time, or it would send each old stream from its first event. Distributed, the deployment platform starts and replaces processes. Whoever sets it up has logic in a container of its own stopped after its coordinator, which needs it to finish.
+**Moving between the two** changes only what the host hands in. A store moves whole, and a handler keeps its position if its records move too. What sends to a broker is new after the move, and gets a start time, or it would send each old stream from its first event. Distributed, the deployment platform starts and replaces processes. Whoever sets it up has logic in a container of its own stopped after its coordinator, which needs it to finish.
 
 ## Business logic, wherever it is
 **Described first.** Logic in another process is asked for its **description** before it is given work: its kind, name and version, the message types it takes and sends, and which of their fields are sensitive. It is asked again whenever its process comes back, since a new release may say something else. Another name than the host gave, or another kind than before, is refused. Until there is a good description, the coordinator gives the logic no work, alerts, and answers its commands "try again".
