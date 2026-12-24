@@ -154,8 +154,9 @@ and brings them up to date, those with a letter too `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If
 the stream is deleted meanwhile, the caller is told that `[proposed]`. The wait covers a message that a handler sends
-back to the same stream, and what the named handlers make of that. It does not cover a message to another stream. A time limit ends the wait. A
-repeated call whose events were already handled is told so, without the earlier result. Between processes it is the same, and no broker is part of it.
+back to the same stream, and what the named handlers make of that. It does not cover a message to another stream. A
+time limit ends the wait. A repeated call whose events were already handled is told so, without the earlier result.
+Between processes it is the same, and no broker is part of it.
 
 **What an operator sees.** Letters, and on asking, which streams are behind. A handler reports how many letters are
 not processed, and whether it is suspended or disconnected.
@@ -179,8 +180,8 @@ crash of the other `[proposed]`.
 
 **Through a crash too** (BUS-RUN-005). A host may have the list **written through**; this is off at first. The write
 that records an event, or deletes a stream, then also saves the stream's name for each handler. Both are saved or
-neither. The name is removed in the write that moves the position, unless a later event was recorded meanwhile. After
-a crash, the start goes on with the names and warns that the stop was not orderly.
+neither. The name is removed in the write that moves the position or saves the letter, unless a later event was
+recorded meanwhile. After a crash, the start goes on with the names and warns that the stop was not orderly.
 
 | | A handler in process | A handler over gRPC | What sends to a broker |
 |---|---|---|---|
