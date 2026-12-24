@@ -114,7 +114,7 @@ The author must keep these free of personal data, or erase them when given the p
 | Record the purge event in every stream concerned | Record it in one place, and let each handler work out what it concerns | It then arrives in order, like any event. The cost: a write for each stream. |
 | Finish by asking again | Finish in the background | No sweep and no unfinished work to store. The cost: a caller that gives up leaves copies, and only it knows. |
 | An erased value is a value | A blank, or a failure | A blank passes for "never set"; a failure would stop every stream the person was in. |
-| Encrypt nothing new for a shredded person | Give them a new key | A late message would bring them back. A refused command costs its sender a try. |
+| Encrypt nothing new for a shredded person | Give them a new key | A late message would bring them back. The cost: a person who returns needs a new id. |
 | Reject a late fact, and keep it as a letter without the person's values | Record it at once with the values erased; have its stream wait | Something came about a person who asked to be forgotten, so an operator decides whether it is kept. The cost: until then the record lacks something that happened, and a replayed fact stands after later ones. |
 | Name the person in the purge event | Say only that something was shredded | A stream may tell of several people. The cost: the id stays for ever, so it must say nothing by itself. |
 | Drop the snapshot | Keep it, as is done for handlers | It can be made again; what a reactor remembers cannot. |
