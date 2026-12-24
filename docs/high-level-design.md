@@ -42,8 +42,8 @@ What angzarr promises those who build on it:
 
 \* Unless someone deliberately erases it:
 
-- **Personal data** that was marked as such can always be erased from the record, in every build: it is shredded, by destroying the key it was encrypted with. In a purge build, the unreadable remains are then deleted too. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
-- **A whole aggregate root** can be wiped, with every fork of it, in a purge build only: by a person, or by a handler that declares that it sends wipes. In any other build its coordinator sends none.
+- **Sensitive data** that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data; personal data is the leading case, not the only one. In a purge build, the unreadable remains are then deleted too. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
+- **An aggregate root**, with every fork of it, **or one fork**, with the forks made from it, can be wiped, in a purge build only: by a person, or by a handler that declares that it sends wipes. In any other build its coordinator sends none.
 
 ## Non-Goals
 
@@ -138,11 +138,11 @@ Every bus passes one shared set of tests, and so does every store.
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors, process managers) | Business reactions; choosing where their messages go | Delivery, order, retry |
 | **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
-| **Transports** (in process, gRPC, NATS) | Moving events, and answering "done" or "again later" | Order, retry policy |
+| **Host and transports** (in process, gRPC, NATS) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
-| **Management** | What a person does: look, replay, delete, backfill, purge | Anything automatic |
+| **Management** | What an operator does: look, replay, skip, backfill, suspend, wipe, and ask for a shred | Anything automatic |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
-| **Sealing** | Encrypting personal data, so that destroying its key erases it | Holding the keys |
+| **Sealing** | Encrypting sensitive data for its subject, so that destroying the subject's key erases it | Holding the keys |
 
 ## Key Design Decisions
 
@@ -169,7 +169,7 @@ Transient is the usual choice for prototyping and early development, and may sta
 After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
 
 ### Shredding destroys a key, and is recorded
-The key is destroyed first, so nothing can read the data again; it then reads as erased, and never as a failure. Then angzarr records a sensitive-data purge event in every stream that held the data, one that has ended included. It finds them in an index of where encrypted values are. The event reaches every handler as any other does, and a policy or process manager may carry it further. What angzarr keeps for a handler loses only the encrypted values. A shred cut short is finished by asking again. Destroying the key alone was the alternative; copies that handlers made in the clear would stay.
+The key is destroyed first, so nothing can read the data again; it then reads as erased, and never as a failure. Then angzarr records a sensitive-data purge event in every stream that held the data, one that has ended included. It finds them in an index of where encrypted values are. The event names the subject's id and nothing of its data. It reaches every handler as any other does, and a policy or process manager may carry it further. What angzarr keeps for a handler loses only the encrypted values. A shred cut short is finished by asking again. Destroying the key alone was the alternative; copies that handlers made in the clear would stay.
 
 ### Forks are for asking "what if"
 Handlers, reactors included, are given a fork's events as they are given the main history's, and angzarr keeps their snapshots apart for each edition. **An author must look at the edition**: a reactor that does not may charge a real card for an imaginary order, and a projector that publishes may announce it. A stream's full address is its aggregate, its root and its edition, never the root alone. A fork lives in the same store as its parent, so that both can be wiped in one write.
