@@ -190,7 +190,7 @@ or the start, says is missing.
 | Declarations stand in the message definitions | A language's own annotations; a separate file | One place, read alike in every language. The cost: an option names another type only as text, which generation must check. |
 | The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
-| Both sides declare that two events do not conflict | One side is enough | Whoever changes either sees the promise. The cost: one more line. |
+| One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
 | A sensitive field keeps its own type, and is marked | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
 | A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
