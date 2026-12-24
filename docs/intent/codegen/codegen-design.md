@@ -54,7 +54,7 @@ component answers with it unchanged, and its business logic is not involved.
 
 **The version** must differ whenever the logic does. A snapshot of any other version is dropped, so an unchanged number
 would keep a state that a mended release works out differently. So the build takes the version from the sources, not
-from the package's number, which people forget to raise `[proposed]`.
+from the package's number, which people forget to raise.
 
 **Functions to fill in.** There is one for each message a component takes, with that message's own type, and one for
 each further question its kind is asked, such as what follows a refusal, or whether an outside effect already happened.
