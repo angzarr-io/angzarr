@@ -12,14 +12,14 @@ once, and no event is touched.
 
 This part does **not** keep keys or decide who may shred (the host does), erase the copies that a handler made (its
 author does), or delete streams (Store). The words stand in the [high-level design](../../high-level-design.md); the
-rules are in the feature files, as `@SEAL-...`. `[proposed]` and `[inferred]` mark what the owner has not decided.
+rules are in the feature files, as `@SEAL-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
 | Word | Meaning here |
 |---|---|
 | **Sensitive value** | What a field holds that its message definition marks as sensitive. |
 | **Subject** | What a value is encrypted for and shredded with: a person, a company, a contract, a deal. The application names it by an id that says nothing by itself. |
-| **Reference** | What a message carries in place of a value: its subject's id and a random name. One without a name stands for a value that was already erased when it was put there. |
+| **Reference** | What a message carries in place of a value: its subject's id and a random name. If a value was already erased when the message was made, its reference has no name, since nothing was stored. |
 | **Shredded**, **erased** | A subject is shredded: its key is destroyed. Its values then read as erased, which differs from "never set". |
 | **Shred event** | angzarr's own event in a stream that held a value of a shredded subject. It carries the subject's id, and no reason `[proposed]`. |
 | **Key store** | Where the keys are. The host supplies it. |
@@ -155,14 +155,16 @@ letter (Code generation). Where they hold none, unwritten code does nothing and 
 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled
-the shred. A coordinator that missed the event hears of it at the next shred, or when an operator has it catch up. Until
-then its streams are not told, and in a delete build the bytes stay.
+the shred. A coordinator that missed the event hears of it when a broker or a written-through list brings it (Bus);
+else at the next shred, or when an operator has it catch up. Until then its streams are not told, and in a delete
+build the bytes stay.
 
-**Afterwards** nothing new can be encrypted for that subject; the application gives a new id to whatever comes back. A
-command whose recording needs it gets angzarr's own error, which is final and says why; a handler that sent the command
-is told as of a refusal `[proposed]`. A handler's answer that needs it is a bug, unless what needs it is a fact. A
-command that was on its way is given to the logic with the value erased. So is an old event that its upcaster turns into
-one with a sensitive value.
+**Afterwards** nothing new can be encrypted for that subject; the application gives a new id to whatever comes back.
+If a command's events need a new value for that subject, the command gets angzarr's own error, which is final and says
+why; a handler that sent the command is told as of a refusal `[proposed]`. If a handler's own answer holds a new value
+for that subject, that is the handler's bug, except in a fact, which is treated as below. A command that was on its
+way is given to the logic with the value erased. So is an old event that its upcaster turns into one with a sensitive
+value.
 
 **A late fact**, such as a payment reported after the shred, is rejected by angzarr, not by the business logic. The
 coordinator that cannot encrypt its value rejects it, or the target, if the key went while the fact was on its way. The
@@ -178,9 +180,9 @@ shreds again mends that, and also clears what was left before a delete build cam
 
 ## Two looks
 **IsShredded**, for subjects: is the key destroyed? The key store answers yes or no. **IsDeleted**, for subjects or
-streams: is nothing of it in this component's store? Something that was never there is a yes too, so before a shred a
-yes from every component means that nothing is kept for that id: check it. Many items go in one call. Asking changes
-nothing and shows no content. If a store is away the call fails; it never guesses.
+streams: is no value or event of it, readable or not, in this component's store? Something that was never there is a
+yes too, so before a shred a yes from every component means that nothing is kept for that id: check it. Many items go
+in one call. Asking changes nothing and shows no content. If a store is away the call fails; it never guesses.
 
 angzarr keeps no list of who has done its part; an application that wants one keeps it itself, for instance in a reactor
 that follows *Shreds*.

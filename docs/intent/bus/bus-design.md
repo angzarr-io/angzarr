@@ -8,9 +8,9 @@ prefix: BUS
 
 The bus brings recorded events to the handlers that want them. One handler gets a stream's events one after the
 other; different streams run side by side. The bus decides what a handler is given, in what order, and what happens
-when it fails. Commands and facts do not travel by the bus: they go by a gRPC call to their target's coordinator. The
-words, and what a transient and a bug are, stand in the [high-level design](../../high-level-design.md). The rules
-are in the feature files, as `@BUS-...`.
+when it fails. Commands and facts do not travel by the bus: they go by a gRPC call to their target's coordinator.
+The words, and what a transient and a bug are, stand in the [high-level design](../../high-level-design.md). The
+rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
 
@@ -42,10 +42,10 @@ flowchart LR
   turn -->|"position, or letter"| pos[("Handler's records")]
 ```
 
-**Who wants an event.** A handler names one or more aggregates, and lists the types of event it wants. An event of
-another type is passed over: the position moves on without a call `[proposed]`. angzarr's own events are always
-given: a stream was deleted, a stream has ended, a subject was shredded. What happens if the author wrote nothing for
-one, Code generation says.
+**Who wants an event.** A handler lists the types of event it wants, and with them the aggregates that it follows.
+An event of another type is passed over: the position moves on without a call `[proposed]`. angzarr's own events
+are always given: a stream was deleted, a stream has ended, a subject was shredded. What happens if the author
+wrote nothing for one, Code generation says.
 
 A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins at its first
 event, or at the first one since the handler's **start time**. That is a fixed date which the host sets, the same at
@@ -74,10 +74,10 @@ hand. Otherwise the turn reads. Two cases need care:
 for sending. So a later event's message cannot overtake an earlier one's.
 
 **A failure.** A bug leaves a letter at once. A transient is tried a few times with short pauses, and then leaves a
-letter too. The host sets the number and the pause once for the whole application; it is three tries unless he says
-otherwise `[proposed]`. The letter raises an alert, and the turn ends. The position stays before the failed event. A
-projector's entry that cannot be loaded is a failure of the event that needed it; the letter's cause names the event
-on which the load failed `[proposed]`.
+letter too. The host sets the number and the pause once for the whole application; it is three tries unless the
+host says otherwise `[proposed]`. The letter raises an alert, and the turn ends. The position stays before the
+failed event. A projector's entry that cannot be loaded is a failure of the event that needed it; the letter's
+cause names the event on which the load failed `[proposed]`.
 
 **What comes next.** The stream's next event finds the handler behind. The failed event is given first, then the
 others in order. So the order holds, and an outage mends itself on every stream that goes on. A quiet stream stays
@@ -88,18 +88,20 @@ the latest and alerts again `[proposed]`.
 - A **replay** puts a letter's event back on the bus, where it takes the ordinary way. If the position has passed the
   event, nothing is given.
 - A **backfill** does the same for a stream that is behind, with or without a letter, or for all of them.
-- A **skip** is different. It moves the position past one event for good. Messages of that event which were not
-  delivered are never sent. A skip waits for the stream's turn. If a call that was given up still holds the turn, the
-  skip is made at once, and the operator is told that the event may still take effect `[proposed]`. A skip may also
-  name the event on which a load failed `[proposed]`.
+- A **skip** is different. It moves the position past one event for good, but never past a stream's deletion
+  (Management). The later events of the stream then follow at once `[proposed]`. Messages of that event which were
+  not delivered are never sent. A skip waits for the stream's turn. If the handler was given the event, did not
+  answer in time, and may still be working on it, the skip does not wait for it, and the operator is told that the
+  event may still take effect `[proposed]`. A skip may also name the event on which a load failed `[proposed]`.
 
 An operator who asks for one stream waits like any caller. Many streams take their ordinary place behind other work,
 and each is reported as it ends. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
 again `[proposed]`.
 
-**Put back by age** (BUS-STUCK-005). A host may set an age; none is set at first. A letter of a transient whose last
-failure is that old is then put back on the bus, again and again until its event or message is dealt with. A bug's
-letter never is. The bus looks for such letters from time to time, on the host's clock.
+**Put back by age** (BUS-STUCK-005). A host may set an age; none is set at first. A letter of a transient whose
+last failure is that old is then put back on the bus, again and again until its event or message is dealt with. A
+bug's letter never is, nor that of a fact rejected for a shredded subject. The bus looks for such letters from time
+to time, on the host's clock.
 
 **A letter is processed** when nothing is left that a replay could do. An event's letter is processed once the
 position has passed the event, in whatever way. A message's letter is processed once the message was taken, was
@@ -121,7 +123,8 @@ recognised by its id.
 **When nothing could be given.** If something is away that the bus itself needs, no event has failed. The streams
 wait, there is an alert for each failed try to connect, no letter is written, and the work goes on by itself when it
 is back `[proposed]`. A broker is told "again later". What counts as away:
-- the handler's own store, or its business logic; for what sends to a broker, the broker. Then everything waits.
+- the handler's own store, also if the database says that its file is damaged, or its business logic; for what
+  sends to a broker, the broker. Then everything waits.
 - the coordinator that keeps the events, or a sensitive value of one; or the key store, also if the host never
   supplied one. Then only the events wait that need it, with what follows them in their streams. Behind a broker,
   many that wait can hold back other streams too.
@@ -150,7 +153,7 @@ and brings them up to date, those with a letter too `[proposed]`.
    holds nothing up.
 2. The events are written. The caller's turn is the next free one, ahead of streams that nobody waits for. An earlier
    event that had failed is given first, as in any turn.
-3. Each handler's result goes to the caller, whichever turn produced it. Sensitive values in it are closed; who wants
+3. Each handler's result goes to the caller, whichever turn produced it. Sensitive values in it are closed (not shown); who wants
    them looks them up `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If
@@ -171,13 +174,14 @@ which streams are left. Then each handler's coordinator saves its list in one wr
 **complete**. It adds its names to any that are there already `[proposed]`. A list fed by a broker is not saved,
 since the broker brings its events again.
 
-**A start** goes on with the saved streams, and with no others. It first removes the saved list and its mark, unless
-the list is written through `[proposed]`. It also sends every saved message that has no letter, a handler's delete
-included, with or without a message outbox `[proposed]`. A message that fails there leaves a letter like any other.
+**A start** goes on with the saved streams, and with no others. It first removes the mark, and the saved list too,
+unless the list is written through `[proposed]`. It also sends every saved message that has no letter, a handler's
+delete included, with or without a message outbox `[proposed]`. A message that fails there leaves a letter like any
+other.
 
-A start that finds no mark warns that streams may have been left behind; an operator can ask which. That is so after
-a crash, or after a stop that could not save. If two copies of a handler share a store, the mark of one hides the
-crash of the other `[proposed]`.
+A start that finds no mark warns that streams may have been left behind; an operator can ask which. A handler that
+has never run does not warn, nor does one that a broker feeds. That is so after a crash, or after a stop that could
+not save. If two copies of a handler share a store, the mark of one hides the crash of the other `[proposed]`.
 
 **Through a crash too** (BUS-RUN-005). A host may have the list **written through**; this is off at first. The write
 that records an event, or deletes a stream, then also saves the stream's name for each handler. Both are saved or
@@ -196,10 +200,10 @@ an operator had asked for is not on this list.
 
 **What can be left behind without a letter:**
 - what a crash cut off, in process;
-- what was recorded while a handler over gRPC was away;
+- what was recorded while a handler over gRPC was away, or cut off for falling behind;
 - what a second process on the same store recorded;
 - what was recorded before a handler was added, unless a broker still has it;
-- what a broker dropped because of its age.
+- what a broker dropped because of its age or amount.
 
 It waits for the stream's next event, or for an operator. After a delete there is no next event. A list written
 through closes the first two gaps.
@@ -214,10 +218,10 @@ credential included `[proposed]`.
 |---|---|---|
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection | Handlers in other processes |
 | How a handler hears | Each commit names its stream; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the host |
-| Events a handler missed while away | Not sent later, unless the list is written through | Brought again, unless older than the host lets the broker keep them |
+| Events a handler missed while away | Not sent later, unless the list is written through | Brought again, unless they are past the age or amount that the host lets the broker keep |
 
-**A broker must be durable:** it keeps an event for each handler until that handler's coordinator says "done". Every
-broker transport passes the same shared tests.
+**A broker must be durable:** it keeps an event for each handler until that handler's coordinator says "done",
+within the limits of age and amount that the host sets. Every broker transport passes the same shared tests.
 
 **When a broker is told "done".** "Done" means that the bus is now responsible: the event is handled, its stream's
 letter is saved, or the handler is suspended there. Otherwise the answer is "again later". There is one exception. A

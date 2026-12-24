@@ -5,11 +5,12 @@ prefix: AGG
 # Aggregates
 
 ## Purpose
-An aggregate decides. It is given a command, and records events or refuses; or it is given a fact, and records it. This
-part covers everything from the arrival of a command or fact at the aggregate's coordinator to the answer. It does
-**not** decide who hears of the events (the bus), what a handler does with a refusal (Handlers), how bytes are kept or
-removed (Store), or who may send a command (the host). The words stand in the [high-level
-design](../../high-level-design.md). The rules are in the feature files, as `@AGG-...`.
+An aggregate decides. It is given a command, and records events or refuses; or it is given a fact, and records it.
+This part covers everything from the arrival of a command or fact at the aggregate's coordinator to the answer. It
+does **not** decide who hears of the events (the bus), what a handler does with a refusal (Handlers), how bytes are
+kept or removed (Store), or who may send a command (the host). The words stand in the [high-level
+design](../../high-level-design.md). The rules are in the feature files, as `@AGG-...`. What `[proposed]`, `[open]`
+and `[inferred]` mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -79,8 +80,8 @@ ids of several outside systems apart, since an id counts within one stream `[pro
 type, and its bytes as received; in one process, the bytes that the client library would send. Two real events that read
 the same are taken for one, unless a field tells them apart. A fact that holds the time of sending is new each time.
 
-**A fact with a sensitive value** must have an outside id. Without one it is refused as malformed, before anything is
-stored, with an error that says why.
+**A client's fact with a sensitive value** must have an outside id. Without one it is refused as malformed, before
+anything is stored, with an error that says why.
 
 **A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a command may state the
 expected sequence. A number ahead of the stream is always a sequence error. For an outdated command, its type says what
@@ -90,7 +91,7 @@ happens:
 |---|---|
 | STRICT, unless its type says otherwise | A sequence error. The business logic is not asked. |
 | AGGREGATE_HANDLES | The business logic is also given the events the sender had not seen, and decides. |
-| COMMUTATIVE | It is decided on the present state, and recorded if each new event is declared not to conflict with each one the sender had not seen. Otherwise it gets the same sequence error. |
+| COMMUTATIVE | It is decided on the present state. Its events are recorded only if their types are declared not to conflict with the types of all events that the sender had not seen. Otherwise it gets the same sequence error. |
 
 A command without an expected sequence, and every fact, is decided on the stream as it is. angzarr's own shred event in
 the stream conflicts with nothing, and is not shown.
@@ -106,8 +107,8 @@ it need not know old ones.
 It makes one event of each event, and one new type of each old type `[proposed]`; anything else is its bug.
 
 **An event that must be read and cannot be** stops the decision, since a state that left it out would be wrong and
-nobody would know. An unknown type is a transient, because a newer copy of the application may have recorded it. Damaged
-content is a bug. These stop nothing:
+nobody would know. An unknown type is a transient, because a newer copy of the application may have recorded it.
+Content that cannot be decoded is a bug. These stop nothing:
 
 - an event that the logic declares but does not use for its state;
 - an event that a usable snapshot already covers;
@@ -129,9 +130,9 @@ behalf.
 - **Cut short**, a call records nothing if its write had not begun; a write that has begun is finished.
 - **Logic that crashes or hangs** is a transient. While a hanging call still runs in the application's own process, no
   second call is started for its stream, and the sender is told to try again `[proposed]`.
-- **A shredded subject.** A command or fact that needs a new value encrypted for one gets angzarr's own error: it is
-  final, and says why. A handler that sent the command hears it as a refusal. Such a fact is kept as a letter, a
-  client's too (Sealing).
+- **A shredded subject.** A command whose events need a new value encrypted for one, or a fact that does, gets
+  angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal `[proposed]`.
+  Such a fact is kept as a letter, a client's too (Sealing).
 - **A handler's message** has nobody waiting. A bug leaves a letter with its sender's coordinator at once, a transient
   after a few tries (Bus). Sensitive values that cannot be fetched are a transient.
 

@@ -1,6 +1,6 @@
 # High-Level Design: angzarr
 
-This page says what angzarr should be, which may differ from what is built.
+This page and the part designs say what angzarr should be, which may differ from what is built. In the part designs, a mark covers the sentence that it ends: `[proposed]` is designed but not yet approved by the owner; `[inferred]` was read out of the code or an earlier decision, and is not confirmed; `[open]` is not decided.
 
 ## Problem
 
@@ -76,7 +76,7 @@ One order, from start to end: a client sends the **command** "place order 42". T
 
 A message travels with its **cover**, which says which stream it belongs to: the aggregate, such as Order, and the **root**, which order. Written as text, a cover is `order/<uuid>`, and one event of it `order/<uuid>#17`.
 
-An event is known by its cover and its number in the stream, its **sequence**. A command or fact has no sequence yet, so it carries an **id**: the same id is the same message again, and is not applied twice. How far a handler has got in a stream is its **position**.
+An event is known by its cover and its number in the stream, its **sequence**. A command or fact has no sequence yet, so it carries an **id**: the same id is the same message again, and is not applied twice. How far a handler has got in a stream is its **position**. A sender may give its command a **correlation** id, and every message and event that follows from it carries the same one. It shows what belongs together.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
@@ -178,7 +178,7 @@ After an interruption angzarr cannot know whether a reactor's last action took p
 The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference. Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
 
 ### Shredding destroys a key, and is recorded
-The key is destroyed first, so nothing can read the subject's values again; they then read as erased, and never as a failure. The caller is answered at once, and waits for nobody else. Then the shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and each coordinator, as it hears of it, records a shred event in every stream of its own that held such a value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away hears at the next shred, or when an operator has it caught up.
+The key is destroyed first, so nothing can read the subject's values again; they then read as erased, and never as a failure. The caller is answered at once, and waits for nobody else. Then the shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and each coordinator, as it hears of it, records a shred event in every stream of its own that held such a value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away may hear only at the next shred, or when an operator has it caught up.
 
 ### A stream can be ended
 A person, or the aggregate itself, can end a stream. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; angzarr and the handlers could then not tell that a stream is finished.
@@ -200,9 +200,9 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transients or bugs
-A **transient** passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **bug** does not, such as a fault in the business logic or an event whose content is damaged. A bug at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
+A **transient** passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **bug** does not, such as a fault in the business logic or an event whose content cannot be decoded. A bug at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
 
-While something that every event needs is away, such as a handler's own store, no letters are written: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A bug met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
+While something that every event needs is away, such as a handler's own store or its business logic, no letters are written: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A bug met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
 
 ### Order over progress
 After a failure the handler's position stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person replays its letter or has the handler skip the event; the host can also have letters of transients tried again by age. Other streams go on, and no failure stops a whole handler; only a person may suspend one. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a bug, each new event asks for the failed one again, and one bad release can leave a letter for every stream.
@@ -214,7 +214,7 @@ Business logic only answers with messages; it never calls another component. Coo
 Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.
 
 ### Waiting for a time is an aggregate's work
-angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, an ordinary aggregate that angzarr brings and an application deploys if it needs one: a policy or process manager sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.
+angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy or process manager sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.
 
 ### The host is in control
 The **host** is the program that angzarr runs in: the application's own, or the ready-made one. angzarr as a library opens no connections, reads no settings and starts nothing by itself. The host hands these in.

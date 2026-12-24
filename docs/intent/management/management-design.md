@@ -8,8 +8,9 @@ prefix: MANAGE
 Management is what an operator sees of a running application and does to it. This part owns the asking and the answer.
 
 It does **not** own what an act does (the part named beside it), who may ask (the host), or the grouping of alerts (monitoring). angzarr never
-replays, skips, resumes, deletes or shreds by itself; letters that the host lets go back on the bus by age are the bus's. `[proposed]` marks what the
-owner has not decided. The words stand in the [high-level design](../../high-level-design.md) and in the designs of the bus and of sealing.
+replays, skips, resumes, deletes or shreds by itself; letters that the host lets go back on the bus by age are the bus's. The words stand in the
+[high-level design](../../high-level-design.md) and in the designs of the bus and of sealing. What `[proposed]`, `[open]` and `[inferred]` mean stands
+there too.
 
 ## More words
 | Word | Meaning here |
@@ -30,8 +31,9 @@ owner has not decided. The words stand in the [high-level design](../../high-lev
 | **A stream's events** | What any reader is given (Host and transports). It ends at an event that cannot be read, so an operator sees neither that event nor the later ones. |
 
 The first two cost the same however long the history is. *What is behind* compares every stream of an aggregate with the handler's positions, at a
-moment when the store may bear it least. So it runs only when asked. It reads no event, so it cannot know that a stream ended before the start time,
-and counts that one as never begun. Only this look finds a stream that is behind without a letter, as after a crash.
+moment when the store may bear it least. So it runs only when asked. It reads no event. So a stream whose last event is older than the handler's start
+time is counted as never begun, though it holds nothing for this handler. Only this look finds a stream that is behind without a letter, as after a
+crash.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed, backfilled and made to skip like a handler.
 
@@ -63,16 +65,17 @@ Each stream is reported as it ends, and one that fails does not stop the others.
 its letter is the only copy. Any other delete is refused with "replay it or skip it". Otherwise a failure could vanish while its event is still to be
 handled `[proposed]`.
 
-**Skip** gets a handler past an event that it can never handle: the next one on a stream, or one on which loading the handler's entry fails `[proposed]`. It can
-also give up a message in an outbox. The operator names the event, since the handler may have moved on since he looked. He is told beforehand:
+**Skip** gets a handler past an event that it can never handle: the next one on a stream, or one on which loading the handler's entry fails
+`[proposed]`. It can also give up a saved message, a handler's delete included. The operator names the event, since the handler may have moved on
+since he looked. He is told beforehand:
 - that **it is final**. No replay or backfill gives this handler the event again. Only a projector can be put right, under a new name with a backfill;
 - which messages will never be sent: none, these, or "not known", if the handler never answered `[proposed]`;
 - for a shred, that the handler's own copy stays, and only the log shows it afterwards. If a component's coordinator skips a shred, its streams are not told and, in a delete build, the
   bytes stay, until the subject is shredded again `[proposed]`.
 
-A skip waits for the call that is giving the event. If that call was given up and may still run, the skip is made at once, and the operator is told
-that the event may still take effect. A stream's delete cannot be skipped: nothing waits behind it, and the handler would only look as if it had
-erased its copy `[proposed]`.
+A skip waits for the call that is giving the event. If the handler did not answer in time and may still be working, the skip is made at once, and the
+operator is told that the event may still take effect. A stream's delete cannot be skipped: nothing waits behind it, and the handler would only look
+as if it had erased its copy `[proposed]`.
 
 **Backfill** gives a handler all that it is behind on, for one stream or for each. A handler that sends or acts does so for every old event since its
 start time, also on the streams it never began. So the operator is told their number first `[proposed]`. A stream that is suspended is left as it is.

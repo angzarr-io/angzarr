@@ -7,7 +7,7 @@ prefix: STORE
 ## Purpose
 The store keeps what angzarr must not lose: the events, and separately what each handler has done and kept. It does **not** decide on a command
 (Aggregates), deliver or retry (the bus), or hold keys (Sealing). The common words stand in the [high-level design](../../high-level-design.md). The
-rules are in the feature files, as `@STORE-...`.
+rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -20,13 +20,13 @@ rules are in the feature files, as `@STORE-...`.
 ## What is kept
 | | For | Kept until |
 |---|---|---|
-| **Events** | each stream | the stream is deleted, and with it all below but positions, suspensions and aliases |
+| **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
 | **Newest snapshot** | each stream whose aggregate or process manager declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
 | **Entry**: the one thing angzarr keeps about a stream for a projector or reactor | each such handler and stream | replaced |
 | **Skipped sequences** | each projector that has an entry, and stream; loading the entry again passes over them | the stream is deleted |
 | **Unsent messages** | a handler with an outbox; in any handler, a delete that it sends | their target answers |
-| **Letters** | each event or message that failed for good | an operator deletes it |
+| **Letters** | each event or message that failed for good | an operator deletes it, or its stream is deleted |
 | **Unfinished list** | each handler: the streams it has still to look at, with the last sequence of each | see *Writing* |
 | **Sensitive values**, encrypted, and an index of where each subject's are | whatever holds one | what holds them goes; an event's also by a shred, in a delete build, while its index entry stays |
 | **Suspensions, aliases** | what an operator set | an operator changes it |
@@ -57,7 +57,8 @@ A shred is one such write for each stream: the shred event, the snapshot dropped
 
 **The unfinished list** has one write of its own at an orderly stop. If the host has it written through, the write that records events or deletes a
 stream also saves the stream's name, for each handler that the host names. The name goes with the write that saves the position at the end of the
-stream, or a letter. It stays if it names a later sequence than the handler has read. The rest is the bus's (*Stops and crashes*).
+stream, or a letter; if the handler keeps its records elsewhere, in a write of its own. It stays if it names a later sequence than the handler has
+read. The rest is the bus's (*Stops and crashes*).
 
 **Only on what was read.** Business logic may be slow, so nothing is locked while it decides. Instead, a write says how long the stream it adds to
 was, where the handler's position was, and which entry the handler was given. If any of these has changed or gone, in this process or another, the
@@ -94,15 +95,15 @@ up every event `[proposed]`. An export does not hold them, and says so.
 ## A store from another release
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
 format it was written and is read in the present one, at the cost of code for each old format. The host may supply the means for a backup; without
-them the update goes ahead. An update drops no event, and carries letters over. A note that a handler was stuck goes, since its position says the same
-`[proposed]`.
+them the update goes ahead. An update drops no event, and carries letters over. Older releases also saved a note for each handler that could not go
+on. The update removes it, since the position shows the same `[proposed]`.
 
 **Who starts the update.** An earlier release that has the store open does not notice an update, and would go on writing in its own way. angzarr
 cannot see that, so the two must never overlap.
 - *angzarr's own program, on a shared database*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
   copies go on. An operator stops them and runs the update.
-- *A host that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It must do so if its copies share a
-  store, and nothing warns it `[open]`.
+- *A host that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It must do so if its
+  copies share a store, and nothing warns it `[proposed]`.
 
 **What is refused.** The application does not start on a store that is newer than the release, notes no format, was changed by other hands, may not be
 updated, holds what the present tables have no place for, or is found damaged. A guess would write over what it misread. The store is left as it was,
@@ -111,7 +112,7 @@ for damage.
 
 **A store that is only away or full** keeps no application from starting, since it comes back. The application is not ready, and keeps trying. If the
 store then proves to be one that must be refused, the application stops and says why. A server that was lost while the application ran is asked for
-its format again first; if that has changed, the application stops too, and updates nothing `[open]`.
+its format again first; if that has changed, the application stops too, and updates nothing `[proposed]`.
 
 ## When the store fails
 | What | A caller who needs it is told | Its handlers | The application reports |
@@ -119,10 +120,11 @@ its format again first; if that has changed, the application stops too, and upda
 | **Busy**: others are writing | Try again later | Tried again | Nothing |
 | **Cannot be written now**: disk full, or server away | Try again later | Given nothing new until it is over | No restart needed |
 | **Too large**: one step leaves more than the store takes | Do not repeat | A letter, as for any bug | The component's bug |
-| **Damaged** | It is the store's fault; do not repeat | That stream waits, with no letter | A repair is needed |
+| **Damaged**: the database says that its own file is broken | It is the store's fault; do not repeat | That stream waits, with no letter | A repair is needed |
 | **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
 
-A letter for damage would blame a handler for the store's fault. The stream is tried again at its next event, or when an operator asks.
+A letter for damage would blame a handler for the store's fault. An event that the database returns and nobody can decode is a bug instead, with a
+letter. The stream is tried again at its next event, or when an operator asks.
 
 With several stores, the others go on. The application is not ready only when none can be used: one full disk must not stop unrelated work. Reads are
 tried even while a store cannot be written.
@@ -154,9 +156,9 @@ mistyped root must stay usable.
 told. The write waits for nobody, since one handler that is away would hold it up for ever. Whoever asks may wait for handlers to say that they have
 heard. Deleting again changes nothing.
 
-**What is not reached:** other streams' events, though a deleted event caused them, and what the delete itself causes. What a handler of the stream
-keeps in another store goes when it is told. Messages to the stream that another handler keeps in another store stay there; the answer says that there
-may be some, for an operator to delete `[proposed]`.
+**What stays elsewhere:** events that other streams recorded because of a deleted one, and any message that a handler sends when it is told of the
+delete. What a handler of the stream keeps in another store goes when it is told. Messages to the stream that another handler keeps in another store
+stay there; the answer says that there may be some, for an operator to delete `[proposed]`.
 
 **The bytes.** Once the delete is saved, nobody who starts to read can see what it removed. But a database only marks removed content as free, and the
 file would still show it. So SQLite is told to overwrite it, in its log too: at once or, while somebody still reads, by the next delete or when its

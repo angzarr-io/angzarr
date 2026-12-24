@@ -5,10 +5,11 @@ prefix: SCHED
 # The scheduler
 
 ## Purpose
-The scheduler lets an application wait for a time: "if no payment arrives within 15 minutes, cancel the order". It is a
-**package of ordinary components** that angzarr brings, for whoever wants alarms. angzarr's core and bus know nothing of
-it. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell the time (the
-host).
+The scheduler lets an application wait for a time: "if no payment arrives within 15 minutes, cancel the order". It is
+a **package of ordinary components** that angzarr brings, for whoever wants alarms. angzarr's core and bus know
+nothing of it. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
+the time (the host). The words stand in the [high-level design](../../high-level-design.md); the rules will be in the
+feature files, as `@SCHED-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
 | Word | Meaning here |

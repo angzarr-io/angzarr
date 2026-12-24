@@ -9,9 +9,9 @@ An author declares components in message definitions (`.proto` files) and writes
 everything between the two, a typed client for callers, and a new project to start from.
 
 It does **not** decide what happens to a message when the component runs (Aggregates, Handlers, Bus), how a component
-joins a running system (Host), or how sensitive data is encrypted (Sealing). Nothing it makes holds a rule of angzarr's.
-The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as
-`@GEN-...`.
+joins a running system (Host), or how sensitive data is encrypted (Sealing). Nothing it makes holds a rule of
+angzarr's. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files,
+as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -95,9 +95,10 @@ is computed alike everywhere, and for good: another result would start a second 
 key must not be sensitive data: a root made from an email address points to its owner in every event, for ever, and no
 shred reaches it.
 
-**The typed client** gives a caller one function for each command and fact. The caller names the root, and may state an
-id and a sequence. A command's answer is accepted, with its events, or refused, with one of the refusals declared for
-it. A caller may name handlers of any kind to wait for, and is given what each answered, or its error.
+**The typed client** gives a caller one function for each command and fact. The caller names the root, and may state
+an id and, for a command, a sequence. A command's answer is accepted, with its events, or refused, with one of the
+refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
+error.
 
 **Sensitive values.** In the generated code a marked field is a `Sealed`, whose shape is Sealing's. One is made only
 from the value and its subject's id together, and the id has a type of its own. So logic or a caller that names no

@@ -7,7 +7,7 @@ prefix: HOST
 ## Purpose
 How an application is put together, started and stopped; how business logic is reached; what carries messages; how recorded events are read; and what a process tells its supervisor.
 
-It does **not** decide order, retry or what follows a failure (the bus). An ingester, which turns an outside feed into facts, is intended here and not designed yet. The words stand in the [high-level design](../../high-level-design.md).
+It does **not** decide order, retry or what follows a failure (the bus). An ingester, which turns an outside feed into facts, is intended here and not designed yet. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@HOST-...` and `@HEALTH-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -54,7 +54,7 @@ Whatever is needed and missing stops the start, but for a key store; what is opt
 
 Code can say whatever the file can, and may read the file and add its own components `[proposed]`. A file cannot bring code. So Rust logic takes part as a child; stores and brokers are those built in; which publishers and key stores are is `[open]`; and whoever can call may see and do everything `[proposed]`.
 
-**Local or distributed.** One component in the file is the distributed form. All of an application's are the local form: one store, usually SQLite, the in-process bus, and children. Only the values in the file differ. The local program is started like any other, and its users are clients over local gRPC. Its socket, like a child's, is in a directory that only its user can enter, so the machine must have Unix sockets `[proposed]`.
+**Local or distributed.** One component in the file, or the scheduler's few, is the distributed form. All of an application's are the local form: one store, usually SQLite, the in-process bus, and children. Only the values in the file differ. The local program is started like any other, and its users are clients over local gRPC. Its socket, like a child's, is in a directory that only its user can enter, so the machine must have Unix sockets `[proposed]`.
 
 **Moving between the two** changes only what the host hands in. A store moves whole, and a handler keeps its position if its records move too. What sends to a broker is new after the move, and gets a start time, or it would send each old stream from its first event. Distributed, the deployment platform starts and replaces processes. Whoever sets it up has logic in a container of its own stopped after its coordinator, which needs it to finish.
 
@@ -63,16 +63,16 @@ Code can say whatever the file can, and may read the file and add its own compon
 
 **What a call says.** With each message comes its stream, its sequence once it has one, its correlation if it has one, the message that caused it, and the time when it was recorded or, for a command or fact, accepted. So the logic needs no clock, and decides the same when it is asked again.
 
-**What a failure means.** A transient is what the logic itself calls one, or a crash, a hang past the host's time, or logic that could not be reached. All else is a bug, an answer that is not fit to be recorded included.
+**What a failure means.** A transient is what the logic itself calls one, or a crash, a hang past the host's time, or, for a command or fact, logic that could not be reached. An event is then not given at all, and waits without a letter (Bus). All else is a bug, an answer that is not fit to be recorded included.
 
 **A child** is told where to listen, and is given work once it says that it is ready, by gRPC's standard health service. While it says "not ready" it is left running and counts as not reached. If it ends, or misses several health checks in a row, it is ended and launched again. The pauses between tries grow up to the host's limit, and begin short again once it has stayed well for as long as the longest; after a few quick tries each one alerts. A single call that hangs does not end a child that still answers its checks. The end of its input tells a child that its host is gone, and it ends too, unless it is wholly blocked.
 
 **An upcaster** is described like a component: the old types it takes, and the one type that it makes of each. Each old type must lead, by one path, to one type that the component has now. It is asked only about the types it names, so current events never wait for it.
 
 ## Start and stop
-**A start** checks that the parts fit. They do not if two components have one name, or if a handler's aggregate is out of reach. Then the application takes calls, and the bus goes on with its unfinished list. The App passes on the bus's warning that streams may have been left behind.
+**A start** checks that the parts fit. They do not if two components have one name, or if a handler follows an aggregate that is neither here nor among the connections. Then the application takes calls, and the bus goes on with its unfinished list. The App passes on the bus's warning that streams may have been left behind.
 
-A start waits for no component and no store server: it tries on, and alerts if that lasts. It looks at every store that is there before it updates any, so if one is refused the start fails and no store is changed. A store that was away and is refused when it comes stops the application, and the host learns the reason at the App's end. The supplied program updates a store only when it is run once for that purpose `[proposed]`; why is Store's.
+A start waits for no component and no store server: it tries on, and alerts if that lasts. It looks at every store that is there before it updates any, so if one is refused the start fails and no store is changed. A store that was away and is refused when it comes stops the application, and the host learns the reason at the App's end. On a shared database, the supplied program updates the store only when it is run once for that purpose `[proposed]`; why is Store's.
 
 **A stop** has the time that the host gives.
 1. The application says that it is not ready, takes no new call from outside, ends its subscriptions and says so, and stops the scheduler's clock.
@@ -88,7 +88,7 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 | **gRPC** | commands, facts and deletes, with their answers; a wait for a handler; sensitive values, encrypted; events to a subscriber | a call to the coordinator concerned, never through the broker; one open connection for each subscriber |
 | **NATS**, a durable broker | events | one lasting consumer for each handler. The host names it, and removes one that will not come back; NATS removes one that is idle too long. The host says how long and how much NATS keeps, never "until all have it", or one missing consumer would block everyone |
 
-**Subscribing.** A subscriber names one stream or one aggregate. It is told when it is connected, and is sent what that process records there from then on. What came before, it reads: whoever waits to be told and then reads has everything, some of it perhaps twice. What a second process writes to the same store is not sent, so a client that must miss nothing also reads now and then. A subscriber that falls further behind than the host allows is cut off and told so, since keeping events for it would use up memory `[proposed]`.
+**Subscribing.** A subscriber names one stream or one aggregate. It is told when it is connected, and is sent what that process records there from then on. What came before, a client reads; a handler is given it at the stream's next event, or at once if the list is written through (Bus). A client that waits to be told and then reads has everything, some of it perhaps twice. What a second process writes to the same store is not sent, so a client that must miss nothing also reads now and then. A subscriber that falls further behind than the host allows is cut off and told so, since keeping events for it would use up memory `[proposed]`.
 
 **Who may.** The host checks, in front of angzarr's services, whether a call may be made: to send, read, delete, shred, or fetch sensitive values. What a subscription or list will show cannot be seen from there, so angzarr asks about each stream before it shows it to a client. What is not allowed is left out without a word; if the check fails, so does the call. A handler's coordinator is let in whole, or refused with an alert, so that it misses nothing in silence. A refused credential is tried again like a broken connection `[proposed]`.
 
