@@ -83,8 +83,8 @@ An event is identified by its cover and its sequence in the stream. A command or
 |---|---|---|
 | **Aggregate** | decides on commands, records events | may read it, never changes it |
 | **Projector** | builds a read model from events, or publishes them outside | only writes to it, and expects no answer |
-| **Policy** | turns an event into commands or facts; remembers nothing | none |
-| **Process manager** | the same, for a flow with several steps; remembers where it is. Elsewhere often called a saga | none |
+| **Policy** | turns an event of its aggregate into commands or facts for any other; remembers nothing | none |
+| **Process manager** | the same, across several aggregates and steps; remembers where it is. Elsewhere often called a saga | none |
 | **Reactor** | does something outside, then reports what it found | acts on it and hears back |
 | **Ingester** | turns an outside feed into facts | only reads it |
 
@@ -176,6 +176,9 @@ A person, or the aggregate itself, can end a stream, or a whole fork. Its events
 
 ### A handler is known by its name
 angzarr keeps a handler's place in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a time the host sets, when that stream next has an event or a person asks for a backfill. That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name and is backfilled beside the old one, and a person then moves its readers over with an alias, while everything runs. Starting the old one again was the alternative; its model would be incomplete until the end.
+
+### A component belongs to one aggregate
+Each aggregate is a domain of its own. A projector, a policy and a reactor each follow the events of exactly one aggregate. Only a **process manager** follows several: working across aggregates is its purpose. A policy and a process manager may send commands and facts to any aggregate. Where a component runs has nothing to do with this: it may follow its aggregate from another process. Letting a projector combine aggregates was the alternative; it joins domains where nobody sees it. A view of two aggregates is read from two read models, or built from the events of a process manager that brought them together.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
