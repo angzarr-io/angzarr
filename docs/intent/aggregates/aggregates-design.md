@@ -102,6 +102,12 @@ happens:
 | AGGREGATE_HANDLES | The business logic is also given the events the sender had not seen, and decides. |
 | COMMUTATIVE | It is decided on the present state. Its events are recorded only if their types are declared not to conflict with the types of all events that the sender had not seen. Otherwise it gets the same sequence error. |
 
+**Commands and facts can be stacked**: several are sent on one view of the stream, by one sender or many, and none waits
+for another. Each is decided in turn on what those before it left, and recorded after them. Facts always stack, and so do
+commands that state no sequence. Commands that state one stack if they are COMMUTATIVE and their events are declared not
+to conflict; an event type may be declared so with itself, so that ten "add an item" on one view all count. Each needs
+an id of its own, or it is taken for a repeat.
+
 A command without an expected sequence, and every fact, is decided on the stream as it is. angzarr's own shred event in
 the stream conflicts with nothing, and is not shown.
 
