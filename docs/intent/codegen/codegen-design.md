@@ -1,0 +1,212 @@
+---
+parent: high-level-design
+prefix: GEN
+---
+# Code generation
+
+## Purpose
+An author declares components in message definitions (`.proto` files) and writes business logic. This part makes
+everything between the two, a typed client for callers, and a new project to start from.
+
+It does **not** decide what happens to a message when the component runs (Aggregates, Handlers, Bus), how a component
+joins a running system (Platform), or how sensitive data is encrypted (Sealing). Nothing it makes holds a rule of
+angzarr's. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files,
+as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
+
+## More words
+| Word | Meaning here |
+|---|---|
+| **Declaration** | What an author writes beside a message, as a standard Protobuf option, to say what it is to angzarr. |
+| **Description** | What a running component answers when its coordinator asks what it is. |
+| **Generated file** | Made again at every build, and edited by nobody. |
+| **Starter file** | Written once for an author, who owns it from then on. |
+
+## What an author declares
+| About | Declared | Needed because |
+|---|---|---|
+| **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry; a reactor that must remember declares one) | the name keeps its position in each stream |
+| **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
+| **An event** | the one aggregate or process manager that records it | the aggregate a handler follows is worked out from it |
+| **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
+| **A field** | that it names the message's stream; that it holds a sensitive value; in a fact, that it is part of the id | generated code can then address, and seal, the message |
+
+An event says nothing about who follows it, so a reaction is added without touching the aggregate. Everything that can
+be worked out is worked out, and cannot be stated as well: two statements of one thing can disagree. The aggregates that
+a handler follows are worked out from its events, and a policy or a reactor with events of two is refused.
+
+A command, a fact and a refusal stand in the package of their aggregate: together they are its contract. Its state may
+stand elsewhere, so that it can change without a new version of the commands. A fact that any aggregate may take, such
+as the scheduler's, names no aggregate. It stands in its sender's package, and each aggregate that takes it lists it
+among its facts `[proposed]`.
+
+An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter `[proposed]`.
+
+A projector that declares a state answers that state. One that declares none may answer messages to publish instead, so
+nobody has to declare what it publishes. An ingester is not designed yet.
+
+An upcaster is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author
+registers a function for each old type with the client library, and that function's shape gives exactly one message,
+always of one type.
+
+## What is made from it
+**The description** holds the whole declaration, the marks on fields included, and the version of the build. The
+component answers with it unchanged, and its business logic is not involved.
+
+**The version** must differ whenever the logic does. A snapshot of any other version is dropped, so an unchanged number
+would keep a state that a mended release works out differently. So the application's build injects its version, and
+angzarr uses it as it is. A build that adds the commit to the number cannot forget to raise it `[proposed]`.
+
+**Functions to fill in.** There is one for each message a component takes, with that message's own type, and one for
+each further question its kind is asked, such as what follows a refusal, or whether an outside effect already happened.
+An aggregate and a process manager have one more for each event they record, which brings the state up to date. It may
+be left empty, but not left out, so an event added later cannot be forgotten.
+
+What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
+declared for that handler. A fact's function has no way to refuse.
+- **In a language that is checked before it runs**, a wrong or a missing answer does not build.
+- **In any other**, such as Python, a missing function stops the component from starting `[inferred]`. A function that
+  ends without an answer has failed; it has not answered "nothing". A wrong answer is caught by the coordinator, which
+  checks every answer in any case.
+
+**A shred, a delete and an end** reach every handler of the stream. Where an event that a handler follows holds a marked
+field, its generated interface has a function for the shred, which fails with "unimplemented" until the author writes
+it. The project builds, and the first shred leaves a letter and an alert. This default is generated code, not a starter
+file, so it is there too when a marked field comes later. A delete, an end, and a shred where no followed event holds a
+marked field are passed over if nothing is written for them `[proposed]`.
+
+**Order matters in an answer.** Messages of one type to one stream must come in the same order each time the logic is
+asked, so never straight from a set or a hash map. After a crash the logic is asked again, and a message is known by its
+rank among them: in another order, one is done twice and another is lost. No language can check this, so the text beside
+each generated function says it.
+
+**The wiring** is one generated adapter for each component, between its gRPC service and these functions. It picks the
+function by the message's type, and folds the events into the state. Between two Rust components in one program it
+passes the message as the object it is; for that, an application's message types are generated once and shared
+`[inferred]`. The list of a project's components is generated too, and asks for the logic of each. So one that was added
+and not connected does not build, or does not start.
+
+**Addressing.** Where an author marked the field that names a message's stream, the generated code takes the root from
+it. If that field is empty, the message is refused. Where none is marked, it asks for a root of the target's aggregate,
+or, for a fact that any aggregate may take, for the aggregate too `[proposed]`. A root of another aggregate does not
+build, or, in a language not checked before it runs, is refused when it is given.
+
+The marked field holds either the root itself or, if it is text, a **business key** from which the root is computed. It
+is computed alike everywhere, and for good: another result would start a second stream for the same thing. A business
+key must not be sensitive data: a root made from an email address points to its owner in every event, for ever, and no
+shred reaches it.
+
+**The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
+stream is marked `[proposed]`. A fact sent without an id is then known by those fields (Aggregates). A command's fields
+cannot be marked so: its caller gives the id. A sensitive field cannot be a part, since its value could be guessed from
+the hash. Changing the marks of a released type is a break: a copy sent before and one sent after would count as two.
+
+**The typed client** gives a caller one function for each command and fact. The caller names the root and the id, and
+may state a sequence for a command. A command's answer is accepted, with its events, or refused, with one of the
+refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
+error.
+
+**Sensitive values.** In the generated code a marked field is a `Sealed`, whose shape is Sealing's. One is made only
+from the value and its subject's id together, and the id has a type of its own. So logic or a caller that names no
+subject does not build, or, in a language not checked before it runs, is refused by the coordinator.
+
+**The marks go into the description**, for every message that the component takes, records, sends or has kept for it: by
+the field's number, and for a field inside another message by the path of numbers down to it `[proposed]`. From these
+the coordinator finds a marked field that was filled in directly, also when the logic was written without the generator
+but hands over the generated description. A message inside a field that may hold any type is not covered, since nothing
+tells of its mark.
+
+A mark is refused on a root, on anything below a map's value, inside another marked value, in a refusal, and in a type
+that contains itself, which has no such path. Generation cannot see the past, so it is the author who keeps marks off
+types that were ever released. A full marked field met in an old event is a permanent failure, by a name of its own.
+
+**JSON forms** of messages can be generated by a library module that an application may call. angzarr itself does not
+use it; it is kept because applications build on it.
+
+**An edition.** The wiring of every handler refuses an event that names an edition, before any of the author's code
+runs. So a program built today can never take a trial for the real thing ([Editions](../editions/editions-design.md))
+`[proposed]`.
+
+## When a declaration is wrong
+The check looks at all the definitions of one generation, before anything is written. An error names the declaration and
+the mistake, by the same stable name that a platform uses when it meets that mistake at a start. What only the whole
+application shows, such as one name used by two separately built components, is the platform's to find.
+
+A declaration that works, but is seldom meant, is generated with a warning: a command that can never be refused (is it a
+fact?), a ring of handlers that feed each other, or an aggregate that takes and records nothing. A ring may be meant, as
+in a game, so it is no error.
+
+## The client library
+It is small: only what is the same in every generated file, or what a caller of any aggregate needs.
+
+- **It computes a root** from an aggregate and a business key.
+- **It writes a cover, or an event, as text, and reads it back**, with one function that refuses any other spelling.
+- **It reads a failed call**: what went wrong, by its stable name, whether sending the same message again may help, and
+  whether it may have been recorded.
+- **It holds the type `Sealed`.**
+
+**What the caller hands it** is a connection, set up as the caller likes. The library
+makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
+
+**An id is never random**, and the library makes none. For a command it is a required argument. So it is for a fact,
+unless its type marks the parts of its id: then a caller may leave the id out, and the target's coordinator makes it
+from them `[proposed]`. So a message can always be sent again, by the caller or by gRPC, and is not done twice. The text
+beside each generated function says: use the outside system's id if there is one. A sequence that the caller left out is
+not added either, since it would be judged as if chosen.
+
+Reading events back needs no library: that is a plain gRPC service. Business logic is functions from values to values,
+so its tests need no helpers.
+
+## Languages
+The generator is one program, in Rust, with one reading of the declarations and one output for each language. Rust and
+Python come first, as the proof that angzarr works across languages; others follow, such as C++, C#, Go, Java and
+TypeScript. So no rule leans on what only one language can do. Where the rules tell languages apart, they ask only
+whether a program is checked before it runs.
+
+A further language needs an output of the generator, the small client library, and a pass in the shared scenarios.
+Nothing else changes. Until then, business logic in it implements the plain gRPC service with the standard tools, and
+hands over the description that the generator made.
+
+**One repository** holds the specification, the runtime, the generator, the client libraries and the examples, laid out
+by kind and then language, as in `src/client/python`. Each such directory is an ordinary project of its language. **One
+version** covers it all, so one number means one contract in every language `[proposed]`.
+
+`[open]`: how the generator reaches an author without Rust, and under which name Python imports angzarr's own messages,
+whose first folder, `io`, is Python's own.
+
+## A new project
+One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and, in Rust,
+a small program that starts. A project in another language gets instead the program that serves its components, and the
+file that sets up the program angzarr supplies. It has no Rust in it. The project names the version of the generator that
+wrote it, for everything it takes from angzarr.
+
+Starter files are the author's at once. A second command writes them for one component that the author names, and
+refuses if one is there already. The platform's file is a starter file too, so that command shows the lines to add to it
+`[proposed]`. A build never writes, changes or deletes one. A message added later shows up as a function that the build,
+or the start, says is missing.
+
+## Decisions
+| Decision | Refused | Why, and the cost |
+|---|---|---|
+| Declarations stand in the message definitions | A language's own annotations; a separate file | One place, read alike in every language. The cost: an option names another type only as text, which generation must check. |
+| The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
+| Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
+| One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
+| A sensitive field keeps its own type, and is marked | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
+| A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
+| One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
+| One version for all `[proposed]` | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
+| An unwritten shred fails when it is first needed | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
+| An unwritten delete or end is passed over `[proposed]` | It fails too | Most handlers have nothing to do then. The cost: one that should have acted says nothing. |
+| Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
+| Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
+| The application's build injects its version | angzarr works one out as a hash of the source code | It is the version that people know, and says which build ran. The cost: a build that does not raise it keeps snapshots that may be wrong. |
+
+## Relies on
+| Part | Heading, rule | For |
+|---|---|---|
+| Aggregates | From arrival to answer, AGG-DECIDE-002, -003; Repeats and conflicts, AGG-SEQ-001, AGG-REPEAT-001; State, snapshots and old events, AGG-STATE-002; Failures, AGG-FAIL-001; A cover as text; What is kept about each message, AGG-RECORD-001 | Checking an answer; ids; the version; upcasters |
+| Handlers | What each kind is asked, and answers, HANDLER-FOLLOW-001, -SEND-002, -REFUSED-001, -ACT-001; Reading a projector, HANDLER-READ-001; Deletes, ends and shreds, HANDLER-DELETE-001, -002, -END-001, -SHRED-001 | The functions of each kind |
+| Bus | How it works, BUS-ORDER-001, -002, BUS-CALL-001 | One event in each call; order; waiting |
+| Sealing | Marking; What the logic is given, SEAL-VALUE-001, SEAL-ERASED-001; The shred, SEAL-SHRED-001 | What may be marked; `Sealed` |
+| Scheduler | How it works | A fact that any aggregate may take |
+| Platform and transports | What the platform hands in, PLATFORM-GIVEN-001; One process, or many, PLATFORM-OBJECT-001, PLATFORM-PROGRAM-001; Business logic, wherever it is, PLATFORM-DESC-001, -CALL-001, -UPCAST-001, -CHILD-001; Start and stop, PLATFORM-START-001; Reading events | The supplied program; the description; what a call says |
