@@ -101,7 +101,7 @@ never a key.
 
 ## The claim check
 **A value is fetched by one gRPC call, Get**: many random names in; for each the bytes, or that the name is unknown.
-Each store's coordinator serves it for the values that it stored, and no other process goes around it; in one process it
+Each store's coordinator serves it to other coordinators, for the values that it stored, and no other process goes around it; in one process it
 is a plain call. The service does not know what it carries: no type, subject, stream or key. It is served whenever the
 store can be read, also while the logic is down.
 

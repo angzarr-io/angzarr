@@ -100,7 +100,8 @@ component it names, and passes back that component's own answer. It has no store
 and is itself asked what it can do, by gRPC reflection. One that has been silent for longer than the platform allows is shown as gone, since its letters would otherwise vanish from sight `[proposed]`. After a restart the admin application knows
 only the components that are running.
 
-angzarr does not check who asks. Whoever runs the application must put that check in front, since these calls can erase data. With what tool an
+angzarr does not check who asks. Whoever runs the application must put that check in front, since these calls can erase data. The supplied program
+answers them on a port of their own (Platform). With what tool an
 operator acts, and who supplies the admin application, is `[open]`.
 
 ## Decisions

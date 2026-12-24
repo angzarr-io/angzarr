@@ -33,7 +33,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | A publisher, for a projector that publishes | Hands it what is to be published |
 | The address of the admin application, if there is one | Makes each component known to it |
 | Tasks to run on, a clock with its timer, random numbers, files | Never makes its own. |
-| A server to answer on, and a check of who may see which stream | Adds its services, and asks the check about each stream that a client is about to be shown |
+| A server to answer on, or two, so that management is apart; and a check of who may see which stream | Adds its services, and asks the check about each stream that a client is about to be shown |
 | Where alerts, logs and measures go | Sends them there |
 
 Whatever is needed and missing stops the start, but for a key store; what is optional is off until given.
@@ -61,9 +61,16 @@ One host and a Kubernetes cluster can give all three. A service that starts a pr
 - **In code**, by a Rust application, with its own components inside and children beside them.
 - **From a file**, by **the supplied program**, for whoever writes no Rust. The file names what the table above asks for, and for each component the command that launches its business process, or its address. *Shreds* and the scheduler are built in; the file switches the scheduler on.
 
-Code can say whatever the file can, and may read the file and add its own components `[proposed]`. A file cannot bring code. So Rust logic takes part as a child; stores and brokers are those built in; which publishers and key stores are is `[open]`; and whoever can call may see and do everything `[proposed]`.
+Code can say whatever the file can, and may read the file and add its own components `[proposed]`. A file cannot bring code. So Rust logic takes part as a child; stores and brokers are those built in; which publishers and key stores are is `[open]`; and there is no check of who calls, only two ports.
 
-**Local or distributed.** One component in the file, or the scheduler's few, is the distributed form. All of an application's are the local form: one store, usually SQLite, the in-process bus, and children. Only the values in the file differ. The local program is started like any other, and its users are clients over local gRPC. Its socket, like a child's, is in a directory that only its user can enter, so the machine must have Unix sockets `[proposed]`.
+**The supplied program answers on two ports.** Whoever reaches a port may use all that it offers, so the platform decides who reaches which: by the network's rules, or a gateway.
+
+| Port | Offers | For `[proposed]` |
+|---|---|---|
+| **Ordinary calls** | commands and facts; reading and subscribing; looking up a projector; waiting for handlers | clients, and other coordinators |
+| **Management** | every look and act of Management, ending or deleting a stream and shredding included; and, between coordinators, a handler's delete and the fetching of sensitive values | operators, the admin application, and other coordinators; never clients |
+
+**Local or distributed.** One component in the file, or the scheduler's few, is the distributed form. All of an application's are the local form: one store, usually SQLite, the in-process bus, and children. Only the values in the file differ. The local program is started like any other, and its users are clients over local gRPC. Its two ports are two sockets, so that both forms are alike `[proposed]`. Like a child's, they are in a directory that only its user can enter, so the machine must have Unix sockets `[proposed]`.
 
 **Moving between the two** changes only what the platform hands in. A store moves whole, and a handler keeps its position if its records move too. What sends to a broker is new after the move, and gets a start time, or it would send each old stream from its first event. Distributed, the platform starts and replaces processes. Whoever sets it up has logic in a container of its own stopped after its coordinator, which needs it to finish.
 
@@ -132,12 +139,13 @@ Sensitive values are fetched all the same whenever the store can be read, so a d
 | A ready-made program with one form of file | A binding of angzarr inside each language | One program serves every language. The cost: it is built for each operating system and processor, and there are at least two processes. |
 | Subscribing shows only what is new | Start from a place that the subscriber names | Everyone who reconnects would load the past at once. The cost: each client joins what it reads to what it is sent. |
 | gRPC between angzarr's processes carries whatever the store takes | A largest size set by the platform | What was recorded could otherwise not be handled elsewhere. The cost: a large message is held whole in memory at both ends. |
+| Two ports in the supplied program | One port for everything; a check of its own | A network rule can tell ports apart, but not calls. The cost: one more setting. Whoever reaches management may do all of it; a finer check needs a program of your own. |
 
 ## Relies on
 - **Bus**: "How it works", "A short cut", "A call given up", "A caller who waits", "Stops and crashes"; BUS-RUN-001 to -004, BUS-FEED-003, BUS-STUCK-002, -003, BUS-CALL-001, -002.
 - **Aggregates**: "Repeats and conflicts", AGG-REPEAT-001, for ids; "State, snapshots and old events", AGG-STATE-002, for translating.
 - **Handlers**: "Publishing"; "Deletes, ends and shreds", which the logic is told of.
 - **Store**: "A store from another release", STORE-OPEN-002; "When the store fails", STORE-FAIL-001, -002.
-- **Management**: "How a call arrives", through the same server.
+- **Management**: "How a call arrives", through a port of its own.
 - **Sealing**: "The claim check", SEAL-FETCH-001; "The shred", SEAL-SHRED-001; SEAL-VALUE-002, for readers.
 - **Scheduler**: "Where it runs". **Code generation**: descriptions, services.
