@@ -126,7 +126,8 @@ Content that cannot be decoded is a permanent failure. These stop nothing:
 - an erased value, which reads as erased, and the shred event.
 
 **A snapshot** saves reading, and changes no decision. One made for another kind of state, or under any other version of
-the application, is not used, and none is ever upcast. A due snapshot is saved in the same write as the events, so an
+the application, is not used, and none is ever upcast. One is due when a stream has gained 100 events since its last; the
+platform can set another number, also for a single aggregate. A due snapshot is saved in the same write as the events, so an
 older one never replaces a newer one. If it cannot be made, saved or read, that is logged and the command goes on; it
 stays due.
 
@@ -205,6 +206,7 @@ what could be read of it, never with a sensitive value.
 | Stop at an unknown event, as a transient | Pass over it; call it permanent | The cost: during a release old copies stop at such streams, and a type removed by mistake looks the same. |
 | One event for one in an upcaster | Split, merge or drop events | A sequence names one event. The cost: an old event that held two things stays one, and the logic goes on handling it. |
 | One new type for each old one `[proposed]` | Choose by the content | The declarations alone say which old types reach a handler. |
+| A snapshot every 100 events, unless the platform says otherwise | At every write | A large state is not written again each time. The cost: a command reads up to 99 events besides, and they travel to the business logic. |
 | Drop a snapshot at any other version | Only at a new minor version | An author who forgot to raise it would get a wrong state in silence. The cost: each stream is read whole once after every release. |
 | A snapshot's own failure is only logged | Fail the command | The cost: a stream whose snapshot always fails is read ever longer. |
 | Logic that crashes is a transient | Permanent, after a count of crashes | A handler's message leaves a letter anyway. The cost: a crash that a client meets alerts nobody. |
