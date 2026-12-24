@@ -62,7 +62,7 @@ cannot be decoded can only be skipped, or wait for a release that can read it. W
 A fact that needs a value of a shredded subject is rejected by angzarr, and its sender is told. Its letter is with the handler that sent it, or with the aggregate if a client did, and holds the fact without that
 value; replayed, it is recorded with the value erased.
 **Skip.** It names the event, because the handler may have moved on since the operator looked, and must not skip the next one. A
-skip by the letter is the same act. The event stays in its stream. **It is final**: no replay or backfill gives that handler the event again.
+skip by deleting its letter is the same act; a letter that stops nothing is only deleted. The event stays in its stream. **It is final**: no replay or backfill gives that handler the event again.
 Whether it takes the whole event or one message is the bus's ("A skip"). So whatever shows a stuck event or its letter says that a skip is final,
 and names the messages that would then never be sent.
 **Backfill.** Each stream is given in order from the handler's place, as an arriving event would bring it. One that gets stuck
