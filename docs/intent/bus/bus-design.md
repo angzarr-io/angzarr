@@ -179,9 +179,9 @@ unless the list is written through `[proposed]`. It also sends every saved messa
 delete included, with or without a message outbox `[proposed]`. A message that fails there leaves a letter like any
 other.
 
-A start that finds no mark warns that streams may have been left behind; an operator can ask which. A handler that
-has never run does not warn, nor does one that a broker feeds. That is so after a crash, or after a stop that could
-not save. If two copies of a handler share a store, the mark of one hides the crash of the other `[proposed]`.
+A start that finds no mark warns that streams may have been left behind; an operator can ask which. That is so
+after a crash, or after a stop that could not save. A handler that has never run does not warn, nor does one that a
+broker feeds. If two copies of a handler share a store, the mark of one hides the crash of the other `[proposed]`.
 
 **Through a crash too** (BUS-RUN-005). A host may have the list **written through**; this is off at first. The write
 that records an event, or deletes a stream, then also saves the stream's name for each handler. Both are saved or

@@ -46,10 +46,10 @@ to decide.
 **A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
 with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
 error, because angzarr never corrects the number, and for a command that its target cannot record because the subject of a
-value was shredded (Sealing). An error that says that the target stream has ended or was deleted is not told to the logic;
-it leaves a letter (Bus). If this call fails, the whole event is handled again later. The refusal may then be told twice, or
-the command be accepted the second time and stand beside what was sent to undo it. A rejected fact, one that needs a new
-value for a shredded subject (Sealing), is not told to the logic either; its letter tells the operator.
+value was shredded (Sealing). If this call fails, the whole event is handled again later. The refusal may then be told
+twice, or the command be accepted the second time and stand beside what was sent to undo it. The logic is not told that the
+target stream has ended or was deleted; that leaves a letter (Bus). Nor is it told of a rejected fact, one that needs a new
+value for a shredded subject (Sealing); its letter tells the operator.
 
 **With a message outbox** (Bus) a refusal is answered in a step of its own, so the event is not handled again for it, and
 only later messages to the same target wait. While the handler answers a refusal, a later event may change its entry. Its

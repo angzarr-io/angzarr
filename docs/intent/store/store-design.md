@@ -123,8 +123,8 @@ its format again first; if that has changed, the application stops too, and upda
 | **Damaged**: the database says that its own file is broken | It is the store's fault; do not repeat | That stream waits, with no letter | A repair is needed |
 | **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
 
-A letter for damage would blame a handler for the store's fault. An event that the database returns and nobody can decode is a bug instead, with a
-letter. The stream is tried again at its next event, or when an operator asks.
+A letter for damage would blame a handler for the store's fault. The stream is tried again at its next event, or when an operator asks. An event that
+the database returns and nobody can decode is a bug instead, with a letter.
 
 With several stores, the others go on. The application is not ready only when none can be used: one full disk must not stop unrelated work. Reads are
 tried even while a store cannot be written.
