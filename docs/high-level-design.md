@@ -88,7 +88,7 @@ An event is identified by its cover and its sequence in the stream. A command or
 | **Reactor** | does something outside, then reports what it found | its purpose |
 | **Ingester** | turns an outside feed into facts | only reads it |
 
-An **upcaster** is a helper, not a component. It is business logic that turns an old event into its current form, and a coordinator calls it when it reads one. It has no coordinator of its own and receives no messages.
+An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or snapshot into its current form, one old event into several if need be, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
 
 ### Components and coordinators
 
@@ -162,8 +162,14 @@ What a projector or a reactor knows of one stream may be transient, in memory, o
 
 Transient is the usual choice for prototyping and early development, and may stay the right one where streams are short and traffic is low, since a projector's miss reads a whole stream. A transient reactor starts empty after a restart: how far it got is always saved, so it never acts on old events again, and what it knew is gone. So **a reactor that must remember is durable**, and one may stay transient only if its actions are idempotent, since its last one may be done twice.
 
+### A reactor is asked before it acts
+After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
+
 ### Forks are for asking "what if"
 Handlers, reactors included, are given a fork's events as they are given the main history's, and angzarr keeps their snapshots apart for each edition. **An author must look at the edition**: a reactor that does not may charge a real card for an imaginary order. A stream's full address is its aggregate, its root and its edition, never the root alone. A fork lives in the same store as its parent, so that both can be wiped in one write.
+
+### A stream can be ended
+A person, or the aggregate itself, can end a stream, or a whole fork. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; nothing could then say that a fork is finished.
 
 ### A handler is known by its name
 angzarr keeps a handler's place in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a time the host sets, when that stream next has an event or a person asks for a backfill. That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name and is backfilled beside the old one, and a person then moves its readers over with an alias, while everything runs. Starting the old one again was the alternative; its model would be incomplete until the end.
