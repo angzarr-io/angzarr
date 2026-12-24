@@ -15,7 +15,7 @@ use angzarr_router::Deadline;
 use crate::toys::prelude::*;
 use crate::toys::Edit as _;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
-use crate::v1::{ComponentKind, Cover, EventBook, EventRef, Sequence};
+use crate::v1::{refused_command, ComponentKind, Cover, EventBook, EventRef, Sequence};
 use crate::DeadLetterStore as _;
 use crate::{Kernel, Misconfigured, OnHandlerFailure, Payload as _, Registry};
 
@@ -274,7 +274,7 @@ fn key(sequence: u64) -> Option<crate::v1::Uuid> {
         stream: Some(account()),
         sequence: Some(Sequence::at(sequence)),
     };
-    crate::ids::trigger_fact_id(&trigger, BOOKER).ok()
+    crate::ids::trigger_key(&trigger, BOOKER).ok()
 }
 
 /// The ledger every Record is booked into.
@@ -800,7 +800,7 @@ async fn a_refusal_is_verdicted_before_its_effect() {
     let compensated = || (booker.seen().iter()).any(|seen| matches!(seen, Seen::Compensated(..)));
     served(&store, &kernel, live, compensated).await;
     let refused = reaction(0).expect("the refused command's id");
-    let refusal_key = crate::ids::refusal_fact_id(&refused, BOOKER).ok();
+    let refusal_key = crate::ids::refusal_key(&refused, BOOKER).ok();
     assert_eq!(
         booker.seen(),
         [
@@ -841,10 +841,11 @@ async fn a_moved_target_comes_back_to_the_reactor_once() {
     served(&store, &kernel, live, settled).await;
     let refusals = booker.refusals.lock().unwrap().clone();
     assert_eq!(refusals.len(), 1, "told once: {:?}", letters(&store));
-    let moved = refusals[0].moved.expect("that the target has moved");
+    let Some(refused_command::Answer::Moved(moved)) = refusals[0].answer else {
+        panic!("that the target has moved: {:?}", refusals[0].answer);
+    };
     assert_eq!(moved.expected, Some(Sequence::at(5)));
     assert_eq!(moved.actual, Some(Sequence::at(0)));
-    assert_eq!(refusals[0].refusal, None, "no refusal beside it");
     assert_eq!(ledger_records(&store), [], "nothing recorded");
     assert_eq!(letters(&store), [], "nothing dead-lettered");
     let asked = (booker.seen().into_iter())

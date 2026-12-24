@@ -85,20 +85,14 @@ pub fn component_name_of(name: &str) -> String {
 
 impl Generator {
     /// A component `name` of `kind` in the package of `aggregate`, declared
-    /// by its anchor message, named as the scenario's name stands for. A
-    /// process manager's anchor is its state, `<Name>State`, so that its
-    /// generated interface is the name the scenario gives it (`Fulfillment`)
-    /// and no domain type takes that name too.
+    /// by its anchor message, named as the scenario's name stands for.
     pub fn component(
         &mut self,
         name: &str,
         kind: &str,
         aggregate: &str,
     ) -> &mut crate::spec::protos::Component {
-        let mut anchor = anchor_of(name);
-        if kind == "PROCESS_MANAGER" && !anchor.ends_with("State") {
-            anchor.push_str("State");
-        }
+        let anchor = anchor_of(name);
         let full = format!("{}.{anchor}", package(aggregate));
         self.declare(name, &full, kind)
     }
@@ -151,10 +145,10 @@ impl Generator {
             })
     }
 
-    /// The event `name` (`order.OrderPlaced`) consumed by `component`.
-    /// Its owner is the aggregate or process manager of its package's
-    /// aggregate, which folds it unless a scenario said otherwise: the
-    /// scenarios that name only the consumer leave the folding implied.
+    /// The event `name` (`order.OrderPlaced`) consumed by `component`. Its
+    /// owner is the aggregate of its package's aggregate, which folds it unless
+    /// a scenario said otherwise: the scenarios that name only the consumer
+    /// leave the folding implied.
     pub fn consumed(&mut self, event: &str, component: &str) {
         let event = full(event);
         let consumer = self.named(component);
@@ -164,14 +158,14 @@ impl Generator {
                     .messages
                     .get(named)
                     .and_then(|c| c.component.as_ref())
-                    .is_some_and(|c| c.kind == "AGGREGATE" || c.kind == "PROCESS_MANAGER")
+                    .is_some_and(|c| c.kind == "AGGREGATE")
             })
         });
         let event_package = event.rsplit_once('.').map(|(p, _)| p.to_string());
         let owner = self.protos.messages.iter().find_map(|(name, m)| {
             let c = m.component.as_ref()?;
-            let owns = matches!(c.kind.as_str(), "AGGREGATE" | "PROCESS_MANAGER")
-                && c.aggregate.as_deref().map(package) == event_package;
+            let owns =
+                c.kind == "AGGREGATE" && c.aggregate.as_deref().map(package) == event_package;
             owns.then(|| name.clone())
         });
         // With no owner in the scenario, the owner is outside the set: the
@@ -191,7 +185,7 @@ impl Generator {
     /// none (the scenarios naming only a policy's events leave its source
     /// implied, as they leave its destination, [`Generator::sends`]).
     pub fn sourced(&mut self, event: &str) {
-        self.implied_owner(&full(event), &["AGGREGATE", "PROCESS_MANAGER"]);
+        self.implied_owner(&full(event));
     }
 
     /// The component `name` sends `sends`. Its destination is the
@@ -200,23 +194,23 @@ impl Generator {
     /// scenarios naming only the sender leave the destination implied).
     pub fn sends(&mut self, name: &str, sends: &str) {
         let sends = full(sends);
-        if let Some(owner) = self.implied_owner(&sends, &["AGGREGATE"]) {
+        if let Some(owner) = self.implied_owner(&sends) {
             self.input(&sends, &owner);
         }
         self.component_named(name).sends.push(sends);
     }
 
     /// The aggregate of the aggregate named by `message`'s package, declared
-    /// (and its anchor answered) when no component of one of `kinds` owns
-    /// that aggregate; the component last declared stays the last.
-    fn implied_owner(&mut self, message: &str, kinds: &[&str]) -> Option<String> {
+    /// (and its anchor answered) when no component owns that aggregate; the
+    /// component last declared stays the last.
+    fn implied_owner(&mut self, message: &str) -> Option<String> {
         let package_of = message
             .rsplit_once('.')
             .map(|(p, _)| p.to_string())
             .expect("a full name");
         let owned = self.protos.messages.values().any(|m| {
             m.component.as_ref().is_some_and(|c| {
-                kinds.contains(&c.kind.as_str())
+                c.kind == "AGGREGATE"
                     && c.aggregate.as_deref().map(package) == Some(package_of.clone())
             })
         });

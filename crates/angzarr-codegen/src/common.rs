@@ -52,17 +52,9 @@ impl Arm {
     }
 }
 
-/// The name of what a policy sends `target` in its domain layer
-/// (`<Target>Output`): each of its inputs, commands and facts alike, as
-/// `PolicyReaction.outputs` carries them (decision 14.70).
-pub(crate) fn output_name(target: &crate::model::Component) -> String {
-    format!("{}Output", target.name)
-}
-
-/// What `sender`, a policy or a process manager, sends: each command and
-/// fact its `sends` lists (decision 14.126) that an aggregate of `pool`
-/// takes, with the aggregate, in the order it lists them. Its outputs are
-/// exactly these.
+/// What `sender`, a policy, sends: each command and fact its `sends` lists
+/// (decision 14.126) that an aggregate of `pool` takes, with the aggregate, in
+/// the order it lists them. Its outputs are exactly these.
 pub(crate) fn sent<'a>(
     sender: &'a crate::model::Component,
     pool: &'a [crate::model::Component],
@@ -76,18 +68,14 @@ pub(crate) fn sent<'a>(
 }
 
 /// The commands `sender` sends that can come back to its one refusal
-/// callback, in the order its `sends` lists them (decisions 14.89, 14.95,
-/// 14.126, 14.196): a process manager's every command, its target refusing
-/// it or having moved past the sequence it expected; a policy's each one
-/// declaring a `refuses` type, since a policy states no sequence. A fact
-/// never comes back.
+/// callback, in the order its `sends` lists them (decisions 14.89, 14.126,
+/// 14.196): every one, its target refusing it or having moved past the
+/// sequence it expected. A fact never comes back.
 pub(crate) fn returnable<'a>(
     sender: &'a crate::model::Component,
     pool: &'a [crate::model::Component],
 ) -> impl Iterator<Item = &'a crate::model::Input> {
-    let moves = sender.kind == crate::model::ComponentKind::ProcessManager;
-    (sent(sender, pool).map(|(_, input)| input))
-        .filter(move |i| !i.fact && (moves || !i.refuses.is_empty()))
+    (sent(sender, pool).map(|(_, input)| input)).filter(|i| !i.fact)
 }
 
 /// The refusal messages the commands `sender` sends name, each once, in

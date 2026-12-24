@@ -7,13 +7,13 @@
 //!
 //! - [`Edge`]: an [`angzarr_coordinator::Coordinator`] (commands, reads and
 //!   gate) served. With the `commands` feature it is a
-//!   `CommandHandlerCoordinatorService` (`Handle`, `HandleAsync`,
+//!   `CommandHandlerCoordinatorService` (`Handle` and
 //!   `HandleSync` for commands, `Record` and `RecordSync` for facts, each
 //!   input of either provenance, through the gate; a business refusal is an
 //!   OK answer carrying the typed refusal, never a status) and an
 //!   `EditionAdminService` (`EndEdition`, for a principal whose allowlist
-//!   names it, anyone else refused PERMISSION_DENIED; `ForkStream` and
-//!   `ListEditions` are UNIMPLEMENTED, keyed); with `reads`, an
+//!   names it, anyone else refused PERMISSION_DENIED; `ForkStream`,
+//!   `EndStream`, `DeleteStream` and `ListEditions` are UNIMPLEMENTED, keyed); with `reads`, an
 //!   `EventQueryService` (`GetEvents`, and `ListStreams` with its aggregate
 //!   filter, each stream one the caller may list, a caller that may not
 //!   list refused PERMISSION_DENIED; the other RPCs are UNIMPLEMENTED,

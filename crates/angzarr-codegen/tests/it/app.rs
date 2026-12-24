@@ -14,21 +14,25 @@ use crate::common;
 
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppError,
-    AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, Warning,
-    app, app_layer, child_components, in_process_components, lint_app, remote_aggregates,
+    AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, app,
+    app_layer, child_components, in_process_components, lint_app, remote_aggregates,
 };
 use coded_diagnostic::Diagnostic;
 use common::*;
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/app");
 
-/// The blackjack example: the table aggregate, the player aggregate, and
-/// the policies between them (and one to the wallet, outside the app).
+/// The blackjack example: its aggregates and the policies between them.
 const BLACKJACK: &[&str] = &[
     "io/angzarr/examples/v1/table.proto",
     "io/angzarr/examples/v1/player.proto",
     "io/angzarr/examples/v1/policies.proto",
+    "io/angzarr/examples/v1/wallet.proto",
+    "io/angzarr/examples/v1/buy_in.proto",
 ];
+/// The example's table, player and policies alone, what a config listing no
+/// other component of it is judged against.
+const TABLE_AND_PLAYER: &[&str] = &[BLACKJACK[0], BLACKJACK[1], BLACKJACK[2]];
 const SHOP: &[&str] = &["shop/v1/shop.proto"];
 
 fn seed(name: &str) -> AppSeed {
@@ -45,8 +49,8 @@ fn seed(name: &str) -> AppSeed {
 }
 
 /// What blackjack's e2e and examples-rust's `remote_player` hand-write:
-/// the table and its policies in process, the player a Python child, the
-/// store in memory.
+/// the player a Python child, every other component in process, the store in
+/// memory.
 fn blackjack() -> AppSeed {
     AppSeed {
         languages: vec![("player".to_string(), "python".to_string())],
@@ -318,10 +322,9 @@ fn settings(toml: &str) -> Vec<&str> {
 #[test]
 fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
-    // What the e2e hand-wrote, now with every component listed, each with
-    // its kind (the owner's config rulings): the table, the player a
-    // Python child, the two policies between them in process; the wallet
-    // policy's target is not in the application, so it is not listed.
+    // What the e2e hand-wrote, with every component listed, each with its
+    // kind (the owner's config rulings): the player a Python child, the
+    // rest in process.
     let hand = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
@@ -332,6 +335,12 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
                 \n    language: python\
                 \n    dir: player\
                 \n    entry: [angzarr-player]\
+                \n  - name: wallet\
+                \n    kind: aggregate\
+                \n    language: rust\
+                \n  - name: buy-in\
+                \n    kind: aggregate\
+                \n    language: rust\
                 \n  - name: policy-table-wallet\
                 \n    kind: policy\
                 \n    language: rust\
@@ -339,6 +348,18 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
                 \n    kind: policy\
                 \n    language: rust\
                 \n  - name: policy-player-table\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-table-buy-in\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-wallet-buy-in\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-buy-in-wallet\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-buy-in-table\
                 \n    kind: policy\
                 \n    language: rust\
                 \nstore:\
@@ -536,7 +557,7 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
                 \n";
     let files = app(
         &descriptors(BLACKJACK),
-        BLACKJACK,
+        TABLE_AND_PLAYER,
         &blackjack(),
         Some(mine),
         None,
@@ -572,25 +593,6 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
             first: AppLint::UnknownComponent {
                 name: "dealer".to_string(),
                 kind: "aggregate".to_string(),
-            },
-            more: Vec::new(),
-        }))
-    );
-}
-
-#[test]
-fn a_seed_exposing_a_process_manager_is_refused() {
-    // A process manager's name is pmg- and its aggregate (decision 14.50).
-    let buyin = AppSeed {
-        expose: vec![("pmg-buyin".to_string(), Exposure::Loopback)],
-        ..seed("buyin")
-    };
-    assert_eq!(
-        app(&descriptors(BUYIN), BUYIN, &buyin, None, None),
-        Err(CodegenError::App(AppError::Refused {
-            first: AppLint::NotExposable {
-                name: "pmg-buyin".to_string(),
-                kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
             },
             more: Vec::new(),
         }))
@@ -650,7 +652,7 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
                   \n    language: rust\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [
             AppLint::DuplicateComponent {
                 name: "table".to_string()
@@ -682,7 +684,7 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
                   \n    language: python\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [AppLint::UnknownComponent {
             name: "dealer-table-policy".to_string(),
             kind: "policy".to_string(),
@@ -747,9 +749,8 @@ fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
 
 #[test]
 fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
-    const WALLET: &str = "io/angzarr/examples/v1/wallet.proto";
-    let files = [BLACKJACK[0], BLACKJACK[1], BLACKJACK[2], WALLET];
-    let set = descriptors(&files);
+    let files = &BLACKJACK[..4];
+    let set = descriptors(BLACKJACK);
     let base = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
@@ -763,7 +764,7 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
                 \n    language: rust\
                 \n";
     assert_eq!(
-        lint_app(base, &set, &files).unwrap().lints,
+        lint_app(base, &set, files).unwrap().lints,
         [AppLint::UnlistedAggregate {
             aggregate: "wallet".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
@@ -773,7 +774,7 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
     let remote = format!(
         "{base}  - name: wallet\n    kind: aggregate\n    language: go\n    launch: [./bin/wallet]\n"
     );
-    assert_eq!(lint_app(&remote, &set, &files).unwrap().lints, []);
+    assert_eq!(lint_app(&remote, &set, files).unwrap().lints, []);
 }
 
 #[test]
@@ -797,7 +798,7 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
                   \n    expose: ip\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [
             AppLint::NotExposable {
                 name: "policy-table-player".to_string(),
@@ -809,26 +810,6 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
             },
         ],
         "an exposed aggregate is fine; a projector is not checked against the protos"
-    );
-    let buyin = "schema_version: 7\
-                 \ncomponent:\
-                 \n  - name: wallet\
-                 \n    kind: aggregate\
-                 \n    language: rust\
-                 \n  - name: table\
-                 \n    kind: aggregate\
-                 \n    language: rust\
-                 \n  - name: pmg-buyin\
-                 \n    kind: aggregate\
-                 \n    language: rust\
-                 \n    expose: loopback\
-                 \n";
-    assert_eq!(
-        lint_app(buyin, &descriptors(BUYIN), BUYIN).unwrap().lints,
-        [AppLint::NotExposable {
-            name: "pmg-buyin".to_string(),
-            kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
-        }]
     );
 }
 
@@ -844,7 +825,7 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
                   \n    language: cobol\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [AppLint::UnknownLanguage {
             name: "player".to_string(),
             language: "cobol".to_string(),
@@ -861,7 +842,7 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
                  \n    launch: []\
                  \n";
     assert_eq!(
-        lints(empty, BLACKJACK),
+        lints(empty, TABLE_AND_PLAYER),
         [AppLint::EmptyLaunch {
             name: "player".to_string()
         }]
@@ -1248,21 +1229,21 @@ fn a_seed_puts_a_projector_in_its_language() {
 /// Python project is its aggregate's, as `scaffold python --aggregate` names it.
 #[test]
 fn a_seed_names_an_aggregate_by_its_component_name_or_its_aggregate() {
-    const BUYIN: &[&str] = &[
-        "buyin/v1/wallet.proto",
-        "buyin/v1/buy_in.proto",
-        "buyin/v1/policies.proto",
-    ];
-    for name in ["pmg-buyin", "buyin"] {
+    const THING: &[&str] = &["bad/v1/component_name_ok.proto"];
+    for name in ["a1-b", "things"] {
         let seeded = AppSeed {
             languages: vec![language(name, "python")],
-            ..seed("buyin")
+            ..seed("things")
         };
-        let files = app(&descriptors(BUYIN), BUYIN, &seeded, None, None).unwrap();
+        let files = app(&descriptors(THING), THING, &seeded, None, None).unwrap();
         assert_eq!(
-            entry(&file(&files, "angzarr.yaml").source, "pmg-buyin"),
-            "  - name: pmg-buyin\n    kind: aggregate\n    language: python\n    \
-             dir: buyin\n    entry: [angzarr-buyin]",
+            entry(&file(&files, "angzarr.yaml").source, "a1-b"),
+            "  - name: a1-b
+    kind: aggregate
+    language: python
+    \
+             dir: things
+    entry: [angzarr-things]",
             "{name}"
         );
     }
@@ -1285,23 +1266,6 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
             },
             more: Vec::new(),
         }))
-    );
-}
-
-/// The protos' declaration warnings come with the lints and fail nothing: a
-/// process manager with a starting input (buy-in's) draws no warning that
-/// nothing starts it.
-#[test]
-fn a_process_manager_with_a_starting_input_is_not_warned_of() {
-    let buyin = "schema_version: 7\ncomponent:\n  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n";
-    let linted = lint_app(buyin, &descriptors(BUYIN), BUYIN).unwrap();
-    assert!(
-        linted
-            .warnings
-            .iter()
-            .all(|w| !matches!(w, Warning::NoStartingInput { .. })),
-        "{:?}",
-        linted.warnings
     );
 }
 

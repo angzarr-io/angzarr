@@ -3,18 +3,15 @@
 //! (angzarr-project's `docs/design/policies.md` section 5): a policy's stamped
 //! outputs written to the outbox with its position past the trigger in one
 //! write, then relayed (each a step in its target), each cleared once its step
-//! is done; a process manager's events, position and outbox entries in one
-//! write. A handler's hub runs them
+//! is done. A handler's hub runs them
 //! ([`EventHandler`](crate::EventHandler)), and so does a letter's replay.
 
 use angzarr_ports::{tombstone, Message, Outbox, OutboxEntry};
 
 use super::*;
 use crate::driver::Driver;
-use crate::policy::Returned;
-use crate::registry::ProcessManagerEntry;
-use crate::snapshot_policy::StepState;
-use crate::store::{step_mark, Stands, Stepped};
+use crate::store::{Stands, Stepped};
+use angzarr_proto::v1::refused_command::Answer as SentBack;
 
 impl Kernel {
     /// One registered policy (`policy`) on
@@ -45,8 +42,7 @@ impl Kernel {
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
         let recorded = recorded.into();
-        let owner = OutboxOwner::Policy(policy);
-        let earlier = run.relay_owed_first(&mut port, owner).await;
+        let earlier = run.relay_owed_first(&mut port, policy).await;
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(&mut port, run, policy, marked)).await;
         let reacted = owed_first(policy.name(), earlier, reacted);
@@ -74,8 +70,8 @@ impl Kernel {
 
     /// [`Kernel::react_served`] on `port`, in `run`, on `page` of `source`:
     /// its position and its outputs' entries in one write
-    /// ([`StorePort::write_managed`], appending nothing), its outputs then
-    /// relayed as a process manager's are ([`Run::relay_entries`]).
+    /// ([`StorePort::write_step`]), its outputs then relayed
+    /// ([`Run::relay_entries`]).
     async fn react_outboxed<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -84,32 +80,32 @@ impl Kernel {
         (source, recorded, page): (&Cover, Stands, &EventPage),
     ) -> Result<Recorded, Failure<Infallible>> {
         let next = page.plain_sequence() + 1;
-        let position = [Advance {
+        let position = Advance {
             handler: policy.name(),
             stream: source,
             held: recorded.next,
             next,
             unfinished: recorded.unfinished,
-        }];
+        };
         let store_failed = |e| Failure::Kernel(KernelError::Store(e));
         // A stream no mark can name fails the step before it is run.
-        position[0].mark().map_err(store_failed)?;
+        position.mark().map_err(store_failed)?;
         let owner = policy.name();
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
             // Landed or covered, the step is done.
-            let none = (source, 0, &[][..], StepState::NONE);
-            let marked = port.write_managed(owner, none, Some(&position[0]), (&[], &[]));
+            let marked = port.write_step(owner, &position, &[]);
             marked.await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
         let book = (self.upcast_trigger(source, page).await).map_err(Failure::Kernel)?;
-        let orders = (run.orders(port, policy, &book, &position).await)
+        let orders = (run
+            .orders(port, policy, &book, std::slice::from_ref(&position))
+            .await)
             .map_err(|error| downstream((Vec::new(), error)))?;
         let entries: Vec<OutboxEntry> = (orders.iter())
-            .map(|order| process_manager::entry(owner, order))
+            .map(|order| outbox::entry(owner, order))
             .collect();
-        let none = (source, 0, &[][..], StepState::NONE);
-        let wrote = port.write_managed(owner, none, Some(&position[0]), (&entries, &[]));
+        let wrote = port.write_step(owner, &position, &entries);
         match wrote.await.map_err(store_failed)? {
             Stepped::Landed => {}
             // Another instance served the trigger (its outputs its own, in
@@ -117,29 +113,27 @@ impl Kernel {
             // outputs is relayed.
             Stepped::Covered => return Ok(Recorded::default()),
         }
-        let policy = OutboxOwner::Policy(policy);
-        let relayed = run.relay_entries(port, policy, &book, orders, &entries, &[]);
-        let relayed = relayed.await;
+        let relayed = run
+            .relay_entries(port, policy, &book, orders, &entries)
+            .await;
         relayed.map(|()| run.recorded).map_err(downstream)
     }
 
-    /// Relay every entry `owner`, a policy or a process manager,
-    /// left owed in the outbox (written with its position, not yet
-    /// delivered: a crash, or a step that failed and may be run again),
-    /// each as its step relays one, its trigger upcast as the step's was
-    /// ([`Run::relay_owed_of`]), `sampled`. An
-    /// entry whose trigger does not upcast stays owed, unrelayed
-    /// (upcasting.md §5: what needs the upcaster stays queued). Only a
-    /// store failure is answered, the relay's reads', one inside a relayed
-    /// step or one keeping its dead letters, whatever failed before it, and
-    /// an upcaster that could not be reached ([`Self::settled_on_open`]);
-    /// the entry stays owed unless its step gave up at the retry cap. A
-    /// step's own failure is the kernel's, dead-lettered or left owed, and
-    /// answered `Ok`.
+    /// Relay every entry `owner`, a policy, left owed in the outbox (written
+    /// with its position, not yet delivered: a crash, or a step that failed and
+    /// may be run again), each as its step relays one, its trigger upcast as
+    /// the step's was ([`Run::relay_owed_of`]), `sampled`. An entry whose
+    /// trigger does not upcast stays owed, unrelayed (upcasting.md §5: what
+    /// needs the upcaster stays queued). Only a store failure is answered, the
+    /// relay's reads', one inside a relayed step or one keeping its dead
+    /// letters, whatever failed before it, and an upcaster that could not be
+    /// reached ([`Self::settled_on_open`]); the entry stays owed unless its
+    /// step gave up at the retry cap. A step's own failure is the kernel's,
+    /// dead-lettered or left owed, and answered `Ok`.
     pub(crate) async fn relay_served<S: Store>(
         &self,
         store: &S,
-        owner: OutboxOwner<'_>,
+        owner: &PolicyEntry,
         sampled: Sampled,
     ) -> Result<(), KernelError> {
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
@@ -150,12 +144,11 @@ impl Kernel {
             .await
     }
 
-    /// What every outbox owner (a registered policy or process manager)
-    /// owes in `store`, resent, once: the host's
-    /// resend, which it drives on its own clock, so an owner with no
-    /// further traffic still delivers its owed outputs (the owner's
-    /// ruling). An owed output is otherwise sent again only at its owner's
-    /// next step or start.
+    /// What every outbox owner (a registered policy) owes in `store`, resent,
+    /// once: the host's resend, which it drives on its own clock, so an owner
+    /// with no further traffic still delivers its owed outputs (the owner's
+    /// ruling). An owed output is otherwise sent again only at its owner's next
+    /// step or start.
     ///
     /// The owners are those the runtime's memory knows owe, each relayed on one
     /// sample of the kernel's time ([`Kernel::relay_served`]): each target's entries in their order, one that
@@ -175,7 +168,7 @@ impl Kernel {
         let mut failed: Option<KernelError> = None;
         for name in self.memory.owing_owners() {
             // Only the registry's owners run, so each that owes is its.
-            let Some(owner) = self.registry().outbox_owner(&name) else {
+            let Some(owner) = self.registry().policy_named(&name) else {
                 continue;
             };
             let sampled = Sampled::at(self.time());
@@ -244,52 +237,6 @@ impl Kernel {
                 error,
             })
     }
-
-    /// One process manager (`manager`) on one event of `source` (`page`, as stored, the
-    /// position held at `recorded`): its step
-    /// ([`Run::run_manager`]: upcast, its instance read, its answer checked
-    /// and written with its position past the event and its outputs in the
-    /// outbox, in one write, then each output sent and its entry cleared). A framework
-    /// meta-event is never a trigger: its position is written alone. A
-    /// write another instance covered is the step done.
-    pub(crate) async fn manage_served<S: Store + Outbox>(
-        &self,
-        store: &S,
-        manager: &ProcessManagerEntry,
-        (source, recorded): (&Cover, impl Into<Stands>),
-        (page, typed): (&EventPage, Option<&Message>),
-        (sampled, driver): (Sampled, Driver),
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
-        let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
-        let recorded = recorded.into();
-        if angzarr_router::page_event(page).is_none() {
-            let position = Advance {
-                handler: &manager.name,
-                stream: source,
-                held: recorded.next,
-                next: page.plain_sequence() + 1,
-                unfinished: recorded.unfinished,
-            };
-            // Landed or covered, the step is done.
-            let marked = step_mark(store, &position).await;
-            return marked
-                .map(|_| Recorded::default())
-                .map_err(|e| Failure::Kernel(KernelError::Store(e)));
-        }
-        let earlier = (run.relay_owed_first(&mut port, OutboxOwner::Manager(manager))).await;
-        let stepped = match run.parts(source, page, &[]).await {
-            Ok(parts) => {
-                let step = run.run_manager(&mut port, manager, source, (recorded, &parts), &[]);
-                step.await
-            }
-            Err(failed) => Err(failed),
-        };
-        let settled = stepped.map(|()| run.recorded).map_err(downstream);
-        owed_first(&manager.name, earlier, settled)
-    }
 }
 
 impl Run<'_> {
@@ -297,9 +244,9 @@ impl Run<'_> {
     /// answers as React does (decision 14.140), its outputs checked and
     /// stamped ([`Run::handle_refusal`]), which replace the refused
     /// command's outbox `entry` in one write, and are relayed in turn.
-    /// HandleRefusal's failure is the policy's bug, the refused command
-    /// dead-lettered and its entry cleared, the letter parking the
-    /// trigger's stream (decision 14.168). Of the failures, a store failure
+    /// HandleRefusal's failure is the policy's bug: its trigger
+    /// dead-lettered and the refused command's entry cleared, the letter
+    /// parking the trigger's stream (decision 14.168). Of the failures, a store failure
     /// whatever failed before it, else the first ([`keep_failure`]); the
     /// entry is done either way.
     pub(super) async fn translated<S: Store>(
@@ -308,7 +255,7 @@ impl Run<'_> {
         policy: &PolicyEntry,
         event: &EventBook,
         entry: &OutboxEntry,
-        refused: (&Returned, &Identified),
+        refused: (&SentBack, &Identified),
     ) -> Option<StepError> {
         let store = |e| Some(StepError::Kernel(KernelError::Store(e)));
         let (_, delivered) = refused;
@@ -316,7 +263,7 @@ impl Run<'_> {
             Ok(orders) => orders,
             Err(failed) => {
                 let trigger = trigger_of(delivered);
-                let at = process_manager::placed_at(&trigger);
+                let at = outbox::placed_at(&trigger);
                 let park = at.map(|(stream, _)| stream);
                 let cleared = port.clear_entry(policy.name(), &entry.id, (at, park), true);
                 if let Err(e) = cleared.await {
@@ -330,7 +277,7 @@ impl Run<'_> {
         };
         let replacing: Vec<OutboxEntry> = orders
             .iter()
-            .map(|order| process_manager::entry(policy.name(), order))
+            .map(|order| outbox::entry(policy.name(), order))
             .collect();
         let swap = port.replace_entry(policy.name(), &entry.id, &replacing);
         match swap.await {
@@ -339,8 +286,7 @@ impl Run<'_> {
             Err(e) if matches!(e.first(), StoreError::NotPending { .. }) => return None,
             Err(e) => return store(e),
         }
-        let policy = OutboxOwner::Policy(policy);
-        let relayed = self.relay_entries(port, policy, event, orders, &replacing, &[]);
+        let relayed = self.relay_entries(port, policy, event, orders, &replacing);
         Box::pin(relayed).await.err().map(|(_, error)| error)
     }
 }

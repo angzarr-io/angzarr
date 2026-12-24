@@ -450,13 +450,6 @@ mod endpoint {
             Box::pin(async move { Ok(self.decide(book)) })
         }
 
-        fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Failure>> {
-            Box::pin(async move {
-                self.handled.lock().unwrap().push(book);
-                Ok(())
-            })
-        }
-
         fn handle_sync<'a>(
             &'a self,
             book: CommandBook,

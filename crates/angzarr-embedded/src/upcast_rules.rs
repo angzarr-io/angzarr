@@ -20,8 +20,8 @@
 //!   Its description is checked again whenever the component is described
 //!   again ([`Description::replace`](super::Description::replace)).
 //!
-//! The current types are an aggregate's events, commands and facts, and a
-//! process manager's own events, as its registered descriptor lists them.
+//! The current types are an aggregate's events, commands and facts, as its
+//! registered descriptor lists them.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};

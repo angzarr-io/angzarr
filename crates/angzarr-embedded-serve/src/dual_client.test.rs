@@ -140,14 +140,6 @@ impl CommandHandlerCoordinatorService for Toy {
         })
     }
 
-    fn handle_async<'a>(
-        &'a self,
-        book: &'a CommandBook,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<(), CodedError>> {
-        Box::pin(async move { answered(book.cover.as_ref(), deadline).await.map(drop) })
-    }
-
     fn handle_sync<'a>(
         &'a self,
         sync: &'a HandleSyncRequest,
@@ -331,19 +323,15 @@ async fn command_suite(client: &dyn CommandHandlerCoordinatorService) -> Vec<(St
         };
         let handle_sync = HandleSyncRequest {
             command: Some(command.clone()),
-            projectors: Vec::new(),
+            handlers: Vec::new(),
         };
         let record_sync = RecordSyncRequest {
             fact: Some(fact.clone()),
-            projectors: Vec::new(),
+            handlers: Vec::new(),
         };
         let within = given(case);
         let calls = [
             ("Handle", told(client.handle(&command, within).await)),
-            (
-                "HandleAsync",
-                told(client.handle_async(&command, within).await),
-            ),
             (
                 "HandleSync",
                 told(client.handle_sync(&handle_sync, within).await),

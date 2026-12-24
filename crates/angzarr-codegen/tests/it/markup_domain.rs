@@ -103,7 +103,6 @@ fn test_markup_domain_implements_domain_message_for_every_anchor_input_event_and
         [
             "BuyInFailed",
             "BuyInHeld",
-            "BuyInRefusalRecorded",
             "BuyInStarted",
             "BuyInState",
             "CaptureHeld",
@@ -115,7 +114,9 @@ fn test_markup_domain_implements_domain_message_for_every_anchor_input_event_and
             "Hold",
             "InsufficientFunds",
             "JoinTable",
-            "RecordBuyInRefused",
+            "RecordHeld",
+            "RecordHoldRefused",
+            "RecordSeatRequested",
             "RefundCaptured",
             "Refunded",
             "SeatPlayer",
@@ -164,10 +165,10 @@ fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
         .map(|(_, ty)| ty)
         .collect();
     payloads.sort();
-    // A process manager's refusal choice is no payload: its target having
-    // moved is no message (decision 14.196). Its `read` tells the arms.
+    // A policy's refusal choice is no payload: its target having moved is
+    // no message (decision 14.196). Its `read` tells the arms.
     let mut expected: Vec<String> = (enums.iter())
-        .filter(|name| *name != "BuyInRefusal")
+        .filter(|name| !name.ends_with("Refusal"))
         .cloned()
         .collect();
     expected.sort();
@@ -276,15 +277,11 @@ fn items(file: &syn::File) -> Vec<String> {
         .collect()
 }
 
-/// Each aggregate has its command and event choices, each input's emits
-/// enum and its root type; each policy, when a command it sends can
-/// refuse, its choices of that command and its refusal (decision 14.126).
-/// What a policy sends is no choice: its `Outputs` hold it (the owner's
-/// ruling "R9 generated API"). An aggregate has no refusal choice of its
-/// own: no policy is handed one. A process manager takes no input
-/// (decision 14.118): its event choice, and, as a policy's, the choices of
-/// what it sends that can refuse; no root type, its instance being its
-/// trigger's correlation.
+/// Each aggregate has its command and event choices, each input's emits enum
+/// and its root type; each policy sending a command its choices of that command
+/// and how it comes back (decision 14.126). What a policy sends is no choice:
+/// its `Outputs` hold it (the owner's ruling "R9 generated API"). An aggregate
+/// has no refusal choice of its own: no policy is handed one.
 #[test]
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     let names = items(&buyin());
@@ -293,9 +290,12 @@ fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
         "WalletEvent",
         "BuyInEvent",
         "BuyInCommand",
-        "BuyInRefusal",
+        "BuyInFact",
+        "BuyInRoot",
+        "BuyInWalletPolicyCommand",
+        "BuyInWalletPolicyRefusal",
         "DepositEmits",
-        "RecordBuyInRefusedEmits",
+        "CaptureHeldEmits",
         "WalletRoot",
         "TableRoot",
         "WalletTablePolicyCommand",
@@ -306,10 +306,10 @@ fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     for name in [
         "WalletStateRefusal",
         "BuyInStateRefusal",
-        "BuyInRoot",
         "BuyInOutput",
-        "BuyInFact",
-        "BuyInWalletPolicyCommand",
+        "BuyInRefusal",
+        "TableBuyInPolicyCommand",
+        "TableBuyInPolicyRefusal",
         "BuyInWalletPolicyOutput",
         "WalletTablePolicyOutput",
     ] {
@@ -816,48 +816,6 @@ fn test_a_policys_interface_is_its_targets_layers() {
     );
 }
 
-/// Each aggregate's `<Component>Output` is a `CommandTarget` (decision 14.74:
-/// the destination a process manager's compensation step names): its
-/// aggregate and its commands, never its facts; an aggregate taking facts alone
-/// has none, typed as the list it returns.
-#[test]
-fn test_each_output_is_a_command_target_of_its_commands() {
-    const VIEWS: &str = "pyshop/v1/views.proto";
-    let generated = markup_domain(
-        &descriptors(&[VIEWS]),
-        &[VIEWS],
-        &[("pyshop.v1", "crate::wire")],
-    )
-    .unwrap()
-    .remove(0)
-    .source;
-    let file = syn::parse_file(&generated).unwrap();
-    let target = impls(&file)
-        .into_iter()
-        .find(|(t, ty)| t.ends_with("CommandTarget") && ty == "TallyOutput")
-        .map(|(_, ty)| ty);
-    assert_eq!(target.as_deref(), Some("TallyOutput"), "{generated}");
-    let flat: String = generated.split_whitespace().collect();
-    assert!(
-        flat.contains(
-            "constAGGREGATE:&'staticstr=\"tally\";fncommand_types()->Vec<String>{vec![]}"
-        ),
-        "{generated}"
-    );
-    let buyin: String = markup_domain(&descriptors(BUYIN), BUYIN, BUYIN_WIRE)
-        .unwrap()
-        .remove(0)
-        .source
-        .split_whitespace()
-        .collect();
-    assert!(
-        buyin.contains(
-            "fncommand_types()->Vec<String>{vec![\"buyin.v1.Deposit\".to_string(),\"buyin.v1.Hold\".to_string()]}"
-        ),
-        "{buyin}"
-    );
-}
-
 /// The runtime types a layer re-exports for the handlers it serves, by the
 /// name each `pub use` gives them.
 fn handler_reexports(source: &str) -> Vec<String> {
@@ -907,14 +865,12 @@ fn test_a_types_only_layer_reexports_no_handler_context() {
             .unwrap_or_else(|| panic!("no layer {package}: {layers:#?}"));
         handler_reexports(&found.source)
     };
-    const HANDLERS: [&str; 9] = [
+    const HANDLERS: [&str; 7] = [
         "Context",
         "PolicyContext",
         "CommandContext",
         "Refused",
         "ProjectionContext",
-        "Compensation",
-        "Compensated",
         "Report",
         "RetryableStatus",
     ];
@@ -931,11 +887,11 @@ fn test_a_types_only_layer_reexports_no_handler_context() {
     }
 }
 
-/// Each aggregate's and process manager's `<Component>Event` is a
-/// `markup::EventSource`, its aggregate and the full names of its events,
-/// as its adapter's is: what a policy's adapter names as its source, so a
-/// policy generated in another crate reads its source through the source's
-/// domain layer alone, never its adapters (decision 14.153).
+/// Each aggregate's `<Component>Event` is a `markup::EventSource`, its
+/// aggregate and the full names of its events, as its adapter's is: what a
+/// policy's adapter names as its source, so a policy generated in another crate
+/// reads its source through the source's domain layer alone, never its adapters
+/// (decision 14.153).
 #[test]
 fn test_each_aggregates_event_choice_is_its_event_source() {
     let file = buyin();

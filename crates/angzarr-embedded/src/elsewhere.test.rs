@@ -138,7 +138,6 @@ impl CommandHandlerCoordinatorService for FakeCoordinator {
     crate::toys::never_called! {
         handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
         record_sync(angzarr_proto_transport_distributed::v1::RecordSyncRequest) -> angzarr_proto_transport_distributed::v1::AcceptedSync,
-        handle_async(CommandBook) -> (),
     }
 }
 
@@ -164,8 +163,6 @@ impl CommandHandlerService for Till {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![any(&format!("/{RUNG}"))],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })),
                 rules_version: "till-1".to_string(),
             })
@@ -619,11 +616,10 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
     );
 }
 
-/// Remote defaults are the remote coordinator's (owner ruling): a command
-/// the caller sent with no correlation is handed to the coordinator with
-/// none, so it applies its own default (a process manager's root,
-/// decision 14.31), never the command id filled in here. Its command id is
-/// still fixed here.
+/// Remote defaults are the remote coordinator's (owner ruling): a command the
+/// caller sent with no correlation is handed to the coordinator with none, so
+/// it applies its own default (decision 14.31), never the command id filled in
+/// here. Its command id is still fixed here.
 #[test]
 fn a_remote_command_without_a_correlation_is_sent_without_one() {
     let coordinator =
@@ -704,8 +700,7 @@ fn a_fact_for_a_remote_aggregate_is_recorded_by_its_coordinator() {
     assert_eq!(handled.books().len(), 1);
 }
 
-/// A till that records facts and has no `Handle`, as a process manager has
-/// none.
+/// A till that records facts and has no `Handle`.
 struct RecordsAlone;
 
 impl CommandHandlerService for RecordsAlone {
@@ -714,8 +709,8 @@ impl CommandHandlerService for RecordsAlone {
     }
 }
 
-/// Why: a process manager answers `Record` alone, so an aggregate without a
-/// `Handle` compiles and is found at its first command: its bug, naming the
+/// Why: an aggregate fed by facts alone answers `Record` alone, so one
+/// without a `Handle` compiles and is found at its first command: its bug, naming the
 /// call, never an outage its caller is told to wait out.
 #[test]
 fn an_aggregate_without_a_handle_is_a_fatal_bug_naming_the_call() {

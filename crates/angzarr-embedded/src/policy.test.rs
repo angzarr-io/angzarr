@@ -1,6 +1,5 @@
 //! The kernel's checks of a policy's answer (decision 14.42): each output
-//! addressed to the target aggregate in the trigger's edition, rooted, to
-//! its trigger's own stream only as its declaration says; and each stamped
+//! addressed to the target aggregate in the trigger's edition, rooted; and each stamped
 //! with produced provenance
 //! (decision 14.119).
 
@@ -14,7 +13,7 @@ use crate::v1::{
     EventMeta, EventRef, Produced, Sequence,
 };
 
-use super::{addressed, answered, Declared, OutputBody, OwnStream, Refused};
+use super::{addressed, answered, Declared, OutputBody, Refused};
 
 fn record() -> crate::Any {
     crate::pack(&ledger::Record {
@@ -40,7 +39,6 @@ fn to_ledger_declared() -> Declared<'static> {
     Declared {
         name: "account-ledger",
         sends: crate::toys::sends!(ledger::Record),
-        own_stream: OwnStream::Nothing,
     }
 }
 
@@ -146,84 +144,26 @@ fn an_output_with_no_body_is_the_policys_bug() {
     );
 }
 
+/// A policy answers the stream that triggered it: that stream is a
+/// destination as any other, for a fact and for a command. Guards an
+/// answer to it refused as the policy's bug, which would leave a source
+/// waiting for what came of its own event.
 #[test]
-fn an_output_never_addresses_its_triggers_own_stream() {
-    let trigger = Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ledger_root()),
-        edition: Some("what-if".to_string()),
-    };
-    let refused = addressed(
+fn an_output_may_go_to_its_triggers_own_stream() {
+    let trigger = ledger_in(Some("what-if"));
+    let sent = addressed(
         to_ledger_declared(),
         crate::toys::registry().catalog(),
         &trigger,
-        vec![to_ledger(cpb::output::Body::Fact(record()))],
-    )
-    .unwrap_err();
-    assert_eq!(refused.key, "ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER");
-    let extra = |key: &str| refused.args.get(key).map(String::as_str);
-    assert_eq!(
-        extra("stream"),
-        Some(format!("ledger/{}@what-if", ledger_root()).as_str())
+        vec![
+            to_ledger(cpb::output::Body::Fact(record())),
+            to_ledger(cpb::output::Body::Command(record())),
+        ],
     );
-    assert_eq!(extra("command_type"), Some("toy.ledger.cmd.v1.Record"));
-    // Its own aggregate at another root is another stream.
-    let elsewhere = addressed(
-        to_ledger_declared(),
-        crate::toys::registry().catalog(),
-        &trigger,
-        vec![cpb::Output {
-            cover: Some(crate::v1::Cover {
-                root: Some(crate::toys::root(7)),
-                ..Default::default()
-            }),
-            body: Some(cpb::output::Body::Command(record())),
-            cause: None,
-            expected_sequence: None,
-        }],
-    );
-    assert!(elsewhere.is_ok(), "{elsewhere:?}");
-}
-
-/// What an answer may send its trigger's own stream is its declaration's
-/// (decisions 14.71 and 14.184): nothing, a fact alone, or anything.
-/// Guards the three kept apart by one bit, so that a policy's refusal
-/// callback could command its trigger, or a reactor not answer it.
-#[test]
-fn an_output_goes_to_its_triggers_own_stream_as_its_declaration_says() {
-    let trigger = Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ledger_root()),
-        edition: None,
-    };
-    let taken = |own_stream, body| {
-        let declared = Declared {
-            own_stream,
-            ..to_ledger_declared()
-        };
-        let registry = crate::toys::registry();
-        addressed(
-            declared,
-            registry.catalog(),
-            &trigger,
-            vec![to_ledger(body)],
-        )
-        .is_ok()
-    };
-    for (own_stream, fact, command) in [
-        (OwnStream::Nothing, false, false),
-        (OwnStream::Facts, true, false),
-        (OwnStream::Anything, true, true),
-    ] {
-        let body = cpb::output::Body::Fact(record());
-        assert_eq!(taken(own_stream, body), fact, "{own_stream:?}: a fact");
-        let body = cpb::output::Body::Command(record());
-        assert_eq!(
-            taken(own_stream, body),
-            command,
-            "{own_stream:?}: a command"
-        );
-    }
+    let covers: Vec<Cover> = (sent.expect("both are sent").into_iter())
+        .map(|(cover, _)| cover)
+        .collect();
+    assert_eq!(covers, [trigger.clone(), trigger]);
 }
 
 /// A policy lists what it sends (decision 14.126), and the kernel holds

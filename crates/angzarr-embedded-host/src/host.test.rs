@@ -1163,12 +1163,6 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
         })
     };
     let kind = match kind {
-        pb::ComponentKind::ProcessManager => Kind::ProcessManager(pb::ProcessManagerDescriptor {
-            aggregate: "order".to_string(),
-            state: state(),
-            starting_types: vec!["orders.v1.Place".to_string()],
-            ..pb::ProcessManagerDescriptor::default()
-        }),
         pb::ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
             input_aggregates: vec!["order".to_string()],
             sends: Vec::new(),
@@ -1202,13 +1196,13 @@ fn policy_of(descriptor: &mut pb::ComponentDescriptor) -> &mut pb::PolicyDescrip
 }
 
 /// C-0687, every row: each fault refused under its own reason, a valid
-/// descriptor of every kind accepted, an aggregate's or process manager's
-/// declaring no state among them (decision 14.170).
+/// descriptor of every kind accepted, an aggregate's declaring no state among
+/// them (decision 14.170).
 #[test]
 fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
     use pb::component_descriptor::Kind;
-    use pb::ComponentKind::{Aggregate, Policy, ProcessManager, Projector};
-    for kind in [Aggregate, Policy, ProcessManager, Projector] {
+    use pb::ComponentKind::{Aggregate, Policy, Projector};
+    for kind in [Aggregate, Policy, Projector] {
         assert_eq!(
             angzarr_embedded::validate_descriptor(&described(kind)),
             Ok(()),
@@ -1257,10 +1251,10 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
         ),
         (
-            ProcessManager,
+            Aggregate,
             |d| {
-                if let Some(Kind::ProcessManager(pm)) = d.kind.as_mut() {
-                    pm.aggregate.clear();
+                if let Some(Kind::Aggregate(a)) = d.kind.as_mut() {
+                    a.aggregate.clear();
                 }
             },
             "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
@@ -1305,12 +1299,11 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
 /// A restarted child is registered by its new descriptor only if it is
 /// the same component: its name and kind, and for a policy or projector
 /// its inputs, which its registration routes by. An
-/// aggregate may change anything else (its rules version, its state, its
-/// starting types).
+/// aggregate may change anything else (its rules version, its state).
 #[test]
 fn a_restarted_child_must_describe_the_same_component() {
     use pb::component_descriptor::Kind;
-    use pb::ComponentKind::{Aggregate, Policy, ProcessManager, Projector};
+    use pb::ComponentKind::{Aggregate, Policy, Projector};
     use ComponentKindConfig::{
         Aggregate as AggregateKind, Policy as PolicyKind, Projector as ProjectorKind,
     };
@@ -1330,7 +1323,7 @@ fn a_restarted_child_must_describe_the_same_component() {
         ..aggregate.clone()
     };
     assert!(!same_component(AggregateKind, &aggregate, &renamed));
-    let rekinded = described(ProcessManager);
+    let rekinded = described(Policy);
     assert!(!same_component(AggregateKind, &aggregate, &rekinded));
 
     let policy = described(Policy);

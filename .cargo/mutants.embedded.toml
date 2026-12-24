@@ -40,13 +40,6 @@ exclude_re = [
     # outright (cargo-mutants, named at the arm's start) is not excluded: a
     # conflict would then meet the retryable-store arm.
     'crates/angzarr-embedded/src/handle\.rs:\d+:77: delete match arm Failure::Kernel\(KernelError::Store\(StoreError::Conflict\s*\{\s*\.\.\s*\}\s*\)\) in (\w+::)*failure_class$',
-    # trigger_of only places the letters a relayed refusal's failing
-    # ReactToRefusal raised: its one letter, rejected_refusal, names its own
-    # place (the trigger's stream, the refused command's id), so a default
-    # trigger places it alike (served.rs's translated; the bus test
-    # a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_and_cleared
-    # reaches it, and passes under the mutant).
-    'crates/angzarr-embedded/src/served\.rs:\d+:\d+: replace (\w+::)*trigger_of -> EventRef with Default::default\(\)$',
     # angzarr-store-sqlite
     # instant_column's saturation picks its end by the sign of a nanosecond
     # count no i64 holds: it is never 0 there (0 converts), so `< 0` and

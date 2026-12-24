@@ -4,6 +4,7 @@
 //! oneof members included (decision 14.100), so a renumbered field fails
 //! here before a peer in another language misreads it.
 
+use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
     EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, TargetMoved, Uuid,
@@ -11,8 +12,8 @@ use angzarr_proto::v1::{
 use angzarr_proto_component::v1::{
     handle_response, output, upcast_request, upcasted, Accepted, HandleRefusalResponse,
     HandleRequest, HandleResponse, NoSequence, Output, ProjectRequest, ProjectResponse,
-    ReactRequest, ReactResponse, RecordRefusal, RecordRequest, RecordResponse, RecordTrigger,
-    UpcastPages, UpcastRequest, UpcastResponse, Upcasted,
+    ReactRequest, ReactResponse, RecordRequest, RecordResponse, UpcastPages, UpcastRequest,
+    UpcastResponse, Upcasted,
 };
 use prost::{Message, Name};
 
@@ -81,8 +82,6 @@ fn accepted() -> Accepted {
     Accepted {
         events: vec![any("/table.v1.BetPlaced")],
         state: Some(any("/table.v1.TableState")),
-        outputs: Vec::new(),
-        causes: Vec::new(),
     }
 }
 
@@ -177,30 +176,26 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
 
 /// Decisions 14.140, 14.151 and 14.196: HandleRefusal is handed core's
 /// RefusedCommand, the trigger, the command and one of what came back (the
-/// refusal, or that its target moved past the sequence it stated), its
-/// instance, a process manager's stream, unset, and answers its outputs
-/// with the state a reactor keeps.
+/// refusal, or that its target moved past the sequence it stated), and
+/// answers its outputs with the state a reactor keeps.
 #[test]
 fn handle_refusal_takes_a_refusal_or_a_moved_target_and_answers_outputs_and_state() {
     let refused = RefusedCommand {
         trigger: Some(events()),
         command: Some(command()),
-        refusal: Some(any("/table.v1.AlreadyBet")),
-        instance: Some(Cover::default()),
-        moved: None,
+        answer: Some(Answer::Refusal(any("/table.v1.AlreadyBet"))),
     };
     round_trip(&refused);
-    assert_eq!(tags(&refused), [ld(1), ld(2), ld(3), ld(4)]);
+    assert_eq!(tags(&refused), [ld(1), ld(2), ld(3)]);
     let moved = RefusedCommand {
-        refusal: None,
-        moved: Some(TargetMoved {
+        answer: Some(Answer::Moved(TargetMoved {
             expected: Some(Sequence::at(4)),
             actual: Some(Sequence::at(6)),
-        }),
+        })),
         ..refused
     };
     round_trip(&moved);
-    assert_eq!(tags(&moved), [ld(1), ld(2), ld(4), ld(5)]);
+    assert_eq!(tags(&moved), [ld(1), ld(2), ld(4)]);
     let answer = HandleRefusalResponse {
         outputs: vec![Output {
             body: Some(output::Body::Fact(any("/player.v1.MoveRefused"))),
@@ -211,33 +206,6 @@ fn handle_refusal_takes_a_refusal_or_a_moved_target_and_answers_outputs_and_stat
     };
     round_trip(&answer);
     assert_eq!(tags(&answer), [ld(1), ld(2)]);
-}
-
-/// Decision 14.168: a process manager is called on Record only, each event
-/// its coordinator receives wrapped as RecordTrigger (the source's book)
-/// and each refusal as RecordRefusal (the refused command), and answers the
-/// aggregate's Accepted, whose outputs (3) are what it sends.
-#[test]
-fn a_process_managers_wrapped_facts_and_its_answer() {
-    let trigger = RecordTrigger {
-        trigger: Some(events()),
-    };
-    round_trip(&trigger);
-    assert_eq!(tags(&trigger), [ld(1)]);
-    let refusal = RecordRefusal {
-        refused: Some(RefusedCommand::default()),
-    };
-    round_trip(&refusal);
-    assert_eq!(tags(&refusal), [ld(1)]);
-    let accepted = Accepted {
-        events: vec![any("/fulfillment.v1.FulfillmentStarted")],
-        state: Some(any("/fulfillment.v1.FulfillmentState")),
-        outputs: vec![Output::default()],
-        // The event of the trigger's book each own event came of.
-        causes: vec![Sequence::at(4)],
-    };
-    round_trip(&accepted);
-    assert_eq!(tags(&accepted), [ld(1), ld(2), ld(3), ld(4)]);
 }
 
 #[test]

@@ -195,11 +195,10 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// Keeps the latest state of each aggregate and process manager stream
-    /// its kernels step in memory, in snapshot form, within `budget` bytes
-    /// across every store, least recently used first out (decision 14.166;
-    /// [`StateCache`]): filled on demand, never warmed at a start. None
-    /// until given.
+    /// Keeps the latest state of each aggregate stream its kernels step in
+    /// memory, in snapshot form, within `budget` bytes across every store,
+    /// least recently used first out (decision 14.166; [`StateCache`]): filled
+    /// on demand, never warmed at a start. None until given.
     pub fn state_cache(mut self, budget: usize) -> AppBuilder<R> {
         self.settings = self.settings.state_cache(StateCache::new(budget));
         self

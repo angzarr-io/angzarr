@@ -16,6 +16,12 @@ pub fn register(
     register_wallet(registry, <crate::default_wallet::DefaultWallet>::default)?;
     register_buy_in(registry, <crate::default_buy_in::DefaultBuyIn>::default)?;
     register_table(registry, <crate::default_table::DefaultTable>::default)?;
+    register_table_buy_in_policy::<
+        crate::default_table_buy_in_policy::DefaultTableBuyInPolicy,
+    >(registry, ::core::default::Default::default())?;
+    register_wallet_buy_in_policy::<
+        crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy,
+    >(registry, ::core::default::Default::default())?;
     register_buy_in_wallet_policy::<
         crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
     >(registry, ::core::default::Default::default())?;
@@ -53,7 +59,7 @@ pub fn register_wallet<I: crate::domain::Wallet>(
         )?;
     ::core::result::Result::Ok(())
 }
-/// Registers `pmg-buyin` (`buyin.v1.BuyInState`) with angzarr_embedded: its
+/// Registers `buyin` (`buyin.v1.BuyInState`) with angzarr_embedded: its
 /// adapter over an implementation of `crate::domain::BuyIn`, which
 /// `implementation` builds for each stream, with whatever it depends on.
 /// Its descriptor is the generated one, at "1.0.0". Refused as the
@@ -64,12 +70,12 @@ pub fn register_buy_in<I: crate::domain::BuyIn>(
     ) -> I + ::core::marker::Send + ::core::marker::Sync + 'static,
 ) -> ::core::result::Result<(), ::angzarr_embedded::Misconfigured> {
     registry
-        .process_manager::<
+        .aggregate::<
             crate::adapters::BuyIn<I>,
         >(
             ::angzarr_embedded::GeneratedDescriptors::descriptor(
                 REGISTER_DESCRIPTORS,
-                "pmg-buyin",
+                "buyin",
             )?,
             move || crate::adapters::BuyIn(implementation()),
         )?;
@@ -94,6 +100,44 @@ pub fn register_table<I: crate::domain::Table>(
                 "table",
             )?,
             move || crate::adapters::Table(implementation()),
+        )?;
+    ::core::result::Result::Ok(())
+}
+/// Registers `policy-table-buyin` (`buyin.v1.TableBuyInPolicy`) with angzarr_embedded: its
+/// adapter over `implementation`, an implementation of `crate::domain::TableBuyInPolicy`,
+/// built with whatever it depends on.
+/// Its descriptor is the generated one, at "1.0.0". Refused as the
+/// registry refuses a component: one registered twice, say.
+pub fn register_table_buy_in_policy<I: crate::domain::TableBuyInPolicy>(
+    registry: &mut ::angzarr_embedded::Registry,
+    implementation: I,
+) -> ::core::result::Result<(), ::angzarr_embedded::Misconfigured> {
+    registry
+        .policy(
+            ::angzarr_embedded::GeneratedDescriptors::descriptor(
+                REGISTER_DESCRIPTORS,
+                "policy-table-buyin",
+            )?,
+            crate::adapters::TableBuyInPolicy(implementation),
+        )?;
+    ::core::result::Result::Ok(())
+}
+/// Registers `policy-wallet-buyin` (`buyin.v1.WalletBuyInPolicy`) with angzarr_embedded: its
+/// adapter over `implementation`, an implementation of `crate::domain::WalletBuyInPolicy`,
+/// built with whatever it depends on.
+/// Its descriptor is the generated one, at "1.0.0". Refused as the
+/// registry refuses a component: one registered twice, say.
+pub fn register_wallet_buy_in_policy<I: crate::domain::WalletBuyInPolicy>(
+    registry: &mut ::angzarr_embedded::Registry,
+    implementation: I,
+) -> ::core::result::Result<(), ::angzarr_embedded::Misconfigured> {
+    registry
+        .policy(
+            ::angzarr_embedded::GeneratedDescriptors::descriptor(
+                REGISTER_DESCRIPTORS,
+                "policy-wallet-buyin",
+            )?,
+            crate::adapters::WalletBuyInPolicy(implementation),
         )?;
     ::core::result::Result::Ok(())
 }
@@ -139,22 +183,30 @@ pub fn register_wallet_table_policy<I: crate::domain::WalletTablePolicy>(
 const REGISTER_DESCRIPTORS: &[(&str, &[u8])] = &[
     (
         "wallet",
-        b"\n\x06wallet\x12\x051.0.0\x1A\x8E\x03\n\x06wallet\x1A?\n\x10buyin.v1.Deposit\x1A\x17buyin.v1.DepositRefused\"\x12buyin.v1.Deposited\x1A:\n\rbuyin.v1.Hold\x1A\x1Abuyin.v1.InsufficientFunds\"\rbuyin.v1.Held\"\x1F\n\x1Dbuyin.v1.BuyInRefusalRecorded\"\x14\n\x12buyin.v1.Deposited\"\x0F\n\rbuyin.v1.Held\"\x13\n\x11buyin.v1.Captured\"\x13\n\x11buyin.v1.Refunded*<\n\x1Bbuyin.v1.RecordBuyInRefused\x12\x1Dbuyin.v1.BuyInRefusalRecorded*)\n\x14buyin.v1.CaptureHeld\x12\x11buyin.v1.Captured*,\n\x17buyin.v1.RefundCaptured\x12\x11buyin.v1.Refunded",
+        b"\n\x06wallet\x12\x051.0.0\x1A\xAF\x02\n\x06wallet\x1A?\n\x10buyin.v1.Deposit\x1A\x17buyin.v1.DepositRefused\"\x12buyin.v1.Deposited\x1A:\n\rbuyin.v1.Hold\x1A\x1Abuyin.v1.InsufficientFunds\"\rbuyin.v1.Held\"\x14\n\x12buyin.v1.Deposited\"\x0F\n\rbuyin.v1.Held\"\x13\n\x11buyin.v1.Captured\"\x13\n\x11buyin.v1.Refunded*)\n\x14buyin.v1.CaptureHeld\x12\x11buyin.v1.Captured*,\n\x17buyin.v1.RefundCaptured\x12\x11buyin.v1.Refunded",
     ),
     (
-        "pmg-buyin",
-        b"\n\tpmg-buyin\x12\x051.0.0\"\x9D\x01\n\x05buyin\x1A\x06wallet\x1A\x05table\"\x16buyin.v1.SeatRequested*\rbuyin.v1.Hold*\x1Bbuyin.v1.RecordBuyInRefused2\x15buyin.v1.BuyInStarted2\x12buyin.v1.BuyInHeld2\x14buyin.v1.BuyInFailed8\x01",
+        "buyin",
+        b"\n\x05buyin\x12\x051.0.0\x1A\xE4\x01\n\x05buyin\"\x17\n\x15buyin.v1.BuyInStarted\"\x14\n\x12buyin.v1.BuyInHeld\"\x16\n\x14buyin.v1.BuyInFailed*5\n\x1Cbuyin.v1.RecordSeatRequested\x12\x15buyin.v1.BuyInStarted*)\n\x13buyin.v1.RecordHeld\x12\x12buyin.v1.BuyInHeld*2\n\x1Abuyin.v1.RecordHoldRefused\x12\x14buyin.v1.BuyInFailed",
     ),
     (
         "table",
         b"\n\x05table\x12\x051.0.0\x1A\xB2\x01\n\x05table\x1A@\n\x12buyin.v1.JoinTable\x1A\x12buyin.v1.TableFull\"\x16buyin.v1.SeatRequested\x1A:\n\x13buyin.v1.SeatPlayer\x1A\x12buyin.v1.TableFull\"\x0Fbuyin.v1.Seated\"\x18\n\x16buyin.v1.SeatRequested\"\x11\n\x0Fbuyin.v1.Seated",
     ),
     (
+        "policy-table-buyin",
+        b"\n\x12policy-table-buyin\x12\x051.0.0\"'\n\x05table\x1A\x1Cbuyin.v1.RecordSeatRequested \x01",
+    ),
+    (
+        "policy-wallet-buyin",
+        b"\n\x13policy-wallet-buyin\x12\x051.0.0\"\x1F\n\x06wallet\x1A\x13buyin.v1.RecordHeld \x01",
+    ),
+    (
         "policy-buyin-wallet",
-        b"\n\x13policy-buyin-wallet\x12\x051.0.0*\x1F\n\x05buyin\x1A\x14buyin.v1.CaptureHeld \x01",
+        b"\n\x13policy-buyin-wallet\x12\x051.0.0\"J\n\x05buyin\x1A\rbuyin.v1.Hold\x1A\x14buyin.v1.CaptureHeld\x1A\x1Abuyin.v1.RecordHoldRefused \x01",
     ),
     (
         "policy-wallet-table",
-        b"\n\x13policy-wallet-table\x12\x051.0.0*8\n\x06wallet\x1A\x13buyin.v1.SeatPlayer\x1A\x17buyin.v1.RefundCaptured \x01",
+        b"\n\x13policy-wallet-table\x12\x051.0.0\"8\n\x06wallet\x1A\x13buyin.v1.SeatPlayer\x1A\x17buyin.v1.RefundCaptured \x01",
     ),
 ];

@@ -1,10 +1,5 @@
-//! The host carries process manager, policy and projector children beside
-//! its aggregates.
+//! The host carries policy and projector children beside its aggregates.
 //!
-//! - A `kind: aggregate` child describing a process manager is a
-//!   `CommandHandlerService` child, recording its sources' events by the
-//!   kernel (decision 14.136), its start rule the kernel's, from its
-//!   descriptor's `starting_types`.
 //! - A `component` entry of `kind: policy` is a `PolicyService` child, run
 //!   by the kernel as any policy of its source; one of `kind: projector`
 //!   a `ProjectorService` child, run after each commit of its source's
@@ -44,8 +39,8 @@ use super::Host;
 use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, noted, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
-    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS, STARTING_ENV,
+    aggregate, config, health, kind, mode, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
+    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS,
 };
 use crate::hooks::Hooks;
 use test_dir::TestFile;
@@ -169,8 +164,6 @@ fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
         answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
             events: vec![payload],
             state: None,
-            outputs: Vec::new(),
-            causes: Vec::new(),
         })),
         rules_version: rules_version.to_string(),
     }
@@ -203,8 +196,6 @@ impl CommandHandlerService for Table {
                 accepted: Some(cpb::Accepted {
                     events: vec![fact_input(req)],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 }),
                 rules_version: "Table-1".to_string(),
             })
@@ -285,90 +276,6 @@ fn with_env(mut aggregate: ComponentConfig, env: &[(&str, &str)]) -> ComponentCo
         aggregate.env.insert(k.to_string(), v.to_string());
     }
     aggregate
-}
-
-// ---------------------------------------------------------------------
-// A remote process manager.
-// ---------------------------------------------------------------------
-
-/// A remote process manager `audit` of the table's events, started by
-/// `Seated`, logging its calls to `log`.
-fn process_manager(log: &Path) -> Host {
-    let pm = with_env(
-        aggregate("audit", "AuditProcess", mode::SERVE),
-        &[
-            (KIND_ENV, kind::PROCESS_MANAGER),
-            (INPUT_ENV, "table"),
-            (STARTING_ENV, "test.table.v1.Seated"),
-            (LOG_ENV, log.to_str().unwrap()),
-        ],
-    );
-    Host::start_blocking(config(vec![pm])).expect("the host starts")
-}
-
-/// A `kind: aggregate` child that describes a process manager is handed
-/// back as a process manager recording facts over `CommandHandlerService`
-/// (decisions 14.136 and 14.168), never as an aggregate taking commands.
-#[test]
-fn a_process_manager_child_comes_up_as_a_process_manager() {
-    let log = log_file("pm-comes-up");
-    let host = process_manager(&log);
-    let manager = host
-        .process_manager("audit")
-        .expect("handed back as a process manager");
-    assert_eq!(manager.descriptor().name, "AuditProcess");
-    assert_eq!(manager.configured(), "audit");
-    assert!(format!("{manager:?}").contains("audit"), "{manager:?}");
-    assert!(
-        host.handler("audit").is_none(),
-        "a process manager takes no command"
-    );
-    host.shutdown_blocking();
-}
-
-/// The kernel hands the remote process manager its source's events
-/// through `CommandHandlerService.Record`, each wrapped as `RecordTrigger`
-/// (decision 14.168): the table's `Seated` reaches the
-/// child, and its own event lands on its instance's stream, rooted at the
-/// event's correlation.
-#[test]
-fn a_remote_process_manager_is_handed_its_sources_events() {
-    let log_path = log_file("pm-handed");
-    let host = process_manager(&log_path);
-    let mut registry = Registry::new();
-    registry
-        .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
-        .unwrap();
-    host.register(&mut registry)
-        .expect("a process manager child registers as a process manager");
-    let registry = Arc::new(registry);
-    let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-
-    block_on(kernel.handle_any(
-        &store,
-        send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
-    ))
-    .expect("handled");
-
-    assert_eq!(
-        log_lines(&log_path),
-        ["handle /test.table.v1.Seated"],
-        "the child saw the event"
-    );
-    // A client's command with no correlation is correlated by its id.
-    let instance = Cover {
-        aggregate: "audit".to_string(),
-        root: Some(Uuid::from_bytes([1; 16])),
-        edition: None,
-    };
-    assert_eq!(payloads(&store, &instance), [Some(noted(0))]);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown_blocking();
 }
 
 // ---------------------------------------------------------------------

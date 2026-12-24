@@ -13,7 +13,6 @@ use angzarr_embedded::Any;
 use router::aggregate::{AggregateDispatch, Emit};
 use router::error::{Bug, CodedError, HandlerError, Refusal, RetryableStatus};
 use router::policy::PolicyDispatch;
-use router::process_manager::ProcessManagerDispatch;
 use router::projector::ProjectorDispatch;
 use router::rebuild::{FoldFailure, Rebuilder};
 use router::router::RouterBuilder;
@@ -91,7 +90,9 @@ fn fact(payload: Any) -> cpb::RecordRequest {
 fn refused_take() -> pb::RefusedCommand {
     pb::RefusedCommand {
         command: Some(command(any(TAKE)).command.unwrap_or_default()),
-        refusal: Some(any("toy.v1.NotEnough")),
+        answer: Some(pb::refused_command::Answer::Refusal(any(
+            "toy.v1.NotEnough",
+        ))),
         ..Default::default()
     }
 }
@@ -132,7 +133,7 @@ type Site = (&'static str, fn() -> CodedError);
 
 /// Each of the router's raise sites, named, and the error it raised.
 pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
-    let sites: [Site; 22] = [
+    let sites: [Site; 21] = [
         ("Handle: a command no handler takes", unknown_command),
         ("Record: a fact no handler takes", unknown_fact),
         ("decode_message: bytes that do not decode", undecodable),
@@ -158,10 +159,6 @@ pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
         (
             "HandleRefusal: a policy with no callback",
             policy_without_callback,
-        ),
-        (
-            "HandleRefusal: a process manager with no callback",
-            manager_without_callback,
         ),
         ("build: no component", no_component),
         ("build: a second component", second_component),
@@ -324,24 +321,6 @@ fn empty_split() -> CodedError {
 fn policy_without_callback() -> CodedError {
     let policy = PolicyDispatch::new("toy-policy");
     raised("handle_refusal", policy.handle_refusal(&refused_take()))
-}
-
-fn manager_without_callback() -> CodedError {
-    let manager = ProcessManagerDispatch::new("toy-pm", "toy-pm", Rebuilder::new(|| ()));
-    let refusal = cpb::RecordRefusal {
-        refused: Some(refused_take()),
-    };
-    let request = cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
-            page: Some(pb::FactPage {
-                payload: Some(angzarr_embedded::pack(&refusal)),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    raised("record", manager.record(&request))
 }
 
 fn no_component() -> CodedError {

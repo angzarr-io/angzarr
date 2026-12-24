@@ -64,8 +64,6 @@ impl CommandHandlerService for Table {
                 cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events,
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })
             };
             let answer = match sent {
@@ -90,8 +88,6 @@ impl CommandHandlerService for Table {
                 accepted: Some(cpb::Accepted {
                     events: vec![any(ARRIVED)],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 }),
                 rules_version: "table-1".to_string(),
             })
@@ -450,7 +446,7 @@ fn projectors(projections: &[angzarr_embedded::v1::Projection]) -> Vec<&str> {
 /// answered once each named projector has projected the events, one
 /// projection per name (a name listed twice waited for once); a refused
 /// command waits for nothing; naming none is INVALID_ARGUMENT
-/// ANGZARR_REASON_SYNC_NO_PROJECTORS before anything runs (14.107).
+/// ANGZARR_REASON_SYNC_NO_HANDLERS before anything runs (14.107).
 #[tokio::test(flavor = "multi_thread")]
 async fn handle_sync_answers_the_named_projectors_projections() {
     let app = table_app(MemoryStore::new()).await;
@@ -472,7 +468,7 @@ async fn handle_sync_answers_the_named_projectors_projections() {
     let none = served.handle_sync(command(3, SEAT), Vec::new()).await;
     let none = none.expect_err("no projector named");
     assert_eq!(none.code, Code::InvalidArgument);
-    assert_eq!(none.key, "ANGZARR_REASON_SYNC_NO_PROJECTORS");
+    assert_eq!(none.key, "ANGZARR_REASON_SYNC_NO_HANDLERS");
     assert!(app.events(&cover(3)).await.unwrap().is_empty());
 }
 

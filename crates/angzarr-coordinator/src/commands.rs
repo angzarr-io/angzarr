@@ -16,16 +16,15 @@ pub struct Synced {
     pub projections: Vec<Projection>,
 }
 
-/// The command half of a coordinator, the server direction of its input
-/// RPCs (command-handling.md §1, decision 14.121): what a frontend (the
-/// embedded host's `App`, a distributed pipeline) implements. Commands take
-/// `Handle`, `HandleAsync` and `HandleSync`, each answered accepted or
-/// refused ([`Answer`], both OK); facts take `Record` and `RecordSync`,
-/// answered accepted alone (a fact is never refused). Each takes either
-/// provenance: there is no framework-only entry point. `handle` is
-/// required; the others answer UNIMPLEMENTED with a key
-/// ([`Unimplemented`]) until the frontend takes them. Object-safe: the
-/// futures are boxed, `Send` on every target but wasm32.
+/// The command half of a coordinator, the server direction of its input RPCs
+/// (command-handling.md §1, decision 14.121): what a frontend (the embedded
+/// host's `App`, a distributed pipeline) implements. Commands take `Handle` and
+/// `HandleSync`, each answered accepted or refused ([`Answer`], both OK); facts
+/// take `Record` and `RecordSync`, answered accepted alone (a fact is never
+/// refused). Each takes either provenance: there is no framework-only entry
+/// point. `handle` is required; the others answer UNIMPLEMENTED with a key
+/// ([`Unimplemented`]) until the frontend takes them. Object-safe: the futures
+/// are boxed, `Send` on every target but wasm32.
 pub trait Commands: MaybeSend + MaybeSync {
     /// What a failed input is: it answers as a [`CodedError`] status (never a
     /// refusal, which is an OK [`Answer`]), and a refusal of the edge's own
@@ -39,13 +38,6 @@ pub trait Commands: MaybeSend + MaybeSync {
 
     /// DECISION: one command, answered accepted or refused.
     fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Self::Failure>>;
-
-    /// ASYNC: validate, assign ids, enqueue and return; no decision comes
-    /// back.
-    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Self::Failure>> {
-        let _ = book;
-        unimplemented("handle_async")
-    }
 
     /// SIMPLE: as `handle`, and waits for the named projectors.
     fn handle_sync<'a>(
@@ -112,10 +104,6 @@ impl Commands for NoCommands {
     }
 
     fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, CodedError>> {
-        refuse(book.cover.as_ref())
-    }
-
-    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), CodedError>> {
         refuse(book.cover.as_ref())
     }
 

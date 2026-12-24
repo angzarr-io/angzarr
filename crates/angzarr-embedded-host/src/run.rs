@@ -12,14 +12,13 @@ use angzarr_embedded::{
     Catalog, FailureSetting, HandlerFailures, KernelError, Misconfigured, OnRetryable, Registry,
     SnapshotPolicy, Spawn, StoreError,
 };
-use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
 use file_system::Fs;
 
 use crate::app::{App, AppBuilder, Shutdown};
 use crate::config::{
-    exposure, handler_failures, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
+    exposure, handler_failures, on_retryable, snapshot_policy, HostConfig, Languages,
 };
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
@@ -29,35 +28,32 @@ use crate::time::TokioTime;
 /// Runs the application the config at `config` describes: reads it
 /// (`angzarr.yaml`, strictly: [`crate::config::parse`]), starts its remote
 /// components ([`Host::start`], their sockets in the directory the config
-/// names, else in `socket_dir`, the one the application's host chooses:
-/// this crate reads no environment and knows no default for it), each file
-/// it touches on `fs`, the host's filesystem, which it has no default for
-/// either: the config, the store's backup before a migration, its
-/// children's socket files; and SQLite opens the store, and a child serves,
-/// where `fs` places them ([`Fs::real_path`]). It registers them by kind
-/// and calls `register` to register the in-process ones (a registration it refuses
-/// is [`HostError::Register`]), holding what it registers
-/// to the in-process `component` entries, by name and kind (one listed and
-/// not registered, [`HostError::NotRegistered`]; one registered and not
-/// listed, [`HostError::NotListed`]), opens
-/// its store (SQLite, `store`; a relative `store.path`, as the default
-/// `angzarr.db` is, resolves against `fs`'s working directory, so a
-/// daemon whose working directory is `/` sets it absolute or brings its own
-/// store through [`App::from_config`]) on the caller's runtime, and starts
-/// the [`App`] on it ([`AppBuilder::start`]: resuming the policy work the
-/// store still owes) before it returns. Every task it starts (the
-/// config's read, its children's supervisors and their output's copies)
-/// is handed to `spawn`, the host's spawner ([`crate::TokioSpawn`] on a
-/// `#[tokio::main]`'s runtime): the host's executor, never one of its own.
-/// The SQLite store's connections are sqlx's, each with its own worker
-/// thread. The [`App`] is how the application sends commands and reads its
-/// streams; dropping it tells the children to stop. Its kernel's settings are the config's: `policy`,
-/// `retry` and `store.snapshots`. A component exposed (`expose`) that is registered
-/// as a process manager is refused ([`HostError::NotExposable`]): only an
-/// aggregate is served through the host's listener. On any refusal the
+/// names, else in `socket_dir`, the one the application's host chooses: this
+/// crate reads no environment and knows no default for it), each file it
+/// touches on `fs`, the host's filesystem, which it has no default for either:
+/// the config, the store's backup before a migration, its children's socket
+/// files; and SQLite opens the store, and a child serves, where `fs` places
+/// them ([`Fs::real_path`]). It registers them by kind and calls `register` to
+/// register the in-process ones (a registration it refuses is
+/// [`HostError::Register`]), holding what it registers to the in-process
+/// `component` entries, by name and kind (one listed and not registered,
+/// [`HostError::NotRegistered`]; one registered and not listed,
+/// [`HostError::NotListed`]), opens its store (SQLite, `store`; a relative
+/// `store.path`, as the default `angzarr.db` is, resolves against `fs`'s
+/// working directory, so a daemon whose working directory is `/` sets it
+/// absolute or brings its own store through [`App::from_config`]) on the
+/// caller's runtime, and starts the [`App`] on it ([`AppBuilder::start`]:
+/// resuming the policy work the store still owes) before it returns. Every task
+/// it starts (the config's read, its children's supervisors and their output's
+/// copies) is handed to `spawn`, the host's spawner ([`crate::TokioSpawn`] on a
+/// `#[tokio::main]`'s runtime): the host's executor, never one of its own. The
+/// SQLite store's connections are sqlx's, each with its own worker thread. The
+/// [`App`] is how the application sends commands and reads its streams;
+/// dropping it tells the children to stop. Its kernel's settings are the
+/// config's: `policy`, `retry` and `store.snapshots`. On any refusal the
 /// children started are stopped again. Its components' languages are the
-/// built-in ones ([`Languages::builtin`]); [`run_with_languages`] loads
-/// more, and [`run_with`] runs a config already in hand.
+/// built-in ones ([`Languages::builtin`]); [`run_with_languages`] loads more,
+/// and [`run_with`] runs a config already in hand.
 pub async fn run(
     config: impl AsRef<Path>,
     socket_dir: impl Into<PathBuf>,
@@ -243,17 +239,6 @@ async fn open_store(path: &Path, fs: Arc<dyn Fs>) -> Result<SqliteConnections, S
     angzarr_store_sqlite::connect::to_write(&real, &store_settings(path, fs)).await
 }
 
-/// Whether the component `name` is registered here as a process manager:
-/// an aggregate whose component name it is (decision 14.50), or a remote
-/// aggregate the host registered under its `component` entry name.
-fn process_manager(catalog: &Catalog, name: &str) -> bool {
-    let is = |aggregate: &str| catalog.kind(aggregate) == ComponentKind::ProcessManager;
-    is(name)
-        || catalog.aggregates().any(|aggregate| {
-            catalog.component_name(aggregate).as_deref() == Some(name) && is(aggregate)
-        })
-}
-
 /// What a registry holds by name: its aggregates (by component name,
 /// decision 14.50), policies and projectors.
 #[derive(Default)]
@@ -295,14 +280,13 @@ impl Registered {
 /// The config's in-process components held to what `register`
 /// registered in process, `local` (the registry's aggregates, policies and
 /// projectors the host did not register), each by name and kind, an
-/// aggregate by its component name (an aggregate's own name, a process
-/// manager's `pmg-` and its aggregate: decision 14.50): a listed
+/// aggregate by its component name (its own name: decision 14.50): a listed
 /// one registered of no such kind and name is [`HostError::NotRegistered`]
 /// (an upcaster's `upcasts` no aggregate registered at all,
 /// [`HostError::UpcastsUnregistered`]), in the config's order; then one
 /// registered that no in-process `component` entry of its kind lists is
 /// [`HostError::NotListed`], aggregates first, then policies, then
-/// projectors, a process manager by its kind.
+/// projectors.
 fn listed(
     config: &HostConfig,
     languages: &Languages,
@@ -343,11 +327,7 @@ fn listed(
             })
             .map(|name| HostError::NotListed {
                 aggregate: name.clone(),
-                kind: match process_manager(catalog, name) {
-                    true => ComponentKind::ProcessManager.as_str_name(),
-                    false => crate::error::component_kind(kind),
-                }
-                .to_string(),
+                kind: crate::error::component_kind(kind).to_string(),
             })
     };
     match unlisted(&local.aggregates, Kind::Aggregate)
@@ -405,10 +385,7 @@ impl App {
     /// remote components registered by kind, then the in-process ones,
     /// held to the in-process `component` entries by name and kind (one
     /// listed and not registered, [`HostError::NotRegistered`]; one
-    /// registered and not listed, [`HostError::NotListed`]); a component
-    /// exposed (`expose`) that is registered as a process manager refused
-    /// ([`HostError::NotExposable`]: only an aggregate is served through
-    /// the host's listener); the kernel's settings the config's
+    /// registered and not listed, [`HostError::NotListed`]); the kernel's settings the config's
     /// (`handlers` and each component's own failure setting, `retry` and
     /// `store.snapshots`). On a refusal the host's children are
     /// stopped. The store is the caller's: [`Configured::stores`].
@@ -452,21 +429,6 @@ fn registered(
     register(&mut registry).map_err(refused)?;
     let local = Registered::of(registry.catalog()).since(&hosted);
     listed(config, languages, &local, registry.catalog())?;
-    let exposed = config
-        .components
-        .iter()
-        .filter(|c| c.expose != Expose::None)
-        .map(|c| &c.name);
-    // The first by name, whatever the config's order.
-    if let Some(name) = exposed
-        .filter(|name| process_manager(registry.catalog(), name))
-        .min()
-    {
-        return Err(HostError::NotExposable {
-            aggregate: name.clone(),
-            kind: ComponentKind::ProcessManager.as_str_name().to_string(),
-        });
-    }
     Ok(registry)
 }
 

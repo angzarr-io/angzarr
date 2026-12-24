@@ -239,7 +239,7 @@ fn a_policy_is_registered_with_its_sources_and_sends() {
     assert_eq!(registry.kind_of("audit"), Some(ComponentKind::Policy));
     let entry = registry.all_policies().next().expect("one policy");
     assert_eq!(entry.sources(), ["x", "w"]);
-    let declared = entry.declared(false);
+    let declared = entry.declared();
     assert_eq!(declared.sends, ["y.v1.Note"]);
 }
 

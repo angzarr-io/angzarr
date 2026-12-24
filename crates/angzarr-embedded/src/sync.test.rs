@@ -438,7 +438,7 @@ fn naming_no_projector_is_refused_before_anything_runs() {
     refused(failure, KernelError::SyncNoProjectors, &[]);
     assert_eq!(
         KernelError::SyncNoProjectors.code(),
-        "ANGZARR_REASON_SYNC_NO_PROJECTORS"
+        "ANGZARR_REASON_SYNC_NO_HANDLERS"
     );
     assert_eq!(account_sequences(&store), [0, 1], "nothing persisted");
     assert_eq!(view.seen(), [] as [u64; 0]);
@@ -466,11 +466,11 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
             aggregate: "account".to_string(),
             projector: name.to_string(),
         };
-        assert_eq!(error.code(), "ANGZARR_REASON_SYNC_PROJECTOR_NOT_SUBSCRIBED");
+        assert_eq!(error.code(), "ANGZARR_REASON_SYNC_HANDLER_NOT_SUBSCRIBED");
         refused(
             failure,
             error,
-            &[("aggregate", "account"), ("projector", name)],
+            &[("aggregate", "account"), ("handler", name)],
         );
     }
     assert_eq!(account_sequences(&store), [0, 1], "nothing persisted");
@@ -538,7 +538,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     };
     assert_eq!(failure, Failure::Kernel(error.clone()));
     assert_eq!(failure.recovery(), Recovery::Retry);
-    assert_eq!(error.code(), "ANGZARR_REASON_SYNC_PROJECTION_FAILED");
+    assert_eq!(error.code(), "ANGZARR_REASON_SYNC_HANDLER_FAILED");
     let coded = error.as_coded().unwrap();
     assert_eq!(coded.code, Code::Unavailable);
     let stream = crate::error::cover_text(&cover("account", 1));
@@ -553,7 +553,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
                 "cause.cause".to_string(),
                 "VIEW_STORE_UNAVAILABLE".to_string()
             ),
-            ("projector".to_string(), "balances".to_string()),
+            ("handler".to_string(), "balances".to_string()),
             ("stream".to_string(), stream),
         ],
         "the args by name, as the metadata holds them"

@@ -79,8 +79,6 @@ impl CommandHandlerService for Table {
                 Some(SEAT) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![any(SEATED)],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 }),
                 _ => cpb::handle_response::Answer::Refused(table_full()),
             };
@@ -101,8 +99,6 @@ impl CommandHandlerService for Table {
                 accepted: Some(cpb::Accepted {
                     events: vec![any(ARRIVED)],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 }),
                 rules_version: "table-1".to_string(),
             })

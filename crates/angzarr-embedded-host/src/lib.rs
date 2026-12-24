@@ -28,9 +28,7 @@
 //!    the rules a Rust registration meets too); an upcaster sidecar is not
 //!    described, and may come up not serving;
 //! 4. hands back, by its kind, a [`RemoteCommandHandler`] over
-//!    `CommandHandlerService`, a [`RemoteProcessManagerHandler`] over
-//!    `CommandHandlerService.Record` (a `kind = "aggregate"` entry whose
-//!    descriptor is a process manager's), a [`RemotePolicyHandler`] over
+//!    `CommandHandlerService`, a [`RemotePolicyHandler`] over
 //!    `PolicyService`, a [`RemoteProjectorHandler`] over
 //!    `ProjectorService` or a [`RemoteUpcaster`] over `UpcasterService`
 //!    (an upcaster sidecar), which
@@ -66,9 +64,9 @@
 //! none. SQLite's database and a child's socket are opened by SQLite, and
 //! by the child and tokio, at the path that filesystem places them at.
 //!
-//! **Event handlers.** An [`App`]'s projectors, policies and process managers
-//! run beside its store, on tasks handed to the host's spawner, fed by its
-//! commits; [`report`] is what the host is told of them.
+//! **Event handlers.** An [`App`]'s projectors and policies run beside its
+//! store, on tasks handed to the host's spawner, fed by its commits; [`report`]
+//! is what the host is told of them.
 //!
 //! [`probe`] takes one child through that contract a step at a time,
 //! reporting each as passed or as the keyed failure the host would refuse
@@ -120,8 +118,7 @@ pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, Supervis
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
-    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
-    RemoteProjectorHandler, RemoteUpcaster,
+    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,
 };
 pub use run::{run, run_with, run_with_languages, Configured, RunApp};
 pub use spawn::TokioSpawn;

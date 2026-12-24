@@ -32,8 +32,7 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_meta, AggregateDescriptor, ClientProvenance,
     CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, EventRef,
-    PolicyDescriptor, ProcessManagerDescriptor, ProjectorDescriptor, Sequence, StateDescriptor,
-    Uuid,
+    PolicyDescriptor, ProjectorDescriptor, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     ids, Answer, Any, Handled, Outbox, PositionKey, PositionStore, Registry, Sampled, StreamRef,
@@ -48,12 +47,9 @@ const SEAT: &str = "test.table.v1.Seat";
 const SEATED: &str = "test.table.v1.Seated";
 const SIT_DOWN: &str = "test.player.v1.SitDown";
 const SAT_DOWN: &str = "test.player.v1.SatDown";
-const NOTED: &str = "test.seating.v1.Noted";
 
 /// The policy from the table to the player.
 const POLICY: &str = "saga-table-player";
-/// The process manager of the table, sitting the player down.
-const MANAGER: &str = "pm-seating";
 /// The projector of the table.
 const PROJECTOR: &str = "projector-table-seen";
 
@@ -203,8 +199,6 @@ impl CommandHandlerService for OneEvent {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![any(self.event)],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })),
                 rules_version: "1".to_string(),
             })
@@ -301,81 +295,6 @@ impl PolicyService for Seating {
     ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
             PolicyService::handle_refusal(&*self.inner, request, Deadline::NONE).await
-        })
-    }
-}
-
-/// A process manager of the table: each Seated it is handed noted on its
-/// own stream and the player sat down; behind a gate, counting its
-/// reactions.
-#[derive(Clone, Default)]
-struct Usher {
-    gate: Gate,
-    reacted: Arc<AtomicUsize>,
-}
-
-impl Usher {
-    fn descriptor() -> ComponentDescriptor {
-        ComponentDescriptor {
-            name: MANAGER.to_string(),
-            rules_version: "1".to_string(),
-            kind: Some(component_descriptor::Kind::ProcessManager(
-                ProcessManagerDescriptor {
-                    aggregate: "seating".to_string(),
-                    state: Some(StateDescriptor {
-                        type_name: "test.seating.v1.State".to_string(),
-                    }),
-                    input_aggregates: vec!["table".to_string()],
-                    starting_types: vec![SEATED.to_string()],
-                    sends: vec![SIT_DOWN.to_string()],
-                    events: vec![NOTED.to_string()],
-                    per_call: 0,
-                },
-            )),
-        }
-    }
-
-    /// The table and `player`, and this process manager registered
-    /// beside them, its relay sending to `player`.
-    fn beside(&self, player: &OneEvent) -> Registry {
-        let mut registry = registry(OneEvent::table(), player.clone());
-        (registry.described_process_manager(Usher::descriptor(), self.clone())).unwrap();
-        registry
-    }
-}
-
-impl CommandHandlerService for Usher {
-    fn record<'a>(
-        &'a self,
-        request: &'a cpb::RecordRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        Box::pin(async move {
-            self.reacted.fetch_add(1, Ordering::SeqCst);
-            let fact = (request.fact.as_ref())
-                .and_then(|book| book.page.as_ref())
-                .and_then(|page| page.payload.clone())
-                .unwrap_or_default();
-            let Ok(trigger) = <cpb::RecordTrigger as prost::Message>::decode(fact.value) else {
-                return Ok(cpb::RecordResponse::default());
-            };
-            let events = trigger.trigger.unwrap_or_default();
-            let root = events.cover.as_ref().and_then(|c| c.root.clone());
-            let mut accepted = cpb::Accepted::default();
-            for page in &events.pages {
-                accepted.events.push(any(NOTED));
-                accepted.causes.extend(page.sequence);
-                let output = command(root.clone(), any(SIT_DOWN));
-                accepted.outputs.push(cpb::Output {
-                    cause: page.sequence,
-                    ..output
-                });
-            }
-            self.gate.pass().await;
-            Ok(cpb::RecordResponse {
-                accepted: Some(accepted),
-                rules_version: "1".to_string(),
-            })
         })
     }
 }
@@ -688,87 +607,7 @@ async fn a_pending_outbox_entry_relayed_by_both_processes_lands_once() {
     assert_eq!(pending(&a).await, 0, "the outbox drained");
 }
 
-// --------------------------------------------------- c. process managers
-
-/// The manager's instance stream for the table's first event: keyed by
-/// its correlation.
-async fn instance(app: &App<Arc<SqliteStore>>) -> Cover {
-    let table = pages(app, &cover("table")).await;
-    let meta = table[0].meta.clone().unwrap_or_default();
-    Cover {
-        aggregate: "seating".to_string(),
-        root: Some(meta.correlation_id.expect("a correlation")),
-        edition: None,
-    }
-}
-
-/// Why: the same process manager runs in both processes. A reacts and
-/// stops before its one write (its Noted on its instance, its position
-/// past the trigger, its SitDown in the outbox); B serves the event whole.
-/// A's write finds its instance's stream and its position both moved: the
-/// step is done with nothing of A's written. The failure mode: the
-/// manager's event recorded twice (a re-run on its new head deciding
-/// again), the command landed twice, or the position moved back.
-#[tokio::test]
-async fn a_process_manager_in_two_processes_steps_once_when_one_loses_the_write() {
-    let dir = shared_file();
-    let (gate, held) = Gate::armed();
-    let usher_a = Usher {
-        gate,
-        ..Usher::default()
-    };
-    let usher_b = Usher::default();
-    let a = process(&dir, usher_a.beside(&OneEvent::player())).await;
-    let b = process(&dir, usher_b.beside(&OneEvent::player())).await;
-
-    seat(&a, 1).await;
-    held.while_held(caught_up(&b, MANAGER)).await;
-    a.quiet().await;
-    assert_eq!(
-        usher_a.reacted.load(Ordering::SeqCst),
-        1,
-        "A's lost race ends covered, not run again on the new head"
-    );
-    assert_eq!(usher_b.reacted.load(Ordering::SeqCst), 1);
-
-    let noted = pages(&a, &instance(&a).await).await;
-    assert_eq!(noted.len(), 1, "the manager stepped once: {noted:?}");
-    let player = pages(&a, &cover("player")).await;
-    assert_eq!(player.len(), 1, "landed once: {player:?}");
-    assert_eq!(position(&a, MANAGER).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
-}
-
-/// Why: a process manager's outputs wait in the outbox too, and a second
-/// process that starts sends what it finds owed. A writes its step and
-/// stops inside the player's handler, sending its SitDown; B starts and
-/// sends A's owed SitDown; A's append then loses the race and its re-run
-/// finds the command applied. The failure mode: the command applied twice,
-/// or the entry left owed.
-#[tokio::test]
-async fn a_process_managers_owed_output_sent_by_both_processes_lands_once() {
-    let dir = shared_file();
-    let (gate, held) = Gate::armed();
-    let (player_a, player_b) = (OneEvent::player().gated(gate), OneEvent::player());
-    let (usher_a, usher_b) = (Usher::default(), Usher::default());
-    let a = process(&dir, usher_a.beside(&player_a)).await;
-
-    seat(&a, 1).await;
-    let _b = held
-        .while_held(process(&dir, usher_b.beside(&player_b)))
-        .await;
-    a.quiet().await;
-    assert_eq!(usher_b.reacted.load(Ordering::SeqCst), 0, "B sent only");
-    assert_eq!(player_b.calls().len(), 1, "B sent A's output");
-    assert_eq!(player_a.calls().len(), 1, "A's re-run found it applied");
-
-    assert_eq!(pages(&a, &instance(&a).await).await.len(), 1);
-    assert_eq!(pages(&a, &cover("player")).await.len(), 1, "landed once");
-    assert_eq!(position(&a, MANAGER).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
-}
-
-// -------------------------------------------------------- d. projectors
+// -------------------------------------------------------- c. projectors
 
 /// Why: the same projector runs in both processes. A is handed the first of
 /// two Seateds and stops; B is handed both and moves the mark to 2. A's mark

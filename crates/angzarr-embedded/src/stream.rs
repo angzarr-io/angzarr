@@ -77,7 +77,7 @@ impl<E> Envelope<E> {
                 Some(angzarr_proto::v1::fact_cause::Provenance::External(origin)) => Some(origin),
                 _ => None,
             },
-            Causation::Command(_) | Causation::Event(_) => None,
+            Causation::Command(_) => None,
         }
     }
 
@@ -186,7 +186,6 @@ impl<E> Envelope<E> {
         let command_id = match &causation {
             Causation::Command(cause) => cause.command_id.clone(),
             Causation::Fact(cause) => cause.fact_id.clone(),
-            Causation::Event(_) => None,
         }
         .filter(Uuid::is_well_formed)
         .ok_or_else(|| incomplete("causation"))?;

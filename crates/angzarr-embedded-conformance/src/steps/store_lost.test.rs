@@ -31,13 +31,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         no_letter(w);
         done()
     }),
-    then(
-        r"^once the runtime has restarted, the event is handed again before its stream's next event, or at a catch-up an operator asks for$",
-        |w, _| {
-            handed_again(w);
-            done()
-        },
-    ),
 ];
 
 /// The event the scenario's projector is handed.
@@ -187,29 +180,6 @@ fn no_letter(w: &mut Coordinator) {
     let sref = StreamRef::try_from(&stream).expect("a stream");
     let kept = runtime().block_on(w.store.dead_letters(sref));
     assert_eq!(kept.expect("the letters"), [], "no letter kept");
-}
-
-/// The restart compares no position with its stream (decision 14.166): the
-/// event is handed again by the mark the lost write left, if one could be
-/// saved, or by the catch-up an operator asks for; once, by both.
-fn handed_again(w: &mut Coordinator) {
-    let stream = w.lost.stream.clone().expect("an event handed");
-    let (name, projected) = w.projectors.first_key_value().expect("a projector");
-    let (name, source) = (name.clone(), projected.aggregates[0].clone());
-    let runtime = runtime();
-    let projector = Handed::new(&name);
-    let sampled = w.next_sample();
-    runtime.block_on(async {
-        let app = started(w, w.store.clone(), &runtime, (&projector, &source)).await;
-        let scope = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Stream(
-            stream.clone(),
-        );
-        let caught = app.catch_up(&(), &name, scope, &sampled).await;
-        caught.expect("the catch-up is answered");
-        until("handed again", || !projector.all().is_empty()).await;
-        app.shutdown(std::time::Duration::ZERO).await;
-    });
-    assert_eq!(projector.all(), [(stream, 0)], "handed again");
 }
 
 /// `projector`, named `name`, of `source`, registered into `registry`.

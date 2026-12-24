@@ -14,10 +14,16 @@
 
 include!(concat!(env!("OUT_DIR"), "/angzarr-app.rs"));
 
+pub mod default_buy_in;
+pub mod default_buy_in_table_policy;
+pub mod default_buy_in_wallet_policy;
 pub mod default_player_table_policy;
 pub mod default_table;
+pub mod default_table_buy_in_policy;
 pub mod default_table_player_policy;
 pub mod default_table_wallet_policy;
+pub mod default_wallet;
+pub mod default_wallet_buy_in_policy;
 pub mod driver;
 
 /// Where the host puts its children's sockets when angzarr.yaml names no

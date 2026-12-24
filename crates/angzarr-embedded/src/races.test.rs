@@ -175,8 +175,6 @@ fn accepted(type_url: &str) -> Accepted {
     Accepted {
         events: vec![any(type_url)],
         state: None,
-        outputs: Vec::new(),
-        causes: Vec::new(),
     }
 }
 

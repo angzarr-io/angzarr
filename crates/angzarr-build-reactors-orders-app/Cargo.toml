@@ -1,9 +1,8 @@
 # A test-only member: the reactors fixture's orders aggregate, an
 # application's crate of one aggregate, its wire types, domain layer,
 # adapters, descriptors and registration generated from its own proto
-# alone. It depends on no other component's crate; the process manager's
-# (angzarr-build-reactors-fulfillment-app) and the projector's
-# (angzarr-build-reactors-app) depend on it and read its public wire
+# alone. It depends on no other component's crate; the projector's
+# (angzarr-build-reactors-app) depends on it and reads its public wire
 # types and domain layer.
 [package]
 name = "angzarr-build-reactors-orders-app"

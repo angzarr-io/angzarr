@@ -1,10 +1,9 @@
 //! On wasm32 the services' generated traits ask no `Send` (owner rulings
 //! 2026-10-27 and 2026-10-30): a browser coordinator's components, whose
-//! handles are not `Send`, implement the same traits, and the
-//! router hosts them. `RcAggregate`, `RcPolicy`, `RcProcessManager` and
-//! `RcProjector` stand for
-//! such components: each holds an `Rc`, so neither it nor its dispatch
-//! future (which holds the `Rc` across an await) is `Send`.
+//! handles are not `Send`, implement the same traits, and the router hosts
+//! them. `RcAggregate`, `RcPolicy` and `RcProjector` stand for such components:
+//! each holds an `Rc`, so neither it nor its dispatch future (which holds the
+//! `Rc` across an await) is `Send`.
 //!
 //! This file is compiled only for wasm32 (the native build of the same
 //! traits asks `Send`, and these impls would not compile there):
@@ -47,23 +46,6 @@ impl CommandHandlerService for RcAggregate {
             })
         })
     }
-    fn record<'a>(
-        &'a self,
-        _req: &'a cpb::RecordRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        Box::pin(async move {
-            Ok(cpb::RecordResponse {
-                rules_version: across_an_await(Rc::clone(&self.0)).await,
-                ..Default::default()
-            })
-        })
-    }
-}
-
-struct RcProcessManager(Rc<str>);
-
-impl CommandHandlerService for RcProcessManager {
     fn record<'a>(
         &'a self,
         _req: &'a cpb::RecordRequest,
@@ -142,13 +124,6 @@ fn a_router_hosts_components_that_are_not_send() {
     assert_eq!(answer.expect("answered").rules_version, "rc");
 
     let router = RouterBuilder::new()
-        .process_manager("rc", RcProcessManager(Rc::from("rc")))
-        .build()
-        .expect("one process manager");
-    let answer = now(router.dispatch_record(&cpb::RecordRequest::default()));
-    assert_eq!(answer.expect("answered").rules_version, "rc");
-
-    let router = RouterBuilder::new()
         .projector("rc", RcProjector(Rc::from("rc")))
         .build()
         .expect("one projector");
@@ -164,11 +139,9 @@ fn components_that_are_not_send_are_held_by_their_services_traits() {
     let none = Deadline::NONE;
     let aggregate: Box<dyn CommandHandlerService> = Box::new(RcAggregate(Rc::from("rc")));
     let policy: Box<dyn PolicyService> = Box::new(RcPolicy(Rc::from("rc")));
-    let pm: Box<dyn CommandHandlerService> = Box::new(RcProcessManager(Rc::from("rc")));
     let projector: Box<dyn ProjectorService> = Box::new(RcProjector(Rc::from("rc")));
     assert!(now(aggregate.handle(&Default::default(), none)).is_ok());
     assert!(now(aggregate.record(&Default::default(), none)).is_ok());
-    assert!(now(pm.record(&Default::default(), none)).is_ok());
     assert!(now(policy.react(&Default::default(), none)).is_ok());
     assert!(now(policy.handle_refusal(&Default::default(), none)).is_ok());
     assert!(now(projector.project(&Default::default(), none)).is_ok());

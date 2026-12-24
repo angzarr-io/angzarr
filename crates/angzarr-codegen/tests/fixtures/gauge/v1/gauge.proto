@@ -1,7 +1,7 @@
 // An aggregate whose state's domain type has no `Default` (a singular
 // enum field, closed: its zero is no value), so its scaffold holds the
-// state's wire type; and a process manager, whose state does. Each
-// declares its anchor its state, so each is snapshotted (decision 14.170).
+// state's wire type; and an aggregate whose state does. Each declares its
+// anchor its state, so each is snapshotted (decision 14.170).
 syntax = "proto3";
 package gauge.v1;
 import "io/angzarr/v1/options.proto";
@@ -28,23 +28,24 @@ message SwitchOn {
 
 message SwitchedOn {
   option (io.angzarr.v1.event) = {component: "gauge.v1.GaugeState"};
-  option (io.angzarr.v1.event) = {component: "gauge.v1.ReadingState"};
 }
 
-// Started by the gauge's SwitchedOn, which it handles (decision 14.118).
 message ReadingState {
   option (io.angzarr.v1.component) = {
-    component_name: "pmg-reading"
-    process_manager: {
-      aggregate: "reading"
-      starting_types: ["gauge.v1.SwitchedOn"]
-      state: "gauge.v1.ReadingState"
-    }
+    component_name: "reading"
+    aggregate: {aggregate: "reading", state: "gauge.v1.ReadingState"}
   };
 
   uint32 readings = 1;
 }
 
-message ReadingStarted {
+message TakeReading {
+  option (io.angzarr.v1.fact) = {
+    component: "gauge.v1.ReadingState"
+    emits: "gauge.v1.ReadingTaken"
+  };
+}
+
+message ReadingTaken {
   option (io.angzarr.v1.event) = {component: "gauge.v1.ReadingState"};
 }

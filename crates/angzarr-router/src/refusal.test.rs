@@ -14,7 +14,7 @@ use prost::Message;
 use crate::cpb;
 use crate::error::{AngzarrReason, CodedError, HandlerError};
 use crate::pb;
-use crate::policy::PolicyDispatch;
+use crate::policy::{PolicyDispatch, Refused};
 use crate::router::RouterBuilder;
 use crate::test_support::*;
 
@@ -79,9 +79,7 @@ fn request() -> crate::pb::RefusedCommand {
     crate::pb::RefusedCommand {
         trigger: Some(trigger_book()),
         command: Some(sent(3, 0)),
-        refusal: Some(insufficient()),
-        instance: None,
-        moved: None,
+        answer: Some(crate::pb::refused_command::Answer::Refusal(insufficient())),
     }
 }
 
@@ -91,7 +89,7 @@ type Seen = Arc<
     Mutex<
         Vec<(
             Any,
-            Any,
+            Refused,
             Option<pb::Cover>,
             u64,
             Option<pb::Uuid>,
@@ -105,15 +103,18 @@ type Seen = Arc<
 /// the trigger's root and a ReleaseFunds command for wallet 4, and every
 /// other refusal a Bug.
 fn buyin_wallet(seen: Seen) -> PolicyDispatch {
-    PolicyDispatch::new("buyin-wallet").on_refused(move |command, refusal, ctx| {
+    PolicyDispatch::new("buyin-wallet").on_refused(move |command, refused, ctx| {
         seen.lock().unwrap().push((
             command.clone(),
-            refusal.clone(),
+            refused.clone(),
             ctx.trigger.cover.cloned(),
             ctx.trigger.sequence.sequence,
             ctx.trigger.meta.and_then(|m| m.correlation_id.clone()),
             ctx.command.clone(),
         ));
+        let Refused::ByBusiness(refusal) = refused else {
+            return Err(CodedError::bug("UNHANDLED_MOVED", []).into());
+        };
         if crate::type_name_from_url(&refusal.type_url) != fq::<InsufficientFunds>() {
             return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
         }
@@ -189,7 +190,7 @@ fn the_callback_reads_the_command_refusal_trigger_and_command() {
     assert_eq!(seen.len(), 1);
     let (command, refusal, cover, sequence, correlation, sent_book) = &seen[0];
     assert_eq!(command, &hold_funds());
-    assert_eq!(refusal, &insufficient());
+    assert_eq!(refusal, &Refused::ByBusiness(insufficient()));
     assert_eq!(cover, &Some(stream("buyin", Some("what-if"), 7)));
     assert_eq!(*sequence, 3, "the page the provenance names, not the first");
     assert_eq!(correlation, &Some(uuid_of(7)));
@@ -229,7 +230,8 @@ fn the_trigger_is_the_page_the_provenance_names_else_the_first() {
 #[test]
 fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
     let mut req = request();
-    req.refusal = Some(any_of(&ReleaseFunds { amount: 1 }));
+    let unlisted = any_of(&ReleaseFunds { amount: 1 });
+    req.answer = Some(crate::pb::refused_command::Answer::Refusal(unlisted));
     let err = buyin_wallet(Seen::default())
         .handle_refusal(&req)
         .expect_err("a bug");
@@ -289,7 +291,7 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
         *seen.lock().unwrap(),
         vec![(
             Any::default(),
-            Any::default(),
+            Refused::ByBusiness(Any::default()),
             None,
             pb::Sequence::default(),
             None
@@ -337,21 +339,29 @@ fn a_policy_router_translates_and_no_other_router_does() {
     assert_eq!(err.key, AngzarrReason::NoComponentOfKind.as_str_name());
 }
 
-// A policy states no expected sequence (decision 14.196), so one told its
-// target moved has no callback for it: never the refusal callback run on
-// a refusal nobody answered.
+// Why: a policy may state the sequence it expects (decision 14.196), and its
+// one callback is told where the target is instead: with no refusal beside
+// it, never as one of the target's refusals.
 #[test]
-fn a_moved_target_is_no_refusal_of_a_policys() {
+fn a_moved_target_reaches_the_callback_with_where_it_is() {
     let moved = crate::pb::RefusedCommand {
-        refusal: None,
-        moved: Some(pb::TargetMoved {
+        answer: Some(crate::pb::refused_command::Answer::Moved(pb::TargetMoved {
             expected: Some(pb::Sequence::at(4)),
             actual: Some(pb::Sequence::at(6)),
-        }),
+        })),
         ..request()
     };
-    let error = buyin_wallet(Seen::default())
-        .handle_refusal(&moved)
-        .expect_err("no callback");
-    assert_eq!(error.key, AngzarrReason::NoRefusalHandler.as_str_name());
+    let seen = Seen::default();
+    let answered = buyin_wallet(seen.clone()).handle_refusal(&moved);
+    assert!(answered.is_err(), "this callback answers it as a bug");
+    let told: Vec<Refused> = (seen.lock().unwrap().iter())
+        .map(|told| told.1.clone())
+        .collect();
+    assert_eq!(
+        told,
+        [Refused::Moved {
+            expected: pb::Sequence::at(4),
+            actual: pb::Sequence::at(6),
+        }]
+    );
 }

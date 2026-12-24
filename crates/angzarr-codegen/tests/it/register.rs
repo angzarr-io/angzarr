@@ -72,10 +72,9 @@ fn registrations(source: &str) -> Vec<String> {
     stmts
 }
 
-/// `register` registers each component once, over its first
-/// implementation built by its `Default` (a factory for an aggregate or a
-/// process manager, a value for a policy), through the component's own
-/// function, so the two never disagree.
+/// `register` registers each component once, over its first implementation
+/// built by its `Default` (a factory for an aggregate, a value for a policy),
+/// through the component's own function, so the two never disagree.
 #[test]
 fn test_register_registers_every_component_once_over_its_first_implementation() {
     assert_eq!(
@@ -84,18 +83,19 @@ fn test_register_registers_every_component_once_over_its_first_implementation() 
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
             "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
             "register_table(registry,<crate::default_table::DefaultTable>::default)?;",
+            "register_table_buy_in_policy::<crate::default_table_buy_in_policy::DefaultTableBuyInPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
             "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
             "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
 }
 
-/// IoC audit F23: a host hands each component the implementation it
-/// built, with whatever that depends on, rather than taking `Default`. An
-/// aggregate's (and a process manager's) is a factory, since the kernel
-/// builds a fresh state per stream; any implementation of the interface
-/// will do, registered through the generic adapter with the generated
-/// descriptor.
+/// IoC audit F23: a host hands each component the implementation it built, with
+/// whatever that depends on, rather than taking `Default`. An aggregate's is a
+/// factory, since the kernel builds a fresh state per stream; any
+/// implementation of the interface will do, registered through the generic
+/// adapter with the generated descriptor.
 #[test]
 fn test_an_aggregates_function_takes_a_factory_of_any_implementation() {
     let (signature, stmts) = function(&buyin_register(), "register_wallet");
@@ -108,11 +108,6 @@ fn test_an_aggregates_function_takes_a_factory_of_any_implementation() {
         [
             "registry.aggregate::<crate::adapters::Wallet<I>>(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS,\"wallet\")?,move||crate::adapters::Wallet(implementation()))?;"
         ]
-    );
-    let (signature, _) = function(&buyin_register(), "register_buy_in");
-    assert!(
-        signature.contains("implementation:implFn()->I+"),
-        "a process manager's is a factory too: {signature}"
     );
 }
 
@@ -189,6 +184,8 @@ fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() 
         [
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
             "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
+            "register_table_buy_in_policy::<crate::default_table_buy_in_policy::DefaultTableBuyInPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
             "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
             "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
         ]
@@ -216,19 +213,6 @@ fn test_register_leaves_out_a_policy_whose_source_is_not_in_the_files() {
             "register_table_player_policy::<crate::default_table_player_policy::DefaultTablePlayerPolicy>(registry,::core::default::Default::default())?;",
         ]
     );
-}
-
-/// A process manager handling an event of an aggregate no component of
-/// the files owns has no adapter to register (its adapter names each
-/// source by its type): it is left out, as a policy missing an end is,
-/// and the build warns of it.
-#[test]
-fn test_register_leaves_out_a_process_manager_whose_source_is_not_in_the_files() {
-    const FULFILLMENT: &[&str] = &["fulfillment/fulfillment.proto"];
-    let source = register(&descriptors(FULFILLMENT), FULFILLMENT, &[], "1.0.0").unwrap();
-    // Nothing to register but the codec, which knows no message of it.
-    assert_eq!(registrations(&source), Vec::<String>::new());
-    assert!(!source.contains("pmg-fulfillment"), "{source}");
 }
 
 /// rustc with warnings denied on `source` as a library, `::angzarr_embedded`

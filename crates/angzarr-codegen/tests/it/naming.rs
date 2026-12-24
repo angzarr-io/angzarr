@@ -51,18 +51,6 @@ fn test_enum_values_lose_the_enums_screaming_cased_prefix() {
     assert!(!source.contains("DeliveryStatusShippedLate"), "{source}");
 }
 
-/// An aggregate's adapter is the kernel's aggregate and no process
-/// manager: it starts nothing.
-#[test]
-fn test_adapters_of_an_aggregate_implement_the_aggregate_only() {
-    let source = adapters(&descriptors(BOTH), BOTH, &[]).unwrap();
-    assert!(
-        source.contains("::angzarr_embedded::Aggregate for OrderBook<I> {"),
-        "{source}"
-    );
-    assert!(!source.contains("ProcessManager for"), "{source}");
-}
-
 /// A remote aggregate is served elsewhere (it is its command and event
 /// sets here), so its adapter implements no kernel aggregate.
 #[test]

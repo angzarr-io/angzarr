@@ -39,7 +39,6 @@ pub(super) fn check(
     let owners = markup.owners(declaring);
     for d in declared {
         names_an_event(d)?;
-        starts_from_its_triggers(d)?;
         has_a_source(&owners, d)?;
         sends_inputs(markup, d)?;
         commuting(d)?;
@@ -47,10 +46,10 @@ pub(super) fn check(
     Ok(())
 }
 
-/// An event folded by two stateful components ([`Markup::folders`]), and
-/// an aggregate override on an event whose owner is in the set.
+/// An event folded by two aggregates ([`Markup::folders`]), and an aggregate
+/// override on an event whose owner is in the set.
 fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), MarkupError> {
-    let stateful = markup.stateful();
+    let aggregates = markup.aggregates();
     for message in declaring {
         let consumers: Vec<(String, String)> = markup
             .consumers(message)
@@ -62,7 +61,7 @@ fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), M
                 )
             })
             .collect();
-        let folders = markup.folders(&stateful, message);
+        let folders = markup.folders(&aggregates, message);
         if let [first, second, ..] = &folders[..] {
             return Err(MarkupError::EventFoldedTwice {
                 event: message.full_name().to_string(),
@@ -98,30 +97,15 @@ fn one_name_each(declared: &[Declared]) -> Result<(), MarkupError> {
     Ok(())
 }
 
-/// An event handler (a policy, projector or process manager) handles the
-/// events it names: naming none, it would do nothing (C-0855).
+/// An event handler (a policy or projector) handles the events it names: naming
+/// none, it would do nothing (C-0855).
 fn names_an_event(d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
-    if c.kind != ComponentKind::Aggregate && c.events.is_empty() && c.handles.is_empty() {
+    if c.kind != ComponentKind::Aggregate && c.events.is_empty() {
         return Err(MarkupError::NoEvent {
             component: c.anchor.full_name().to_string(),
             kind: c.kind.component_kind().to_string(),
         });
-    }
-    Ok(())
-}
-
-/// Each starting type of a process manager is an event it handles: it
-/// takes events only, so it starts from one (C-1040, decision 14.118).
-fn starts_from_its_triggers(d: &Declared) -> Result<(), MarkupError> {
-    let c = &d.component;
-    for starting in &c.starting_types {
-        if !c.handles.iter().any(|e| e.full_name() == starting) {
-            return Err(MarkupError::StartingTypeNotHandled {
-                component: c.anchor.full_name().to_string(),
-                starting_type: starting.clone(),
-            });
-        }
     }
     Ok(())
 }
@@ -143,9 +127,8 @@ fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), M
     Ok(())
 }
 
-/// Each `sends` entry of a policy or a process manager is a command or
-/// fact of an aggregate, the one kind taking inputs (decision 14.118;
-/// component-options.md section 10).
+/// Each `sends` entry of a policy is a command or fact of an aggregate, the one
+/// kind taking inputs (component-options.md section 10).
 fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for sends in &c.sends {
@@ -163,18 +146,11 @@ fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
     Ok(())
 }
 
-/// The commuting events an aggregate's events declare are its own events,
-/// each pair declared on both sides; a process manager declares none
-/// (component-options.md section 13).
+/// The commuting events an aggregate's events declare are its own events, each
+/// pair declared on both sides (component-options.md section 13).
 fn commuting(d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for (event, others) in &c.commutes {
-        if c.kind != ComponentKind::Aggregate {
-            return Err(MarkupError::CommutesOnProcessManager {
-                event: event.clone(),
-                component: c.anchor.full_name().to_string(),
-            });
-        }
         for other in others {
             if !c.events.iter().any(|e| e.full_name() == other) {
                 return Err(MarkupError::CommutingNotOwn {

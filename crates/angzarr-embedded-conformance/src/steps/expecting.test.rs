@@ -1,9 +1,9 @@
-//! policy_refusal.feature's expected sequences (decision 14.196): a
-//! process manager or a reactor that answers a wallet's deposit with a
-//! hold on that same wallet, stating the sequence it expects the wallet to
-//! be at; how the hold is judged; and a target having moved past it told
-//! to the handler's refusal callback. The reactor is declared idempotent:
-//! its verdicts are reactor_delivery.feature's.
+//! policy_refusal.feature's expected sequences (decision 14.196): a policy or a
+//! reactor that answers a wallet's deposit with a hold on that same wallet,
+//! stating the sequence it expects the wallet to be at; how the hold is judged;
+//! and a target having moved past it told to the handler's refusal callback.
+//! The reactor is declared idempotent: its verdicts are
+//! reactor_delivery.feature's.
 
 use std::sync::{Arc, Mutex};
 
@@ -22,9 +22,8 @@ use angzarr_embedded::Registry;
 use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Delivered};
-use crate::tests::manager::Answering;
 use crate::tests::policies::reaction;
-use crate::tests::policy::{bare, locked, payload, Reaction, Root};
+use crate::tests::policy::{bare, locked, payload, Reaction, Root, Translation};
 use crate::tests::world::{package, root, sref, Coordinator};
 
 /// The event answered, the command it is answered with, and the event a
@@ -41,7 +40,7 @@ const TRIGGER: u64 = 3;
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^wallet "([\w-]+)" records FundsDeposited at sequence 3, and a (process manager|reactor) "(\w+)" answers it with a HoldFunds for wallet "[\w-]+", expecting it to be at sequence (\d+)$"#,
+        r#"^wallet "([\w-]+)" records FundsDeposited at sequence 3, and a (policy|reactor) "(\w+)" answers it with a HoldFunds for wallet "[\w-]+", expecting it to be at sequence (\d+)$"#,
         |w, c| {
             Box::pin(async move {
                 let (wallet, kind): (String, String) = (c.arg(0), c.arg(1));
@@ -57,52 +56,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^wallet "([\w-]+)" is at sequence (\d+)(?: by then)?$"#,
+        r#"^wallet "([\w-]+)" is at sequence (\d+) by then, and records nothing more$"#,
         |w, c| {
             is_at(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^a reactor "(\w+)" answers wallet "([\w-]+)"'s FundsDeposited at sequence 3 with a HoldFunds for wallet "[\w-]+", expecting it to be at sequence (\d+), and HoldFunds declares (\w+)$"#,
-        |w, c| {
-            Box::pin(async move {
-                declares(w, &c.arg::<String>(3));
-                let wallet: String = c.arg(1);
-                answers_deposit(w, &wallet, "reactor", c.arg(0), Some(c.arg(2))).await;
-            })
-        },
-    ),
-    given(
-        r#"^wallet "([\w-]+)" recorded (a deposit|an event) at sequence (\d+)(?: that (commutes with the hold|does not commute with it))?$"#,
-        |w, c| {
-            recorded_since(w, c.arg(0), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    given(
-        r#"^a reactor "(\w+)" answered wallet "([\w-]+)"'s FundsDeposited with a HoldFunds expecting sequence (\d+), and wallet "[\w-]+" applied it and is now at sequence (\d+)$"#,
-        |w, c| {
-            Box::pin(async move {
-                let (name, wallet): (String, String) = (c.arg(0), c.arg(1));
-                let expected = Some(c.arg(2));
-                answers_deposit(w, &wallet, "reactor", name.clone(), expected).await;
-                let hold = the_hold(w, &name, expected);
-                // The hold alone reaches the wallet: the crash is before the
-                // deposit is handled, so no reactor is handed it here.
-                let desk = w.desk.take();
-                w.handle(hold).await;
-                w.desk = desk;
-                assert_eq!(w.answer(), Answered::Ok(DeliveryOutcome::Applied));
-                assert_head(w, c.arg(3));
-            })
-        },
-    ),
-    given(
-        r#"^"(\w+)"'s coordinator crashed before the FundsDeposited event counted as handled$"#,
-        |w, c| {
-            let wallet = the_wallet(w);
-            assert!(w.position(&c.arg::<String>(0), &wallet) <= TRIGGER, "owed");
             done()
         },
     ),
@@ -129,18 +85,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^(?:a (?:process manager|reactor) )?"(\w+)" is handed the FundsDeposited event$"#,
+        r#"^(?:a (?:policy|reactor) )?"(\w+)" is handed the FundsDeposited event$"#,
         |w, c| Box::pin(async move { handed(w, c.arg(0)).await }),
-    ),
-    when(
-        r#"^the coordinator is handed the FundsDeposited event again, and "(\w+)" answers the same HoldFunds$"#,
-        |w, c| {
-            Box::pin(async move {
-                handed(w, c.arg(0)).await;
-                let desk = w.desk.as_ref().expect("a reactor");
-                assert_eq!(locked(&desk.calls).answered, 1, "answered again");
-            })
-        },
     ),
     when(
         r#"^a copy of that HoldFunds, delayed on the way, reaches wallet "[\w-]+"$"#,
@@ -153,25 +99,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^wallet "[\w-]+" records nothing, and its business code is not called$"#,
-        |w, _| {
-            records_nothing(w);
-            assert_eq!(w.business("wallet").delivered(), []);
-            done()
-        },
-    ),
-    then(
-        r#"^a (?:process manager|reactor) "(\w+)" is told once, through its refusal callback, that the target has moved, expected (\d+) and found (\d+), with no refusal$"#,
+        r#"^a (?:policy|reactor) "(\w+)" is told through its refusal callback that the target has moved, expected (\d+) and found (\d+), with no refusal, and wallet "[\w-]+"'s business code was not called$"#,
         |w, c| {
             told_moved(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)"'s HandleRefusal is told that the target has moved$"#,
-        |w, c| {
-            told_moved(w, c.arg(0), TRIGGER + 1, TRIGGER + 2);
-            records_nothing(w);
             done()
         },
     ),
@@ -185,28 +115,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the outputs the callback answers are sent as an answer to any refusal$",
+        r"^it is told that once, and what the callback answers is sent as an answer to any refusal$",
         |w, _| {
             callback_sent(w);
-            done()
-        },
-    ),
-    then(
-        r#"^wallet "[\w-]+" decides on HoldFunds(, handed the deposit as what it has not seen)?$"#,
-        |w, c| {
-            let handed_deposit = !c.arg::<String>(0).is_empty();
-            decides(w, handed_deposit);
-            done()
-        },
-    ),
-    then(r#"^wallet "[\w-]+" records the hold$"#, |w, _| {
-        records_the_hold(w);
-        done()
-    }),
-    then(
-        r#"^wallet "[\w-]+" answers HoldFunds DUPLICATE, and records nothing more$"#,
-        |w, _| {
-            answers_duplicate(w);
             done()
         },
     ),
@@ -221,7 +132,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^wallet "[\w-]+" decides on it, and may record the hold$"#,
+        r#"^wallet "[\w-]+" decides on it, and records the hold$"#,
         |w, _| {
             assert_eq!(w.answer(), Answered::Ok(DeliveryOutcome::Applied));
             decides(w, false);
@@ -254,11 +165,6 @@ impl Desk {
     /// Whether it is the reactor `name`.
     pub(crate) fn is(&self, name: &str) -> bool {
         self.name == name
-    }
-
-    /// How often its refusal callback was called.
-    pub(crate) fn refusals(&self) -> usize {
-        locked(&self.calls).refused.len()
     }
 
     /// It, registered into `registry` by its descriptor.
@@ -383,14 +289,11 @@ async fn answers_deposit(
         });
         return;
     }
-    crate::tests::pm_events::define(w, &name, "buy-ins", &[("wallet", DEPOSITED)]);
-    crate::tests::pm_events::answers(w, &name, DEPOSITED, Vec::new(), vec![hold(expected)]);
-    let mut script = locked(&w.managers.last().expect("defined").script);
-    script.refusal_answers.push(Answering {
-        on: HOLD.to_string(),
-        events: Vec::new(),
-        outputs: vec![missed()],
-    });
+    let script = w.policy(&name, "wallet", "wallet");
+    let mut script = locked(&script);
+    script.reactions.push(hold(expected));
+    (script.also_sends).push(("buy-in".to_string(), MISSED.to_string()));
+    script.translation = Some(Translation::Outputs(vec![missed()]));
 }
 
 /// `wallet`'s next event is at `at`: what it lacks, recorded.
@@ -403,21 +306,6 @@ fn is_at(w: &mut Coordinator, wallet: String, at: u64) {
 
 fn assert_head(w: &Coordinator, at: u64) {
     assert_eq!(w.pages(&the_wallet(w)).len() as u64, at, "the wallet's");
-}
-
-/// `wallet` recorded a deposit at `at`, or an event declared to commute
-/// with the hold, or one declared to commute with nothing.
-fn recorded_since(w: &mut Coordinator, wallet: String, at: u64, commuting: String) {
-    let event = match commuting.as_str() {
-        "" => DEPOSITED,
-        _ => "LimitRaised",
-    };
-    if commuting.starts_with("commutes") {
-        w.business("wallet").commutes(HELD, &[event]);
-    }
-    let cover = w.cover("wallet", &wallet);
-    assert_eq!(w.pages(&cover).len() as u64, at, "at sequence {at}");
-    w.write(&cover, &[event]);
 }
 
 /// The hold the reactor `name` sends because of the wallet's deposit, as
@@ -488,11 +376,9 @@ fn refusals_of(w: &Coordinator, name: &str) -> Vec<RefusedCommand> {
     if let Some(desk) = w.desk.as_ref().filter(|desk| desk.is(name)) {
         return locked(&desk.calls).refused.clone();
     }
-    let def = w.managers.iter().find(|def| def.name == name);
-    let script = locked(&def.expect("a process manager").script);
-    (script.refusals.iter())
-        .filter_map(|handed| handed.refused.clone())
-        .collect()
+    let def = w.policies.iter().find(|def| def.name == name);
+    let script = locked(&def.expect("a policy").script);
+    script.refusals.clone()
 }
 
 /// `name` was told once that the wallet moved: the hold as it was sent, no
@@ -506,8 +392,8 @@ fn told_moved(w: &mut Coordinator, name: String, expected: u64, actual: u64) {
         expected: Some(Sequence::at(expected)),
         actual: Some(Sequence::at(actual)),
     };
-    assert_eq!(told.moved, Some(moved));
-    assert_eq!(told.refusal, None, "no refusal");
+    let answer = angzarr_embedded::v1::refused_command::Answer::Moved(moved);
+    assert_eq!(told.answer, Some(answer), "no refusal");
     let sent = the_hold(w, &name, Some(expected));
     assert_eq!(told.command, Some(sent), "the command as it was sent");
 }
@@ -545,15 +431,4 @@ fn decides(w: &mut Coordinator, handed_deposit: bool) {
             .collect();
         assert_eq!(unseen, [(TRIGGER + 1, Some(DEPOSITED.to_string()))]);
     }
-}
-
-/// The same hold, under its command id, is known: the wallet's business
-/// code is not asked, it records nothing more, and the deposit is handled.
-fn answers_duplicate(w: &mut Coordinator) {
-    assert_eq!(w.business("wallet").delivered(), []);
-    records_nothing(w);
-    assert_eq!(w.log.letters(), []);
-    let name = w.desk.as_ref().expect("a reactor").name.clone();
-    let past = w.position(&name, &the_wallet(w));
-    assert!(past > TRIGGER, "the deposit is handled, not at {past}");
 }

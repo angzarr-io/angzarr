@@ -2,22 +2,21 @@
 //! router (decision 14.42).
 //!
 //! It keeps dispatch only, on the component contract's messages
-//! (`io.angzarr.component.v1`, decision 14.118): it routes a command
-//! (`Handle`) or a fact (`Record`; two verbs, decision 14.121) by its type
-//! to business code, folds the starting state and the pages it is given,
-//! runs a handler's [`Emit`] (continuations included, as one decision;
-//! decision 14.104), runs a policy's and a process manager's reaction to one
-//! stream's book of events, naming each output's cause, and their one
-//! refusal callback (decision 14.89), runs a projector and an upcaster's
-//! rules, and turns whatever escapes business code into a key and its args.
-//! A business answer is an OK answer (decision 14.124): a command's is
-//! accepted or refused with its typed [`error::Refusal`]; every outcome with
+//! (`io.angzarr.component.v1`, decision 14.118): it routes a command (`Handle`)
+//! or a fact (`Record`; two verbs, decision 14.121) by its type to business
+//! code, folds the starting state and the pages it is given, runs a handler's
+//! [`Emit`] (continuations included, as one decision; decision 14.104), runs a
+//! policy's reaction to one stream's book of events, naming each output's
+//! cause, and its one refusal callback (decision 14.89), runs a projector and
+//! an upcaster's rules, and turns whatever escapes business code into a key and
+//! its args. A business answer is an OK answer (decision 14.124): a command's
+//! is accepted or refused with its typed [`error::Refusal`]; every outcome with
 //! no business answer is an [`error::CodedError`], a gRPC status. Everything
 //! generic beside it (upcasting on the read paths, snapshots, admission,
-//! descriptor validation, the reason catalog and classification, output
-//! checks and stamping, refusal addressing, envelope guards, conflict
-//! modes) is the coordinator's. angzarr-project's handler-contract tier is
-//! its complete contract, and every router in every language is held to it.
+//! descriptor validation, the reason catalog and classification, output checks
+//! and stamping, refusal addressing, envelope guards, conflict modes) is the
+//! coordinator's. angzarr-project's handler-contract tier is its complete
+//! contract, and every router in every language is held to it.
 //!
 //! [`Emit`]: aggregate::Emit
 
@@ -27,7 +26,6 @@ pub mod aggregate;
 pub mod context;
 pub mod error;
 pub mod policy;
-pub mod process_manager;
 pub mod projector;
 pub mod rebuild;
 pub mod router;
@@ -146,9 +144,7 @@ pub struct PageContext<'a> {
     ///   [`rebuild::PageOrigin::Emitted`]: the decision's own events, every
     ///   step's) is folded with the meta its coordinator will stamp on it,
     ///   built from the request the router was handed by the one builder a
-    ///   coordinator stamps with too: [`context::CommandContext::event_meta`]
-    ///   for an aggregate's, [`PageContext::caused_meta`] of the page that
-    ///   caused it for a process manager's. The answered events themselves
+    ///   coordinator stamps with too: [`context::CommandContext::event_meta`]. The answered events themselves
     ///   are payloads only: the coordinator wraps and stamps them.
     ///
     /// A policy reads its trigger's correlation here (decision 14.36: it
@@ -164,41 +160,6 @@ impl<'a> PageContext<'a> {
             cover,
             sequence: page.sequence.unwrap_or_default(),
             meta: page.meta.as_ref(),
-        }
-    }
-
-    /// The meta of an event the process manager `component` records
-    /// because of this page, its cause (decision 14.136): produced
-    /// provenance naming the page (its book's cover and its sequence), the
-    /// process manager and the page's causation depth + 1
-    /// ([`EventMetaExt::depth`]); the page's correlation, the instance's
-    /// root; recorded at `recorded_at` under `rules_version`.
-    ///
-    /// The ONE builder of it: a coordinator stamps a process manager's
-    /// events with it, and the router folds them with it while deciding
-    /// ([`process_manager::ProcessManagerDispatch`]), so an applier reads
-    /// at decide time exactly what replay will hand it.
-    pub fn caused_meta(
-        &self,
-        component: &str,
-        recorded_at: Option<prost_types::Timestamp>,
-        rules_version: &str,
-    ) -> pb::EventMeta {
-        let produced = pb::Produced {
-            causation: Some(pb::EventRef {
-                stream: self.cover.cloned(),
-                sequence: Some(self.sequence),
-            }),
-            component: component.to_string(),
-            depth: self.meta.map_or(0, EventMetaExt::depth) + 1,
-        };
-        pb::EventMeta {
-            causation: Some(pb::event_meta::Causation::Event(pb::EventCause {
-                produced: Some(produced),
-            })),
-            correlation_id: self.meta.and_then(|meta| meta.correlation_id.clone()),
-            recorded_at,
-            rules_version: rules_version.to_string(),
         }
     }
 }
@@ -220,9 +181,8 @@ pub fn caused_by(outputs: Vec<cpb::Output>, cause: pb::Sequence) -> Vec<cpb::Out
 /// What the router reads of an event's meta (types.proto, EventMeta).
 pub trait EventMetaExt {
     /// The causation depth of the input that recorded the event: a
-    /// produced command's or fact's, or, for a process manager's event,
-    /// its causing event's; else 0 (a client's command, an external fact;
-    /// decisions 14.126 and 14.136). What the event causes is one deeper.
+    /// produced command's or fact's; else 0 (a client's command, an
+    /// external fact; decision 14.126). What the event causes is one deeper.
     fn depth(&self) -> u32;
 }
 
@@ -238,7 +198,6 @@ impl EventMetaExt for pb::EventMeta {
                 Some(pb::fact_cause::Provenance::Produced(produced)) => Some(produced),
                 _ => None,
             },
-            Some(Causation::Event(cause)) => cause.produced.as_ref(),
             None => None,
         };
         produced.map_or(0, |produced| produced.depth)

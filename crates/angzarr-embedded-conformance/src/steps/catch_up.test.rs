@@ -29,7 +29,6 @@ use angzarr_proto_transport_distributed::v1::{
 };
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::processed::catches_up;
 use crate::tests::world::Coordinator;
 
 /// Every book the projector `name` was handed, in order.
@@ -38,57 +37,12 @@ fn books(w: &Coordinator, name: &str) -> Vec<EventBook> {
     projected.books.lock().unwrap().clone()
 }
 
-/// `name`, caught up, then `events` more committed to order `order`, then
-/// caught up again.
-async fn caught_up_then_live(w: &mut Coordinator, name: &str, order: &str, events: usize) {
-    w.begin();
-    catches_up(w, name.to_string()).await;
-    let cover = w.cover("order", order);
-    w.write(&cover, &vec!["Happened"; events]);
-    catches_up(w, name.to_string()).await;
-}
-
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    // The restart cursor (decision 14.166 as amended, 14.171).
-    then(
-        r#"^"(\w+)" is handed the events at sequences (\d+) and (\d+) of order "([\w-]+)", in sequence order$"#,
-        |w, c| {
-            let cover = stream(w, "order", c.text(3));
-            handed_in_order(w, c.arg(0), (c.arg(1), c.arg(2)), cover);
-            done()
-        },
-    ),
     given(r#"^"(\w+)" has processed nothing$"#, |w, c| {
         processed_nothing(w, c.arg(0));
         done()
     }),
-    when(
-        r"^the coordinator delivers the stored events at sequences 0 to (\d+) and then a live event at sequence (\d+)$",
-        |w, c| Box::pin(async move { stored_then_live(w, c.arg(0), c.arg(1)).await }),
-    ),
-    then(
-        r#"^"(\w+)" is handed the events at sequences (\d+) to (\d+) of order "([\w-]+)", each exactly once, in sequence order$"#,
-        |w, c| {
-            handed_once_each(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    then(r"^it is handed no event below sequence (\d+)$", |w, c| {
-        none_below(w, c.arg(0));
-        done()
-    }),
-    then(
-        r#"^every delivery "(\w+)" receives is a book of one stream's events, with the same fields filled, whichever path it came by$"#,
-        |w, c| {
-            same_shape(w, c.arg(0));
-            done()
-        },
-    ),
-    when(
-        r#"^the bus delivers the event at sequence (\d+) of order "([\w-]+)" again$"#,
-        |w, c| Box::pin(async move { delivers_again(w, c.arg(0), c.arg(1)).await }),
-    ),
     then(r#"^"(\w+)" is not handed it$"#, |w, c| {
         not_handed_it(w, c.arg(0));
         done()
@@ -109,13 +63,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(
-        r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)", with no position recorded$"#,
-        |w, c| {
-            manager_without_position(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
     then(
         r#"^"(\w+)" is handed the events at sequences (\d+) to (\d+) of (order|payment) "([\w-]+)", in sequence order$"#,
         |w, c| {
@@ -128,17 +75,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         handed_nothing_at_all(w, c.arg(0));
         done()
     }),
-    given(
-        r#"^order "([\w-]+)"'s events were all committed before "(\w+)" was first started$"#,
-        |w, c| {
-            committed_before_served(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^the coordinator has restarted, and no event of order "([\w-]+)" has arrived since$"#,
-        |w, c| Box::pin(async move { has_restarted(w, c.arg(0)).await }),
-    ),
     when(
         r#"^the operator asks which streams "(\w+)" is behind on(?: in aggregate "([\w-]+)")?$"#,
         |w, c| Box::pin(async move { asks_behind(w, c.arg(0), c.arg(1)).await }),
@@ -150,10 +86,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r#"^"(\w+)" has been handed nothing of it$"#, |w, _| {
-        handed_nothing_of_it(w);
-        done()
-    }),
     given(
         r#"^"(\w+)" has processed order "([\w-]+)" to next_sequence (\d+), order "([\w-]+)" to next_sequence (\d+), and nothing of order "([\w-]+)"$"#,
         |w, c| {
@@ -191,13 +123,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the operator asks for "(\w+)" to be caught up on an order stream whose root is not 16 bytes$"#,
         |w, c| Box::pin(async move { asks_short_root(w, c.arg(0)).await }),
     ),
-    when(
-        r#"^the operator asks for "(\w+)" to be caught up on order "([\w-]+)" while the events at sequences (\d+) and (\d+) of it arrive for "\w+"$"#,
-        |w, c| {
-            let (name, order, at) = (c.arg(0), c.arg(1), (c.arg(2), c.arg(3)));
-            Box::pin(async move { asks_while_arriving(w, name, order, at).await })
-        },
-    ),
     then(r#"^it is handed nothing of order "([\w-]+)"$"#, |w, c| {
         let names: Vec<String> = w.projectors.keys().cloned().collect();
         for name in names {
@@ -233,13 +158,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { none_behind_then(w, c.arg(0)).await }),
     ),
     given(
-        r#"^"(\w+)" has processed nothing, and its failure setting is (\w+)$"#,
-        |w, c| {
-            nothing_with_setting(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
         r#"^"(\w+)" fails on the event at sequence (\d+) of order "([\w-]+)"$"#,
         |w, c| {
             fails_at(w, c.arg(0), c.arg(1), c.arg(2));
@@ -254,16 +172,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the answer reports order "([\w-]+)" (caught up to|held at|halted at) position (\d+)(?:, with (\d+) letters? written)?$"#,
+        r#"^the answer reports order "([\w-]+)" (caught up to|held at|halted at|failed at) position (\d+)(?:, with (\d+) letters? written)?$"#,
         |w, c| {
             reports_outcome(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" reports (degraded and no other condition|degraded and not halted, the stream held|degraded and halted)$"#,
-        |w, c| {
-            reports_conditions(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -271,91 +182,62 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         refused(w, c.arg(0), c.arg(1));
         done()
     }),
+    given(
+        r#"^payment "([\w-]+)" holds events at sequences 0 and 1$"#,
+        |w, c| {
+            let cover = stream(w, "payment", c.text(0));
+            w.write(&cover, &["Happened", "Happened"]);
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" has processed order "([\w-]+)" to next_sequence (\d+)$"#,
+        |w, c| {
+            w.policy(c.text(0), c.text(1), c.text(2));
+            mark(w, c.text(0), c.text(3), c.arg(4));
+            done()
+        },
+    ),
+    when(
+        r#"^the event at sequence (\d+) of it arrives for (?:a policy )?"(\w+)"(?: translating from "order" to "inventory")? while (.+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                let second = match w.resolve(c.text(2)).as_str() {
+                    "the bus delivers the same event a second time" => Second::Delivery,
+                    asks if asks.starts_with("the operator asks for") => Second::CatchUp,
+                    other => panic!("no such cause: {other}"),
+                };
+                arrives_with(w, c.arg(1), c.arg(0), second).await;
+            })
+        },
+    ),
+    then(
+        r#"^(?:a policy )?"(\w+)"(?: translating from "order" to "inventory")? is handed the events at sequences (\d+) to (\d+) of it, each exactly once, in sequence order$"#,
+        |w, c| {
+            handed_in_order(w, c.arg(0), (c.arg(1), c.arg(2)), stream(w, "order", IT));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed every event of both, one in each call, each stream's in sequence order$"#,
+        |w, c| {
+            every_event_of_both(w, c.arg(0));
+            done()
+        },
+    ),
 ];
 
 fn processed_nothing(w: &mut Coordinator, name: String) {
     assert!(books(w, &name).is_empty());
 }
 
-async fn stored_then_live(w: &mut Coordinator, last: u64, live: u64) {
-    assert_eq!(live, last + 1);
-    let name = w.projectors.keys().next().expect("a projector").clone();
-    let order = "0192a6b0-0000-7000-8000-000000000090";
-    caught_up_then_live(w, &name, order, 1).await;
-}
-
-fn handed_once_each(w: &mut Coordinator, name: String, first: u64, last: u64, order: String) {
-    if let Some(served) = crate::tests::readiness::served_sequences(w, &name, &order) {
-        assert_eq!(served, (first..=last).collect::<Vec<_>>());
-        return;
-    }
-    let cover = w.cover("order", &order);
-    let sequences: Vec<u64> = (books(w, &name).iter())
-        .filter(|book| book.cover.as_ref() == Some(&cover))
-        .flat_map(|book| book.pages.iter().map(EventPage::plain_sequence))
-        .collect();
-    assert_eq!(sequences, (first..=last).collect::<Vec<_>>());
-}
-
-fn none_below(w: &mut Coordinator, below: u64) {
-    for name in w.projectors.keys().cloned().collect::<Vec<_>>() {
-        let low: Vec<u64> = (books(w, &name).iter())
-            .flat_map(|book| book.pages.iter().map(EventPage::plain_sequence))
-            .filter(|sequence| *sequence < below)
-            .collect();
-        assert_eq!(low, [], "{name}");
-    }
-}
-
-/// Which of a page's fields are filled.
-fn filled(page: &EventPage) -> (bool, bool, bool) {
-    (
-        page.sequence.is_some(),
-        page.body.is_some(),
-        page.meta.is_some(),
-    )
-}
-
-fn same_shape(w: &mut Coordinator, name: String) {
-    let books = books(w, &name);
-    assert!(books.len() >= 2, "a stored run and a live one: {books:?}");
-    let shapes: Vec<_> = (books.iter())
-        .flat_map(|book| book.pages.iter().map(filled))
-        .collect();
-    assert!(shapes.windows(2).all(|p| p[0] == p[1]), "{shapes:?}");
-    for book in &books {
-        assert!(book.cover.is_some(), "{book:?}");
-        assert_eq!(book.cover, books[0].cover, "one stream's events");
-    }
-}
-
-async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
-    w.caught.inline = true;
-    w.begin();
-    let stream = w.cover("order", &order);
-    assert!(sequence < w.pages(&stream).len() as u64, "an event of it");
-    w.hears_of(&[stream]).await;
-}
-
 fn not_handed_it(w: &mut Coordinator, name: String) {
-    if let Some(nothing) = crate::tests::pm_events::manager_handed_nothing(w, &name) {
-        assert!(nothing, "{name} is handed nothing");
-        return;
-    }
     if let Some(def) = w.policies.iter().find(|def| def.name == name) {
         let script = def.script.lock().unwrap();
         assert!(script.sources.is_empty(), "{name} is handed nothing");
         return;
     }
     assert_eq!(books(w, &name), [], "{name} is handed nothing");
-}
-
-/// Forgets what the policy `name` was handed so far, so a Then reads what
-/// it is handed after.
-pub(crate) fn forget_handed(w: &Coordinator, name: &str) {
-    if let Some(def) = w.policies.iter().find(|def| def.name == name) {
-        def.script.lock().unwrap().sources.clear();
-    }
 }
 
 // ------------------------------------------- on demand (decision 14.166)
@@ -366,14 +248,10 @@ pub(crate) struct Caught {
     /// Whether the scenario's recording projectors are registered, in the
     /// registry: set once an event arrives or the operator calls.
     pub(crate) inline: bool,
-    /// What the last start asked of the store.
-    pub(crate) start: Option<Counts>,
     /// The last diagnostic's answer, and what it asked of the store.
     behind: Option<(Result<Vec<BehindStream>, CatchUpError>, Counts)>,
     /// The last catch-up's answer.
     caught: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
-    /// The streams the last start read events of, once per read.
-    pub(crate) start_streams: Vec<Cover>,
 }
 
 /// What a [`Counted`] store was asked: the streams listed (`covers`,
@@ -411,7 +289,7 @@ impl Counted {
         }
     }
 
-    fn yielding(store: MemoryStore) -> Counted {
+    pub(crate) fn yielding(store: MemoryStore) -> Counted {
         Counted {
             yielding: true,
             ..Counted::over(store)
@@ -444,11 +322,6 @@ impl Counted {
         self.reading();
         let cover = stream.to_cover();
         self.streams.lock().unwrap().push(cover);
-    }
-
-    /// The stream of each event read, in order.
-    pub(crate) fn read_streams(&self) -> Vec<Cover> {
-        self.streams.lock().unwrap().clone()
     }
 }
 
@@ -662,19 +535,11 @@ async fn arrives_for(
     (aggregate, root): (String, String),
     name: String,
 ) {
-    if crate::tests::own_position::declares(w, &name) {
-        return crate::tests::own_position::arrives(w, sequence, root, name).await;
-    }
     if crate::tests::readiness::projector_named(w, &name).is_some() {
         crate::tests::readiness::arrives_served(w, &name, sequence, &root).await;
         return;
     }
     arrives(w, sequence, aggregate, root).await;
-}
-
-fn manager_without_position(w: &mut Coordinator, name: String, first: String, second: String) {
-    crate::tests::pm_events::handling_aggregates(w, name.clone(), first, second);
-    assert_eq!(futures_ready(w.store.processed(&name)), [], "no position");
 }
 
 /// A future the in-memory store answers at once.
@@ -705,30 +570,10 @@ fn processed_three(
     assert_eq!(w.position(&name, &stream(w, "order", &nothing)), 0);
 }
 
-fn nothing_with_setting(w: &mut Coordinator, name: String, setting: String) {
-    processed_nothing(w, name.clone());
-    let mode = crate::tests::handler_failure::mode(&setting);
-    crate::tests::handler_failure::own(w, &name, mode, None);
-}
-
 fn fails_at(w: &mut Coordinator, name: String, sequence: u64, order: String) {
     assert!(sequence < w.pages(&stream(w, "order", &order)).len() as u64);
     let projected = w.projectors.get_mut(&name).expect("the projector");
     projected.fails_at = Some(sequence);
-}
-
-/// The stream's events are in the store and the handler has been handed
-/// none of them: the runner's handlers are registered, so none was ever served
-/// on a bus, and no restart cursor covers the stream.
-fn committed_before_served(w: &mut Coordinator, order: String, name: String) {
-    let cover = stream(w, "order", &order);
-    assert!(!w.pages(&cover).is_empty(), "the stream holds its events");
-    assert_eq!(w.position(&name, &cover), 0, "nothing of it handed yet");
-}
-
-async fn has_restarted(w: &mut Coordinator, _order: String) {
-    let resumed = w.resume().await;
-    assert!(resumed.is_ok(), "the start: {:?}", resumed.err());
 }
 
 /// The diagnostic, as the operator asks it, over the counted store.
@@ -782,44 +627,6 @@ async fn asks_short_root(w: &mut Coordinator, name: String) {
     asks_catch_up(w, &name, CatchUp::Stream(cover)).await;
 }
 
-/// The catch-up of `order` and, at once, the events at `first` and
-/// `second` of it committed one after the other, over a store that
-/// yields at each call so the two interleave at every store call, the one
-/// running handler beside both.
-async fn asks_while_arriving(
-    w: &mut Coordinator,
-    name: String,
-    order: String,
-    (first, second): (u64, u64),
-) {
-    w.caught.inline = true;
-    let cover = stream(w, "order", &order);
-    assert_eq!(w.pages(&cover).len() as u64, first, "the stream's next");
-    assert_eq!(second, first + 1, "the one after");
-    w.begin();
-    let books = [
-        w.command(&cover, "RecordHappened"),
-        w.command(&cover, "RecordHappened"),
-    ];
-    let registry = Arc::new(w.registry());
-    let samples = [w.next_sample(), w.next_sample(), w.next_sample()];
-    let store = Counted::yielding(w.store.clone());
-    let kernel = w.kernel(&registry);
-    let scope = CatchUp::Stream(cover);
-    let arriving = async {
-        let mut answers = Vec::new();
-        for (book, sampled) in books.into_iter().zip(&samples[1..]) {
-            answers.push(kernel.kernel().handle_any(&store, book, sampled).await);
-        }
-        answers
-    };
-    let catching = kernel.kernel().catch_up(&store, &name, scope, &samples[0]);
-    let both = async { tokio::join!(catching, arriving) };
-    let (caught, arrived) = kernel.during(&store, both).await;
-    assert!(arrived.iter().all(Result::is_ok), "{arrived:?}");
-    w.caught.caught = Some(caught);
-}
-
 fn handed_in_order(w: &mut Coordinator, name: String, range: (u64, u64), cover: Cover) {
     let handed = sequences(w, &name, &cover);
     assert_eq!(handed, (range.0..=range.1).collect::<Vec<_>>(), "{name}");
@@ -838,11 +645,7 @@ fn handed_two_streams(
 }
 
 fn handed_nothing_at_all(w: &mut Coordinator, name: String) {
-    let books = match crate::tests::pm_events::manager_books(w, &name) {
-        Some(books) => books,
-        None => books(w, &name),
-    };
-    assert_eq!(books, [], "{name} is handed nothing");
+    assert_eq!(books(w, &name), [], "{name} is handed nothing");
 }
 
 fn handed_nothing_of(w: &mut Coordinator, name: String, order: String) {
@@ -851,13 +654,6 @@ fn handed_nothing_of(w: &mut Coordinator, name: String, order: String) {
         [],
         "{name}"
     );
-}
-
-fn handed_nothing_of_it(w: &mut Coordinator) {
-    let names: Vec<String> = w.projectors.keys().cloned().collect();
-    for name in names {
-        handed_nothing_at_all(w, name);
-    }
 }
 
 fn the_behind(w: &Coordinator) -> &[BehindStream] {
@@ -950,7 +746,7 @@ fn reports_outcome(w: &mut Coordinator, order: String, said: String, at: u64, le
     let caught = caught_of(w, &order);
     let outcome = match said.as_str() {
         "caught up to" => CatchUpOutcome::CaughtUp,
-        "held at" => CatchUpOutcome::Held,
+        "held at" | "failed at" => CatchUpOutcome::Held,
         "halted at" => CatchUpOutcome::Halted,
         other => panic!("no outcome {other}"),
     };
@@ -964,21 +760,6 @@ fn reports_outcome(w: &mut Coordinator, order: String, said: String, at: u64, le
     }
 }
 
-fn reports_conditions(w: &mut Coordinator, name: String, said: String) {
-    use angzarr_embedded::v1::ReadinessCondition::{Degraded, Halted};
-    crate::tests::readiness::read(w, &name);
-    let read = crate::tests::readiness::the_read(w);
-    let conditions: Vec<_> = read.conditions().collect();
-    let (expected, held) = match said.as_str() {
-        "degraded and no other condition" => (vec![Degraded], false),
-        "degraded and not halted, the stream held" => (vec![Degraded], true),
-        "degraded and halted" => (vec![Degraded, Halted], true),
-        other => panic!("no conditions {other}"),
-    };
-    assert_eq!(conditions, expected, "{read:?}");
-    assert_eq!(!read.held.is_empty(), held, "{read:?}");
-}
-
 fn refused(w: &mut Coordinator, status: String, reason: String) {
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
     let behind = w.caught.behind.as_ref().map(|(b, _)| b.as_ref().err());
@@ -987,4 +768,63 @@ fn refused(w: &mut Coordinator, status: String, reason: String) {
     assert_eq!(error.code(), reason, "{error:?}");
     let status = crate::tests::answer::status(&status);
     assert_eq!(error.status(), status, "{error:?}");
+}
+
+/// The order catch_up.feature's background has the store hold.
+const IT: &str = "0192a6b0-0000-7000-8000-000000000090";
+
+/// What has the runtime look at a stream beside the event that arrives.
+#[derive(Clone, Copy)]
+enum Second {
+    Delivery,
+    CatchUp,
+}
+
+/// The event at `at` of the order [`IT`] committed, and the runtime told of
+/// the stream a second time at once, over a store that yields at each call
+/// so the two interleave.
+async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second) {
+    w.caught.inline = true;
+    let cover = stream(w, "order", IT);
+    assert_eq!(w.pages(&cover).len() as u64, at, "the stream's next");
+    w.begin();
+    let book = w.command(&cover, "RecordHappened");
+    let registry = Arc::new(w.registry());
+    let samples = [w.next_sample(), w.next_sample()];
+    let store = Counted::yielding(w.store.clone());
+    let kernel = w.kernel(&registry);
+    let looking = async {
+        match second {
+            Second::Delivery => {
+                let told = kernel.told_of(&store, std::slice::from_ref(&cover)).await;
+                told.expect("the stream's head is read");
+            }
+            Second::CatchUp => {
+                let scope = CatchUp::Stream(cover.clone());
+                let caught = kernel.kernel().catch_up(&store, &name, scope, &samples[1]);
+                caught.await.expect("the catch-up is answered");
+            }
+        }
+    };
+    let arriving = kernel.kernel().handle_any(&store, book, &samples[0]);
+    let both = async { tokio::join!(looking, arriving) };
+    let ((), arrived) = kernel.during(&store, both).await;
+    assert!(arrived.is_ok(), "{arrived:?}");
+}
+
+/// Each event of the order's and the payment's streams handed to `name`
+/// once, one in each call, each stream's in sequence order.
+fn every_event_of_both(w: &mut Coordinator, name: String) {
+    let books = books(w, &name);
+    assert!(books.iter().all(|book| book.pages.len() == 1), "{books:?}");
+    let payment = "0192a6b0-0000-7000-8000-000000000071";
+    let order = "0192a6b0-0000-7000-8000-000000000070";
+    let streams = [stream(w, "order", order), stream(w, "payment", payment)];
+    for cover in &streams {
+        let held: Vec<u64> = (w.pages(cover).iter())
+            .map(EventPage::plain_sequence)
+            .collect();
+        assert!(!held.is_empty(), "{cover:?} holds events");
+        assert_eq!(sequences(w, &name, cover), held, "{cover:?}");
+    }
 }

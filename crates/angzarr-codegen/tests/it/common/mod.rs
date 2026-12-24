@@ -40,8 +40,8 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> std::io::Result<()> {
     real().create_dir_all(path.as_ref(), Mode::DIR)
 }
 
-/// The toy buy-in project: a wallet aggregate, a buy-in process manager,
-/// and a policy each way between them.
+/// The toy buy-in project: a table, a wallet and the buy-in that joins
+/// them, an integration aggregate fed and followed by policies.
 pub const BUYIN: &[&str] = &[
     "buyin/v1/wallet.proto",
     "buyin/v1/buy_in.proto",
@@ -122,7 +122,6 @@ pub const DECLARATIONS: &[&str] = &[
     "const SOURCES",
     "const PROJECTS",
     "CommandDescriptor",
-    "ProcessManager for",
 ];
 
 /// Tokens as text without spacing.

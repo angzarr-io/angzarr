@@ -225,8 +225,8 @@ pub fn assert_fold_failed(
 
 // --- the buy-in workflow (decision 14.31's example, cut down) ---------------
 //
-// A "buyin" process manager, a "wallet" aggregate and the policies between
-// them: the PM records BuyInStarted; the policy (buyin -> wallet) turns it
+// A "buyin" aggregate, a "wallet" aggregate and the policies between
+// them: the buy-in records BuyInStarted; the policy (buyin -> wallet) turns it
 // into HoldFunds; the wallet may refuse HoldFunds with the typed refusal
 // InsufficientFunds; the refusal comes back to the buy-in as a fact.
 

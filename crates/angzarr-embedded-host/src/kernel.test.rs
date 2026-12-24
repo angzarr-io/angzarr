@@ -112,8 +112,6 @@ impl CommandHandlerService for Table {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![any(&format!("/{SEATED}"))],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })),
                 rules_version: "table-1".to_string(),
             })

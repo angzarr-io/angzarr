@@ -187,15 +187,15 @@ fn netstring(name: &mut Vec<u8>, s: &[u8]) {
     name.push(b',');
 }
 
-/// The id of the `index`-th output (0-based, in the order the handler
-/// answered them, commands and facts counted together) the event handler
-/// named `component` (a policy or a process manager) sends for the event
-/// `cause` (`types.proto`, `derived_ids` region; identity-and-streams.md
-/// §3.2): UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings
-/// of the cause's aggregate, edition (`""` for main), root (canonical lowercase
-/// text), sequence (decimal), its part (decimal) only when the part is not
-/// 0, then `component` and `index` (decimal). An unsplit event's ids are
-/// those of its part 0.
+/// The id of the `index`-th output (0-based, in the order the handler answered
+/// them, commands and facts counted together) the event handler named
+/// `component` (a policy or a reactor) sends for the event `cause`
+/// (`types.proto`, `derived_ids` region; identity-and-streams.md §3.2):
+/// UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings of the
+/// cause's aggregate, edition (`""` for main), root (canonical lowercase text),
+/// sequence (decimal), its part (decimal) only when the part is not 0, then
+/// `component` and `index` (decimal). An unsplit event's ids are those of its
+/// part 0.
 ///
 /// Refuses a cause without a stream, root or sequence, a malformed root
 /// ([`UuidError::Length`]), a set empty edition and an empty component.
@@ -209,14 +209,12 @@ pub fn reaction_id(
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
 
-/// The fact_id of the `RecordTrigger` a process manager named `component`
-/// records for the event `cause` (decision 14.168; identity-and-streams.md
-/// §3.3): [`reaction_id`]'s name with no index netstring, so it never
-/// equals the id of anything the process manager sends. Never a
-/// deduplication key: the wrapped fact is never stored.
+/// The stable key of the event `cause` for the reactor named `component`
+/// (`ReactorTrigger.keys`): [`reaction_id`]'s name with no index netstring,
+/// so it never equals the id of anything the reactor sends.
 ///
 /// Refuses what [`reaction_id`] refuses.
-pub fn trigger_fact_id(cause: &v1::EventRef, component: &str) -> Result<v1::Uuid, UuidError> {
+pub fn trigger_key(cause: &v1::EventRef, component: &str) -> Result<v1::Uuid, UuidError> {
     let name = reaction_name(cause, component)?;
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
@@ -248,15 +246,14 @@ fn reaction_name(cause: &v1::EventRef, component: &str) -> Result<Vec<u8>, UuidE
 }
 
 /// The id of the `index`-th output (0-based, commands and facts counted
-/// together) a refusal callback (a policy's HandleRefusal, or a process
-/// manager's RecordRefusal) of the component named `component` answers for
-/// the refusal of the command `refused` (decision 14.145;
-/// identity-and-streams.md §3.3): UUIDv5([`COMMAND_NAMESPACE`], name),
+/// together) the refusal callback (HandleRefusal) of the event handler named
+/// `component` answers for the refusal of the command `refused` (decision
+/// 14.145; identity-and-streams.md §3.3): UUIDv5([`COMMAND_NAMESPACE`], name),
 /// where name is the netstrings of the refused command's id (canonical
-/// lowercase text), `component` and `index` (decimal). Three netstrings
-/// where a [`reaction_id`]'s name has six or seven, so the two never
-/// coincide; not the trigger's, so a compensation never shares an id with
-/// the trigger's own reaction.
+/// lowercase text), `component` and `index` (decimal). Three netstrings where a
+/// [`reaction_id`]'s name has six or seven, so the two never coincide; not the
+/// trigger's, so a compensation never shares an id with the trigger's own
+/// reaction.
 ///
 /// Refuses a malformed command id ([`UuidError::Length`]) and an empty
 /// component.
@@ -270,13 +267,12 @@ pub fn refusal_output_id(
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
 
-/// The fact_id of the `RecordRefusal` a process manager named `component`
-/// records for the refusal of the command `refused` (decision 14.168;
-/// identity-and-streams.md §3.3): [`refusal_output_id`]'s name with no
-/// index netstring, so it never equals the id of anything it sends.
+/// The stable key of the refusal of the command `refused` for the reactor
+/// named `component` (`ReactorRefusal.key`): [`refusal_output_id`]'s name
+/// with no index netstring, so it never equals the id of anything it sends.
 ///
 /// Refuses what [`refusal_output_id`] refuses.
-pub fn refusal_fact_id(refused: &v1::Uuid, component: &str) -> Result<v1::Uuid, UuidError> {
+pub fn refusal_key(refused: &v1::Uuid, component: &str) -> Result<v1::Uuid, UuidError> {
     let name = refusal_name(refused, component)?;
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }

@@ -5,7 +5,6 @@
 //! |---|---|---|---|
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
-//! | [`Metrics::pm_skipped`] | counter [`PM_SKIPPED`] | [`PROCESS_MANAGER`], [`EVENT_TYPE`] | an event a process manager skips for want of an instance is never dead-lettered (the owner's ruling Q2, 2026-12-09), so only this count shows it |
 //! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling, 2026-12-13) |
 //! | [`Metrics::serve_failed`] | counter [`SERVE_FAILED`] | [`SUBSCRIPTION`], [`REASON`] | a projector that keeps its own position answers an event handled and its position does not say so (decision 14.172): its stream is not held for it, so only this count, its log and the host's report show it |
 //! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling, 2026-12-16) |
@@ -41,13 +40,6 @@ pub const REFUSAL_TYPE: &str = "refusal_type";
 /// whose stream's events were not published, a [`PUBLISH_FAILED`]
 /// attribute.
 pub const AGGREGATE: &str = "aggregate";
-/// The counter of events a process manager skipped: one per event of a
-/// type that may not start an instance, for a correlation with none.
-pub const PM_SKIPPED: &str = "angzarr.pm_skipped";
-/// The process manager that skipped the event, a [`PM_SKIPPED`] attribute.
-pub const PROCESS_MANAGER: &str = "process_manager";
-/// The skipped event's type, a [`PM_SKIPPED`] attribute.
-pub const EVENT_TYPE: &str = "event_type";
 /// The counter of publishes given up: one per publish of a step's
 /// committed events that still failed at its last attempt.
 pub const PUBLISH_FAILED: &str = "angzarr.publish_failed";
@@ -83,11 +75,6 @@ pub trait Metrics: Send + Sync {
     /// one, one more than its trigger's for a produced one.
     fn causation_depth(&self, aggregate: &str, depth: u32);
 
-    /// `process_manager` skipped an event of `event_type`: its
-    /// correlation has no instance, and the type may not start one
-    /// (`ANGZARR_REASON_PM_NO_INSTANCE`).
-    fn pm_skipped(&self, process_manager: &str, event_type: &str);
-
     /// A publish of committed events of a stream of `aggregate` was given
     /// up, failing with `reason` (the broker's code) at its last attempt.
     fn publish_failed(&self, aggregate: &str, reason: &str);
@@ -116,10 +103,6 @@ pub enum Measure {
     CausationDepth {
         aggregate: String,
         depth: u32,
-    },
-    PmSkipped {
-        process_manager: String,
-        event_type: String,
     },
     PublishFailed {
         aggregate: String,
@@ -178,16 +161,6 @@ impl Recorder {
             _ => None,
         });
         depths.collect()
-    }
-
-    /// How many events of `event_type` `process_manager` skipped.
-    pub fn skipped(&self, process_manager: &str, event_type: &str) -> u64 {
-        let held = self.held();
-        let counted = held.iter().filter(|measure| {
-            matches!(measure, Measure::PmSkipped { process_manager: p, event_type: e }
-                if p == process_manager && e == event_type)
-        });
-        counted.count() as u64
     }
 
     /// How many publishes of `aggregate`'s events were given up failing
@@ -259,13 +232,6 @@ impl Metrics for Recorder {
         });
     }
 
-    fn pm_skipped(&self, process_manager: &str, event_type: &str) {
-        self.keep(Measure::PmSkipped {
-            process_manager: process_manager.to_string(),
-            event_type: event_type.to_string(),
-        });
-    }
-
     fn publish_failed(&self, aggregate: &str, reason: &str) {
         self.keep(Measure::PublishFailed {
             aggregate: aggregate.to_string(),
@@ -305,8 +271,6 @@ impl Metrics for Unmeasured {
 
     fn causation_depth(&self, _aggregate: &str, _depth: u32) {}
 
-    fn pm_skipped(&self, _process_manager: &str, _event_type: &str) {}
-
     fn publish_failed(&self, _aggregate: &str, _reason: &str) {}
 
     fn serve_failed(&self, _subscription: &str, _reason: &str) {}
@@ -327,9 +291,9 @@ mod otel {
     use opentelemetry::KeyValue;
 
     use super::{
-        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, EVENT_TYPE, HANDLER_HALTED,
-        PM_SKIPPED, PROCESS_MANAGER, PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE,
-        RELAUNCH_FAILED, SERVE_FAILED, SUBSCRIPTION,
+        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, HANDLER_HALTED,
+        PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED, SERVE_FAILED,
+        SUBSCRIPTION,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -342,7 +306,6 @@ mod otel {
     pub struct OpenTelemetry {
         refusals: Counter<u64>,
         depth: Histogram<u64>,
-        skipped: Counter<u64>,
         unpublished: Counter<u64>,
         unserved: Counter<u64>,
         halted: Gauge<u64>,
@@ -360,12 +323,6 @@ mod otel {
                 depth: meter
                     .u64_histogram(CAUSATION_DEPTH)
                     .with_description("the causation depth of each input taken, per aggregate")
-                    .build(),
-                skipped: meter
-                    .u64_counter(PM_SKIPPED)
-                    .with_description(
-                        "events a process manager skipped for want of an instance, per process manager and event type",
-                    )
                     .build(),
                 unpublished: meter
                     .u64_counter(PUBLISH_FAILED)
@@ -411,14 +368,6 @@ mod otel {
         fn causation_depth(&self, aggregate: &str, depth: u32) {
             let attributes = [KeyValue::new(AGGREGATE, aggregate.to_string())];
             self.depth.record(u64::from(depth), &attributes);
-        }
-
-        fn pm_skipped(&self, process_manager: &str, event_type: &str) {
-            let attributes = [
-                KeyValue::new(PROCESS_MANAGER, process_manager.to_string()),
-                KeyValue::new(EVENT_TYPE, event_type.to_string()),
-            ];
-            self.skipped.add(1, &attributes);
         }
 
         fn publish_failed(&self, aggregate: &str, reason: &str) {
@@ -496,10 +445,6 @@ mod otel {
 
         fn causation_depth(&self, aggregate: &str, depth: u32) {
             GlobalOpenTelemetry::measure(|on| on.causation_depth(aggregate, depth));
-        }
-
-        fn pm_skipped(&self, process_manager: &str, event_type: &str) {
-            GlobalOpenTelemetry::measure(|on| on.pm_skipped(process_manager, event_type));
         }
 
         fn publish_failed(&self, aggregate: &str, reason: &str) {

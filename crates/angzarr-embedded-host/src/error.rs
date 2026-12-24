@@ -204,8 +204,7 @@ pub enum HostError {
 }
 
 /// `kind`'s `ComponentKind` name, a `component_kind` arg's value: a
-/// `component` entry's `aggregate` is `COMPONENT_KIND_AGGREGATE`, whose
-/// kind the config does not tell from a process manager's.
+/// `component` entry's `aggregate` is `COMPONENT_KIND_AGGREGATE`.
 pub(crate) fn component_kind(kind: crate::config::ComponentKindConfig) -> &'static str {
     use crate::config::ComponentKindConfig as Config;
     use angzarr_proto::v1::ComponentKind;
@@ -485,7 +484,7 @@ fn component_samples() -> Vec<HostError> {
         HostError::DescriptorChanged {
             aggregate: d(),
             registered: "COMPONENT_KIND_AGGREGATE".to_string(),
-            described: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+            described: "COMPONENT_KIND_POLICY".to_string(),
         },
         HostError::ExitStatus {
             component: d(),

@@ -1,8 +1,8 @@
 use angzarr_proto::v1::angzarr_dead_letter::Payload;
 use angzarr_proto::v1::{
     command_page, fact_page, AngzarrDeadLetter, ClientProvenance, CommandBook, CommandPage,
-    ComponentKind, Cover, EventBook, FactOrigin, FactPage, Produced, ReadinessCondition,
-    ReferenceBook, UndecodablePayload,
+    ComponentKind, Cover, DeleteStreamRequest, EventBook, FactOrigin, FactPage, Produced,
+    ReadinessCondition, ReferenceBook,
 };
 
 use super::{Against, CountsAgainst, HeldCovers, Holds, LetterCount, LetterCounts};
@@ -43,14 +43,12 @@ fn fact(provenance: fact_page::Provenance) -> Payload {
     })
 }
 
-/// Why: DEGRADED is failing as a receiver: an event or a refusal a
-/// handler failed on counts against the handler that kept it.
+/// Why: DEGRADED is failing as a receiver: an event a handler failed on
+/// counts against the handler that kept it.
 #[test]
 fn a_receivers_letter_counts_against_its_source_component() {
     let events = letter("summary", Payload::RejectedEvents(EventBook::default()));
-    let refusal = letter("fulfil", Payload::RejectedRefusal(Box::default()));
     assert_eq!(events.counts_against(), Some(Against::Receiver("summary")));
-    assert_eq!(refusal.counts_against(), Some(Against::Receiver("fulfil")));
 }
 
 /// Why: UNDELIVERED is the sender's, never the destination's: a produced
@@ -69,39 +67,16 @@ fn a_produced_command_or_fact_counts_against_its_sender_not_its_destination() {
     assert_eq!(fact.counts_against(), Some(Against::Sender("to-ledger")));
 }
 
-/// Why: an outbox entry whose bytes do not decode is its producer's
-/// undelivered output (decision 14.160): it counts against
-/// `undecodable.component`, whatever the letter's source_component, and
-/// one naming no component counts against none.
-#[test]
-fn an_undecodable_outbox_entry_counts_against_its_producer_as_sender() {
-    let undecodable = |component: &str| {
-        Payload::Undecodable(UndecodablePayload {
-            component: component.to_string(),
-            ..UndecodablePayload::default()
-        })
-    };
-    let entry = letter("someone-else", undecodable("to-inventory"));
-    assert_eq!(
-        entry.counts_against(),
-        Some(Against::Sender("to-inventory"))
-    );
-    assert_eq!(
-        letter("to-inventory", undecodable("")).counts_against(),
-        None
-    );
-    let counts = LetterCounts::tally([&entry]);
-    assert_eq!(counts.of("to-inventory").undelivered_outputs, 1);
-}
-
 /// Why: a client's command and an external fact were sent by no
-/// component: their letters count against none.
+/// component, and a delete names none: their letters count against none.
 #[test]
-fn a_clients_command_or_an_external_fact_counts_against_no_component() {
+fn a_clients_command_an_external_fact_or_a_delete_counts_against_no_component() {
     let client = command_page::Provenance::Client(ClientProvenance::default());
     let external = fact_page::Provenance::External(FactOrigin::default());
     assert_eq!(letter("order", command(client)).counts_against(), None);
     assert_eq!(letter("order", fact(external)).counts_against(), None);
+    let delete = Payload::RejectedDelete(DeleteStreamRequest::default());
+    assert_eq!(letter("order", delete).counts_against(), None);
     assert_eq!(AngzarrDeadLetter::default().counts_against(), None);
 }
 

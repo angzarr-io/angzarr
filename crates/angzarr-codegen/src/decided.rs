@@ -15,7 +15,7 @@ use crate::model::{Component, Input};
 use crate::rust::{ident, root};
 
 /// Every input's emits enum, the aggregate's root type and each input's
-/// sending impls, for an aggregate or a process manager.
+/// sending impls.
 pub(crate) fn items(component: &Component) -> TokenStream {
     let mut items = root_type(component);
     for input in &component.inputs {

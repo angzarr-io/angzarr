@@ -186,7 +186,6 @@ async fn the_app_is_served_handle_end_edition_reads_and_subscribe() {
     let subscription = SubscribeRequest {
         target: Some(subscribe_request::Target::Stream(StreamFrom {
             cover: Some(cover(3)),
-            ..StreamFrom::default()
         })),
     };
     let mut followed = streams
@@ -284,7 +283,6 @@ async fn reads_and_subscriptions_hand_current_shapes() {
     let subscription = SubscribeRequest {
         target: Some(subscribe_request::Target::Stream(StreamFrom {
             cover: Some(cover(1)),
-            ..StreamFrom::default()
         })),
     };
     let mut followed = streams

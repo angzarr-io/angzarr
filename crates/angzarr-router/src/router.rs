@@ -1,9 +1,9 @@
 //! Router: the one component of one business process (owner ruling: one
 //! coordinator, one component, one business process). A component is one
-//! aggregate, policy, process manager or projector. A reactor and an
-//! ingester (decision 14.173) are handed to the runtime that runs them. It
-//! upcasts nothing: the coordinator upcasts every payload and event through the component's
-//! upcaster sidecar before the router sees it (decision 14.39).
+//! aggregate, policy or projector. A reactor and an ingester (decision 14.173)
+//! are handed to the runtime that runs them. It upcasts nothing: the
+//! coordinator upcasts every payload and event through the component's upcaster
+//! sidecar before the router sees it (decision 14.39).
 //!
 //! [`RouterBuilder`] takes the component and validates the configuration at
 //! build time: no component is ANGZARR_REASON_NO_HANDLERS_REGISTERED (C-0060); a second
@@ -14,8 +14,6 @@
 //!
 //! - `Handle`, a command, and `Record`, a fact (decision 14.121), to the
 //!   aggregate, once the coordinator has admitted it (decision 14.42);
-//! - `Record`, the trigger or refusal its coordinator wrapped as a fact, to
-//!   the process manager (decision 14.168);
 //! - `React`, one stream's book of events, and `HandleRefusal`, one refusal of
 //!   a command it sent, to the policy;
 //! - `Project`, one stream's run, to the projector.
@@ -32,7 +30,6 @@ use crate::cpb;
 use crate::error::{AngzarrReason, CodedError};
 use crate::pb;
 use crate::policy::PolicyDispatch;
-use crate::process_manager::ProcessManagerDispatch;
 use crate::projector::ProjectorDispatch;
 use crate::send::BoxFuture;
 use crate::Deadline;
@@ -56,20 +53,6 @@ impl<S> cpb::CommandHandlerService for AggregateDispatch<S> {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(ready(AggregateDispatch::record(self, req)))
-    }
-}
-
-/// A process manager's business process serves `CommandHandlerService` and
-/// is called on `Record` only (decision 14.168), with each event its
-/// coordinator receives wrapped as a fact (`RecordTrigger`,
-/// `RecordRefusal`): it implements no `Handle`.
-impl<S> cpb::CommandHandlerService for ProcessManagerDispatch<S> {
-    fn record<'a>(
-        &'a self,
-        req: &'a cpb::RecordRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        Box::pin(ready(ProcessManagerDispatch::record(self, req)))
     }
 }
 
@@ -113,7 +96,6 @@ struct Component {
 enum Service {
     Aggregate(Box<dyn cpb::CommandHandlerService>),
     Policy(PolicyDispatch),
-    ProcessManager(Box<dyn cpb::CommandHandlerService>),
     Projector(Box<dyn cpb::ProjectorService>),
 }
 
@@ -165,16 +147,6 @@ impl RouterBuilder {
     /// Hosts a policy.
     pub fn policy(self, policy: PolicyDispatch) -> Self {
         self.component(policy.name().to_string(), Service::Policy(policy))
-    }
-
-    /// Hosts the process manager `name`: an event handler with its own
-    /// state (decision 14.118), called on `Record` only.
-    pub fn process_manager(
-        self,
-        name: impl Into<String>,
-        pm: impl cpb::CommandHandlerService + 'static,
-    ) -> Self {
-        self.component(name.into(), Service::ProcessManager(Box::new(pm)))
     }
 
     /// Hosts the projector `name`.
@@ -250,16 +222,13 @@ impl Router {
         }
     }
 
-    /// `Record`: a fact, with the aggregate (decision 14.121), or the
-    /// trigger or refusal a process manager's coordinator wrapped as one
-    /// (decision 14.168).
+    /// `Record`: a fact, with the aggregate (decision 14.121).
     pub async fn dispatch_record(
         &self,
         req: &cpb::RecordRequest,
     ) -> Result<cpb::RecordResponse, CodedError> {
         match &self.component.service {
             Service::Aggregate(aggregate) => aggregate.record(req, Deadline::NONE).await,
-            Service::ProcessManager(pm) => pm.record(req, Deadline::NONE).await,
             _ => Err(wrong_kind()),
         }
     }

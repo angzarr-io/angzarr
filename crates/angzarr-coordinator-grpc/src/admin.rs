@@ -1,14 +1,14 @@
 //! `EditionAdminService` through the gate: `EndEdition` (an administration
 //! the principal's allowlist must list, else PERMISSION_DENIED) to the
-//! command half's `end_edition`; `ForkStream`, `EndStream` and `ListEditions` are
-//! UNIMPLEMENTED with a typed status.
+//! command half's `end_edition`; `ForkStream`, `EndStream`, `DeleteStream` and
+//! `ListEditions` are UNIMPLEMENTED with a typed status.
 
 use angzarr_coordinator::{Commands, Gate, Served};
-use angzarr_proto::v1::EventRef;
+use angzarr_proto::v1::{DeleteStreamRequest, EventRef};
 use angzarr_proto_transport_distributed::v1::edition_admin_service_server::EditionAdminService;
 use angzarr_proto_transport_distributed::v1::{
-    EndEditionRequest, EndStreamRequest, ForkStreamRequest, ListEditionsRequest,
-    ListEditionsResponse,
+    DeleteStreamResponse, EndEditionRequest, EndStreamRequest, EndStreamResponse,
+    ForkStreamRequest, ListEditionsRequest, ListEditionsResponse,
 };
 use tonic::{Request, Response, Status};
 
@@ -32,8 +32,15 @@ where
     async fn end_stream(
         &self,
         _request: Request<EndStreamRequest>,
-    ) -> Result<Response<EventRef>, Status> {
+    ) -> Result<Response<EndStreamResponse>, Status> {
         Err(unimplemented("end_stream"))
+    }
+
+    async fn delete_stream(
+        &self,
+        _request: Request<DeleteStreamRequest>,
+    ) -> Result<Response<DeleteStreamResponse>, Status> {
+        Err(unimplemented("delete_stream"))
     }
 
     async fn list_editions(

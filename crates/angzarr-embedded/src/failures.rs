@@ -11,20 +11,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use angzarr_ports::{CommitSignal, CommitWait};
 
 use crate::event_handlers::Runs;
-use crate::handle::OutboxOwner;
+use crate::registry::PolicyEntry;
 
-/// What an event handler (a policy, a process manager, a projector) does
-/// once its OWN failure is dead-lettered and alerted (decision 14.163,
-/// `on_handler_failure`): its fatal bug, its retryable failure at the retry
-/// cap, its malformed output (an answer the kernel's checks refuse, an
-/// output its destination rejects as the sender's own) and its refusal
-/// callback's failure. The retry policy ([`OnRetryable`](crate::OnRetryable))
-/// applies first: a retryable failure reaches the setting only at the cap.
-/// Two failures never reach it, whatever it says: an input that does not
-/// decode (bad parsing never retries), dead-lettered and moved past; and a
-/// destination's failure of a command or fact the handler sent (its own
-/// bug, the retry cap, the race re-run cap), which moves the sender past
-/// while it reports UNDELIVERED.
+/// What an event handler (a policy, a projector) does once its OWN failure is
+/// dead-lettered and alerted (decision 14.163, `on_handler_failure`): its fatal
+/// bug, its retryable failure at the retry cap, its malformed output (an answer
+/// the kernel's checks refuse, an output its destination rejects as the
+/// sender's own) and its refusal callback's failure. The retry policy
+/// ([`OnRetryable`](crate::OnRetryable)) applies first: a retryable failure
+/// reaches the setting only at the cap. Two failures never reach it, whatever
+/// it says: an input that does not decode (bad parsing never retries),
+/// dead-lettered and moved past; and a destination's failure of a command or
+/// fact the handler sent (its own bug, the retry cap, the race re-run cap),
+/// which moves the sender past while it reports UNDELIVERED.
 ///
 /// A held stream is held by its letter: the letter the handler failed on,
 /// at the sequence its position stays on, parks it, so a restart finds it
@@ -133,10 +132,10 @@ pub struct RuntimeMemory {
     /// ([`EventHandlers`](crate::EventHandlers)), by name. Weak: their steps
     /// run through this memory.
     on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
-    /// The outbox owners (the registry's policies and process managers)
-    /// whose relay left an output owed in this runtime: each step of one
-    /// sends what it owes first ([`RuntimeMemory::owes`]), and the host's
-    /// resend sends it with no step ([`Kernel::resend_owed`](crate::Kernel::resend_owed)).
+    /// The outbox owners (the registry's policies) whose relay left an output
+    /// owed in this runtime: each step of one sends what it owes first
+    /// ([`RuntimeMemory::owes`]), and the host's resend sends it with no step
+    /// ([`Kernel::resend_owed`](crate::Kernel::resend_owed)).
     owing: Mutex<Owing>,
     /// Told each time an owner is left owing ([`RuntimeMemory::on_owing`]).
     told: Mutex<Option<OnOwing>>,
@@ -184,7 +183,7 @@ impl RuntimeMemory {
 
     /// `owner` left an output owed, marked anew; the host told
     /// ([`RuntimeMemory::on_owing`]), with no lock of the memory's held.
-    pub(crate) fn owe(&self, owner: OutboxOwner<'_>) {
+    pub(crate) fn owe(&self, owner: &PolicyEntry) {
         {
             let mut owing = self.owing();
             owing.marks += 1;

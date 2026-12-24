@@ -379,23 +379,6 @@ async fn a_refused_command_is_answered_ok_with_its_typed_refusal() {
     assert!(read[0].pages.is_empty(), "nothing was written");
 }
 
-/// C-0425: HandleAsync answers Empty, nothing of the decision; the command
-/// is processed (here, before the answer: the endpoint's choice).
-#[tokio::test]
-async fn handle_async_answers_empty_and_the_command_is_processed() {
-    let dir = TestDir::new("handle-async");
-    let harness = serve(socket(&dir)).await;
-    let channel = support::uds(&harness.path).await;
-
-    commands(&channel)
-        .handle_async(bearing(command(6, 1), WRITER))
-        .await
-        .expect("enqueued");
-
-    let read = events(&channel, WRITER, from_sequence(6, 0)).await.unwrap();
-    assert_eq!(read[0].pages.len(), 1);
-}
-
 /// C-1069: an input that names neither provenance arm is malformed:
 /// INVALID_ARGUMENT, whichever verb carries it, and nothing is written.
 #[tokio::test]

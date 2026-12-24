@@ -80,24 +80,12 @@ name = "angzarr-build-reactors-app"
 version = "0.0.0"
 dependencies = [
  "angzarr-build",
- "angzarr-build-reactors-fulfillment-app",
  "angzarr-build-reactors-orders-app",
  "angzarr-build-reactors-payments-app",
  "angzarr-embedded",
  "angzarr-embedded-host",
  "prost",
  "tokio",
-]
-
-[[package]]
-name = "angzarr-build-reactors-fulfillment-app"
-version = "0.0.0"
-dependencies = [
- "angzarr-build",
- "angzarr-build-reactors-orders-app",
- "angzarr-build-reactors-payments-app",
- "angzarr-embedded",
- "prost",
 ]
 
 [[package]]
@@ -324,7 +312,6 @@ dependencies = [
  "cucumber",
  "file-system",
  "os",
- "prost",
  "tokio",
  "tonic",
 ]
@@ -407,7 +394,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=6197ccb460b816763aa8569ef66f3509b7fbc37f#6197ccb460b816763aa8569ef66f3509b7fbc37f"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=1fc13c2eef9713cd32d87ad409cfa269014afeaf#1fc13c2eef9713cd32d87ad409cfa269014afeaf"
 
 [[package]]
 name = "angzarr-proto"

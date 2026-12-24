@@ -557,11 +557,6 @@ pub use ::angzarr_embedded::markup::ProjectionContext;
 /// correlation, when it was recorded, rules version), the same at
 /// decide time and on replay.
 pub use ::angzarr_embedded::markup::PageContext;
-/// What a process manager rolls back with (decision 14.74): each
-/// step it completes paired, in code, with the undo that reverses
-/// it, and the rollback built from them, `Compensated`: the
-/// events it records and the undos it sends, in one write.
-pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// What a command handler fails with, one of three:
 /// `Failed::Rejected`, one of the command's typed refusals, an OK
 /// answer the caller reads from the response body;
@@ -579,22 +574,20 @@ pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
-/// Why an aggregate's or a process manager's `restore` refuses a
-/// snapshot: a diagnostic key and its args, never text.
+/// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
+/// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
 /// What a policy's reaction returns, built by value: `send` for an
 /// input naming its own stream by its `(root)` field, `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
 /// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists. A process manager's handler
-/// returns `Managed`: its own events (`record`) beside the same
-/// outputs.
-pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
+/// what the policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy, a process manager and a projector as their `Err`, since what they handle
+/// a policy and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -794,74 +787,6 @@ impl ::angzarr_embedded::Payload for LedgerCommand {
             ::angzarr_embedded::markup::type_url_of::<Raw>(),
         ]
             .to_vec()
-    }
-}
-/// What a policy sends Ledger: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
-#[derive(Clone, Debug, PartialEq)]
-pub enum LedgerOutput {
-    Post(Post),
-    Open(Open),
-    Four(Four),
-    Maybe(Maybe),
-    MaybeBoth(MaybeBoth),
-    Batch(Batch),
-    Raw(Raw),
-    Arrived(Arrived),
-    Swept(Swept),
-}
-impl ::angzarr_embedded::markup::CommandTarget for LedgerOutput {
-    const AGGREGATE: &'static str = "ledger";
-    fn command_types() -> Vec<String> {
-        vec![
-            "kinds.v1.Post".to_string(), "kinds.v1.Open".to_string(), "kinds.v1.Four"
-            .to_string(), "kinds.v1.Maybe".to_string(), "kinds.v1.MaybeBoth".to_string(),
-            "kinds.v1.Batch".to_string(), "kinds.v1.Raw".to_string()
-        ]
-    }
-}
-impl From<Post> for LedgerOutput {
-    fn from(value: Post) -> Self {
-        LedgerOutput::Post(value)
-    }
-}
-impl From<Open> for LedgerOutput {
-    fn from(value: Open) -> Self {
-        LedgerOutput::Open(value)
-    }
-}
-impl From<Four> for LedgerOutput {
-    fn from(value: Four) -> Self {
-        LedgerOutput::Four(value)
-    }
-}
-impl From<Maybe> for LedgerOutput {
-    fn from(value: Maybe) -> Self {
-        LedgerOutput::Maybe(value)
-    }
-}
-impl From<MaybeBoth> for LedgerOutput {
-    fn from(value: MaybeBoth) -> Self {
-        LedgerOutput::MaybeBoth(value)
-    }
-}
-impl From<Batch> for LedgerOutput {
-    fn from(value: Batch) -> Self {
-        LedgerOutput::Batch(value)
-    }
-}
-impl From<Raw> for LedgerOutput {
-    fn from(value: Raw) -> Self {
-        LedgerOutput::Raw(value)
-    }
-}
-impl From<Arrived> for LedgerOutput {
-    fn from(value: Arrived) -> Self {
-        LedgerOutput::Arrived(value)
-    }
-}
-impl From<Swept> for LedgerOutput {
-    fn from(value: Swept) -> Self {
-        LedgerOutput::Swept(value)
     }
 }
 /// A root of a `ledger` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
@@ -1481,22 +1406,6 @@ impl ::angzarr_embedded::Payload for AuditCommand {
     }
     fn type_urls() -> Vec<String> {
         [::angzarr_embedded::markup::type_url_of::<RunAudit>()].to_vec()
-    }
-}
-/// What a policy sends Audit: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
-#[derive(Clone, Debug, PartialEq)]
-pub enum AuditOutput {
-    RunAudit(RunAudit),
-}
-impl ::angzarr_embedded::markup::CommandTarget for AuditOutput {
-    const AGGREGATE: &'static str = "audit";
-    fn command_types() -> Vec<String> {
-        vec!["kinds.v1.RunAudit".to_string()]
-    }
-}
-impl From<RunAudit> for AuditOutput {
-    fn from(value: RunAudit) -> Self {
-        AuditOutput::RunAudit(value)
     }
 }
 /// A root of a `audit` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
@@ -2470,7 +2379,7 @@ impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<Arrived> for LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for LedgerAuditPolicySends {}
-/// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
+/// A command LedgerAuditPolicy sends: what its refusal callback is handed back.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
     RunAudit(RunAudit),
@@ -2511,84 +2420,60 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
         [::angzarr_embedded::markup::type_url_of::<RunAudit>()].to_vec()
     }
 }
-/// A typed refusal of a command LedgerAuditPolicy sends: what its one refusal callback is handed.
+/// How a command LedgerAuditPolicy sends came back: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyRefusal {
     PostRefused(PostRefused),
     Unreasoned(Unreasoned),
-}
-impl From<PostRefused> for LedgerAuditPolicyRefusal {
-    fn from(value: PostRefused) -> Self {
-        LedgerAuditPolicyRefusal::PostRefused(value)
-    }
-}
-impl From<Unreasoned> for LedgerAuditPolicyRefusal {
-    fn from(value: Unreasoned) -> Self {
-        LedgerAuditPolicyRefusal::Unreasoned(value)
-    }
-}
-impl ::angzarr_embedded::Payload for LedgerAuditPolicyRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            LedgerAuditPolicyRefusal::PostRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerAuditPolicyRefusal::Unreasoned(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            LedgerAuditPolicyRefusal::PostRefused(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            LedgerAuditPolicyRefusal::Unreasoned(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            PostRefused,
-        >(any)? {
-            return Ok(LedgerAuditPolicyRefusal::PostRefused(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            Unreasoned,
-        >(any)? {
-            return Ok(LedgerAuditPolicyRefusal::Unreasoned(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [
-            ::angzarr_embedded::markup::type_url_of::<PostRefused>(),
-            ::angzarr_embedded::markup::type_url_of::<Unreasoned>(),
-        ]
-            .to_vec()
-    }
+    /// Its target's stream has moved past the sequence the command
+    /// expected (`Outputs::send_expecting`): nothing was decided.
+    TargetMoved {
+        /// The sequence the command expected.
+        expected: ::angzarr_embedded::v1::Sequence,
+        /// The stream's next sequence, as its coordinator found it.
+        actual: ::angzarr_embedded::v1::Sequence,
+    },
 }
 impl LedgerAuditPolicyRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer the policy's refusal callback is
-    /// handed. A bug when the answer holds neither as the policy's:
-    /// the kernel hands the callback only a typed refusal of a
-    /// command the policy sent, and refuses an output it does not
-    /// send.
+    /// The command that came back and how, read from what the
+    /// policy's refusal callback is handed. A bug when it holds
+    /// neither as the policy's: the kernel hands the callback only
+    /// what came back of a command the policy sent.
     pub fn read(
         refused: &Refused,
+        by: &::angzarr_embedded::markup::RefusedBy,
     ) -> Result<(LedgerAuditPolicyCommand, LedgerAuditPolicyRefusal), Bug> {
         use ::angzarr_embedded::Payload as _;
         let command = LedgerAuditPolicyCommand::from_any(refused.command_payload())
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let refusal = LedgerAuditPolicyRefusal::from_any(refused.refusal_object())
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
+        match by {
+            ::angzarr_embedded::markup::RefusedBy::Moved { expected, actual } => {
+                Ok((
+                    command,
+                    LedgerAuditPolicyRefusal::TargetMoved {
+                        expected: *expected,
+                        actual: *actual,
+                    },
+                ))
+            }
+            ::angzarr_embedded::markup::RefusedBy::ByBusiness(refusal) => {
+                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+                    PostRefused,
+                >(refusal)
+                    .map_err(|_| Bug::new("refusal-unknown"))?
+                {
+                    return Ok((command, LedgerAuditPolicyRefusal::PostRefused(value)));
+                }
+                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+                    Unreasoned,
+                >(refusal)
+                    .map_err(|_| Bug::new("refusal-unknown"))?
+                {
+                    return Ok((command, LedgerAuditPolicyRefusal::Unreasoned(value)));
+                }
+                Err(Bug::new("refusal-unknown"))
+            }
+        }
     }
 }
 
@@ -2608,11 +2493,12 @@ impl LedgerAuditPolicyRefusal {
 /// defect, since a policy reacts to events the application's own aggregates
 /// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
 /// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`:
-/// it cannot decline.
+/// callback, required when it sends a command, takes the command that came
+/// back, a choice of exactly those commands, and why, a refusal, a choice of
+/// exactly those there can be, or that the target has moved past the sequence
+/// the command expected (a missing arm does not compile), and answers as a
+/// reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it
+/// cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(

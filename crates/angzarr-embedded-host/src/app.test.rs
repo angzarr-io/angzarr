@@ -450,8 +450,7 @@ pub(crate) mod fixtures {
     use angzarr_embedded::angzarr_router::Deadline;
     use angzarr_embedded::v1::{
         command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
-        CommandPage, ComponentDescriptor, ComponentKind, Cover, ProcessManagerDescriptor,
-        StateDescriptor, Uuid,
+        CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
     };
     use angzarr_embedded::Any;
 
@@ -495,50 +494,28 @@ pub(crate) mod fixtures {
 
     /// An aggregate's descriptor, as angzarr-build generates it.
     pub fn descriptor(name: &str) -> ComponentDescriptor {
-        descriptor_of(name, ComponentKind::Aggregate, &[])
-    }
-
-    /// An aggregate's descriptor of `kind` (an aggregate, or a process manager
-    /// started by `starting`), as angzarr-build generates it.
-    pub fn descriptor_of(
-        name: &str,
-        kind: ComponentKind,
-        starting: &[&str],
-    ) -> ComponentDescriptor {
-        let state = Some(StateDescriptor {
-            type_name: format!("test.{name}.v1.State"),
-        });
-        let aggregate = name.to_string();
-        let kind = match kind {
-            ComponentKind::ProcessManager => {
-                component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-                    aggregate,
-                    state,
-                    starting_types: starting.iter().map(|t| t.to_string()).collect(),
-                    ..ProcessManagerDescriptor::default()
-                })
-            }
-            _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                aggregate,
-                state,
-                // The tests' own command, and one of its aggregate's alone,
-                // which a policy's output names it by.
-                commands: [
-                    "test.meet.v1.Meet".to_string(),
-                    format!("test.{name}.v1.Meet"),
-                ]
-                .map(|type_name| angzarr_embedded::v1::CommandDescriptor {
-                    type_name,
-                    emits: [MET, ALONE]
-                        .iter()
-                        .map(|e| e.trim_start_matches('/').to_string())
-                        .collect(),
-                    ..Default::default()
-                })
-                .to_vec(),
-                ..AggregateDescriptor::default()
+        let kind = component_descriptor::Kind::Aggregate(AggregateDescriptor {
+            aggregate: name.to_string(),
+            state: Some(StateDescriptor {
+                type_name: format!("test.{name}.v1.State"),
             }),
-        };
+            // The tests' own command, and one of its aggregate's alone,
+            // which a policy's output names it by.
+            commands: [
+                "test.meet.v1.Meet".to_string(),
+                format!("test.{name}.v1.Meet"),
+            ]
+            .map(|type_name| angzarr_embedded::v1::CommandDescriptor {
+                type_name,
+                emits: [MET, ALONE]
+                    .iter()
+                    .map(|e| e.trim_start_matches('/').to_string())
+                    .collect(),
+                ..Default::default()
+            })
+            .to_vec(),
+            ..AggregateDescriptor::default()
+        });
         ComponentDescriptor {
             name: name.to_string(),
             rules_version: VERSION.to_string(),
@@ -552,8 +529,6 @@ pub(crate) mod fixtures {
             answer: Some(handle_response::Answer::Accepted(Accepted {
                 events: vec![any(type_url)],
                 state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
             })),
             rules_version: rules_version.to_string(),
         }
@@ -1021,8 +996,6 @@ mod parts {
                     answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                         events: vec![any(MET)],
                         state: Some(any("/test.stated.v1.State")),
-                        outputs: Vec::new(),
-                        causes: Vec::new(),
                     })),
                     rules_version: VERSION.to_string(),
                 })

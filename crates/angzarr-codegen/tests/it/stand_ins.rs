@@ -57,10 +57,8 @@ fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
     );
 }
 
-/// Each aggregate of the files gets one, its commands as `Decides` and
-/// its facts as `Ingests`; a process manager, which takes no input
-/// (decision 14.118), gets its event set alone; a policy or a projector
-/// gets none.
+/// Each aggregate of the files gets one, its commands as `Decides` and its
+/// facts as `Ingests`; a policy or a projector gets none.
 #[test]
 fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
     let source = stand_ins(&descriptors(BUYIN), BUYIN).unwrap();
@@ -75,7 +73,16 @@ fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
             "EventSource"
         ]
     );
-    assert_eq!(traits("BuyIn"), ["EventSource"], "{source}");
+    assert_eq!(
+        traits("BuyIn"),
+        [
+            "CommandTarget",
+            "EventSource",
+            "Ingests<RecordSeatRequested>",
+            "Ingests<RecordHeld>",
+            "Ingests<RecordHoldRefused>"
+        ]
+    );
     assert!(!impls(&source, "Wallet").is_empty(), "{source}");
     for policy in ["BuyInWalletPolicy", "WalletTablePolicy"] {
         assert!(impls(&source, policy).is_empty(), "{policy}:\n{source}");
@@ -158,7 +165,9 @@ fn test_a_stand_in_takes_a_policys_fact() {
     let messages = [
         "Deposit",
         "Hold",
-        "RecordBuyInRefused",
+        "RecordSeatRequested",
+        "RecordHeld",
+        "RecordHoldRefused",
         "CaptureHeld",
         "RefundCaptured",
         "JoinTable",

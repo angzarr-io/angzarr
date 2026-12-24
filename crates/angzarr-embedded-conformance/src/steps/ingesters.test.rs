@@ -158,13 +158,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is halted, and "(\w+)" is not recorded$"#,
-        |w, c| {
-            halted(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
         r#"^it is refused with (ANGZARR_REASON_\w+) naming "(\w+)"$"#,
         |w, c| {
             refused(w, c.arg(0), c.arg(1));
@@ -712,19 +705,6 @@ async fn parked(w: &mut Coordinator, feed: String, name: String, past: String, u
         Vec::<String>::new(),
         "{unrecorded}"
     );
-}
-
-/// The ingester reported itself halted (none of its feeds is read), and
-/// `unrecorded` reached no stream.
-fn halted(w: &mut Coordinator, name: String, unrecorded: String) {
-    named(w, &name);
-    let reports = &w.ingesters.reports;
-    assert!(
-        reports.iter().any(|r| matches!(r, Seen::Halted)),
-        "{reports:?}"
-    );
-    let written = recorded(w, &unrecorded);
-    assert_eq!(written, Vec::<String>::new(), "{unrecorded}");
 }
 
 fn refused(w: &mut Coordinator, reason: String, command: String) {

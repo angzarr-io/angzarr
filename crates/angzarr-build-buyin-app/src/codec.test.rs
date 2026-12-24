@@ -10,11 +10,10 @@ use std::sync::Arc;
 
 use crate::domain::{BuyInStarted, Deposited, Seated};
 
-/// Each package's event, of every kind of component (an aggregate's, a
-/// process manager's), decodes to its domain type and encodes to the
+/// Each aggregate's event decodes to its domain type and encodes to the
 /// bytes it came from: the codec is a faithful bridge, never a re-shaping.
 #[test]
-fn test_the_generated_codec_knows_every_components_events_as_their_domain_types() {
+fn test_the_generated_codec_knows_every_aggregates_events_as_their_domain_types() {
     let codec = crate::codec();
     let deposited = Deposited { cents: 30 };
     let any = pack_message(&deposited);
@@ -25,7 +24,7 @@ fn test_the_generated_codec_knows_every_components_events_as_their_domain_types(
         pack_message(&BuyInStarted::default()),
         pack_message(&Seated::default()),
     ] {
-        let decoded = codec.decode(&any).expect("each component's event is known");
+        let decoded = codec.decode(&any).expect("each aggregate's event is known");
         assert_eq!(codec.encode(&decoded).expect("encodes"), any);
     }
     assert_eq!(

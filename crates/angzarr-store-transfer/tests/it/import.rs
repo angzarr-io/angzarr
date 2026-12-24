@@ -9,8 +9,8 @@ use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
 use angzarr_ports::angzarr_proto::v1::{
-    AngzarrDeadLetter, Diagnostic, EventMeta, EventPage, EventRef, FactOrigin, Sequence, Snapshot,
-    UndecodablePayload,
+    AngzarrDeadLetter, Cover, Diagnostic, EventMeta, EventPage, FactOrigin, FactPage,
+    ReferenceBook, Sequence, Snapshot,
 };
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::contract::put_snapshot;
@@ -1171,35 +1171,35 @@ async fn a_target_beside_no_failure_is_refused() {
     }
 }
 
-/// The letter of an outbox entry whose bytes do not decode, written with
-/// no trigger on record: kept at the no-origin place, at the entry's id.
+/// The letter of an ingester's fact that names no root: kept at the
+/// no-origin place, at the fact's id.
 fn no_origin_letter() -> DeadLetter {
     DeadLetter {
         stream: NO_ORIGIN.to_cover(),
         at: DeadLetterAt::Command(uuid(9)),
         letter: AngzarrDeadLetter {
-            payload: Some(Payload::Undecodable(UndecodablePayload {
-                payload: Some(origin("as-held")),
-                origin: Some(EventRef::default()),
-                component: "policy".to_string(),
+            payload: Some(Payload::RejectedFact(ReferenceBook {
+                cover: Some(Cover::default()),
+                page: Some(FactPage {
+                    payload: Some(origin("as-held")),
+                    ..FactPage::default()
+                }),
             })),
             why: Some(Why::Reason(Diagnostic::with_text_args(
                 "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
-                [("why".to_string(), "undecodable".to_string())],
+                [("why".to_string(), "no root".to_string())],
             ))),
-            source_component: "policy".to_string(),
+            source_component: "carrier".to_string(),
             ..AngzarrDeadLetter::default()
         },
     }
 }
 
-/// WHY: a letter about no stream (decision 14.160) is kept at
-/// angzarr-ports' `NO_ORIGIN`, the cover with no aggregate and the nil
-/// root, and its letter holds the `undecodable` payload: a file that
-/// could not say either would refuse, or drop, the one letter that says
-/// an outbox entry was lost. It is written under that cover, counted by
-/// the end under it, and lands at its place with its id, the store
-/// exporting back to its bytes.
+/// WHY: a letter about no stream is kept at angzarr-ports' `NO_ORIGIN`, the
+/// cover with no aggregate and the nil root: a file that could not say so would
+/// refuse, or drop, the one letter that holds the fact. It is written under
+/// that cover, counted by the end under it, and lands at its place with its id,
+/// the store exporting back to its bytes.
 #[tokio::test]
 async fn a_letter_about_no_stream_crosses_with_the_store() {
     let source = MemoryStore::new();
@@ -1213,10 +1213,7 @@ async fn a_letter_about_no_stream_crosses_with_the_store() {
         json!({"value": "AAAAAAAAAAAAAAAAAAAAAA=="}),
         "the nil root"
     );
-    assert_eq!(
-        letter["letter"]["undecodable"]["component"],
-        json!("policy")
-    );
+    assert_eq!(letter["letter"]["sourceComponent"], json!("carrier"));
     let target = MemoryStore::new();
     let report = import(&target, &pool(), original.as_slice()).await.unwrap();
     assert_eq!(report.imported.dead_letters, 1);
@@ -1303,7 +1300,7 @@ fn garbled() -> Any {
 /// cannot rebuild: the owner ruled it is written raw (its `type_url`, its
 /// bytes in base64, marked undecodable), never failing the export nor
 /// dropped, and an import lands it byte for byte. Here on a page's event
-/// and in an undecodable outbox entry's letter.
+/// and in a rejected fact's letter.
 #[tokio::test]
 async fn an_undecodable_payload_crosses_raw_byte_for_byte() {
     let source = MemoryStore::new();
@@ -1313,10 +1310,13 @@ async fn an_undecodable_payload_crosses_raw_byte_for_byte() {
         .await
         .unwrap();
     let mut letter = no_origin_letter();
-    let Some(Payload::Undecodable(entry)) = &mut letter.letter.payload else {
-        panic!("an undecodable entry");
+    let Some(Payload::RejectedFact(fact)) = &mut letter.letter.payload else {
+        panic!("a rejected fact");
     };
-    entry.payload = Some(garbled());
+    fact.page = Some(FactPage {
+        payload: Some(garbled()),
+        ..FactPage::default()
+    });
     keep(&source, std::slice::from_ref(&letter)).await;
     let original = exported(&source).await;
     let records = lines(&original);
@@ -1328,7 +1328,10 @@ async fn an_undecodable_payload_crosses_raw_byte_for_byte() {
     let kept_letter = (records.iter())
         .find_map(|r| r.get("deadLetter"))
         .expect("the letter");
-    assert_eq!(kept_letter["letter"]["undecodable"]["payload"], raw);
+    assert_eq!(
+        kept_letter["letter"]["rejectedFact"]["page"]["payload"],
+        raw
+    );
     let target = MemoryStore::new();
     import(&target, &pool(), original.as_slice()).await.unwrap();
     let read = target.read(stream(), 0, None).await.unwrap().pages;

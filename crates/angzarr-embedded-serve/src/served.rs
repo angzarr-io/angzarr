@@ -24,9 +24,7 @@ type Sample = Arc<dyn Fn() -> Sampled + Send + Sync>;
 /// each sampled afresh by the application's sampler and run under the
 /// App's own retries and wait. Each aggregate is served at its exposure
 /// ([`App::exposure`]), so the edge refuses one not exposed to where a
-/// request arrived as it refuses one nobody serves. `HandleAsync` answers
-/// UNIMPLEMENTED: the embedded runtime queues no command (its conformance
-/// tag `divergence_in_process_chain`), so nothing can enqueue one.
+/// request arrived as it refuses one nobody serves.
 pub struct ServedApp<R: Stores> {
     app: Arc<App<R>>,
     sample: Sample,

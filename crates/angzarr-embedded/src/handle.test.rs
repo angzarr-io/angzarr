@@ -198,33 +198,16 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
         &[("command_type", "/toy.ledger.cmd.v1.Record")],
     );
     crate::toys::assert_letter(&letter, crate::v1::ComponentKind::Policy, &why, 0);
-    // The callback's request: the command as delivered, its stamp whole.
-    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(request)) = &letter.payload
+    // The trigger's events, whose replay runs the whole step again.
+    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(trigger)) = &letter.payload
     else {
-        panic!("the refusal callback's request: {letter:?}");
+        panic!("the trigger's events: {letter:?}");
     };
-    let trigger = request.trigger.as_ref().expect("the trigger's book");
     assert_eq!(trigger.cover.as_ref(), Some(&cover("account", 1)));
     assert!(
         trigger.pages.iter().any(|page| page.plain_sequence() == 2),
         "the triggering deposit: {trigger:?}"
     );
-    let refusal = request.refusal.as_ref().expect("the typed refusal");
-    assert_eq!(crate::type_name(&refusal.type_url), "toy.v1.ToyRefusal");
-    assert_eq!(request.instance, None, "a policy's: no instance");
-    let refused = request.command.as_ref().expect("the refused command");
-    let page = refused.page.as_ref().expect("its page");
-    assert!(page.command_id.is_some(), "its id: {refused:?}");
-    assert!(
-        page.correlation_id.is_some(),
-        "its correlation: {refused:?}"
-    );
-    let Some(crate::v1::command_page::Provenance::Produced(produced)) = &page.provenance else {
-        panic!("produced: {refused:?}");
-    };
-    assert!(produced.causation.is_some(), "its trigger: {refused:?}");
-    assert_eq!(produced.component, "bookkeeping");
-    assert_eq!(refused.cover.as_ref(), Some(&ledger_cover()));
     assert_eq!(letter.source_component, "bookkeeping");
     assert_eq!(
         position(&store, "bookkeeping", &cover("account", 1)),
@@ -648,7 +631,11 @@ fn a_hand_written_policy_translates_no_refusal() {
         event_ref(cover("account", 1), 2),
         EventMeta::default(),
     );
-    let answer = crate::Policy::on_refused(&Bookkeeping, &refused);
+    let answer = crate::Policy::on_refused(
+        &Bookkeeping,
+        &refused,
+        &crate::markup::RefusedBy::ByBusiness(refused.refusal_object().clone()),
+    );
     assert_eq!(answer, Err(crate::no_refusal_handler(&refused)));
 }
 
@@ -1665,10 +1652,10 @@ fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
         .ready()
         .unwrap();
     assert_eq!(mark, [kept[0].id], "its letter parks the trigger's stream");
-    assert!(
-        matches!(kept[0].letter.at, crate::DeadLetterAt::Command(_)),
-        "keyed by the refused command's id: {:?}",
-        kept[0].letter.at
+    assert_eq!(
+        kept[0].letter.at,
+        crate::DeadLetterAt::Sequence(held),
+        "at the trigger"
     );
 }
 
@@ -2240,6 +2227,7 @@ impl crate::Policy for AnsweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
+        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         self.0.lock().unwrap().push(refused.clone());
         Ok(vec![crate::angzarr_router::policy::fact(
@@ -2274,6 +2262,7 @@ impl crate::Policy for UnansweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
+        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         let trigger = (refused.trigger().sequence.as_ref()).map_or(0, |s| s.sequence);
         let unanswerable = crate::markup::Report::new("toy-unanswerable-refusal");
@@ -3070,6 +3059,7 @@ impl crate::toys::Named for Unchecked {
         crate::toys::sends!(
             crate::toys::ledger::Record,
             crate::toys::account::cmd::Open,
+            crate::toys::account::cmd::Deposit,
             crate::toys::account::fact::PaymentReceived,
             crate::toys::account::Opened,
         )
@@ -3115,8 +3105,6 @@ struct Refusal {
     extras: std::collections::BTreeMap<String, String>,
     /// The status the bus reported it under.
     status: Option<angzarr_proto::google::rpc::Code>,
-    /// The failure the bus reported.
-    cause: coded_diagnostic::Report,
 }
 
 /// [`unchecked_refusal`] under `setting`: the position at the trigger under
@@ -3177,7 +3165,6 @@ fn unchecked_refusal_under(
         code: reason.code.clone(),
         extras: reason.flat_args().into_iter().collect(),
         status: failed.status,
-        cause: failed.cause,
     }
 }
 
@@ -3273,9 +3260,9 @@ fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug()
     assert!(
         matches!(
             &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
         ),
-        "the refusal callback's request: {letter:?}"
+        "its trigger's events: {letter:?}"
     );
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
@@ -3387,37 +3374,38 @@ fn an_undeclared_output_holds_the_position_at_its_trigger() {
     }
 }
 
-/// An output addressing its trigger's own stream refuses the whole answer
-/// (decision 14.71): ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER, naming the
-/// stream and the output's type. A refusal only the kernel makes is
-/// reported unchanged, in the router's shape: its metadata are the
-/// kernel error's args, each as text.
+/// A policy answers the very stream that triggered it: the account's
+/// opening is answered with a deposit command to that account, which it
+/// decides as any other. Guards the answer refused as the policy's bug,
+/// its trigger dead-lettered.
 #[test]
-fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
-    use coded_diagnostic::{Arg, Diagnostic as _};
-    let refused = unchecked_refusal(|source| {
-        vec![crate::angzarr_router::policy::fact(
-            source.cover.as_ref().and_then(|c| c.root.clone()),
-            crate::toys::AccountFact::PaymentReceived(1).to_any(),
-        )]
-    });
-    assert_eq!(refused.code, "ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER");
-    let stream = crate::error::cover_text(&cover("account", 1));
-    assert_eq!(
-        refused.extras.get("stream").map(String::as_str),
-        Some(stream.as_str())
-    );
-    let args = refused.cause.args();
-    for (name, value) in [
-        ("command_type", "toy.account.fact.v1.PaymentReceived"),
-        ("stream", stream.as_str()),
-    ] {
-        assert!(
-            args.iter()
-                .any(|(n, arg)| *n == name && matches!(arg, Arg::Str(t) if t == value)),
-            "the metadata {name}, as an arg: {args:?}"
-        );
-    }
+fn a_policy_commands_the_stream_that_triggered_it() {
+    let mut registry = registry();
+    registry
+        .component_policy(Unchecked::answering(|source| {
+            // The opening alone, or each deposit would answer the last.
+            let opened = source.pages.iter().any(|page| page.plain_sequence() == 0);
+            let root = source.cover.as_ref().and_then(|cover| cover.root.clone());
+            let deposit = AccountCmd::Deposit(5).to_any();
+            match opened {
+                true => vec![crate::angzarr_router::policy::command(root, deposit)],
+                false => Vec::new(),
+            }
+        }))
+        .unwrap();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let store = MemoryStore::new();
+    let open = command(cover("account", 1), AccountCmd::Open.to_any());
+    crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .handle::<Account, _>(&store, open, &at(30))
+    .ready()
+    .expect("answered");
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    let recorded = pages(&store, &cover("account", 1)).len();
+    assert_eq!(recorded, 2, "the opening, then the deposit it was answered");
 }
 
 /// Each output is delivered stamped by the kernel (decision 14.79): to the
@@ -3980,8 +3968,6 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![crate::toys::AccountEvent::Opened.to_any()],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })),
                 rules_version: "v2".to_string(),
             })
@@ -4061,66 +4047,14 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
     assert!(
         matches!(
             &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
         ),
-        "the refusal callback's request: {letter:?}"
+        "its trigger's events: {letter:?}"
     );
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
         1,
         "the opening alone"
-    );
-}
-
-/// A policy's refusal callback may send its trigger's own stream a fact,
-/// its compensation, and never a command (decision 14.71, as amended by
-/// 14.184): one is its bug, POLICY_TARGETS_ITS_TRIGGER, nothing sent and
-/// the refusal dead-lettered. Guards a policy commanding the very
-/// aggregate it reacts to by way of its refusal, a loop of its own.
-#[test]
-fn a_refusal_callbacks_command_to_its_triggers_own_stream_is_the_policys_bug() {
-    let mut registry = registry();
-    registry
-        .component_policy(Unchecked {
-            answer: |_| {
-                vec![crate::angzarr_router::policy::command(
-                    Some(ledger_root()),
-                    crate::pack(&ledger::Record {
-                        source_sequence: 0,
-                        cents: LEDGER_LIMIT + 1,
-                    }),
-                )]
-            },
-            translated: |_| {
-                Ok(cpb::ReactResponse {
-                    outputs: vec![crate::angzarr_router::policy::command(
-                        cover("account", 1).root,
-                        AccountCmd::Open.to_any(),
-                    )],
-                })
-            },
-        })
-        .unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let store = MemoryStore::new();
-    let open = command(cover("account", 1), AccountCmd::Open.to_any());
-    let _reported = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .handle::<Account, _>(&store, open, &at(30))
-    .ready();
-    let letter = crate::toys::one_letter(log.letters());
-    assert!(
-        crate::dead_letter_line(&letter).contains("ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER"),
-        "{letter:?}"
-    );
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
-        ),
-        "the refusal callback's request: {letter:?}"
     );
 }
 
@@ -4485,8 +4419,6 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![recorded.to_any()],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })),
                 rules_version: "v2".to_string(),
             })
@@ -5051,8 +4983,8 @@ fn a_store_failure_wins_a_calls_answer_else_the_first_stands() {
     assert_eq!(kept(kernel("s"), chain(down("t"))), shown(kernel("s")));
 }
 
-/// How many outputs the policies and process managers owe: written to the
-/// outbox with their position, not yet delivered (decision 14.118).
+/// How many outputs the policies owe: written to the outbox with their
+/// position, not yet delivered (decision 14.118).
 fn owed(store: &MemoryStore) -> usize {
     crate::Outbox::pending(store, usize::MAX)
         .ready()

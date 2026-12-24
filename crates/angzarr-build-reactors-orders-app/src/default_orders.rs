@@ -1,6 +1,5 @@
 //! DefaultOrders: the scaffold of `OrdersState`'s implementation, bodies
-//! written: an order records its cents, and what its fulfillment recorded
-//! on it, its payment taken or declined.
+//! written: an order records its cents, and that it is paid.
 
 use crate::domain::*;
 
@@ -23,17 +22,6 @@ impl Orders for DefaultOrders {
         Ok(OrderPaid { cents: fact.cents }.into())
     }
 
-    fn record_declined(
-        &self,
-        fact: &RecordDeclined,
-        _ctx: &Context,
-    ) -> Result<RecordDeclinedEmits, Bug> {
-        Ok(OrderDeclined {
-            reason: fact.reason.clone(),
-        }
-        .into())
-    }
-
     fn apply_order_placed(state: &mut Self, event: &OrderPlaced, _page: &PageContext<'_>) {
         state.state.cents = event.cents;
     }
@@ -41,6 +29,4 @@ impl Orders for DefaultOrders {
     fn apply_order_paid(state: &mut Self, _event: &OrderPaid, _page: &PageContext<'_>) {
         state.state.paid = true;
     }
-
-    fn apply_order_declined(_state: &mut Self, _event: &OrderDeclined, _page: &PageContext<'_>) {}
 }

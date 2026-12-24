@@ -843,16 +843,14 @@ pub async fn find_command_finds_a_commands_events_on_its_stream<S: Store>(store:
     );
 }
 
-/// A process manager is an aggregate that takes facts only, and deduplicates
-/// by the fact's id (14.31: facts in, no triggers). A fact's events
-/// carry `causation.command_id` = the fact's derived command id
+/// A fact's events carry `causation.command_id` = the fact's derived command id
 /// (`fact_command_id(external_id)`), so `find_command` is the fact lookup
 /// too: a fact retried under the same id finds the first delivery's events.
 pub async fn find_command_finds_a_retried_facts_events_by_its_id<S: Store>(store: S) {
-    let pm = main_stream("shipping", 1);
+    let s = main_stream("shipping", 1);
     append(
         &store,
-        pm,
+        s,
         0,
         &[
             fact_page(0, "order-7-paid"),
@@ -864,7 +862,7 @@ pub async fn find_command_finds_a_retried_facts_events_by_its_id<S: Store>(store
     .await
     .unwrap();
     assert_eq!(
-        store.find_command(pm, fact_id("order-7-paid")).await,
+        store.find_command(s, fact_id("order-7-paid")).await,
         Ok(vec![
             fact_page(0, "order-7-paid"),
             fact_page(1, "order-7-paid")
@@ -872,11 +870,11 @@ pub async fn find_command_finds_a_retried_facts_events_by_its_id<S: Store>(store
         "the retried fact's events, whole, its origin included"
     );
     assert_eq!(
-        store.find_command(pm, fact_id("order-8-paid")).await,
+        store.find_command(s, fact_id("order-8-paid")).await,
         Ok(vec![fact_page(3, "order-8-paid")])
     );
     assert_eq!(
-        store.find_command(pm, fact_id("order-9-paid")).await,
+        store.find_command(s, fact_id("order-9-paid")).await,
         Ok(vec![]),
         "a fact never delivered"
     );
@@ -1719,10 +1717,10 @@ pub async fn positions_are_per_handler_and_per_stream<S: Store>(store: S) {
 /// did not read. A refused mark lands nothing of its write: not its events,
 /// not its other marks.
 pub async fn a_mark_lands_only_over_the_position_it_expects<S: Store>(store: S) {
-    let own = main_stream("pmg-fulfilment", 1);
+    let own = main_stream("policy-fulfilment", 1);
     let (k, other) = (
-        key("pmg-fulfilment", main_stream("order", 1)),
-        key("pmg-fulfilment", main_stream("order", 2)),
+        key("policy-fulfilment", main_stream("order", 1)),
+        key("policy-fulfilment", main_stream("order", 2)),
     );
     put(&store, k, 3).await.unwrap();
     let stale = [mark(other, 0, 1), mark(k, 2, 4)];
@@ -4259,10 +4257,9 @@ where
 // ------------------------------------------------------------ outbox (opt-in)
 
 /// A store that keeps an outbox offers it ([`EventStore::outbox`]): a
-/// process manager's coordinator, holding the store as a plain
-/// [`Store`], finds it there, and refuses to run a process manager over a
-/// store that offers none (decision 14.118). Offered, it is the store's
-/// own: an entry written with a step is pending through it.
+/// coordinator holding the store as a plain [`Store`] finds it there.
+/// Offered, it is the store's own: an entry written with a step is pending
+/// through it.
 pub async fn a_store_keeping_an_outbox_offers_it<S>(store: S)
 where
     S: Store + Outbox,
@@ -5102,24 +5099,6 @@ where
     );
 }
 
-/// A letter about no stream, as an outbox entry that does not decode and
-/// has no trigger on record is kept (decision 14.160): at the no-origin
-/// place ([`NO_ORIGIN`]), at the entry's id, under its producer.
-pub fn no_origin_letter(entry: Uuid, producer: &str) -> DeadLetter {
-    use angzarr_proto::v1::angzarr_dead_letter::Payload;
-    use angzarr_proto::v1::UndecodablePayload;
-    let mut letter = dead_letter(NO_ORIGIN, DeadLetterAt::Command(entry), producer, 1);
-    letter.letter.payload = Some(Payload::Undecodable(UndecodablePayload {
-        payload: Some(Any {
-            type_url: "/nowhere.Undecodable".to_string(),
-            value: vec![0xff].into(),
-        }),
-        origin: Some(EventRef::default()),
-        component: producer.to_string(),
-    }));
-    letter
-}
-
 /// The ids of `kept`, in its order.
 fn ids_of(kept: &[KeptLetter]) -> Vec<LetterId> {
     kept.iter().map(|kept| kept.id).collect()
@@ -5147,7 +5126,7 @@ where
         dead_letter(b, DeadLetterAt::Sequence(3), "summary", 1),
         dead_letter(a, DeadLetterAt::Sequence(1), "summary", 2),
         dead_letter(e, DeadLetterAt::Sequence(2), "summary", 3),
-        no_origin_letter(command(4), "summary"),
+        feed_letter("summary", 4),
     ];
     for letter in &letters {
         put_dead_letters(&store, std::slice::from_ref(letter)).await;
@@ -7928,7 +7907,7 @@ where
     let mut first = kept(dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1), 5);
     first.replays.push(replay);
     first.parks = Some(s.to_cover());
-    let second = kept(no_origin_letter(command(2), "summary"), 9);
+    let second = kept(feed_letter("summary", 2), 9);
     let rows = [
         ImportRow::DeadLetter(Box::new(first.clone())),
         ImportRow::DeadLetter(Box::new(second.clone())),

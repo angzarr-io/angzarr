@@ -16,8 +16,8 @@ use super::text;
 pub enum MarkupError {
     /// A `(command)` or `(event)` names a component no message declares.
     UnknownComponent { message: String, component: String },
-    /// An aggregate's or a process manager's declared `state` names a
-    /// message the descriptor set lacks (decision 14.170).
+    /// An aggregate's declared `state` names a message the descriptor set lacks
+    /// (decision 14.170).
     UnknownState { component: String, state: String },
     /// A command's or a fact's `emits` names a message the descriptor set
     /// lacks.
@@ -37,8 +37,8 @@ pub enum MarkupError {
     },
     /// A command's `refuses` names a message the descriptor set lacks.
     UnknownRefusal { command: String, refusal: String },
-    /// A policy's `input_aggregate` names an aggregate no aggregate or
-    /// process manager owns.
+    /// A policy's `input_aggregate` names an aggregate no aggregate
+    /// component owns.
     UnownedAggregate { policy: String, aggregate: String },
     /// A component declaring no arm of its kind (`kind` 0).
     UnsupportedKind { component: String, kind: i32 },
@@ -64,7 +64,7 @@ pub enum MarkupError {
         package: String,
         aggregate_package: String,
     },
-    /// An event handler (a policy, projector or process manager; `kind` its
+    /// An event handler (a policy or projector; `kind` its
     /// `ComponentKind` name) naming no event: its sources are derived from
     /// the events it names, so it would handle nothing (C-0855).
     NoEvent { component: String, kind: String },
@@ -75,9 +75,7 @@ pub enum MarkupError {
         component: String,
         aggregate: String,
     },
-    /// An event folded by two stateful components: two aggregates naming it,
-    /// or, when no aggregate does, two process managers each naming it as
-    /// its own (C-0604).
+    /// An event folded by two aggregates (C-0604).
     EventFoldedTwice {
         event: String,
         first: String,
@@ -87,24 +85,10 @@ pub enum MarkupError {
     /// `aggregate` override on its entry: its source is unknown (the failure
     /// list of component-options.md section 4).
     EventWithoutSource { component: String, event: String },
-    /// A process manager's `starting_types` naming a type that is no event
-    /// it handles: it takes events only, so it starts from one (C-1040).
-    StartingTypeNotHandled {
-        component: String,
-        starting_type: String,
-    },
-    /// A `(command)` or `(fact)` naming a process manager, which takes
-    /// events only (C-1041, decision 14.118); `kind` is `command` or
-    /// `fact`.
-    InputToProcessManager {
-        message: String,
-        component: String,
-        kind: String,
-    },
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
-    /// A policy's or process manager's `sends` entry that is no command or
-    /// fact of an aggregate (C-1043).
+    /// A policy's `sends` entry that is no command or fact of an aggregate
+    /// (C-1043).
     SendsNotInput { component: String, sends: String },
     /// A `(commutes_with)` entry naming no event of the same aggregate
     /// (C-1049).
@@ -124,9 +108,6 @@ pub enum MarkupError {
         second: String,
         name: String,
     },
-    /// `(commutes_with)` on an event a process manager folds: conflict
-    /// modes are an aggregate's (C-1050).
-    CommutesOnProcessManager { event: String, component: String },
 }
 
 impl fmt::Display for MarkupError {
@@ -157,15 +138,12 @@ impl MarkupError {
             E::OverrideOnOwned { .. } => K::OverrideOnOwnedEvent,
             E::EventFoldedTwice { .. } => K::EventFoldedTwice,
             E::EventWithoutSource { .. } => K::EventSourceUnknown,
-            E::StartingTypeNotHandled { .. } => K::StartingTypeNotHandled,
-            E::InputToProcessManager { .. } => K::InputForProcessManager,
             E::CommandAndFact { .. } => K::CommandAndFact,
             E::ForeignRefusal { .. } | E::ForeignInput { .. } => K::OutsideAggregatePackage,
             E::SendsNotInput { .. } => K::SendsNotInput,
             E::DuplicateName { .. } => K::DuplicateComponent,
             E::CommutingNotOwn { .. } => K::CommutingNotOwnEvent,
             E::CommutingOneSided { .. } => K::CommutingOneSided,
-            E::CommutesOnProcessManager { .. } => K::CommutingOnProcessManager,
         }
     }
 }
@@ -229,15 +207,6 @@ impl MarkupError {
                 second,
             } => vec![event, first, second],
             E::EventWithoutSource { component, event } => vec![component, event],
-            E::StartingTypeNotHandled {
-                component,
-                starting_type,
-            } => vec![component, starting_type],
-            E::InputToProcessManager {
-                message,
-                component,
-                kind,
-            } => vec![message, component, kind],
             E::ForeignRefusal {
                 refusal: message,
                 package,
@@ -258,7 +227,6 @@ impl MarkupError {
                 other,
                 declaration,
             } => vec![event, other, declaration],
-            E::CommutesOnProcessManager { event, component } => vec![event, component],
         }
     }
 }
@@ -319,10 +287,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
             component: text("component"),
             event: text("event_type"),
         },
-        E::StartingTypeNotHandled {
-            component: text("component"),
-            starting_type: text("starting_type"),
-        },
         E::SendsNotInput {
             component: text("component"),
             sends: text("output_type"),
@@ -341,10 +305,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
             other: text("other_type"),
             declaration: text("declaration"),
         },
-        E::CommutesOnProcessManager {
-            event: text("event_type"),
-            component: text("component"),
-        },
     ];
     samples.extend(input_samples());
     samples
@@ -361,11 +321,6 @@ fn input_samples() -> Vec<MarkupError> {
         E::UnknownRefusal {
             command: text("message"),
             refusal: text("type_name"),
-        },
-        E::InputToProcessManager {
-            message: text("message"),
-            component: text("component"),
-            kind: text("input_kind"),
         },
         E::CommandAndFact {
             message: text("message"),

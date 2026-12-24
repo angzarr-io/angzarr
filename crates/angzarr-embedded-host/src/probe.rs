@@ -6,17 +6,16 @@
 //! without an application around it.
 //!
 //! The steps, in order ([`Step`]): launch it; wait for its gRPC health to
-//! report SERVING on the socket the host chose, within the start limit
-//! (there is no handshake line: decision 14.80); describe it, its
-//! descriptor of
-//! the kind its entry says and valid; hand it one input ([`Input`]: a
-//! command for an aggregate, a book of events for a process manager, a
-//! policy or a projector), which it must answer, not refuse; and stop it, after which it must have exited by
-//! itself, with status 0, on its stdin's end. A step that fails ends the
-//! probe: the child is stopped, and every step after it is not run. An
-//! upcaster sidecar is described, its descriptor the upcaster arm (its
-//! rules are checked against its component's once it is registered,
-//! decision 14.155), and takes no input: that step is not run for it.
+//! report SERVING on the socket the host chose, within the start limit (there
+//! is no handshake line: decision 14.80); describe it, its descriptor of the
+//! kind its entry says and valid; hand it one input ([`Input`]: a command for
+//! an aggregate, a book of events for a policy or a projector), which it must
+//! answer, not refuse; and stop it, after which it must have exited by itself,
+//! with status 0, on its stdin's end. A step that fails ends the probe: the
+//! child is stopped, and every step after it is not run. An upcaster sidecar is
+//! described, its descriptor the upcaster arm (its rules are checked against
+//! its component's once it is registered, decision 14.155), and takes no input:
+//! that step is not run for it.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -36,8 +35,7 @@ use crate::error::HostError;
 use crate::host::{socket_dir, unobserved, ChildExit, Supervisor, Up};
 use crate::output::ChildOutput;
 use crate::remote::{
-    Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
-    RemoteProjectorHandler, Timed,
+    Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, Timed,
 };
 
 /// One step of the child protocol, as the probe takes it.
@@ -73,9 +71,7 @@ pub enum Outcome {
 }
 
 /// What the probe hands the child to handle: a command for an aggregate,
-/// as its `HandleRequest`; a book of events for a process manager (a
-/// `kind = "aggregate"` entry whose child describes a process manager,
-/// handed events only, decision 14.136), a policy (its first page, the
+/// as its `HandleRequest`; a book of events for a policy (its first page, the
 /// trigger) or a projector.
 #[derive(Clone, Debug)]
 pub enum Input {
@@ -333,8 +329,7 @@ fn supervisor(
 }
 
 /// `input` handled by the child `up`, of `kind`, through the host's remote
-/// handler of that kind (a `kind = "aggregate"` child describing a process
-/// manager is one): answered, or why not (the router's error, as the
+/// handler of that kind: answered, or why not (the router's error, as the
 /// kernel carries it, or the aggregate's typed refusal,
 /// [`HostError::ProbeRefused`]). An input of another kind than the child
 /// handles is not handed ([`HostError::ProbeInput`]).
@@ -351,9 +346,8 @@ async fn handle(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Ok(up.channel.clone());
     let (name, descriptor) = (name.to_string(), up.descriptor.clone());
-    let managed = crate::host::is_process_manager(&descriptor);
     let answered = match (kind, input) {
-        (ComponentKindConfig::Aggregate, Input::Command(command)) if !managed => {
+        (ComponentKindConfig::Aggregate, Input::Command(command)) => {
             let answer = RemoteCommandHandler::new(name.clone(), descriptor, link, timed)
                 .handle(&command, Deadline::NONE)
                 .await;
@@ -368,28 +362,6 @@ async fn handle(
                 }));
             }
             answer.map(drop)
-        }
-        (ComponentKindConfig::Aggregate, Input::Events(book)) if managed => {
-            // Wrapped as its coordinator wraps a trigger (decision 14.168).
-            let trigger = angzarr_embedded::pack(&cpb::RecordTrigger {
-                trigger: Some(*book),
-            });
-            RemoteProcessManagerHandler::new(name, descriptor, link, timed)
-                .record(
-                    &cpb::RecordRequest {
-                        fact: Some(pb::ReferenceBook {
-                            page: Some(pb::FactPage {
-                                payload: Some(trigger),
-                                ..pb::FactPage::default()
-                            }),
-                            ..pb::ReferenceBook::default()
-                        }),
-                        ..cpb::RecordRequest::default()
-                    },
-                    Deadline::NONE,
-                )
-                .await
-                .map(drop)
         }
         (ComponentKindConfig::Policy, Input::Events(book)) => {
             RemotePolicyHandler::new(name, descriptor, link, timed)

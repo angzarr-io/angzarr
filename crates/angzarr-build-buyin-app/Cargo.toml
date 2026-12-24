@@ -3,7 +3,7 @@
 # buy-in fixture protos by its build.rs, its components the scaffold with
 # their bodies written. Its test (tests/it/run.rs) runs the app's binary, which
 # angzarr-embedded-host starts from angzarr.yaml beside this file, against
-# this tree's crates; its unit tests (src/*.test.rs) run the process manager
+# this tree's crates; its unit tests (src/*.test.rs) run its codec
 # through this tree's angzarr-embedded in memory.
 [package]
 name = "angzarr-build-buyin-app"

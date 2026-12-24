@@ -321,12 +321,6 @@ mod commands {
             self.coordinator.commands.handle(book).await
         }
 
-        /// ASYNC: as `handle`, to the endpoint's `handle_async`.
-        pub async fn handle_async(&self, book: CommandBook) -> Result<(), C::Failure> {
-            let book = self.admit("handle_async", book).await?;
-            self.coordinator.commands.handle_async(book).await
-        }
-
         /// SIMPLE: as `handle`, to the endpoint's `handle_sync`.
         pub async fn handle_sync(
             &self,

@@ -46,12 +46,6 @@ pub(crate) struct StepState<'a> {
 }
 
 impl<'a> StepState<'a> {
-    /// No state offered: a step of no event, or a component with none.
-    pub(crate) const NONE: StepState<'static> = StepState {
-        snapshot: None,
-        due: false,
-    };
-
     /// The snapshot the step's write carries: the state, when it is due.
     pub(crate) fn stored(self) -> Option<&'a Snapshot> {
         self.snapshot.filter(|_| self.due)

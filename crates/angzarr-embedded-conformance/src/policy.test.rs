@@ -30,7 +30,7 @@ use crate::tests::world::{package, root as root_of};
 pub(crate) enum Root {
     /// The root a scenario names.
     Named(String),
-    /// The trigger's correlation, as a policy to a process manager may.
+    /// The trigger's correlation, as a policy whose target is keyed by it may.
     TriggerCorrelation,
     /// Another root than the trigger's, a new one for each trigger: its
     /// root's text with `+`, named. A policy's React never addresses its
@@ -55,6 +55,7 @@ pub(crate) enum Arm {
 pub(crate) struct Reaction {
     pub(crate) on: String,
     pub(crate) aggregate: String,
+    /// Empty: an output with no payload.
     pub(crate) command: String,
     pub(crate) arm: Arm,
     pub(crate) root: Root,
@@ -74,11 +75,6 @@ pub(crate) enum Translation {
     Fact(String),
     /// These outputs, each a type of its `aggregate`'s package at its root.
     Outputs(Vec<Reaction>),
-    /// A fact with no payload, its Cover naming this aggregate and the
-    /// trigger's root (C-1076).
-    Empty(String),
-    /// A failure.
-    Fails(CodedError),
 }
 
 /// A policy's script, and what it was handed.
@@ -202,7 +198,10 @@ impl Reaction {
                 .map(|trigger| root_of(&format!("{trigger}+"))),
             Root::Unnamed => None,
         };
-        let payload = payload(&self.aggregate, &self.command);
+        let payload = match self.command.as_str() {
+            "" => Any::default(),
+            command => payload(&self.aggregate, command),
+        };
         let (aggregate, edition) =
             (self.covering.clone()).unwrap_or_else(|| (self.aggregate.clone(), None));
         cpb::Output {
@@ -316,19 +315,6 @@ impl PolicyService for Policy {
                         outputs: policy::caused_by(outputs, cause),
                     })
                 }
-                // For the trigger's root, of no type.
-                Some(Translation::Empty(aggregate)) => {
-                    let root = (request.trigger.as_ref())
-                        .and_then(|book| book.cover.as_ref())
-                        .and_then(|cover| cover.root.clone());
-                    let mut fact = policy::fact(root, Any::default());
-                    fact.cover.get_or_insert_default().aggregate = aggregate.clone();
-                    Ok(HandleRefusalResponse {
-                        state: None,
-                        outputs: policy::caused_by(vec![fact], cause),
-                    })
-                }
-                Some(Translation::Fails(error)) => Err(error.clone()),
             }
         })
     }
@@ -348,9 +334,6 @@ pub(crate) fn depth(page: &angzarr_embedded::v1::EventPage) -> u32 {
             Some(fact_cause::Provenance::Produced(produced)) => produced.depth,
             _ => 0,
         },
-        Some(event_meta::Causation::Event(cause)) => {
-            cause.produced.as_ref().map_or(0, |produced| produced.depth)
-        }
         None => 0,
     }
 }

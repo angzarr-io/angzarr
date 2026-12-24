@@ -1,13 +1,12 @@
-//! The context every command or fact handler is handed beside its input
-//! and rebuilt state ([`CommandContext`]), from the request the coordinator
+//! The context every command or fact handler is handed beside its input and
+//! rebuilt state ([`CommandContext`]), from the request the coordinator
 //! delivered: a command's `HandleRequest` ([`command_context`]) or a fact's
-//! `RecordRequest` ([`fact_context`]); and the context an event handler's
-//! (a policy's or a process manager's) one refusal callback is handed
-//! beside the refused command and its refusal ([`RefusalContext`]), from a
-//! HandleRefusal request's trigger book and command. Each is the full
-//! angzarr context, read-only (decision 46, Q1), withholding nothing but
-//! what is truly internal. Kernel: the component dispatchers read them, and
-//! a coordinator stamps a decision's events with its
+//! `RecordRequest` ([`fact_context`]); and the context a policy's one refusal
+//! callback is handed beside the refused command and its refusal
+//! ([`RefusalContext`]), from a HandleRefusal request's trigger book and
+//! command. Each is the full angzarr context, read-only (decision 46, Q1),
+//! withholding nothing but what is truly internal. Kernel: the component
+//! dispatchers read them, and a coordinator stamps a decision's events with its
 //! [`CommandContext::event_meta`].
 
 use crate::cpb;
@@ -184,9 +183,8 @@ pub fn fact_context(req: &cpb::RecordRequest) -> CommandContext {
     }
 }
 
-/// What an event handler's one refusal callback is handed beside the
-/// refused command's payload and its refusal: the full context, read-only
-/// (decision 46, Q1).
+/// What a policy's one refusal callback is handed beside the refused command's
+/// payload and its refusal: the full context, read-only (decision 46, Q1).
 #[derive(Debug, Clone, Copy)]
 pub struct RefusalContext<'a> {
     /// The triggering event the handler reacted to: its cover, sequence and

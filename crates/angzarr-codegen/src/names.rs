@@ -15,7 +15,6 @@ use crate::model;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NameKind {
     Aggregate,
-    ProcessManager,
     Policy,
     Projector,
 }
@@ -36,8 +35,7 @@ pub struct ComponentName {
     pub kind: NameKind,
     /// Its name in an application (its `component_name`).
     pub name: String,
-    /// The stream aggregate it owns: an aggregate's or a process manager's,
-    /// else empty.
+    /// The stream aggregate it owns: an aggregate's, else empty.
     pub aggregate: String,
 }
 

@@ -59,14 +59,12 @@ use crate::stream::{Head, PositionKey, Slice, StreamRef};
 /// same one by every store: [`crate::admission`] says in what order.
 #[derive(Clone, Copy, Debug)]
 pub struct Write<'a> {
-    /// The component whose rows these are: an aggregate's or a process
-    /// manager's coordinator, a policy, a projector.
+    /// The component whose rows these are: an aggregate's coordinator, a
+    /// policy, a reactor, a projector.
     pub owner: &'a str,
-    /// The step's events: ONE stream's pages at an expected length (an
-    /// aggregate's, or a process manager's on its instance's stream).
-    /// `None` for a step that writes no stream (a policy's, a projector's,
-    /// a process manager's that answered no event: marks and outbox entries
-    /// only).
+    /// The step's events: ONE stream's pages at an expected length. `None`
+    /// for a step that writes no stream (an event handler's: marks and
+    /// outbox entries only).
     pub events: Option<Append<'a>>,
     /// The owner's positions the step moves: each on a stream it consumes
     /// (any stream, in any edition), from the mark it read.
@@ -298,8 +296,7 @@ impl<'a> Write<'a> {
     }
 
     /// `owner`'s write of its marks alone: an event reader's step (a
-    /// policy's, a process manager's or a projector's) that writes nothing
-    /// else.
+    /// policy's or a projector's) that writes nothing else.
     pub fn marks(owner: &'a str, marks: &'a [Mark<'a>]) -> Write<'a> {
         Write {
             marks,
@@ -468,10 +465,9 @@ pub trait EventStore: MaybeSend + MaybeSync {
     }
 
     /// The store's transactional outbox, when it keeps one ([`Outbox`]):
-    /// what a coordinator holding the store as a plain [`Store`] relays a
-    /// process manager's outputs through, and refuses to run one without
-    /// (decision 14.118). By default none; a store that keeps an outbox
-    /// offers it (the `outbox` contract holds it to).
+    /// what a coordinator holding the store as a plain [`Store`] relays an
+    /// event handler's messages through. By default none; a store that
+    /// keeps an outbox offers it (the `outbox` contract holds it to).
     fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
         None
     }
@@ -1110,10 +1106,9 @@ impl DeadLetter {
     }
 }
 
-/// Where a letter about no stream is kept: an outbox entry whose message
-/// does not decode, written with no trigger on record (decision 14.160),
-/// has no stream of its own and none to be placed on. It is kept here, at
-/// the entry's id ([`DeadLetterAt::Command`]), under its producer: its
+/// Where a letter about no stream is kept: an ingester's fact with no root
+/// names no stream, and nothing in the store led to it. It is kept here, at
+/// the fact's id ([`DeadLetterAt::Command`]), under its ingester: its
 /// failure's identity, the no-origin form of a letter's key. No aggregate
 /// is named `""`, so no stream's letters are ever these.
 pub const NO_ORIGIN: StreamRef<'static> = StreamRef::main("", Uuid::nil());

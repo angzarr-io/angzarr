@@ -27,12 +27,12 @@ pub enum Executed<'a, E> {
 }
 
 impl<D: Aggregate> Stream<D> {
-    /// [`check`], identify, admit `book` (a command's or a fact's) against
-    /// this stream's own events (deduplication, a process manager's start
-    /// rule), check its expected sequence, dispatch it through the router
-    /// (awaited), and fold what it decided on. A book for another aggregate is
-    /// [`KernelError::WrongAggregate`]; one for another stream of it, or at
-    /// another head, is ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`.
+    /// [`check`], identify, admit `book` (a command's or a fact's) against this
+    /// stream's own events (deduplication), check its expected sequence,
+    /// dispatch it through the router (awaited), and fold what it decided on. A
+    /// book for another aggregate is [`KernelError::WrongAggregate`]; one for
+    /// another stream of it, or at another head, is ABORTED
+    /// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`.
     pub async fn execute(
         &mut self,
         book: impl Into<crate::check::Input>,

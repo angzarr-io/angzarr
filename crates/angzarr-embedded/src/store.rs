@@ -4,18 +4,17 @@
 //! `memory`) and a SQLite one (angzarr-store-sqlite). angzarr-embedded has no store
 //! trait of its own, and re-exports the shared ones here.
 //!
-//! **There is no unit of work.** Each handling step the kernel runs makes
-//! ONE atomic [`EventStore::write`] of its stream's events at the length
-//! the step loaded, landing whole or not at all. A write is one
-//! component's (owner-scoped): a policy's position on its source is the
-//! policy's own write, after its step's, conditional on the mark it read
-//! ([`StoreError::PositionMoved`] when another instance moved it).
-//! A race is caught by that length ([`StoreError::Conflict`]); nothing is
-//! held open between a step's reads and its write. Every write that moves
-//! a reader's position (a policy's, a process manager's, an inline
-//! projector's) is made through [`step_write`], which holds the one rule
-//! for a refused mark. A step's dedup lookup
-//! comes before its write; a snapshot that is due is in it.
+//! **There is no unit of work.** Each handling step the kernel runs makes ONE
+//! atomic [`EventStore::write`] of its stream's events at the length the step
+//! loaded, landing whole or not at all. A write is one component's
+//! (owner-scoped): a policy's position on its source is the policy's own write,
+//! after its step's, conditional on the mark it read
+//! ([`StoreError::PositionMoved`] when another instance moved it). A race is
+//! caught by that length ([`StoreError::Conflict`]); nothing is held open
+//! between a step's reads and its write. Every write that moves a reader's
+//! position (a policy's, an inline projector's) is made through [`step_write`],
+//! which holds the one rule for a refused mark. A step's dedup lookup comes
+//! before its write; a snapshot that is due is in it.
 //!
 //! **What the kernel needs of a store** is the base ports, [`Store`]: it
 //! reads snapshots, streams and positions, looks commands up, and writes,
@@ -127,26 +126,17 @@ pub(crate) enum Stepped {
     Covered,
 }
 
-/// A reader's step write (a policy's, a process manager's or an inline
-/// projector's: its events,
-/// its marks, its outbox entries, its dead letters, all `write.owner`'s),
-/// with the one rule for a refused mark:
+/// A reader's step write (a policy's or an inline projector's: its marks, its
+/// outbox entries, its dead letters, all `write.owner`'s), with the one rule
+/// for a refused mark:
 ///
 /// - landed: [`Stepped::Landed`];
 /// - refused [`StoreError::PositionMoved`] at the marks' next or past
 ///   (the greatest `next` of the write's marks): another instance did the
 ///   step, [`Stepped::Covered`]. The step's dead letters are its own
 ///   failures still, so they are kept in a write of their own;
-/// - refused [`StoreError::Conflict`] on the step's events (a process
-///   manager's, appended at a length another write moved) while the
-///   position, read after the refusal, is at that next or past: another
-///   instance did the step whole, [`Stepped::Covered`] as above. The store
-///   checks the append before the mark, so the step's events lose the race
-///   first; running the step again on the new head would only reach the
-///   same answer;
 /// - refused otherwise, a [`StoreError::PositionMoved`] short of the next
-///   or a [`StoreError::Conflict`] whose position is short of it included:
-///   the error, for the caller to re-read and run again or to answer.
+///   included: the error, for the caller to re-read and run again or to answer.
 ///
 /// Every refusal for contention, covered or answered, is logged at warn
 /// ([`log::contention`]), naming `write.owner` as the component that lost.
@@ -160,7 +150,6 @@ pub(crate) async fn step_write<S: EventStore + PositionStore>(
         Err(refused) => refused,
     };
     let covered = match (refused.first(), last) {
-        (StoreError::Conflict { .. }, Some(mark)) => mark_covered(store, write.owner, mark).await?,
         (refused, Some(mark)) => refused.covers_mark(mark.next),
         (_, None) => false,
     };
@@ -174,31 +163,6 @@ pub(crate) async fn step_write<S: EventStore + PositionStore>(
     }
     write_owned_letters(store, write.dead_letters).await?;
     Ok(Stepped::Covered)
-}
-
-/// Whether `owner`'s position on `mark`'s stream, as the store holds it
-/// now, is at `mark`'s next or past: another instance did the step.
-async fn mark_covered<S: PositionStore>(
-    store: &S,
-    owner: &str,
-    mark: &Mark<'_>,
-) -> Result<bool, StoreError> {
-    let key = PositionKey {
-        handler: owner,
-        stream: mark.stream,
-    };
-    Ok(store.position(key).await?.next >= mark.next)
-}
-
-/// `advance`'s mark alone, as `advance.handler`'s step write
-/// ([`step_write`]): a reader's position past an event it is never called
-/// for (a framework meta-event, a tombstone).
-pub(crate) async fn step_mark<S: EventStore + PositionStore>(
-    store: &S,
-    advance: &Advance<'_>,
-) -> Result<Stepped, StoreError> {
-    let marks = [advance.mark()?];
-    step_write(store, Write::marks(advance.handler, &marks)).await
 }
 
 /// Write `letters` as their components' own: one write per component,
@@ -710,57 +674,29 @@ impl<S: Store> StorePort<'_, S> {
         let sources = sources.iter().map(String::as_str);
         angzarr_ports::held_by_marks(letters, handler, sources).await
     }
-    /// A process manager's step's one write (decision 14.118): `owner`'s
-    /// events `pages` appended to its instance's stream at `expected`, with
-    /// the state they leave it in as [`StorePort::write`] writes one, its
-    /// position moved as `mark` says (conditional on the position its run
-    /// holds; none for its refusal callback's answer, whose trigger it is
-    /// already past) and its outputs put in the outbox, all of it or none,
-    /// as [`step_write`] makes it ([`Stepped::Covered`] when another
-    /// instance did the step); once it lands, the pages published (when
-    /// the kernel publishes).
-    pub(crate) async fn write_managed(
+
+    /// A policy's step's one write: `owner`'s position moved as `mark` says
+    /// (conditional on the position its run holds) and its outputs put in
+    /// the `outbox`, all of it or none, as [`step_write`] makes it
+    /// ([`Stepped::Covered`] when another instance did the step).
+    pub(crate) async fn write_step(
         &mut self,
         owner: &str,
-        (stream, expected, pages, state): (&Cover, u64, &[EventPage], StepState<'_>),
-        mark: Option<&Advance<'_>>,
-        (outbox, claimed): (&[OutboxEntry], &[angzarr_ports::Uuid]),
+        mark: &Advance<'_>,
+        outbox: &[OutboxEntry],
     ) -> Result<Stepped, StoreError> {
-        let marks = match mark {
-            Some(mark) => vec![mark.mark()?],
-            None => Vec::new(),
-        };
-        let events = match pages.is_empty() {
-            true => None,
-            false => Some(Append {
-                stream: StreamRef::try_from(stream)?,
-                expected,
-                pages,
-                snapshot: state.stored(),
-            }),
-        };
+        let marks = [mark.mark()?];
         let write = Write {
-            events,
             marks: &marks,
             outbox,
-            claimed,
             ..Write::by(owner)
         };
-        let staged = std::mem::take(&mut self.staged);
-        let stepped = step_write(self.store, write).await?;
-        if matches!(stepped, Stepped::Landed) {
-            self.keep_typed(stream, pages, &staged);
-            self.keep_state(stream, state.snapshot);
-            // Committed: the write stands whatever the publish answers.
-            self.published(stream, pages).await;
-        }
-        Ok(stepped)
+        step_write(self.store, write).await
     }
 
     /// Clear `owner`'s outbox entry `id`, its step done, with the dead
     /// letters the step raised, placed at `trigger` where a letter names no
-    /// place of its own (the entry's own letter, when it does not decode,
-    /// at `id`): another component's each in its own write first,
+    /// place of its own: another component's each in its own write first,
     /// so a crash between leaves the entry pending, never a step cleared
     /// without its letter (a letter is keyed by its place: written again,
     /// it is the one letter). With no letter of `owner`'s own to keep, the
@@ -777,7 +713,7 @@ impl<S: Store> StorePort<'_, S> {
         (trigger, park): (Option<(&Cover, u64)>, Option<&Cover>),
         claim: bool,
     ) -> Result<(), StoreError> {
-        let letters = self.letters.place_entry(trigger, Some(*id));
+        let letters = self.letters.place(trigger);
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
             (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
         write_owned_letters(self.store, &others).await?;

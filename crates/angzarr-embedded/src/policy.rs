@@ -38,15 +38,16 @@
 use std::sync::Arc;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
+use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
     EventBook, EventMeta, EventPage, EventRef, FactPage, Produced, ReferenceBook, RefusedCommand,
-    Sequence, TargetMoved, Uuid,
+    Sequence, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, Bug, CodedError};
-use angzarr_router::policy::{PolicyDispatch, RefusalContext};
+use angzarr_router::policy::{PolicyDispatch, RefusalContext, Refused as RefusedBy};
 use angzarr_router::EventMetaExt as _;
 
 use super::aggregate::Aggregate;
@@ -106,44 +107,19 @@ impl coded_diagnostic::Diagnostic for FactExpectsSequence {
     }
 }
 
-/// What an event handler's outputs are held to: its name, its `sends`
+/// What an event handler's outputs are held to: its name, its ``sends`
 /// (decision 14.126), the full names of the commands and facts it may
-/// send, and whether this answer may go to its trigger's own stream.
+/// send.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Declared<'a> {
     pub(crate) name: &'a str,
     pub(crate) sends: &'a [String],
-    pub(crate) own_stream: OwnStream,
 }
 
-/// What an event handler's answer may send its trigger's own stream.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum OwnStream {
-    /// Nothing: a policy's React (decision 14.71).
-    Nothing,
-    /// A fact, never a command: a policy's refusal callback, whose
-    /// compensation goes there.
-    Facts,
-    /// Either: a reactor's and a process manager's (decision 14.184).
-    Anything,
-}
-
-impl OwnStream {
-    /// Whether `body` may go there.
-    fn takes(self, body: &OutputBody) -> bool {
-        match self {
-            OwnStream::Nothing => false,
-            OwnStream::Facts => matches!(body, OutputBody::Fact(_)),
-            OwnStream::Anything => true,
-        }
-    }
-}
-
-/// An event handler's `outputs`, a policy's, a reactor's or a process
-/// manager's, for one trigger or one refusal alike, checked and addressed
-/// by the kernel (decisions 14.42 and 14.179): the one addressing of an
-/// output. One failure refuses the whole answer as the handler's bug,
-/// INTERNAL:
+/// An event handler's `outputs`, a policy's or a reactor's, for one trigger or
+/// one refusal alike, checked and addressed by the kernel (decisions 14.42 and
+/// 14.179): the one addressing of an output. One failure refuses the whole
+/// answer as the handler's bug, INTERNAL:
 /// - **body**: a command or a fact, with its payload, a fact expecting no
 ///   sequence ([`FactExpectsSequence`]);
 /// - **root**: its Cover's, 16 bytes (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
@@ -154,15 +130,13 @@ impl OwnStream {
 ///   naming no type is not the declaration's to judge: its destination
 ///   refuses it as one no handler takes (C-1076);
 /// - **aggregate**: one is known
-///   (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`);
-/// - **own stream**: whether its declaration lets one go there
-///   (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`; decision 14.71).
+///   (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`).
 ///
-/// Each passes as the stream it is for, with its body. Of its Cover only
-/// the root is the handler's: the aggregate is the one here whose
-/// declaration takes its type ([`Catalog::taker`]), and the Cover's own
-/// only for a type nothing here declares (decision 14.187); the edition is
-/// the `trigger` stream's.
+/// Its trigger's own stream is a destination as any other. Each passes as the
+/// stream it is for, with its body. Of its Cover only the root is the
+/// handler's: the aggregate is the one here whose declaration takes its type
+/// ([`Catalog::taker`]), and the Cover's own only for a type nothing here
+/// declares (decision 14.187); the edition is the `trigger` stream's.
 pub(crate) fn addressed(
     declared: Declared<'_>,
     catalog: &Catalog,
@@ -203,13 +177,7 @@ fn address(
         let reason = AngzarrReason::PolicyCommandUnknownAggregate;
         return Err(refused(reason, (args::AGGREGATE, aggregate)));
     }
-    let cover = cover_in(&aggregate, trigger, &root);
-    let own = cover.aggregate == trigger.aggregate && cover.root == trigger.root;
-    if own && !declared.own_stream.takes(&body) {
-        let stream = (args::STREAM, super::error::cover_text(&cover));
-        return Err(refused(AngzarrReason::PolicyTargetsItsTrigger, stream));
-    }
-    Ok((cover, body))
+    Ok((cover_in(&aggregate, trigger, &root), body))
 }
 
 /// An output's `body` with the sequence it expects: one with neither arm
@@ -277,9 +245,7 @@ pub trait CommandTarget: 'static {
     /// ambiguous where both traits are in scope.
     const AGGREGATE: &'static str;
 
-    /// The full names (`"pkg.v1.Deposit"`) of the commands it decides:
-    /// what a compensation's undo is held to, never one of them (decision
-    /// 14.83).
+    /// The full names (`"pkg.v1.Deposit"`) of the commands it decides.
     fn command_types() -> Vec<String>;
 }
 
@@ -377,46 +343,17 @@ impl<D: Aggregate> EventSource for D {
     }
 }
 
-/// What came back of a command an event handler sent, to its refusal
-/// callback: exactly one of `RefusedCommand.refusal` and `moved`.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) enum Returned {
-    /// The target's typed refusal, packed.
-    Refused(Any),
-    /// The target is not at the sequence the command expected (decision
-    /// 14.196).
-    Moved(TargetMoved),
-}
-
-impl Returned {
-    /// What `request` was sent back with.
-    pub(crate) fn of(request: &RefusedCommand) -> Returned {
-        match request.moved {
-            Some(moved) => Returned::Moved(moved),
-            None => Returned::Refused(request.refusal.clone().unwrap_or_default()),
-        }
-    }
-
-    /// The request a refusal callback is handed for it: `command`, as
-    /// delivered, sent for `trigger`, with the process manager instance's
-    /// stream it was sent from, if one sent it.
-    pub(crate) fn request(
-        &self,
-        trigger: &EventBook,
-        command: Option<CommandBook>,
-        instance: Option<Cover>,
-    ) -> RefusedCommand {
-        let (refusal, moved) = match self {
-            Returned::Refused(refusal) => (Some(refusal.clone()), None),
-            Returned::Moved(moved) => (None, Some(*moved)),
-        };
-        RefusedCommand {
-            trigger: Some(trigger.clone()),
-            command,
-            refusal,
-            instance,
-            moved,
-        }
+/// The request a refusal callback is handed for `command`, as delivered,
+/// sent for `trigger` and sent back with `answer`.
+pub(crate) fn refusal_request(
+    answer: &Answer,
+    trigger: &EventBook,
+    command: Option<CommandBook>,
+) -> RefusedCommand {
+    RefusedCommand {
+        trigger: Some(trigger.clone()),
+        command,
+        answer: Some(answer.clone()),
     }
 }
 
@@ -448,10 +385,14 @@ impl Refused {
     }
 
     /// What the router hands a HandleRefusal callback, as a [`Refused`].
-    pub(crate) fn of(refusal: &Any, ctx: &RefusalContext<'_>) -> Refused {
+    pub(crate) fn of(refused: &RefusedBy, ctx: &RefusalContext<'_>) -> Refused {
+        let refusal = match refused {
+            RefusedBy::ByBusiness(refusal) => refusal.clone(),
+            RefusedBy::Moved { .. } => Any::default(),
+        };
         Refused {
             command: ctx.command.clone(),
-            refusal: refusal.clone(),
+            refusal,
             trigger: EventRef {
                 stream: ctx.trigger.cover.cloned(),
                 sequence: Some(ctx.trigger.sequence),
@@ -488,7 +429,8 @@ impl Refused {
         &self.command
     }
 
-    /// The target's typed refusal object, packed.
+    /// The target's typed refusal object, packed; empty for a command its
+    /// target had moved past.
     pub fn refusal_object(&self) -> &Any {
         &self.refusal
     }
@@ -572,31 +514,28 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// events it names, decision 14.118), and what each source event is owed,
 /// each with the Cover of the target stream it is for. Stateless: what it owes is a function of the event.
 ///
-/// **Policies should not fail for business reasons**: they react to events
-/// the application's own aggregates created, so an `Err` from
-/// [`Policy::on_event`] is a bug. It fails the step as
+/// **Policies should not fail for business reasons**: they react to events the
+/// application's own aggregates created, so an `Err` from [`Policy::on_event`]
+/// is a bug. It fails the step as
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
-/// dead-lettered by its code and args, its position as its failure
-/// setting says
-/// ([`Settings::on_handler_failure`](super::Settings::on_handler_failure)); one the
-/// policy marks retryable (a dependency down for now:
-/// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted
-/// to again with capped backoff ([`OnRetryable`](super::OnRetryable)), and
-/// at the cap dead-lettered the same way. A fact is
-/// recorded by its target and never refused: one that fails holds the
-/// policy's position, whatever the failure setting, so it is sent again
-/// (decision 14.120); one refused because its edition ended is skipped;
-/// one its destination's own bug keeps from being recorded is retried to
-/// the cap, then parked there as rejected_fact, and the position moves on
-/// (decision 14.147); one its destination refuses as malformed is the
-/// policy's bad output, its trigger dead-lettered and its position moved as
-/// the bug setting says. Each command is decided by
-/// its target and may be refused with a typed refusal: the policy's ONE
-/// HandleRefusal callback ([`Policy::on_refused`]) answers it as React
-/// answers an event, with outputs (decision 14.140), a compensation to its
-/// source among them; a policy that does not answer one answers a bug,
-/// and the request the callback was handed is dead-lettered whole
-/// (rejected_refusal; decision 14.151).
+/// dead-lettered by its code and args, its position as its failure setting says
+/// ([`Settings::on_handler_failure`](super::Settings::on_handler_failure)); one
+/// the policy marks retryable (a dependency down for now:
+/// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted to
+/// again with capped backoff ([`OnRetryable`](super::OnRetryable)), and at the
+/// cap dead-lettered the same way. A fact is recorded by its target and never
+/// refused: one that fails holds the policy's position, whatever the failure
+/// setting, so it is sent again (decision 14.120); one refused because its
+/// edition ended is skipped; one its destination's own bug keeps from being
+/// recorded is retried to the cap, then parked there as rejected_fact, and the
+/// position moves on (decision 14.147); one its destination refuses as
+/// malformed is the policy's bad output, its trigger dead-lettered and its
+/// position moved as the bug setting says. Each command is decided by its
+/// target and may be refused with a typed refusal: the policy's ONE
+/// HandleRefusal callback ([`Policy::on_refused`]) answers it as React answers
+/// an event, with outputs (decision 14.140), a compensation to its source among
+/// them; a policy that does not answer one answers a bug, and the event is
+/// dead-lettered (rejected_events), so a replay runs the whole step again.
 ///
 /// **Each output commits on its own, holding only its target.**
 /// A policy's outputs for one event are dispatched in the order it answers them, each a step of
@@ -645,23 +584,23 @@ pub trait Policy: Send + Sync + 'static {
     ) -> Result<Option<Vec<cpb::Output>>, Bug>;
 
     /// angzarr's `PolicyService.HandleRefusal`, the policy's ONE refusal
-    /// callback (decision 14.89), for the refusal of a command it sent: its
-    /// outputs, React's shape (decision 14.140), each a root and a payload
-    /// in the arm its type declares, possibly none, to any aggregate its
-    /// `sends` lists (a compensation to its source among them), which the
-    /// kernel addresses by the declaration of each one's type and
-    /// identifies from the refused command's id (decision 14.145). There is
-    /// no pass-through: by default a policy translates nothing, a bug
-    /// ([`no_refusal_handler`], `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A
-    /// refusal the callback does not handle is its bug, as `on_event`'s
-    /// error is. Either way, and for an answer that fails the kernel's
-    /// checks, the request it was handed is dead-lettered whole, as
-    /// rejected_refusal: the trigger's book, the refused command as sent and
-    /// its refusal (decision 14.151), so a redrive re-runs this callback. A
-    /// bug it marks retryable is run again with capped backoff first
-    /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is, and at
-    /// the cap dead-lettered under its status with its retries.
-    fn on_refused(&self, refused: &Refused) -> Result<Vec<cpb::Output>, Bug> {
+    /// callback (decision 14.89), for a command it sent that came back, `by`
+    /// saying how: refused by its target's business, or its target's stream
+    /// moved past the sequence the command expected. It answers its outputs,
+    /// React's shape (decision 14.140), each a root and a payload in the arm
+    /// its type declares, possibly none, to any aggregate its `sends` lists (a
+    /// compensation to its source among them), which the kernel addresses by
+    /// the declaration of each one's type and identifies from the refused
+    /// command's id (decision 14.145). There is no pass-through: by default a
+    /// policy translates nothing, a bug ([`no_refusal_handler`],
+    /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
+    /// handle is its bug, as `on_event`'s error is. Either way, and for an
+    /// answer that fails the kernel's checks, the trigger's book is
+    /// dead-lettered as rejected_events, so a replay runs the whole step again.
+    /// A bug it marks retryable is run again with capped backoff first
+    /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is, and at the
+    /// cap dead-lettered under its status with its retries.
+    fn on_refused(&self, refused: &Refused, _by: &RefusedBy) -> Result<Vec<cpb::Output>, Bug> {
         Err(no_refusal_handler(refused))
     }
 }
@@ -834,10 +773,10 @@ pub(crate) fn page_of(event: &EventBook, cause: Option<&Sequence>) -> Option<usi
     (event.pages.iter()).position(|page| page.sequence.as_ref() == Some(cause))
 }
 
-/// `component`'s answer to `event` refused: an output (or a process
-/// manager's event) whose `cause` is unset or names no page of the book,
-/// INTERNAL `ANGZARR_REASON_CAUSE_NOT_IN_BOOK` naming the component, the
-/// book's stream and the sequence named, empty when unset (decision 14.141).
+/// `component`'s answer to `event` refused: an output whose `cause` is unset or
+/// names no page of the book, INTERNAL `ANGZARR_REASON_CAUSE_NOT_IN_BOOK`
+/// naming the component, the book's stream and the sequence named, empty when
+/// unset (decision 14.141).
 pub(crate) fn cause_not_in_book(
     component: &str,
     event: &EventBook,
@@ -1007,10 +946,10 @@ fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
         });
     }
     let translating = Arc::clone(&policy);
-    table.on_refused(move |_command, refusal, ctx| {
-        let refused = Refused::of(refusal, ctx);
+    table.on_refused(move |_command, by, ctx| {
+        let refused = Refused::of(by, ctx);
         translating
-            .on_refused(&refused)
+            .on_refused(&refused, by)
             .map_err(angzarr_router::error::HandlerError::from)
     })
 }

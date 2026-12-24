@@ -489,7 +489,7 @@ fn test_default_is_derived_where_every_field_has_one() {
 // region anchors and snapshots
 
 /// The gauge fixture: an aggregate whose state's domain type has no
-/// `Default`, and a process manager, each declaring its anchor its state.
+/// `Default`, and one whose state's has, each declaring its anchor its state.
 const GAUGE: &[&str] = &["gauge/v1/gauge.proto"];
 
 /// An aggregate anchored on its state: a domain type of its layer (its
@@ -520,9 +520,8 @@ fn test_an_anchor_is_an_aggregate_type_beside_its_interface() {
     );
 }
 
-/// Every component's interface is its stem (Scheme A): an aggregate's or a
-/// process manager's state less `State`, a policy's anchor as it is; and
-/// no state's name is a trait.
+/// Every component's interface is its stem (Scheme A): an aggregate's state
+/// less `State`, a policy's anchor as it is; and no state's name is a trait.
 #[test]
 fn test_every_components_interface_is_its_stem() {
     let generated = markup_domain(&descriptors(BUYIN), BUYIN, BUYIN_WIRE).unwrap();
@@ -543,6 +542,8 @@ fn test_every_components_interface_is_its_stem() {
             "Wallet",
             "BuyIn",
             "Table",
+            "TableBuyInPolicy",
+            "WalletBuyInPolicy",
             "BuyInWalletPolicy",
             "WalletTablePolicy"
         ]
@@ -577,9 +578,9 @@ fn test_an_aggregates_adapter_and_scaffold_name_its_interface() {
     );
 }
 
-/// The interface of an aggregate or a process manager declaring its state
-/// ends with its snapshots over that state's domain type, `snapshot` and
-/// `restore`, both required (decision 14.170).
+/// The interface of an aggregate declaring its state ends with its snapshots
+/// over that state's domain type, `snapshot` and `restore`, both required
+/// (decision 14.170).
 #[test]
 fn test_an_interface_requires_snapshots_of_its_declared_state() {
     let order = layer("shapes.order.v1");
@@ -824,7 +825,7 @@ fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
     let reading = files
         .iter()
         .find(|f| f.path == "default_reading.rs")
-        .expect("the process manager's implementation");
+        .expect("the reading's implementation");
     assert!(
         reading.source.contains("pub state: ReadingState,")
             && reading

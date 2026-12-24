@@ -14,8 +14,8 @@ use angzarr_proto::v1::{
     CommandPage, ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeliveryOutcome,
     Diagnostic, EditionCreated, EditionEnded, EventDescriptor, EventMeta, EventPage, EventRef,
     FactCause, FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent,
-    PolicyDescriptor, ProcessManagerDescriptor, Produced, ProjectorDescriptor, ReferenceBook,
-    Sequence, Snapshot, StateDescriptor, Uuid,
+    PolicyDescriptor, Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
+    StateDescriptor, Uuid,
 };
 use prost::{Message, Name};
 
@@ -438,7 +438,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
     let kinds = [
         component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "lists".into(),
-            state: Some(state.clone()),
+            state: Some(state),
             commands: vec![CommandDescriptor {
                 type_name: "hatpick.v1.AddItem".into(),
                 conflict: ConflictMode::Commutative as i32,
@@ -449,14 +449,6 @@ fn a_component_descriptor_names_its_kind_by_arm() {
                 type_name: "hatpick.v1.ItemAdded".into(),
                 commutes_with: vec!["hatpick.v1.NoteAdded".into()],
             }],
-            ..Default::default()
-        }),
-        component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-            aggregate: "buy-in".into(),
-            state: Some(state),
-            input_aggregates: vec!["table".into()],
-            starting_types: vec!["io.angzarr.examples.v1.SeatReserved".into()],
-            sends: vec!["io.angzarr.examples.v1.HoldFunds".into()],
             ..Default::default()
         }),
         component_descriptor::Kind::Policy(PolicyDescriptor {
@@ -471,7 +463,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
             per_call: CallShape::Event as i32,
         }),
     ];
-    for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5), ld(6)]) {
+    for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5)]) {
         let original = ComponentDescriptor {
             name: "c".into(),
             rules_version: "1.4.2+build.7".into(),
@@ -514,8 +506,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         (ComponentKind::Unspecified, 0),
         (ComponentKind::Aggregate, 1),
         (ComponentKind::Policy, 2),
-        (ComponentKind::ProcessManager, 3),
-        (ComponentKind::Projector, 4),
+        (ComponentKind::Projector, 3),
     ] {
         assert_eq!(kind as i32, number);
     }
@@ -572,7 +563,7 @@ fn a_dead_letter_has_one_payload_and_one_why() {
         source_component_kind: ComponentKind::Projector as i32,
         ..AngzarrDeadLetter::default()
     };
-    assert_eq!(named.encode_to_vec(), [ld(8), 1, b'c', 9 << 3, 4]);
+    assert_eq!(named.encode_to_vec(), [ld(8), 1, b'c', 9 << 3, 3]);
 }
 
 /// Main is unset, not a magic name: an unset edition is absent from the wire

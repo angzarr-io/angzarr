@@ -338,23 +338,21 @@ pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AppLint {
     /// A component no component of the protos is: an `aggregate` no aggregate
-    /// or process manager is named, a `policy` no policy is (`kind` its
-    /// config kind). `ANGZARR_REASON_COMPONENT_NOT_DECLARED`.
+    /// is named, a `policy` no policy is (`kind` its config kind).
+    /// `ANGZARR_REASON_COMPONENT_NOT_DECLARED`.
     UnknownComponent { name: String, kind: String },
     /// Two components of one name, whatever their kinds.
     /// `ANGZARR_REASON_DUPLICATE_COMPONENT`.
     DuplicateComponent { name: String },
-    /// An aggregate or process manager of the protos (`kind`), by its
-    /// component name, which the config does not list.
-    /// `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
+    /// An aggregate of the protos (`kind`), by its component name, which the
+    /// config does not list. `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
     UnlistedAggregate { aggregate: String, kind: String },
     /// A policy the config lists whose source aggregate no component of the
     /// application owns: nothing would ever trigger it.
     /// `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
     PolicySourceAbsent { policy: String, aggregate: String },
-    /// An `expose` on what is not an aggregate: a policy, projector,
-    /// upcaster or process manager (`kind`).
-    /// `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
+    /// An `expose` on what is not an aggregate: a policy, projector or upcaster
+    /// (`kind`). `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
     NotExposable { name: String, kind: String },
     /// A component in a language the host has no launch for, and no
     /// `launch`.
@@ -514,7 +512,7 @@ fn kind_name(kind: Kind) -> &'static str {
 /// The kind a component of the protos is listed as in a host config.
 fn config_kind(kind: ComponentKind) -> Kind {
     match kind {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => Kind::Aggregate,
+        ComponentKind::Aggregate => Kind::Aggregate,
         ComponentKind::Policy => Kind::Policy,
         ComponentKind::Projector => Kind::Projector,
     }
@@ -553,19 +551,11 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             kind: listed.kind.as_str().to_string(),
         };
         match listed.kind {
-            Kind::Aggregate => match self::listed(components, Kind::Aggregate, &listed.name) {
-                None => lints.push(unknown()),
-                Some(pm)
-                    if pm.kind == ComponentKind::ProcessManager
-                        && listed.expose != Expose::None =>
-                {
-                    lints.push(AppLint::NotExposable {
-                        name: listed.name.clone(),
-                        kind: pm.kind.component_kind().to_string(),
-                    });
+            Kind::Aggregate => {
+                if self::listed(components, Kind::Aggregate, &listed.name).is_none() {
+                    lints.push(unknown());
                 }
-                Some(_) => {}
-            },
+            }
             Kind::Policy => match self::listed(components, Kind::Policy, &listed.name) {
                 None => lints.push(unknown()),
                 Some(policy) => {
@@ -600,7 +590,10 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             }),
         }
     }
-    for component in components.iter().filter(|c| c.kind.is_stateful()) {
+    for component in components
+        .iter()
+        .filter(|c| c.kind == ComponentKind::Aggregate)
+    {
         let listed = config
             .components
             .iter()
@@ -738,15 +731,14 @@ fn pair(key: &str, value: Value) -> (String, Value) {
 }
 
 /// The entries a seed makes for `components`, in the config's order: every
-/// aggregate and process manager (Rust, or a Python child for an aggregate the
-/// seed names); every policy both of whose aggregates are among them; every
-/// projector all of whose sources are (a Python child's too: the host
-/// records its events), each in Rust; then each name the seed gives that
-/// is none of them, and each exposure naming nothing listed, for the lint
-/// to name.
+/// aggregate (Rust, or a Python child for an aggregate the seed names); every
+/// policy both of whose aggregates are among them; every projector all of whose
+/// sources are (a Python child's too: the host records its events), each in
+/// Rust; then each name the seed gives that is none of them, and each exposure
+/// naming nothing listed, for the lint to name.
 fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
     let runs = |c: &Component| match c.kind {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => true,
+        ComponentKind::Aggregate => true,
         ComponentKind::Policy => c.is_connected(components),
         ComponentKind::Projector => {
             !c.sources.is_empty()

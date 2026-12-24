@@ -57,7 +57,9 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
                 let buy_in = BuyInRoot::of(ctx.source_root());
                 Ok(Outputs::new().send_to(buy_in, HoldLost { short }))
             }
-            BuyInWalletPolicyRefusal::WalletClosed(_) => Err(Bug::new("surface-untranslated")),
+            // It sends no command expecting a sequence, so none moves.
+            BuyInWalletPolicyRefusal::WalletClosed(_)
+            | BuyInWalletPolicyRefusal::TargetMoved { .. } => Err(Bug::new("surface-untranslated")),
         }
     }
 }

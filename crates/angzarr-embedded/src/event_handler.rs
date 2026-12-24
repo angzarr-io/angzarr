@@ -1,6 +1,6 @@
 //! An event handler as the hub runs it, on tasks of its own
-//! ([`angzarr_bus::event_hub`]): a registered projector, policy, reactor or
-//! process manager.
+//! ([`angzarr_bus::event_hub`]): a registered projector, policy or
+//! reactor.
 //!
 //! The hub decides which events it gets, in what order, and what waits. What
 //! is here is one step of it:
@@ -40,10 +40,11 @@ use super::check::Sampled;
 use super::dead_letter::{self, CallLetters, Cause, Component};
 use super::driver::Driver;
 use super::error::{class, fault_of, fault_of_kernel, Class, KernelError};
-use super::handle::{Kernel, OutboxOwner, Subscribed};
+use super::handle::Kernel;
 use super::hatch::Projector;
 use super::kept::{KeptPositions, OwnPositions};
 use super::projector::project_request;
+use super::registry::PolicyEntry;
 use super::route::Handed;
 use super::store::{Stands, Store, StoreError};
 use super::sync::guarded_dispatch;
@@ -71,7 +72,7 @@ pub struct EventHandler<S> {
 /// What it runs.
 enum Receives {
     Projector(Projector),
-    Reacts(Subscribed),
+    Reacts(PolicyEntry),
 }
 
 impl<S: Store + Outbox + 'static> EventHandler<S> {
@@ -80,11 +81,9 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
     /// its [`positions`](Self::positions).
     pub fn all(kernel: &Kernel, store: &Arc<S>) -> Vec<EventHandler<S>> {
         let registry = kernel.registry();
-        let policies = registry.all_policies().cloned().map(Subscribed::Policy);
-        let managers = registry.all_managers().cloned().map(Subscribed::Manager);
-        let reacting = policies.chain(managers).map(|subscribed| {
-            let sources = subscribed.owner().sources().to_vec();
-            (Receives::Reacts(subscribed), sources)
+        let reacting = registry.all_policies().map(|policy| {
+            let sources = policy.sources().to_vec();
+            (Receives::Reacts(policy.clone()), sources)
         });
         let projecting = (registry.projectors().iter()).map(|entry| {
             let projector = Receives::Projector(entry.handler.clone());
@@ -376,9 +375,9 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         self.landed(wrote, Handled::Parked)
     }
 
-    // -------------------------------------- a policy's, a process manager's
+    // -------------------------------------------------------- a policy's
 
-    async fn reacted(&self, subscribed: &Subscribed, book: &Book) -> Handled<Answered> {
+    async fn reacted(&self, policy: &PolicyEntry, book: &Book) -> Handled<Answered> {
         let next = book.next();
         // One event a call: its parts, if a daemon split it, were stored as
         // one and are read as one.
@@ -402,14 +401,10 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         let (at, page) = ((stream, stands), (&bytes, typed(page)));
         let step = (Sampled::at(self.kernel.time()), Driver::OnTasks);
         let store = &*self.store;
-        let stepped = match subscribed {
-            Subscribed::Policy(entry) => {
-                (self.kernel.react_served(store, entry, at, page, step)).await
-            }
-            Subscribed::Manager(entry) => {
-                (self.kernel.manage_served(store, entry, at, page, step)).await
-            }
-        };
+        let stepped = self
+            .kernel
+            .react_served(store, policy, at, page, step)
+            .await;
         let Err(failure) = stepped else {
             return Handled::To { next, answer: None };
         };
@@ -464,17 +459,17 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
 }
 
 impl Receives {
-    fn owner(&self) -> Option<OutboxOwner<'_>> {
+    fn owner(&self) -> Option<&PolicyEntry> {
         match self {
             Receives::Projector(_) => None,
-            Receives::Reacts(subscribed) => Some(subscribed.owner()),
+            Receives::Reacts(policy) => Some(policy),
         }
     }
 
     fn name(&self) -> &str {
         match self {
             Receives::Projector(projector) => projector.name(),
-            Receives::Reacts(subscribed) => subscribed.owner().name(),
+            Receives::Reacts(policy) => policy.name(),
         }
     }
 

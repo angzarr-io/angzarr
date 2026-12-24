@@ -67,13 +67,12 @@ pub(crate) fn type_name(type_url: &str) -> &str {
 }
 
 /// A command's TYPED refusal, packed: one of the command's
-/// `CommandOptions.refuses` types (options.proto; decision 14.82). It is
-/// the business's answer, never an error status (decision 14.124): the
-/// router answers it OK, in `HandleResponse`'s refused arm, and the
-/// refusing aggregate records nothing. Only a command may refuse; a fact's
-/// handling, a policy, a process manager and a projector cannot, and a
-/// refusal reaching one of them is a bug whose cause is the refusal's key,
-/// its fully-qualified type ([`Bug::from_error`]).
+/// `CommandOptions.refuses` types (options.proto; decision 14.82). It is the
+/// business's answer, never an error status (decision 14.124): the router
+/// answers it OK, in `HandleResponse`'s refused arm, and the refusing aggregate
+/// records nothing. Only a command may refuse; a fact's handling, a policy and
+/// a projector cannot, and a refusal reaching one of them is a bug whose cause
+/// is the refusal's key, its fully-qualified type ([`Bug::from_error`]).
 ///
 /// Its display is that key, never English (decision 14.37).
 #[derive(Debug, Clone, PartialEq)]
@@ -273,12 +272,12 @@ impl<T, E: std::error::Error + 'static> BugExt<T> for Result<T, E> {
 }
 
 /// The single handler-error mapping where nothing may refuse (a fact's
-/// handling, a policy, a process manager, a projector, an upcaster): coded
-/// errors pass through carrying their resolved gRPC code, but a handler's
-/// own INVALID_ARGUMENT or ABORTED, which is its bug ([`own_status`]); a
-/// [`Refusal`] is the bug it is there, its key the cause; unclassified
-/// errors become ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with
-/// no cause, their text left to the handler's own log.
+/// handling, a policy, a projector, an upcaster): coded errors pass through
+/// carrying their resolved gRPC code, but a handler's own INVALID_ARGUMENT or
+/// ABORTED, which is its bug ([`own_status`]); a [`Refusal`] is the bug it is
+/// there, its key the cause; unclassified errors become
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with no cause, their text
+/// left to the handler's own log.
 pub fn map_handler_error(err: HandlerError) -> CodedError {
     match err {
         HandlerError::Refused(refusal) => refusal.as_bug(),

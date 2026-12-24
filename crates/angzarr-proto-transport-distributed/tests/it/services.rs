@@ -36,7 +36,7 @@ macro_rules! services {
 fn every_distributed_service_has_a_generated_client_and_server() {
     let rows = services! {
         CommandHandlerCoordinatorService, command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer, command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient {
-            handle => "Handle", handle_async => "HandleAsync", handle_sync => "HandleSync",
+            handle => "Handle", handle_sync => "HandleSync",
             record => "Record", record_sync => "RecordSync",
         }
         PolicyCoordinatorService, policy_coordinator_service_server::PolicyCoordinatorServiceServer, policy_coordinator_service_client::PolicyCoordinatorServiceClient {
@@ -54,7 +54,7 @@ fn every_distributed_service_has_a_generated_client_and_server() {
         }
         EditionAdminService, edition_admin_service_server::EditionAdminServiceServer, edition_admin_service_client::EditionAdminServiceClient {
             fork_stream => "ForkStream", list_editions => "ListEditions", end_edition => "EndEdition",
-            end_stream => "EndStream",
+            end_stream => "EndStream", delete_stream => "DeleteStream",
         }
         PurgeAdminService, purge_admin_service_server::PurgeAdminServiceServer, purge_admin_service_client::PurgeAdminServiceClient {
             get_purge_reach => "GetPurgeReach",
@@ -64,8 +64,7 @@ fn every_distributed_service_has_a_generated_client_and_server() {
             delete_dead_letter => "DeleteDeadLetter", replay_dead_letter => "ReplayDeadLetter",
         }
         ReadinessAdminService, readiness_admin_service_server::ReadinessAdminServiceServer, readiness_admin_service_client::ReadinessAdminServiceClient {
-            list_component_readiness => "ListComponentReadiness",
-            get_component_readiness => "GetComponentReadiness",
+            list_component_readiness => "ListComponentReadiness", get_component_readiness => "GetComponentReadiness", list_held_streams => "ListHeldStreams",
             watch_component_readiness => "WatchComponentReadiness",
             get_runtime_readiness => "GetRuntimeReadiness",
             watch_runtime_readiness => "WatchRuntimeReadiness",

@@ -1,23 +1,13 @@
 [package]
 name = "angzarr-embedded-conformance"
 version = "0.1.0"
-description = "Test-only: angzarr's coordinator-contract tier (the spec's .feature files, read through the angzarr-project package) run against angzarr-embedded's kernel, and the handler-contract tier's compensation.feature against its markup's compensation tooling. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
+description = "Test-only: angzarr's coordinator-contract tier (the spec's .feature files, read through the angzarr-project package) run against angzarr-embedded's kernel. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 rust-version = "1.96"
 
 # No library to speak of and no dependencies: the runner is src/lib.test.rs.
-# The scenarios that purge (processed_state.feature) run only with `purge`,
-# which turns the capability on in the kernel. Off by default.
-[features]
-purge = ["dep:angzarr-embedded", "angzarr-embedded/purge"]
-
-[dependencies]
-# Only so the `purge` feature can name the kernel's; nothing is used from it
-# in a normal build.
-angzarr-embedded = { path = "../angzarr-embedded", optional = true }
-
 # cucumber runs the spec's features; it is the router's runner
 # (angzarr-router's conformance crate), at the same version. The kernel runs
 # over angzarr-ports' MemoryStore (angzarr-embedded's `test-support`).
@@ -32,16 +22,12 @@ angzarr-scenario-tags = { path = "../angzarr-scenario-tags" }
 # over os's host), handed to angzarr-scenario-tags as a host hands it.
 file-system.workspace = true
 os.workspace = true
-# The compensation fixture's messages (handler-contract/compensation.feature):
-# prost as angzarr-embedded has it, already in the graph.
-prost = "0.14"
-# The subscriptions' refusals (C-0830, C-0831), ListStreams (C-1086) and
-# EndEdition (C-1085) are served as an embedded application serves them:
-# angzarr-embedded-serve's edge (its reads, and EndEdition by its ServedApp
-# over angzarr-embedded-host's App on the kernel's store, behind
-# angzarr-coordinator-grpc's services), driven in process.
+# The subscriptions' refusals (C-0830) and ListStreams (C-1086) are served
+# as an embedded application serves them: angzarr-embedded-serve's edge over
+# the kernel's store, behind angzarr-coordinator-grpc's services, driven in
+# process.
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
-# The App ServedApp serves, and the App hosting a bus (C-0445).
+# The App a scenario runs on, and the spawner and clock the edge is given.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }

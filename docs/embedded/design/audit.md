@@ -149,7 +149,7 @@ Input ─check──▶ Checked ─identify──▶ Identified ─load, dedupli
    refused (`ANGZARR_REASON_EDITION_NOT_FORKED`); then the command id is
    looked up (`find_command`) and the kernel admits the input (decision
    14.42; the router admits nothing): deduplication by the events found
-   (they are the answer), a process manager's start rule (below).
+   (they are the answer).
 4. **Judge the expected sequence** (`load`): a command's expected
    sequence, when its client or the event handler that sent it names one, by
    its conflict mode (decisions 14.122 and 14.196):
@@ -204,8 +204,7 @@ its Handling; one on the page itself, a produced command's place, is
 malformed (`malformed-misplaced-expected-sequence`).
 
 **Aggregate-blind.** `check` knows no aggregate's types. It asks the `Catalog`
-only whether `cover.aggregate` is registered (here or remote) and whether it
-is a process manager.
+only whether `cover.aggregate` is registered (here or remote).
 
 **Malformed**, in the order tried (the first that applies is the answer):
 no cover; an unregistered aggregate; no root; a root that is not 16 bytes; a
@@ -245,8 +244,8 @@ impl Identified {
 
 | Kind | id | `correlation_id` | provenance |
 |---|---|---|---|
-| a client's command | as sent, else `Sampled::command_id` (a UUIDv7 the application minted) | as sent, else the command id (a process manager's root) | client, its `Handling` |
-| an outside system's fact | `ids::external_fact_id(external_id)` (UUIDv5; a sent one must equal it) | as sent, else `ids::external_fact_correlation` (a process manager's root) | external, its `FactOrigin` |
+| a client's command | as sent, else `Sampled::command_id` (a UUIDv7 the application minted) | as sent, else the command id | client, its `Handling` |
+| an outside system's fact | `ids::external_fact_id(external_id)` (UUIDv5; a sent one must equal it) | as sent, else `ids::external_fact_correlation` | external, its `FactOrigin` |
 | a reaction (command or fact) | `ids::reaction_id(trigger, component, index)` (UUIDv5), stamped by the chain | the trigger's | produced: the trigger's `EventRef`, the component, the trigger's depth + 1 |
 
 `component` is the policy's component name, its descriptor's; `index` is the output's place among those
@@ -405,7 +404,7 @@ sequence. The window is taken from the loaded history when it holds it,
 and read from the store when a snapshot starts past it.
 
 **The `State` trait** is what angzarr's generator and the markup emit for
-an aggregate's or a process manager's state, over its anchor, the
+an aggregate's state, over its anchor, the
 component's event-sourced state (angzarr's
 `docs/design/component-options.md` §1):
 
@@ -485,7 +484,7 @@ registration's and a child's alike (the host calls it on every Describe),
 to 14.42's rules (a rules version, a state type, an input aggregate), and the catalog adds its own (a name registered
 twice, an upcaster for another aggregate or none, a remote source). A
 reader's position is keyed by its name, so a policy, a projector and a
-process manager share one name space: a reader of a name any reader holds,
+reactor share one name space: a reader of a name any reader holds,
 of whatever kind, is refused
 (`ANGZARR_REASON_DUPLICATE_COMPONENT`), since two readers of one name would
 share one position, each skipping what the other handled. Only the readers
@@ -510,8 +509,8 @@ command id fixed before it leaves so a retry is deduplicated there, then
 handed to that coordinator; nothing of its stream is loaded or written here.
 **Remote stays remote** (owner rulings, 2026-10-30): a correlation its
 sender left unset is forwarded unset, so the remote coordinator applies its
-own defaults (a process manager's root, decision 14.31); and a policy,
-projector or process manager here whose source is a remote aggregate is
+own defaults; and a policy or
+projector here whose source is a remote aggregate is
 refused at registration, in either order (`Misconfigured::RemoteSource`),
 since that aggregate's events are never here. Its answer (`Answered`: accepted, with its events and
 its `DeliveryOutcome`, or refused, with the typed refusal) comes back as a
@@ -549,11 +548,9 @@ one; they are generated; ruling R9: the proto is the only declaration).
 Every component is registered with its generated descriptor, and nothing
 its Rust says is read: its kind, rules version (its crate's
 `CARGO_PKG_VERSION`, which angzarr-build writes into it), commands' and
-facts' emits, refusals, conflict modes and roots, a process manager's
-starting types, a policy's sources, target and sends, a projector's
+facts' emits, refusals, conflict modes and roots, a policy's sources, target and sends, a projector's
 sources. The generated `register()` holds each component's descriptor and
-registers it by it (`Registry::aggregate` for an aggregate or a process
-manager, by the descriptor's kind; `Registry::policy`;
+registers it by it (`Registry::aggregate`; `Registry::policy`;
 `Registry::projector`); a component written by hand is registered by the
 descriptor its proto generates, from the `angzarr-descriptors.rs`
 angzarr-build generates, or, for a child, the one it answers `Describe`
@@ -563,7 +560,7 @@ a dependency of the kernel and of its tests, and the markup already holds
 every fact the descriptor has.
 
 **The kernel upcasts every incoming payload** (decision 14.39) before it
-decides anything by its type (a process manager's start rule) and before
+decides anything by its type and before
 dispatch, through the aggregate's one upcaster: an in-process `Upcaster`
 (`Registry::upcast_with`, or the one a typed aggregate is registered with),
 or an upcaster sidecar (`Registry::upcast_sidecar`), both the generated
@@ -754,26 +751,6 @@ one is `ReplayError::IncompleteMeta`. A page holding a meta-event (an
 edition's creation) is the stream's, never an aggregate event: it is counted
 in the stream's length and folded by no aggregate.
 
-## Process managers
-
-A process manager is an aggregate (angzarr decision 14.31). Its inputs are
-commands, which policies send it, and facts (timeouts, webhooks, refusal
-facts); it never subscribes to another aggregate's events. So
-angzarr-embedded needs nothing of its own for one: its inputs take the five
-steps like any aggregate's, its events name the command or the fact as their
-cause, and its deduplication is `find_command`'s, by command id and fact
-id. Its start rule is the kernel's: for a stream with no instance, an
-input whose type name after upcasting is not one of its descriptor's
-`starting_types` is refused FAILED_PRECONDITION
-`ANGZARR_REASON_PM_NO_INSTANCE` (naming the stream and the type), and
-never delivered (decisions 14.41 and 14.42), a remote process manager's as
-an in-process one's: a client's command is answered so, and a fact, which
-is never refused, fails so too, dead-lettered (C-0593), as is a reaction
-so refused. Its root is the one its input names, whatever the input's
-correlation (decision 14.36): one instance may take inputs of several
-correlations, its events carrying each input's; a correlation left unset
-is given the root.
-
 ## Rules versions
 
 A rules version is the full version of the build that decides
@@ -823,10 +800,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   14.42; `check_outputs`). Every output names its root, 16 bytes
   (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`, naming the destination aggregate
   and the type); has a body (a body-less output is the policy's bug); and
-  goes to the trigger's own stream only as its sender may send it one
-  (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`): a policy's reaction nothing,
-  its refusal callback a fact, a reactor and a process manager anything
-  (decision 14.184);
+  may go to any stream, the trigger's own among them;
   an output for an aggregate the kernel cannot route is
   `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`. The kernel addresses each
   to the aggregate whose declaration takes its type, or the one its Cover
@@ -851,7 +825,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   The call fails with the path to the step (`Failure::Downstream`, a boxed
   `Downstream { path, error, dead_letters }`, the path a list of
   `Step { stream, cause }`). Every output of
-  a policy's or a process manager's step is a step of its own, sent
+  a policy's or a reactor's step is a step of its own, sent
   whatever came of those before it; of their failures, a store failure is
   answered whatever failed before it, else the first (owner's ruling
   "store wins everywhere", 2026-12-12). So is a store failure keeping the
@@ -883,11 +857,11 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   own, a `ReferenceBook` whose `fact_id` and correlation are the refused
   command's and whose produced provenance names the trigger and the
   policy. A policy that does not translate answers a
-  bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and the request its callback
-  was handed (the trigger's book, the refused command and the refusal) is
-  dead-lettered whole, `rejected_refusal` (decision 14.151). The target recorded nothing. A reaction
-  the framework refuses (its edition stream not forked, a process manager
-  with no instance) is dead-lettered and never translated.
+  bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and its trigger is
+  dead-lettered, `rejected_events`, whose replay runs the whole step again.
+  The target recorded nothing. A reaction
+  the framework refuses (its edition stream not forked) is dead-lettered
+  and never translated.
 - **Resumed by position.** A policy's position on a source stream is the
   next sequence it has yet to handle, in angzarr-ports' `PositionStore`:
   its record of what it processed (`Processed`), which a purge never
@@ -932,7 +906,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   and its position** are a setting (decision 14.163), each handler's own:
   `Settings::on_handler_failure(OnHandlerFailure)` and
   `Settings::park_bound(NonZeroU32)` the application's, which every policy
-  and process manager follows but one `Settings::handler_failures`
+  and reactor follows but one `Settings::handler_failures`
   (`HandlerFailures`, a `FailureSetting` by component name) gives its own.
   A step that fails as the handler's own (its error,
   `StepError::PolicyFailed`; an answer the checks refuse; its refusal
@@ -997,7 +971,7 @@ runs three ways:
   moves no position. Of the named projectors' failures, a store failure is
   the call's answer whatever failed before it, else the first (owner's ruling
   "store wins everywhere", 2026-12-12). The decision stands: the call is
-  answered `ANGZARR_REASON_SYNC_PROJECTION_FAILED` (sync_modes.feature,
+  answered `ANGZARR_REASON_SYNC_HANDLER_FAILED` (sync_modes.feature,
   C-0677); no mode waits for reactions.
 - **Caught up**, when an operator asks (`Kernel::catch_up`): one stream, or
   every stream it is behind on, each from where the projector is on it. The
@@ -1035,7 +1009,7 @@ workaround on folded state.
 
 ### Event handlers
 
-A policy, a process manager and a projector each run on tasks of their own
+A policy, a reactor and a projector each run on tasks of their own
 (`EventHandlers`), each on a hub of angzarr core's (`angzarr_bus::event_hub`),
 which decides what the handler is given, in what order, and what waits. The
 host gives the tasks a place to run (`Spawn`) and the time (`Time`).
@@ -1058,9 +1032,9 @@ host gives the tasks a place to run (`Spawn`) and the time (`Time`).
 - **An event the store misses holds its stream** as a failure does: a sequence
   is never skipped. A purged stream is handed its tombstone, an event at the
   next sequence; a fork page is never handed, though its sequence counts.
-- **A policy's or a process manager's event is a step through the outbox:**
+- **A policy's or a reactor's event is a step through the outbox:**
   the kernel reacts, routes and stamps the outputs, writes them to the outbox
-  with the position (and a process manager's own events) in one write, sends
+  with the position in one write, sends
   each as a step in its target and clears it. One left owed holds only its
   target, and is sent again at the handler's next step or start.
 - **Another process's handler** is told through a feed
@@ -1125,7 +1099,7 @@ lookup finds the winner's events if it was the same command). Stores take
 `&self`, so one handle is shared.
 
 **Several processes on one store do the same work.** Two processes
-running the same policy, process manager or projector on one store (two
+running the same policy, reactor or projector on one store (two
 copies of an application on one SQLite file, say) take no lease and no
 claim: each reads the events owed it and does the step, and the store
 decides which result stands. Every reader's position moves by a mark
@@ -1137,8 +1111,8 @@ length its step loaded (`StoreError::Conflict`). The loser's step is
 covered when the winner moved the position to its next or past (nothing
 of it lands but its dead letters, and none of its outputs is relayed);
 otherwise the refusal is the step's caller's, which runs the step again on
-what the store now holds (an aggregate's command and a process manager's
-step under the race re-run cap) or answers it. Each process may relay the
+what the store now holds (an aggregate's command
+under the race re-run cap) or answers it. Each process may relay the
 outbox's pending entries, so one entry may be relayed by both; its input's
 id is derived (`ids::reaction_id`), so the target finds the first relay's
 events and answers the second DUPLICATE.
@@ -1777,9 +1751,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   object; a failure under any status is no refusal: a bug, dead-lettered,
   and as a policy's step its position follows its failure setting**; retries under the backoff and jitter,
   handed back to a waiting caller.
-- **process_manager.test.rs**, **projectors.test.rs**: a process manager's
-  admission and correlations, and the policy chains through it; projectors'
-  failures and sources.
+- **projectors.test.rs**: projectors' failures and sources.
 - **angzarr-build-surface-app**: generated components end to end:
   emits in order, continuations, typed refusals, snapshots, conflict modes,
   a policy's refusal callback, projectors, and a hand-written component

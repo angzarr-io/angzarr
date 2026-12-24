@@ -227,8 +227,8 @@ fn main_is_written_once_with_the_in_process_implementations() {
         "{main}"
     );
     let config = read(&root, "angzarr.yaml").replace(
-        "  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n",
-        "  - name: pmg-buyin\n    kind: aggregate\n    language: python\n    \
+        "  - name: buyin\n    kind: aggregate\n    language: rust\n",
+        "  - name: buyin\n    kind: aggregate\n    language: python\n    \
          entry: [angzarr-buyin]\n",
     );
     assert_ne!(config, read(&root, "angzarr.yaml"));
@@ -304,7 +304,7 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
          \n  - name: wallet\
          \n    kind: aggregate\
          \n    language: rust\
-         \n  - name: pmg-buyin\
+         \n  - name: buyin\
          \n    kind: aggregate\
          \n    language: python\
          \n",
@@ -335,8 +335,7 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
     );
     let register = crate::disk::read_to_string(out.join("angzarr-register.rs")).unwrap();
     assert!(register.contains("adapters::Wallet"), "{register}");
-    // The Python child's process manager, listed by its name, is its
-    // aggregate's command and event sets.
+    // The Python child's aggregate is its command and event sets.
     let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     assert!(
         adapters.contains("`buyin.v1.BuyInState`, served by a child process"),
@@ -363,7 +362,7 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
          \n  - name: wallet\
          \n    kind: aggregate\
          \n    language: rust\
-         \n  - name: pmg-buyin\
+         \n  - name: buyin\
          \n    kind: aggregate\
          \n    language: python\
          \n",

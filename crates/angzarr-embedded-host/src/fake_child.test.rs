@@ -25,12 +25,6 @@
 //!
 //! `ANGZARR_FAKE_KIND` makes it another kind (unset: an aggregate):
 //!
-//! - `process_manager`: a `CommandHandlerService` recording the
-//!   `RecordTrigger` and `RecordRefusal` facts of `ANGZARR_FAKE_INPUT`'s
-//!   events whose starting types are `ANGZARR_FAKE_STARTING`'s,
-//!   comma-separated, answering each event it is handed with one own
-//!   [`noted`] event (its value the instance's next sequence) caused by
-//!   it, and a refusal with nothing;
 //! - `policy`: a `PolicyService` from `ANGZARR_FAKE_INPUT` to
 //!   `ANGZARR_FAKE_TARGET`, reacting to a `...Seated` event with
 //!   [`HOLD`] and a `...SeatedBig` one with [`HOLD_TOO_MUCH`], each to the
@@ -44,9 +38,8 @@
 //!   and the first time only, `...Flaky` UNAVAILABLE (`VIEW_DB_DOWN`) and
 //!   `...Stale` ABORTED (`VIEW_STALE`).
 //!
-//! A policy, projector or process manager appends a line to
-//! `ANGZARR_FAKE_LOG` for each call: `handle <type>` per event, `refused
-//! <typed refusal type URL>`.
+//! A policy or projector appends a line to `ANGZARR_FAKE_LOG` for each call:
+//! `handle <type>` per event, `refused <typed refusal type URL>`.
 //!
 //! - `upcaster`: an upcaster sidecar (decision 14.39), serving
 //!   `UpcasterService` and gRPC health, and described (decision 14.155) as
@@ -118,9 +111,6 @@ pub(crate) const EOF_MARK_ENV: &str = "ANGZARR_FAKE_EOF_MARK";
 pub(crate) const NAME_ENV: &str = "ANGZARR_FAKE_NAME";
 /// The variable naming its kind: [`kind`]'s; an aggregate when unset.
 pub(crate) const KIND_ENV: &str = "ANGZARR_FAKE_KIND";
-/// A process manager's starting types, comma-separated, as its descriptor
-/// lists them.
-pub(crate) const STARTING_ENV: &str = "ANGZARR_FAKE_STARTING";
 /// A policy's or projector's input aggregate.
 pub(crate) const INPUT_ENV: &str = "ANGZARR_FAKE_INPUT";
 /// The file a policy or projector logs its calls to.
@@ -134,8 +124,7 @@ pub(crate) const NOISY_STDERR: &str = "player: noise on stderr";
 pub(crate) const HEALTH_ENV: &str = "ANGZARR_FAKE_HEALTH";
 /// The Unix socket a child reads its health from, byte by byte.
 pub(crate) const CONTROL_ENV: &str = "ANGZARR_FAKE_CONTROL";
-/// The aggregate an aggregate or process manager describes; its described
-/// name when unset.
+/// The aggregate an aggregate describes; its described name when unset.
 pub(crate) const AGGREGATE_ENV: &str = "ANGZARR_FAKE_AGGREGATE";
 /// A path: while a file is there, a health `Check` never answers.
 pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
@@ -179,7 +168,6 @@ pub(crate) mod health {
 
 /// The kinds besides an aggregate.
 pub(crate) mod kind {
-    pub(crate) const PROCESS_MANAGER: &str = "process_manager";
     pub(crate) const POLICY: &str = "policy";
     pub(crate) const PROJECTOR: &str = "projector";
     pub(crate) const UPCASTER: &str = "upcaster";
@@ -686,11 +674,6 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
             kind::PROJECTOR => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(ProjectorServiceServer::new(fake)),
-            // A process manager serves CommandHandlerService, called on
-            // Record only (decision 14.168).
-            kind::PROCESS_MANAGER => server
-                .add_service(ComponentServiceServer::new(fake.clone()))
-                .add_service(CommandHandlerServiceServer::new(FakeManager)),
             _ => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(CommandHandlerServiceServer::new(fake)),
@@ -895,21 +878,6 @@ impl ComponentService for Fake {
                 keeps_position: false,
                 per_call: 0,
             }),
-            kind::PROCESS_MANAGER => Kind::ProcessManager(pb::ProcessManagerDescriptor {
-                aggregate: aggregate.clone(),
-                state,
-                input_aggregates: [env(INPUT_ENV)]
-                    .into_iter()
-                    .filter(|d| !d.is_empty())
-                    .collect(),
-                starting_types: env(STARTING_ENV)
-                    .split(',')
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-                events: vec![NOTED.to_string()],
-                ..pb::ProcessManagerDescriptor::default()
-            }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {
                 aggregate: aggregate.clone(),
                 state,
@@ -969,8 +937,6 @@ impl CommandHandlerService for Fake {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![noted(next)],
                 state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
             })),
             rules_version: rules_version(),
         }))
@@ -992,8 +958,6 @@ impl CommandHandlerService for Fake {
             accepted: Some(cpb::Accepted {
                 events: vec![noted(next)],
                 state: None,
-                outputs: Vec::new(),
-                causes: Vec::new(),
             }),
             rules_version: rules_version(),
         }))
@@ -1052,20 +1016,16 @@ impl PolicyService for Fake {
         Ok(Response::new(cpb::ReactResponse { outputs }))
     }
 
-    // Never called: `HandleRefusal` is the refusal callback.
-    async fn react_to_refusal(
-        &self,
-        _: Request<angzarr_router::pb::RefusedCommand>,
-    ) -> Result<Response<cpb::ReactResponse>, Status> {
-        Err(Status::unimplemented("HandleRefusal is the callback"))
-    }
-
     async fn handle_refusal(
         &self,
         request: Request<angzarr_router::pb::RefusedCommand>,
     ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
+        use angzarr_router::pb::refused_command;
         let request = request.into_inner();
-        let typed = (request.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
+        let typed = match request.answer {
+            Some(refused_command::Answer::Refusal(any)) => any.type_url,
+            _ => String::new(),
+        };
         log(&format!("refused {typed}"));
         let trigger = request.trigger.unwrap_or_default();
         let root = trigger.cover.and_then(|cover| cover.root);
@@ -1159,66 +1119,6 @@ impl ProjectorService for Fake {
     ) -> Result<Response<cpb::AdvanceResponse>, Status> {
         log("advance");
         Ok(Response::new(cpb::AdvanceResponse {}))
-    }
-}
-
-/// The fake as a process manager: CommandHandlerService on Record only,
-/// each trigger and refusal wrapped as a fact by its coordinator (decision
-/// 14.168).
-struct FakeManager;
-
-#[tonic::async_trait]
-impl CommandHandlerService for FakeManager {
-    async fn handle(
-        &self,
-        _: Request<cpb::HandleRequest>,
-    ) -> Result<Response<cpb::HandleResponse>, Status> {
-        Err(Status::unimplemented("a process manager takes no command"))
-    }
-
-    async fn record(
-        &self,
-        request: Request<cpb::RecordRequest>,
-    ) -> Result<Response<cpb::RecordResponse>, Status> {
-        let request = request.into_inner();
-        let fact = (request.fact.as_ref())
-            .and_then(|fact| fact.page.as_ref())
-            .and_then(|page| page.payload.clone())
-            .unwrap_or_default();
-        let (events, causes) = match angzarr_router::type_name_from_url(&fact.type_url) {
-            "io.angzarr.component.v1.RecordRefusal" => {
-                let wrapped = <cpb::RecordRefusal as prost::Message>::decode(fact.value);
-                let refused = (wrapped.map_err(|e| Status::data_loss(e.to_string()))?)
-                    .refused
-                    .unwrap_or_default();
-                let typed = (refused.refusal.as_ref()).map_or("", |any| any.type_url.as_str());
-                log(&format!("refused {typed}"));
-                (Vec::new(), Vec::new())
-            }
-            _ => {
-                let wrapped = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
-                let wrapped = wrapped.map_err(|e| Status::data_loss(e.to_string()))?;
-                let book = wrapped.trigger.unwrap_or_default();
-                let next = request.history.as_ref().map_or(0, pb::EventBook::head);
-                let mut events = Vec::new();
-                for (page, next) in book.pages.iter().zip(next..) {
-                    let type_url =
-                        angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
-                    log(&format!("handle {type_url}"));
-                    events.push(noted(next));
-                }
-                let causes = book.pages.iter().filter_map(|page| page.sequence);
-                (events, causes.collect())
-            }
-        };
-        Ok(Response::new(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events,
-                causes,
-                ..cpb::Accepted::default()
-            }),
-            rules_version: rules_version(),
-        }))
     }
 }
 

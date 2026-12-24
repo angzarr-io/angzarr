@@ -375,36 +375,6 @@ fn a_refused_command_fails_the_handle_step() {
     assert!(args.iter().any(|(name, _)| *name == "type_url"), "{args:?}");
 }
 
-/// Why (review r4 F10): a process manager is configured `kind:
-/// aggregate` and handed events only (decision 14.136): its child, a
-/// conforming one, passes every step given a book of events, and a command
-/// is not handed to it (`EMBEDDED_REASON_PROBE_INPUT`, its kind as its
-/// entry names it).
-#[test]
-fn a_conforming_process_manager_passes_every_step_given_events() {
-    use crate::fake_child::STARTING_ENV;
-    let manager = || {
-        with(
-            aggregate("audit", "AuditProcess", mode::SERVE),
-            &[
-                (KIND_ENV, kind::PROCESS_MANAGER),
-                (INPUT_ENV, "table"),
-                (STARTING_ENV, "test.table.v1.Seated"),
-            ],
-        )
-    };
-    let reacted = probed(manager(), events("table", any("/test.table.v1.Seated")));
-    assert_eq!(outcomes(&reacted), expect(6, None));
-    let commanded = probed(
-        manager(),
-        command("audit", any("/examples.blackjack.SitDown")),
-    );
-    assert_eq!(
-        outcomes(&commanded),
-        expect(3, Some("EMBEDDED_REASON_PROBE_INPUT"))
-    );
-}
-
 /// A child that ignores its stdin's end fails the shutdown step: stopped
 /// by SIGTERM once its grace passed, not by itself. Its grace is short:
 /// the child never ends by itself, so the grace runs out however loaded

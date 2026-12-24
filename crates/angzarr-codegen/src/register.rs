@@ -8,12 +8,12 @@
 //! component's function, and the others', itself; nothing generated builds
 //! a dependency for it.
 //!
-//! An aggregate's and a process manager's implementation is handed over as
-//! a factory (`impl Fn() -> I`), since the kernel builds a fresh state per
-//! stream; a policy's and a projector's as the value itself, since one
-//! instance serves them all. Each is registered with its generated
-//! descriptor (the proto is the only declaration), from a table private to
-//! the file, so the file needs nothing else included.
+//! An aggregate's implementation is handed over as a factory (`impl Fn() ->
+//! I`), since the kernel builds a fresh state per stream; a policy's and a
+//! projector's as the value itself, since one instance serves them all. Each is
+//! registered with its generated descriptor (the proto is the only
+//! declaration), from a table private to the file, so the file needs nothing
+//! else included.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -114,9 +114,7 @@ fn registration(
             .into_iter()
             .unzip();
     let generated = match generation {
-        Generation::Ordinary => {
-            application(&components, &crate::model::pool_components(descriptor_set)?)
-        }
+        Generation::Ordinary => application(&components),
         Generation::PoliciesAlone => (components.iter())
             .filter(|c| c.kind == ComponentKind::Policy)
             .collect(),
@@ -212,7 +210,7 @@ fn everything(kept: &[&Component], rules_version: &str, coded: bool) -> TokenStr
         let default = format_ident!("{}", component.default_impl());
         let first = quote!(crate::#module::#default);
         match component.kind {
-            ComponentKind::Aggregate | ComponentKind::ProcessManager => {
+            ComponentKind::Aggregate => {
                 quote!(#function(registry, <#first>::default)?;)
             }
             ComponentKind::Policy | ComponentKind::Projector => {
@@ -265,16 +263,11 @@ fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
     let adapter = quote!(crate::adapters::#name);
     let interface = quote!(#layer::#name).to_string().replace(' ', "");
     let (parameter, registration, built) = match component.kind {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => (
+        ComponentKind::Aggregate => (
             quote!(implementation: impl Fn() -> I + ::core::marker::Send + ::core::marker::Sync + 'static),
-            match component.kind {
-                ComponentKind::Aggregate => quote!(
+            quote!(
                     registry.aggregate::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;
-                ),
-                _ => quote!(
-                    registry.process_manager::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;
-                ),
-            },
+            ),
             [
                 format!(" adapter over an implementation of `{interface}`, which"),
                 " `implementation` builds for each stream, with whatever it depends on."

@@ -1,10 +1,9 @@
-//! The logic interface (`_gen/logic.py`: an `abc.ABC` of the required
-//! methods over the plain types), the CLI's, and its implementation
-//! (`default_<component>.py`, every method a TODO), the user's, written once. Every
-//! method is required: an aggregate has no optional refusal handler (the
-//! event handler that sent the command answers its refusal), and a policy's
-//! or process manager's one refusal callback is required when a command it
-//! sends can refuse.
+//! The logic interface (`_gen/logic.py`: an `abc.ABC` of the required methods
+//! over the plain types), the CLI's, and its implementation
+//! (`default_<component>.py`, every method a TODO), the user's, written once.
+//! Every method is required: an aggregate has no optional refusal handler (the
+//! event handler that sent the command answers its refusal), and a policy's one
+//! refusal callback is required when a command it sends can refuse.
 
 use std::collections::BTreeSet;
 
@@ -25,9 +24,9 @@ struct Method {
     todo: String,
 }
 
-/// The interface's name: its component's stem, as Rust's trait is named
-/// (Scheme A): an aggregate's or process manager's state less `State`
-/// (`PlayerState` as `Player`), a policy's or projector's anchor as it is.
+/// The interface's name: its component's stem, as Rust's trait is named (Scheme
+/// A): an aggregate's state less `State` (`PlayerState` as `Player`), a
+/// policy's or projector's anchor as it is.
 pub(super) fn logic_name(unit: &Unit) -> String {
     unit.component.name.clone()
 }
@@ -50,26 +49,20 @@ fn decided(input: &Input) -> String {
 }
 
 /// The interface's methods, by kind, every one required. An aggregate's: a
-/// decision per command (or fact) from the state and its context (the
-/// harness's `CommandContext`, re-exported by `domain.py`), returning what
-/// it emits or a typed refusal, and a fold per event from the state to the
-/// next state. A policy's: a reaction per event from the event, its source
-/// root and its page's context, returning the commands and facts
-/// it sends, each with its root. A process manager's: a reaction per event
-/// it handles from the event, its state and its page's context, returning
-/// its `Reaction` (its own events, and the commands and facts it sends,
-/// each with its root), and a fold per own event. A policy's or process
-/// manager's one `refused` callback, when a command it sends can refuse:
-/// the command refused and the refusal, each a choice of exactly those that
-/// can be, and its `RefusalContext`, answering as its reactions do, any
-/// command or fact its `sends` lists (decisions 14.89, 14.140). A
-/// projector's: a coroutine per event from the projection, the event and
-/// its page's context, returning the next projection. All of it in the
-/// plain types (`domain.py`).
+/// decision per command (or fact) from the state and its context (the harness's
+/// `CommandContext`, re-exported by `domain.py`), returning what it emits or a
+/// typed refusal, and a fold per event from the state to the next state. A
+/// policy's: a reaction per event from the event, its source root and its
+/// page's context, returning the commands and facts it sends, each with its
+/// root. A policy's one `refused` callback, when a command it sends can refuse:
+/// the command refused and the refusal, each a choice of exactly those that can
+/// be, and its `RefusalContext`, answering as its reactions do, any command or
+/// fact its `sends` lists (decisions 14.89, 14.140). A projector's: a coroutine
+/// per event from the projection, the event and its page's context, returning
+/// the next projection. All of it in the plain types (`domain.py`).
 fn methods(unit: &Unit) -> Vec<Method> {
     match unit.kind() {
         ComponentKind::Aggregate => aggregate_methods(unit),
-        ComponentKind::ProcessManager => process_manager_methods(unit),
         ComponentKind::Policy => policy_methods(unit),
         ComponentKind::Projector => projector_methods(unit),
     }
@@ -118,8 +111,7 @@ fn aggregate_methods(unit: &Unit) -> Vec<Method> {
     decisions.chain(folds(unit)).collect()
 }
 
-/// An aggregate's or a process manager's folds: one per event, from the
-/// state to the next state.
+/// An aggregate's folds: one per event, from the state to the next state.
 fn folds(unit: &Unit) -> impl Iterator<Item = Method> + '_ {
     let state = unit.component.fold().name();
     unit.component.events.iter().map(move |event| {
@@ -134,16 +126,14 @@ fn folds(unit: &Unit) -> impl Iterator<Item = Method> + '_ {
     })
 }
 
-/// A policy's or process manager's one refusal callback (see [`methods`]),
-/// `state` its state's type for a process manager, `returns` its answer.
-fn callback(unit: &Unit, state: Option<&str>, returns: String) -> Option<Method> {
+/// A policy's one refusal callback (see [`methods`]), `returns` its answer.
+fn callback(unit: &Unit, returns: String) -> Option<Method> {
     let path = unit.refusal.as_ref()?;
-    let mut params = vec![
+    let params = vec![
         param("command", &union(&path.refusable)),
         param("refusal", &union(&path.refusals)),
+        param("ctx", "RefusalContext"),
     ];
-    params.extend(state.map(|state| param("state", state)));
-    params.push(param("ctx", "RefusalContext"));
     Some(Method {
         name: "refused".to_string(),
         asynchronous: false,
@@ -151,27 +141,6 @@ fn callback(unit: &Unit, state: Option<&str>, returns: String) -> Option<Method>
         returns,
         todo: "answer the refusal".to_string(),
     })
-}
-
-/// A process manager's methods (see [`methods`]).
-fn process_manager_methods(unit: &Unit) -> Vec<Method> {
-    let state = unit.component.fold().name();
-    let reactions = unit.component.handles.iter().map(|event| {
-        let ty = event.name();
-        Method {
-            name: snake(ty),
-            asynchronous: false,
-            params: vec![
-                param("event", ty),
-                param("state", state),
-                param("ctx", "PageContext"),
-            ],
-            returns: "Reaction".to_string(),
-            todo: format!("react to {ty}"),
-        }
-    });
-    let callback = callback(unit, Some(state), "Reaction".to_string());
-    reactions.chain(callback).chain(folds(unit)).collect()
 }
 
 /// A policy's methods (see [`methods`]).
@@ -192,7 +161,7 @@ fn policy_methods(unit: &Unit) -> Vec<Method> {
         }
     });
     let answered = format!("list[tuple[bytes, {}]]", union(&unit.answers_with));
-    reactions.chain(callback(unit, None, answered)).collect()
+    reactions.chain(callback(unit, answered)).collect()
 }
 
 /// A projector's methods (see [`methods`]).
@@ -283,12 +252,6 @@ fn duties(unit: &Unit) -> String {
         ComponentKind::Aggregate => "each decision its ``CommandContext`` too, returning its \
              events or one of its typed refusals (or raising ``Bug`` for a defect)."
             .to_string(),
-        ComponentKind::ProcessManager => format!(
-            "each reaction its state and its event's ``PageContext`` too, returning \
-             its ``Reaction``: its own events, and what it sends, each with its \
-             destination root, a command or a fact as its destination declares it \
-             (raising ``Bug`` for a defect). Each fold returns the next state.{refusal}"
-        ),
         ComponentKind::Policy => format!(
             "each reaction its event's source root and ``PageContext`` too, \
              returning what it sends, each with its target root: a command, or a \
@@ -309,7 +272,6 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let name = logic_name(unit);
     let owner = match unit.kind() {
         ComponentKind::Aggregate => format!("the {} aggregate's logic", app.aggregate),
-        ComponentKind::ProcessManager => format!("the {} process manager's logic", unit.name),
         ComponentKind::Policy => format!("the {} policy's logic", unit.name),
         ComponentKind::Projector => format!("the {} projector's logic", unit.name),
     };

@@ -95,6 +95,14 @@ fn the_extensions_are_numbered_from_50100() {
             Type::Bool,
             "",
         ),
+        // A fact's fields that say which fact it is, for its derived id.
+        (
+            "id_part",
+            50113,
+            ".google.protobuf.FieldOptions",
+            Type::Bool,
+            "",
+        ),
         (
             "reason",
             50105,

@@ -11,15 +11,12 @@
 //!   `pages[0].sequence` (`append_refuses_a_stale_first_sequence`).
 //! - **RULED(3) A missing stream** reads as an empty slice at 0; `head` is
 //!   provided.
-//! - **RULED(4), then withdrawn: no `find_triggered`.** The PM model is
-//!   facts only: a fact's events carry its derived command id as their
+//! - **RULED(4), then withdrawn: no `find_triggered`.** A fact's events carry its derived command id as their
 //!   cause, so `find_command` is the fact lookup too
 //!   (`find_command_finds_a_retried_facts_events_by_its_id`). A refusal
 //!   fact (14.31) takes the REFUSED command's `command_id` as its id and
 //!   lands on the exact stream of the policy's trigger
 //!   (`find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id`).
-//!   A process manager keeps a position per stream it consumes, as a
-//!   policy does, moved in the same write as its events and outputs.
 //! - **RULED(5) Snapshots** are a separate `SnapshotStore`, last written
 //!   kept, the caller judging; a snapshot is written in the write of the
 //!   events it is taken after, landing with them or not at all.

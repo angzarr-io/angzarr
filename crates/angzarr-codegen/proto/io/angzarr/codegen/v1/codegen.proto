@@ -61,9 +61,9 @@ enum JsonNames {
 
 // On a message.
 message MessageCodegen {
-  // No option says whether a component takes snapshots: an aggregate's or
-  // a process manager's anchor is its state, and taking snapshots is its
-  // implementation's choice (angzarr's docs/design/snapshots.md).
+  // No option says whether a component takes snapshots: an aggregate's anchor
+  // is its state, and taking snapshots is its implementation's choice
+  // (angzarr's docs/design/snapshots.md).
   reserved 1;
   reserved "state";
   // How the message's own fields are keyed in JSON.

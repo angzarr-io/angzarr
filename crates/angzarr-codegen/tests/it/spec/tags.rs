@@ -61,7 +61,14 @@ const PENDING_PURGE_OUTPUT: Tag = Tag {
 /// being registered by hand over its descriptor.
 const PENDING_REACTOR: Tag = Tag {
     name: "pending_reactor_generation",
-    why: "no reactor's interface is generated; a process manager's callback, generated, does take the moved target",
+    why: "no reactor's interface is generated; a policy's callback, generated, does take the moved target",
+};
+
+/// A policy following two aggregates refused (rule GEN-FOLLOW-001): the
+/// generator takes a policy of several sources.
+const PENDING_ONE_SOURCE: Tag = Tag {
+    name: "pending_one_source",
+    why: "a policy of several sources is generated, not refused: the limit of one is not built",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -75,6 +82,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
     ("C-1078", PENDING_PURGE_OUTPUT),
+    ("C-1730#1", PENDING_ONE_SOURCE),
+    ("C-1730#2", PENDING_REACTOR),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
 ];

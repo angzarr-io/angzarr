@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 
 use angzarr_embedded::v1::angzarr_dead_letter::{Payload, Why};
 use angzarr_embedded::v1::AngzarrDeadLetter;
-use angzarr_embedded::{type_name, Answer, Handled};
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, then, Binding, Captures as _};
@@ -137,58 +136,8 @@ pub(crate) fn assert_nothing_persisted(w: &Coordinator) {
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
 }
 
-/// The types of the order stream's events persisted since the first when.
-fn persisted_types(w: &Coordinator) -> Vec<(u64, String)> {
-    w.persisted(&w.order())
-        .into_iter()
-        .map(|page| {
-            let url = angzarr_embedded::angzarr_router::page_event(&page)
-                .map(|event| event.type_url.clone())
-                .unwrap_or_default();
-            let name = type_name(&url)
-                .rsplit('.')
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            (page.plain_sequence(), name)
-        })
-        .collect()
-}
-
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    then(
-        r"^no events are persisted and no snapshot is stored$",
-        |w, _| {
-            nothing_persisted_no_snapshot(w);
-            done()
-        },
-    ),
-    then(
-        r"^(?:no events are persisted|nothing is persisted|the (?:\w+ )?(?:command|fact|step|input|reaction) persists nothing)$",
-        |w, _| {
-            nothing_persisted(w);
-            done()
-        },
-    ),
-    then(
-        r"^(?:the command succeeds and )?an? (\w+) event is persisted at sequence (\d+)$",
-        |w, c| {
-            persisted_at(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(r"^exactly one (\w+) event is persisted$", |w, c| {
-        exactly_one(w, c.arg(0));
-        done()
-    }),
-    then(
-        r"^the command fails (\w+) and nothing is persisted$",
-        |w, c| {
-            fails_persisting_nothing(w, c.arg(0));
-            done()
-        },
-    ),
     then(
         r"^the (command|reaction) fails (\w+) with reason (\w+)(.*)$",
         |w, c| {
@@ -200,20 +149,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the (?:caller|client|sender) is answered (\w+) with reason (\w+)(.*)$",
         |w, c| {
             answered_with_reason(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r"^the caller is answered (?:with delivery )?DUPLICATE (?:with|and) the (\w+) event at sequence (\d+)$",
-        |w, c| {
-            duplicate(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r"^the second delivery (?:returns|answers delivery DUPLICATE with) the events of the first$",
-        |w, _| {
-            second_returns_first(w);
             done()
         },
     ),
@@ -232,52 +167,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
-
-fn nothing_persisted_no_snapshot(w: &mut Coordinator) {
-    assert_nothing_persisted(w);
-    let cover = w.order();
-    assert!(
-        w.stored_snapshot(&cover).is_none(),
-        "{:?}",
-        w.stored_snapshot(&cover)
-    );
-}
-
-fn nothing_persisted(w: &mut Coordinator) {
-    assert_nothing_persisted(w);
-}
-
-fn persisted_at(w: &mut Coordinator, name: String, sequence: u64) {
-    assert!(
-        persisted_types(w).contains(&(sequence, name)),
-        "{:?}",
-        persisted_types(w)
-    );
-}
-
-fn exactly_one(w: &mut Coordinator, name: String) {
-    let types = persisted_types(w);
-    assert_eq!(
-        types.iter().filter(|(_, n)| *n == name).count(),
-        1,
-        "{types:?}"
-    );
-}
-
-/// The answer's status is `status_name`.
-fn fails_with_status(w: &mut Coordinator, status_name: String) {
-    assert_eq!(
-        w.answer().status(),
-        Some(status(&status_name)),
-        "{:?}",
-        w.answer()
-    );
-}
-
-fn fails_persisting_nothing(w: &mut Coordinator, status_name: String) {
-    fails_with_status(w, status_name);
-    assert_nothing_persisted(w);
-}
 
 fn fails_with_reason(
     w: &mut Coordinator,
@@ -309,43 +198,6 @@ pub(crate) fn answered_with_reason(
     }
 }
 
-fn duplicate(w: &mut Coordinator, name: String, sequence: u64) {
-    let (_, result) = w.handled.last().expect("an input was handled");
-    let Ok(Answer::Accepted(Handled::Duplicate(book, _))) = result else {
-        panic!("a duplicate, not {result:?}");
-    };
-    let pages: Vec<_> = book
-        .pages
-        .iter()
-        .map(|p| {
-            (
-                p.plain_sequence(),
-                angzarr_embedded::angzarr_router::page_event(p)
-                    .map(|a| a.type_url.clone())
-                    .unwrap_or_default(),
-            )
-        })
-        .collect();
-    assert_eq!(pages.len(), 1, "{pages:?}");
-    assert_eq!(pages[0].0, sequence);
-    assert!(pages[0].1.ends_with(&format!(".{name}")), "{pages:?}");
-}
-
-fn second_returns_first(w: &mut Coordinator) {
-    let [(_, first), (_, second)] = &w.handled[..] else {
-        panic!("two deliveries, not {}", w.handled.len());
-    };
-    let Ok(Answer::Accepted(first)) = first else {
-        panic!("the first applied, not {first:?}");
-    };
-    let first = first.books();
-    let Ok(Answer::Accepted(Handled::Duplicate(book, _))) = second else {
-        panic!("the second a duplicate");
-    };
-    let first_pages: Vec<_> = first.iter().flat_map(|b| b.pages.clone()).collect();
-    assert_eq!(first_pages, book.pages);
-}
-
 /// The dead letters the log was given.
 fn letters(w: &Coordinator) -> Vec<AngzarrDeadLetter> {
     w.log.letters()
@@ -358,8 +210,7 @@ fn nothing_dead_lettered(w: &mut Coordinator) {
 
 /// `the fact is dead-lettered with reason R, its args, and an alert is
 /// raised`; `... as rejected_command`; `..., its reason the handler
-/// failure's key` (the failure business code answered,
-/// `TIMEOUT_HANDLER_FAILED` in the process manager's script).
+/// failure's key` (the failure business code answered).
 fn dead_lettered(w: &mut Coordinator, text: String) {
     let letters = letters(w);
     let reason = text

@@ -1,6 +1,6 @@
-//! The host's resend of what its policies and process managers owe, on
-//! its own clock: an owner with no further traffic still delivers an
-//! output its relay left owed (the owner's ruling).
+//! The host's resend of what its policies owe, on its own clock: an owner with
+//! no further traffic still delivers an output its relay left owed (the owner's
+//! ruling).
 
 use std::sync::Arc;
 use std::time::Duration;

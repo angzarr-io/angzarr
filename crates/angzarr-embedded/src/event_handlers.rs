@@ -36,7 +36,7 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 
 use super::error::cover_text;
 use super::event_handler::{Answered, EventHandler, Telling};
-use super::handle::{Kernel, OutboxOwner};
+use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
 use super::registry::Registry;
 
@@ -262,21 +262,21 @@ impl EventHandlers {
     ///
     /// # Errors
     ///
-    /// A policy or a process manager with nothing to handle
+    /// A policy with nothing to handle
     /// ([`Misconfigured::NoInputAggregate`]), or a handler of an aggregate of
     /// another application, whose events no store here holds
     /// ([`Misconfigured::RemoteSource`]).
     pub fn admitted(registry: &Registry) -> Result<(), Misconfigured> {
-        let policies = registry.all_policies().map(OutboxOwner::Policy);
-        let managers = registry.all_managers().map(OutboxOwner::Manager);
-        let owners: Vec<OutboxOwner<'_>> = policies.chain(managers).collect();
-        if let Some(owner) = owners.iter().find(|owner| owner.sources().is_empty()) {
+        let mut policies = registry.all_policies();
+        if let Some(owner) = policies.find(|owner| owner.sources().is_empty()) {
             return Err(Misconfigured::NoInputAggregate {
                 component: owner.name().to_string(),
                 kind: owner.component().kind.as_str_name().to_string(),
             });
         }
-        let reacting = owners.iter().map(|owner| (owner.name(), owner.sources()));
+        let reacting = registry
+            .all_policies()
+            .map(|owner| (owner.name(), owner.sources()));
         let projecting = (registry.projectors().iter()).map(|one| (&*one.name, &one.sources[..]));
         let catalog = registry.catalog();
         for (name, sources) in reacting.chain(projecting) {

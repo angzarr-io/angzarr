@@ -51,11 +51,7 @@ fn any(full_name: &str) -> Any {
 #[derive(Clone)]
 enum Scripted {
     Events(Vec<&'static str>),
-    /// Its declared event, and a command sent beside it.
-    Sends(&'static str),
     Refusal(&'static str),
-    /// Its declared event, naming the sequence that caused it.
-    Caused(u64),
 }
 
 /// The `order` aggregate, hand-written: every input
@@ -71,32 +67,13 @@ impl Order {
     }
 
     fn accepted(&self) -> cpb::Accepted {
-        let (events, outputs) = match &self.answer {
-            Scripted::Events(events) => (events.iter().map(|e| any(e)).collect(), Vec::new()),
-            Scripted::Sends(sent) => (
-                vec![any(ITEM_ADDED)],
-                vec![cpb::Output {
-                    cover: Some(crate::v1::Cover {
-                        root: Some(crate::toys::root(2)),
-                        ..Default::default()
-                    }),
-                    body: Some(cpb::output::Body::Command(any(sent))),
-                    cause: None,
-                    expected_sequence: None,
-                }],
-            ),
-            Scripted::Refusal(_) => (Vec::new(), Vec::new()),
-            Scripted::Caused(_) => (vec![any(ITEM_ADDED)], Vec::new()),
-        };
-        let causes = match &self.answer {
-            Scripted::Caused(at) => vec![crate::v1::Sequence::at(*at)],
-            _ => Vec::new(),
+        let events = match &self.answer {
+            Scripted::Events(events) => events.iter().map(|e| any(e)).collect(),
+            Scripted::Refusal(_) => Vec::new(),
         };
         cpb::Accepted {
             events,
             state: None,
-            outputs,
-            causes,
         }
     }
 }
@@ -110,9 +87,7 @@ impl CommandHandlerService for &'static Order {
         Box::pin(async move {
             let answer = match &self.answer {
                 Scripted::Refusal(refusal) => cpb::handle_response::Answer::Refused(any(refusal)),
-                Scripted::Events(_) | Scripted::Sends(_) | Scripted::Caused(_) => {
-                    cpb::handle_response::Answer::Accepted(self.accepted())
-                }
+                Scripted::Events(_) => cpb::handle_response::Answer::Accepted(self.accepted()),
             };
             Ok(HandleResponse {
                 answer: Some(answer),
@@ -198,57 +173,6 @@ fn assert_undeclared_event(coded: &CodedError, component: &str, input: &str, eve
     assert_eq!(arg(coded, reason_args::COMPONENT), component);
     assert_eq!(arg(coded, reason_args::INPUT_TYPE), input);
     assert_eq!(arg(coded, reason_args::EVENT_TYPE), event);
-}
-
-/// Decision 14.168: `Accepted.outputs` is a process manager's only. An
-/// aggregate has no sends, so an output it answers is its bug, INTERNAL
-/// UNDECLARED_OUTPUT naming it and the output's type, and nothing of its
-/// answer is stored. Guards an aggregate's output being dropped silently
-/// (or sent) instead.
-#[test]
-fn an_aggregate_answered_with_an_output_is_a_bug() {
-    let order = Order::answering(Scripted::Sends(CANCEL_ORDER), REGISTERED);
-    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
-    let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
-    let book = command(stream(), any(ADD_ITEM)).id(1);
-    let failure = kernel
-        .handle_any(&store, book, &at(10))
-        .ready()
-        .expect_err("a failure");
-    let coded = coded(&failure);
-    assert_eq!(coded.key, AngzarrReason::UndeclaredOutput.as_str_name());
-    assert_eq!(coded.code, Code::Internal);
-    assert_eq!(arg(coded, reason_args::COMPONENT), "order");
-    assert_eq!(arg(coded, reason_args::OUTPUT_TYPE), CANCEL_ORDER);
-    assert!(pages(&store, &stream()).is_empty(), "nothing is persisted");
-}
-
-/// C-1448: `Accepted.causes` is a process manager's only: an aggregate's
-/// events are caused by the command it was handed. One naming a cause is
-/// its bug, INTERNAL CAUSE_NOT_IN_BOOK naming it, the stream and sequence
-/// empty (it was handed no book), and nothing of its answer is stored.
-/// Guards the cause dropped silently, its author believing it recorded.
-#[test]
-fn an_aggregates_event_naming_a_cause_is_a_bug() {
-    let order = Order::answering(Scripted::Caused(0), REGISTERED);
-    let registry = Arc::new(registry_of(order, aggregate_descriptor()));
-    let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
-    let book = command(stream(), any(ADD_ITEM)).id(1);
-    let failure = kernel
-        .handle_any(&store, book, &at(10))
-        .ready()
-        .expect_err("a failure");
-    let coded = coded(&failure);
-    assert_eq!(coded.key, AngzarrReason::CauseNotInBook.as_str_name());
-    assert_eq!(coded.code, Code::Internal);
-    assert_eq!(arg(coded, reason_args::COMPONENT), "order");
-    assert_eq!(arg(coded, reason_args::STREAM), "");
-    assert_eq!(arg(coded, reason_args::SEQUENCE), "");
-    assert!(pages(&store, &stream()).is_empty(), "nothing is persisted");
 }
 
 /// C-1089: a command answered with an event its emits does not list is the

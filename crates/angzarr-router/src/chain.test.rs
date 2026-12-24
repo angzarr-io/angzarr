@@ -64,7 +64,10 @@ fn buyin_wallet() -> PolicyDispatch {
                 }),
             )])
         })
-        .on_refused(|_command, refusal, ctx| {
+        .on_refused(|_command, refused, ctx| {
+            let policy::Refused::ByBusiness(refusal) = refused else {
+                panic!("refused by the wallet");
+            };
             let insufficient =
                 InsufficientFunds::decode(refusal.value.clone()).expect("InsufficientFunds");
             let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
@@ -120,13 +123,13 @@ fn produced(trigger: &pb::Cover, output: &cpb::Output) -> pb::Produced {
 /// Runs the chain from StartBuyIn (in `edition`) to the buy-in's answer to
 /// the refusal, and returns the event it records.
 fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
-    let pm = buyin();
+    let buyin_aggregate = buyin();
     let instance = stream("buyin", edition, INSTANCE);
 
     // 1. The buy-in starts: a client's StartBuyIn to a new instance.
     let mut start = command_for(any_of(&StartBuyIn { amount: 150 }));
     start.command.as_mut().unwrap().cover = Some(instance.clone());
-    let started = accepted(&pm.handle(&start).expect("started"))
+    let started = accepted(&buyin_aggregate.handle(&start).expect("started"))
         .events
         .clone();
 
@@ -170,9 +173,7 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
         .handle_refusal(&crate::pb::RefusedCommand {
             trigger: Some(trigger),
             command: Some(command.clone()),
-            refusal: Some(refusal),
-            instance: None,
-            moved: None,
+            answer: Some(crate::pb::refused_command::Answer::Refusal(refusal)),
         })
         .expect("translated")
         .outputs
@@ -207,7 +208,7 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
         }),
         ..Default::default()
     };
-    let answer = pm.record(&recorded).expect("recorded");
+    let answer = buyin_aggregate.record(&recorded).expect("recorded");
     answer.accepted.expect("accepted").events[0].clone()
 }
 

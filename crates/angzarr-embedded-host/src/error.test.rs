@@ -147,11 +147,11 @@ fn misconfigurations() -> Vec<(HostError, &'static str, Vec<&'static str>)> {
         ),
         (
             HostError::NotListed {
-                aggregate: s("pmg-player"),
-                kind: s("COMPONENT_KIND_PROCESS_MANAGER"),
+                aggregate: s("player"),
+                kind: s("COMPONENT_KIND_POLICY"),
             },
             "ANGZARR_REASON_REGISTERED_NOT_CONFIGURED",
-            vec!["pmg-player", "COMPONENT_KIND_PROCESS_MANAGER"],
+            vec!["player", "COMPONENT_KIND_POLICY"],
         ),
         (HostError::NoRuntime, "ANGZARR_REASON_NO_EXECUTOR", vec![]),
     ]
@@ -177,7 +177,7 @@ fn a_changed_description_is_keyed_by_whether_its_kind_changed() {
             ("component_kind", "COMPONENT_KIND_AGGREGATE".to_string())
         ]
     );
-    let kind = changed("COMPONENT_KIND_PROCESS_MANAGER");
+    let kind = changed("COMPONENT_KIND_POLICY");
     assert_eq!(kind.code(), "ANGZARR_REASON_DESCRIPTOR_NO_KIND");
     assert_eq!(texts(&kind), [("component", "order".to_string())]);
 }

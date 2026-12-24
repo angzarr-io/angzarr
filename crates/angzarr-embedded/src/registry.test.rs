@@ -191,22 +191,6 @@ fn aggregate_of(
     )
 }
 
-/// A process manager of `aggregate` holding `state`, started by `starting`.
-fn process_manager_of(
-    aggregate: &str,
-    state: Option<crate::v1::StateDescriptor>,
-    starting: &[&str],
-) -> angzarr_proto::v1::component_descriptor::Kind {
-    angzarr_proto::v1::component_descriptor::Kind::ProcessManager(
-        angzarr_proto::v1::ProcessManagerDescriptor {
-            aggregate: aggregate.to_string(),
-            state,
-            starting_types: starting.iter().map(|t| t.to_string()).collect(),
-            ..Default::default()
-        },
-    )
-}
-
 fn base_state() -> crate::v1::StateDescriptor {
     crate::v1::StateDescriptor {
         type_name: "toy.hello.v1.State".to_string(),
@@ -272,47 +256,31 @@ fn a_command_handler_registers_by_its_descriptor() {
     );
 }
 
-/// A process manager takes no command and no fact (decision 14.118): one
-/// is registered as a process manager ([`crate::Registry::process_manager`],
-/// [`crate::Registry::described_process_manager`]), never as an aggregate.
-/// A command handler handed a process manager's descriptor, typed or not,
-/// is refused as a descriptor of another kind, and nothing is listed.
+/// Another kind's descriptor describes no aggregate: a command handler
+/// handed one, typed or not, is refused, and nothing is listed.
 #[test]
-fn a_process_managers_descriptor_registers_no_aggregate() {
+fn another_kinds_descriptor_registers_no_aggregate() {
     let another_kind = |component: &str| Misconfigured::DescriptorNoKind {
         component: component.to_string(),
     };
-    let manager = || {
-        named(
-            "hello",
-            process_manager_of("hello", Some(base_state()), &["toy.Started"]),
-        )
-    };
+    let policys = |name| crate::toys::component_descriptor(&policy_named(name));
     let mut registry = crate::Registry::new();
     assert_eq!(
-        registry.command_handler("hello", Hello, manager()).err(),
+        registry
+            .command_handler("hello", Hello, policys("hello"))
+            .err(),
         Some(another_kind("hello"))
     );
     assert_eq!(
-        registry.described_handler("hello", Hello, manager()).err(),
+        registry
+            .described_handler("hello", Hello, policys("hello"))
+            .err(),
         Some(another_kind("hello"))
     );
-    let account = crate::toys::generated::<Account>();
-    let as_manager = angzarr_proto::v1::ComponentDescriptor {
-        kind: Some(process_manager_of(
-            "account",
-            account.kind.as_ref().and_then(|k| match k {
-                angzarr_proto::v1::component_descriptor::Kind::Aggregate(a) => a.state.clone(),
-                _ => None,
-            }),
-            &["toy.Started"],
-        )),
-        ..account
-    };
     assert_eq!(
         registry
             .register::<Account>(
-                as_manager,
+                policys("account"),
                 Upcaster::new("u", "account"),
                 crate::toys::handlers::<Account>()
             )
@@ -365,10 +333,7 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
         })
     );
     assert_eq!(
-        description.replace(named(
-            "hello",
-            process_manager_of("hello", Some(base_state()), &[])
-        )),
+        description.replace(crate::toys::component_descriptor(&policy_named("hello"))),
         Err(Misconfigured::DescriptorNoKind {
             component: "hello".to_string()
         }),
@@ -396,33 +361,16 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
 }
 
 /// An aggregate's name as a component of an application is decision 14.50's
-/// default: an aggregate's is its aggregate, a process manager's `pmg-` and
-/// its aggregate; an aggregate not registered here has none.
+/// default: its aggregate; an aggregate not registered here has none.
 #[test]
-fn an_aggregate_is_named_as_a_component_by_its_kind() {
-    let names = |registry: crate::Registry| {
-        (
-            registry.catalog().component_name("hello"),
-            registry.catalog().component_name("nowhere"),
-        )
-    };
-    let mut aggregate = crate::Registry::new();
-    aggregate
+fn an_aggregate_is_named_as_a_component_by_its_name() {
+    let mut registry = crate::Registry::new();
+    registry
         .command_handler("hello", Hello, hello(Some(base_state())))
         .unwrap();
-    assert_eq!(names(aggregate), (Some("hello".to_string()), None));
-    let mut manager = crate::Registry::new();
-    let mut descriptor = named(
-        "hello",
-        process_manager_of("hello", Some(base_state()), &[]),
-    );
-    if let Some(angzarr_proto::v1::component_descriptor::Kind::ProcessManager(pm)) =
-        &mut descriptor.kind
-    {
-        pm.input_aggregates = vec!["source".to_string()];
-    }
-    manager.described_process_manager(descriptor, Idle).unwrap();
-    assert_eq!(names(manager), (Some("pmg-hello".to_string()), None));
+    let catalog = registry.catalog();
+    assert_eq!(catalog.component_name("hello"), Some("hello".to_string()));
+    assert_eq!(catalog.component_name("nowhere"), None);
 }
 
 /// Why: a component's readiness is judged by its kind (an aggregate
@@ -436,39 +384,10 @@ fn a_component_is_known_by_its_kind_from_its_name() {
     registry
         .command_handler("hello", Hello, hello(Some(base_state())))
         .unwrap();
-    let mut descriptor = named(
-        "fulfil",
-        process_manager_of("fulfil", Some(base_state()), &[]),
-    );
-    if let Some(angzarr_proto::v1::component_descriptor::Kind::ProcessManager(pm)) =
-        &mut descriptor.kind
-    {
-        pm.input_aggregates = vec!["hello".to_string()];
-    }
-    registry
-        .described_process_manager(descriptor, Idle)
-        .unwrap();
+    registry.dispatch_policy(policy_named("fulfil")).unwrap();
     assert_eq!(registry.kind_of("hello"), Some(ComponentKind::Aggregate));
-    assert_eq!(
-        registry.kind_of("fulfil"),
-        Some(ComponentKind::ProcessManager)
-    );
+    assert_eq!(registry.kind_of("fulfil"), Some(ComponentKind::Policy));
     assert_eq!(registry.kind_of("nowhere"), None);
-}
-
-/// A process manager, as the generated `CommandHandlerService`, that
-/// answers nothing.
-struct Idle;
-
-impl angzarr_router::cpb::CommandHandlerService for Idle {
-    fn record<'a>(
-        &'a self,
-        _: &'a angzarr_router::cpb::RecordRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError>>
-    {
-        Box::pin(async move { Ok(angzarr_router::cpb::RecordResponse::default()) })
-    }
 }
 
 /// A projector, as the generated `ProjectorService`, named `name`, that
@@ -624,22 +543,6 @@ fn an_in_process_upcaster_of_another_aggregate_is_refused() {
     assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
 }
 
-/// A process manager named `name`, of the aggregate `instances-{name}`,
-/// reading the account.
-fn manager_named(name: &str) -> angzarr_proto::v1::ComponentDescriptor {
-    let instances = format!("instances-{name}");
-    let mut descriptor = named(
-        name,
-        process_manager_of(&instances, Some(base_state()), &[]),
-    );
-    if let Some(angzarr_proto::v1::component_descriptor::Kind::ProcessManager(pm)) =
-        &mut descriptor.kind
-    {
-        pm.input_aggregates = vec!["account".to_string()];
-    }
-    descriptor
-}
-
 /// A policy named `name`, of the account, sending to the ledger.
 fn policy_named(name: &str) -> angzarr_router::policy::PolicyDispatch {
     angzarr_router::policy::PolicyDispatch::new(name).on_event(
@@ -650,23 +553,20 @@ fn policy_named(name: &str) -> angzarr_router::policy::PolicyDispatch {
 }
 
 /// The kinds of reader, each keeping positions under its name.
-const READERS: [&str; 3] = ["policy", "projector", "manager"];
+const READERS: [&str; 2] = ["policy", "projector"];
 
 /// A reader of `kind` named `reader` registered on `registry`.
 fn register_reader(registry: &mut Registry, kind: &str) -> Result<(), Misconfigured> {
     match kind {
         "policy" => registry.dispatch_policy(policy_named("reader")).map(drop),
-        "projector" => registry
-            .handler_projector(&["account"], Named("reader"))
-            .map(drop),
         _ => registry
-            .described_process_manager(manager_named("reader"), Idle)
+            .handler_projector(&["account"], Named("reader"))
             .map(drop),
     }
 }
 
-/// Registered as `first`, then each of the other kinds under the same
-/// name: what each of those registrations answered.
+/// Registered as `first`, then the other kind under the same name: what that
+/// registration answered.
 fn others_after(first: &str) -> Vec<Result<(), Misconfigured>> {
     let mut registry = Registry::new();
     register_reader(&mut registry, first).unwrap();
@@ -676,11 +576,10 @@ fn others_after(first: &str) -> Vec<Result<(), Misconfigured>> {
         .collect()
 }
 
-/// The owner's ruling (detect at build): a reader's position is keyed by
-/// its name, so a policy, a projector and a process manager registered
-/// under one name would share one position, each skipping the events the
-/// other handled. A reader of a name another reader holds, of whatever
-/// kind, is refused, naming it.
+/// The owner's ruling (detect at build): a reader's position is keyed by its
+/// name, so a policy and a projector registered under one name would share one
+/// position, each skipping the events the other handled. A reader of a name
+/// another reader holds, of whatever kind, is refused, naming it.
 #[test]
 fn a_reader_of_a_name_another_kind_of_reader_holds_is_refused() {
     let refused = || {
@@ -689,11 +588,7 @@ fn a_reader_of_a_name_another_kind_of_reader_holds_is_refused() {
         })
     };
     for first in READERS {
-        assert_eq!(
-            others_after(first),
-            [refused(), refused()],
-            "after a {first}"
-        );
+        assert_eq!(others_after(first), [refused()], "after a {first}");
     }
 }
 
@@ -706,9 +601,6 @@ fn readers_of_distinct_names_are_registered() {
     registry
         .handler_projector(&["account"], Named("view"))
         .unwrap();
-    registry
-        .described_process_manager(manager_named("onboard"), Idle)
-        .unwrap();
     assert_eq!(
         registry.catalog().policy_names().collect::<Vec<_>>(),
         ["audit"]
@@ -716,55 +608,6 @@ fn readers_of_distinct_names_are_registered() {
     assert_eq!(
         registry.catalog().projector_names().collect::<Vec<_>>(),
         ["view"]
-    );
-    assert_eq!(registry.all_managers().count(), 1);
-}
-
-/// Remote stays remote (owner ruling): a remote aggregate's events are its
-/// coordinator's and never land here, so a process manager here reading
-/// them would never run. Routing the aggregate remote is refused whatever
-/// the order, under the one key naming both: before the manager registers
-/// (the manager is refused) and after it (the routing is), where the
-/// routing was accepted when only policies and projectors were consulted
-/// (review r3 F5). The routing refused, the aggregate is not remote.
-#[test]
-fn routing_remote_an_aggregate_a_process_manager_reads_is_refused_in_either_order() {
-    let refused = Some(Misconfigured::RemoteSource {
-        aggregate: "account".to_string(),
-        component: "onboard".to_string(),
-    });
-    let mut remote_first = Registry::new();
-    remote_first
-        .remote("account", crate::toys::Elsewhere)
-        .unwrap();
-    let manager_after = remote_first.described_process_manager(manager_named("onboard"), Idle);
-    assert_eq!(
-        manager_after.err(),
-        refused,
-        "the manager after the routing"
-    );
-    let mut manager_first = Registry::new();
-    manager_first
-        .described_process_manager(manager_named("onboard"), Idle)
-        .unwrap();
-    let routed_after = manager_first
-        .remote("account", crate::toys::Elsewhere)
-        .map(drop);
-    assert_eq!(routed_after.err(), refused, "the routing after the manager");
-    assert!(
-        manager_first.remote_coordinator("account").is_none(),
-        "not routed remote"
-    );
-    assert_eq!(
-        manager_first.catalog().remotes().count(),
-        0,
-        "not listed remote"
-    );
-    assert!(
-        manager_first
-            .remote("ledger", crate::toys::Elsewhere)
-            .is_ok(),
-        "an aggregate it does not read"
     );
 }
 

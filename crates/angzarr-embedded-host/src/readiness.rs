@@ -187,7 +187,8 @@ struct Marks {
 
 impl Marks {
     /// The readiness of `component`, of `kind`: the streams the marks name,
-    /// each with the code its mark has, and whether letters park it.
+    /// each with the code its mark has and the target it waits for, and
+    /// whether letters park it.
     fn readiness(&self, component: &str, kind: ComponentKind) -> ComponentReadiness {
         let mut held = self.parked.clone();
         join(
@@ -204,6 +205,7 @@ impl Marks {
             held.parked = self.parked.contains(stream);
             if let Some((_, waiting)) = self.failed.iter().find(|(failed, _)| failed == stream) {
                 held.code = waiting.code().to_string();
+                held.target_aggregate = waiting.target().unwrap_or_default().to_string();
             }
         }
         ready

@@ -1,11 +1,11 @@
-//! The Python scaffold of every component kind (decision 14.50): a
-//! projector over several source aggregates with an async logic, a policy and
-//! a process manager each with its one refusal callback, typed refusals
-//! (several to a command, each an OK answer whose body is the refusal, the
-//! aggregate's rejection codes as a Reason enum) and each emits cardinality,
-//! the component's name from the proto (`component_name`, no default). Each generated file sits behind
-//! angzarr-client-python's public API, so a hand-written one replaces it:
-//! the generated code imports nothing else of the client.
+//! The Python scaffold of every component kind (decision 14.50): a projector
+//! over several source aggregates with an async logic, a policy with its one
+//! refusal callback, typed refusals (several to a command, each an OK answer
+//! whose body is the refusal, the aggregate's rejection codes as a Reason enum)
+//! and each emits cardinality, the component's name from the proto
+//! (`component_name`, no default). Each generated file sits behind
+//! angzarr-client-python's public API, so a hand-written one replaces it: the
+//! generated code imports nothing else of the client.
 
 use crate::common;
 
@@ -19,7 +19,6 @@ use test_dir::TestDir;
 
 const LEDGER: &str = "io/angzarr/examples/v1/ledger.proto";
 const POLICIES: &str = "io/angzarr/examples/v1/policies.proto";
-const BUY_IN: &str = "io/angzarr/examples/v1/buy_in.proto";
 const TABLE: &str = "io/angzarr/examples/v1/table.proto";
 const TILL: &[&str] = &["pyshop/v1/till.proto"];
 const KINDS: &str = "kinds/v1/kinds.proto";
@@ -290,7 +289,7 @@ fn test_a_policys_shared_types_are_declared_and_converted_once() {
 /// what it sends as its descriptor does (decision 14.126), registers each
 /// reaction with the aggregate that records its event, and knows no output
 /// it does not send: the wallet's policy to the table sends a command, the
-/// buy-in's to the wallet a fact.
+/// buy-in's to the wallet both.
 #[test]
 fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
     let files = buyin_python("policy-wallet-table");
@@ -329,252 +328,18 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
         dispatch,
         &[
             "dispatch = _az.PolicyDispatch(\"policy-buyin-wallet\", \"wallet\")",
-            "dispatch.sending(\"buyin.v1.CaptureHeld\")",
+            "dispatch.sending(\"buyin.v1.Hold\", \"buyin.v1.CaptureHeld\", \"buyin.v1.RecordHoldRefused\")",
             "return _outputs(logic.buy_in_held(event, source, ctx))",
-            "_COMMANDS = {}",
-            "_SENT_FACTS = {_d.CaptureHeld: _from_capture_held,}",
+            "_COMMANDS = {_d.Hold: _from_hold,}",
+            "_SENT_FACTS = {_d.CaptureHeld: _from_capture_held, \
+             _d.RecordHoldRefused: _from_record_hold_refused,}",
             "dispatch.on_event(\"buyin\", \"buyin.v1.BuyInHeld\", _buy_in_held)",
         ],
     );
-    for unsent in ["Deposit", "_d.Hold:", "RefundCaptured"] {
+    for unsent in ["Deposit", "RefundCaptured"] {
         assert!(!dispatch.contains(unsent), "{unsent}:\n{dispatch}");
     }
     assert_parses("buy_in_wallet_policy_angzarr.py", dispatch);
-}
-
-// ------------------------------------------------------ process manager
-
-/// The toy buy-in's process manager (`tests/fixtures/buyin`): it handles the
-/// table's SeatRequested and the wallet's Held, records its own events, and
-/// sends the wallet a Hold (a command, refused with InsufficientFunds) and
-/// RecordBuyInRefused (a fact).
-fn buy_in_manager() -> Vec<ScaffoldFile> {
-    buyin_python("pmg-buyin")
-}
-
-/// A process manager is an event handler with its own state and stream
-/// (decision 14.118): its logic reacts to each event of another aggregate
-/// it handles, on its state, answering its `Reaction` (its own events and
-/// what it sends); folds each of its own events; and, since a command it
-/// sends can refuse, has its one required refusal callback, answering the
-/// same way (decision 14.140). It takes no command and no fact.
-#[test]
-fn test_a_process_managers_logic_reacts_to_each_handled_event() {
-    let files = buy_in_manager();
-    let logic = source(&files, "/logic.py");
-    assert_has(
-        logic,
-        &[
-            "BuyIn: the pmg-buyin process manager's logic, for ``buyin.v1.BuyInState``",
-            "class BuyIn(ABC):",
-            "def held(self, event: Held, state: BuyInState, ctx: PageContext) -> Reaction: ...",
-            "def seat_requested(self, event: SeatRequested, state: BuyInState, ctx: PageContext) \
-             -> Reaction: ...",
-            "def refused(self, command: Hold, refusal: InsufficientFunds, state: BuyInState, \
-             ctx: RefusalContext) -> Reaction: ...",
-            "def apply_buy_in_started(self, state: BuyInState, event: BuyInStarted) \
-             -> BuyInState: ...",
-            "def apply_buy_in_failed(self, state: BuyInState, event: BuyInFailed) \
-             -> BuyInState: ...",
-        ],
-    );
-    for gone in ["CommandContext", "cmd:", "fact:"] {
-        assert!(!logic.contains(gone), "{gone}:\n{logic}");
-    }
-    let implementation = implementation(&files).source.as_str();
-    assert_has(
-        implementation,
-        &[
-            "class DefaultBuyIn(BuyIn):",
-            "ctx: RefusalContext) -> Reaction: raise NotImplementedError \
-             # TODO: answer the refusal",
-            "ctx: PageContext) -> Reaction: raise NotImplementedError # TODO: react to Held",
-        ],
-    );
-    let domain = source(&files, "/domain.py");
-    assert_has(
-        domain,
-        &[
-            "The pmg-buyin process manager's messages as plain Python",
-            "from angzarr_client.router import Bug as Bug",
-            "from angzarr_client.router import PageContext as PageContext",
-            "from angzarr_client.router import Reaction as Reaction",
-            "from angzarr_client.router import RefusalContext as RefusalContext",
-            "@dataclass(frozen=True) class Hold:",
-            "@dataclass(frozen=True) class RecordBuyInRefused:",
-            "@dataclass(frozen=True) class InsufficientFunds:",
-            "@dataclass(frozen=True) class SeatRequested:",
-        ],
-    );
-    for gone in ["CommandContext", "Compensation"] {
-        assert!(!domain.contains(gone), "{gone}:\n{domain}");
-    }
-    assert_parses("logic.py", logic);
-    assert_parses("domain.py", domain);
-}
-
-/// A process manager's dispatch is the client's `ProcessManagerDispatch`
-/// over a rebuilder of its own events: each reaction decodes its event,
-/// hands it the state as folded, and converts its `Reaction` back (its own
-/// events to the wire, each output to its root in the arm its destination
-/// declares); its one refusal callback unpacks the command it sent and the
-/// typed refusal (a bug for any other) and answers the same way. It is
-/// served on ProcessManagerService (`add_process_manager`).
-#[test]
-fn test_a_process_managers_dispatch_answers_its_events_and_outputs() {
-    let files = buy_in_manager();
-    let dispatch = source(&files, "buy_in_angzarr.py");
-    assert_has(
-        dispatch,
-        &[
-            "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t",
-            "def new_buy_in_dispatch(logic: BuyIn) -> _az.ProcessManagerDispatch:",
-            "rebuilder = _az.Rebuilder(_buy_in.BuyInState)",
-            "rebuilder.apply_with_context(\"buyin.v1.BuyInStarted\", _apply_buy_in_started)",
-            "dispatch = _az.ProcessManagerDispatch(\"pmg-buyin\", \"buyin\", rebuilder)",
-            "event = _to_seat_requested(_decode(_buy_in.SeatRequested(), payload))",
-            "return _reaction(logic.seat_requested(event, _to_buy_in_state(state), ctx))",
-            "dispatch.on_event(\"buyin.v1.SeatRequested\", _seat_requested)",
-            "dispatch.on_event(\"buyin.v1.Held\", _held)",
-            "return _az.Reaction(events=_wire(result.events), outputs=_outputs(result.outputs))",
-            "return [_EVENTS[type(event)](event) for event in result or ()]",
-            "_COMMANDS = {_d.Hold: _from_hold,}",
-            "_SENT_FACTS = {_d.RecordBuyInRefused: _from_record_buy_in_refused,}",
-            "uuid = _t.UUID(value=root)",
-            "outputs.append(_az.command(uuid, to_wire(output)))",
-            "outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))",
-            "_SENT_COMMANDS = {\"buyin.v1.Hold\": (_wallet.Hold, _to_hold),}",
-            "_TYPED_REFUSALS = {\"buyin.v1.InsufficientFunds\": (_wallet.InsufficientFunds, \
-             _to_insufficient_funds),}",
-            "def _refused(command, refusal, state, ctx):",
-            "command = _sent_command(command)",
-            "typed = _typed_refusal(refusal)",
-            "return _reaction(logic.refused(command, typed, _to_buy_in_state(state), ctx))",
-            "dispatch.on_refused(_refused)",
-            "raise _az.Bug(\"refused-command-unknown\")",
-            "raise _az.Bug(\"refusal-without-object\")",
-            "raise _az.Bug(\"refusal-unknown\")",
-            "a reaction's ``Reaction``, its own events into the events it records",
-            "The refusal of a command it sent is converted into its one callback's",
-        ],
-    );
-    // What it reads and sends is its descriptor's, not its table's.
-    for gone in ["sending(", "on_command", "on_fact", "_decided"] {
-        assert!(!dispatch.contains(gone), "{gone}:\n{dispatch}");
-    }
-    assert_parses("buy_in_angzarr.py", dispatch);
-    let main = source(&files, "/main.py");
-    assert_has(
-        main,
-        &[
-            "angzarr-pmg-buyin: the pmg-buyin process manager as an angzarr-embedded child",
-            "host.add_process_manager(new_buy_in_dispatch(buy_in), DESCRIPTOR)",
-        ],
-    );
-}
-
-/// The spec's buy-in process manager (blackjack's `pmg-buy-in`) is
-/// generated whole: every Python file parses, its callback takes the choice
-/// of each command it sends that can refuse, and it is served as a process
-/// manager.
-#[test]
-fn test_the_spec_process_manager_is_generated() {
-    let files = blackjack(BUY_IN, "pmg-buy-in");
-    for f in files
-        .iter()
-        .filter(|f| f.owner != Owner::External && f.path.ends_with(".py"))
-    {
-        assert_parses(&f.path, &f.source);
-    }
-    assert_has(
-        source(&files, "/logic.py"),
-        &["def refused(self, command: HoldFunds | ConfirmSeat, \
-           refusal: InsufficientFunds | SeatNotConfirmable,"],
-    );
-    assert_has(
-        source(&files, "/main.py"),
-        &["host.add_process_manager(new_buy_in_dispatch(buy_in), DESCRIPTOR)"],
-    );
-}
-
-/// `--missing` completes a process manager's implementation as an
-/// aggregate's: a reaction keyed by the event it takes (past its state), a
-/// fold by its event, and the one refusal callback by its name.
-#[test]
-fn test_complete_adds_a_process_managers_absent_methods() {
-    let fresh = implementation(&buy_in_manager()).clone();
-    let kept = complete(&fresh, &fresh.source, Existing::Complete).unwrap();
-    assert_eq!(kept.completed, None);
-    let mut without = fresh.source.clone();
-    let mut removed = Vec::new();
-    for name in ["held", "refused", "apply_buy_in_failed"] {
-        let at = without
-            .find(&format!("\n    def {name}("))
-            .unwrap_or_else(|| panic!("{name}:\n{without}"));
-        let end = without[at + 1..]
-            .find("\n    def ")
-            .map_or(without.len(), |next| at + 1 + next);
-        removed.push(without[at..end].to_string());
-        without.replace_range(at..end, "");
-    }
-    let added = complete(&fresh, &without, Existing::Complete).unwrap();
-    let completed = added.completed.expect("the absent methods added");
-    for method in &removed {
-        assert!(completed.contains(method.trim()), "{method}:\n{completed}");
-    }
-    let reported = complete(&fresh, &without, Existing::Keep).unwrap();
-    assert_eq!(reported.completed, None);
-    assert_eq!(
-        reported.notes.lacks,
-        vec!["held", "refused", "apply_buy_in_failed"]
-    );
-}
-
-/// A process manager sending nothing that can refuse has no refusal
-/// callback (C-0861): none in its logic, its plain types or its dispatch.
-/// Its handled event, of another package, is imported from that package's
-/// module, and it sends nothing: its outputs' tables are empty.
-#[test]
-fn test_a_process_manager_sending_nothing_refusable_has_no_refusal_callback() {
-    const CROSSPM: &[&str] = &[
-        "crosspm/orders/v1/orders.proto",
-        "crosspm/shipping/v1/shipping.proto",
-    ];
-    let files = scaffold_python(&descriptors(CROSSPM), CROSSPM, &app("pmg-shipping"))
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    let logic = source(&files, "/logic.py");
-    assert_has(
-        logic,
-        &[
-            "def order_placed(self, event: OrderPlaced, state: ShippingState, ctx: PageContext) \
-           -> Reaction: ...",
-        ],
-    );
-    let domain = source(&files, "/domain.py");
-    assert_has(
-        domain,
-        &["from angzarr_client.router import Reaction as Reaction"],
-    );
-    let dispatch = source(&files, "shipping_angzarr.py");
-    assert_has(
-        dispatch,
-        &[
-            "_COMMANDS = {}",
-            "_SENT_FACTS = {}",
-            "dispatch.on_event(\"crosspm.orders.v1.OrderPlaced\", _order_placed)",
-        ],
-    );
-    for (text, gone) in [
-        (logic, "refused("),
-        (logic, "RefusalContext"),
-        (domain, "RefusalContext"),
-        (dispatch, "on_refused"),
-        (dispatch, "_typed_refusal"),
-        (dispatch, "_sent_command"),
-    ] {
-        assert!(!text.contains(gone), "{gone}:\n{text}");
-    }
-    assert_parses("shipping_angzarr.py", dispatch);
 }
 
 // ------------------------------------------------ refusals, lists
@@ -750,9 +515,9 @@ fn test_the_spec_table_is_scaffolded() {
              -> list[PlayerSeated] | SeatNotConfirmable: ...",
             // A fact: the buy-in's compensation (ruling 9, decision 14.69).
             "def release_seat(self, fact: ReleaseSeat, state: TableState, ctx: CommandContext) \
-             -> list[SeatReleased]: ...",
+             -> list[SeatReleased | SeatReleaseDue]: ...",
             "def hit(self, cmd: Hit, state: TableState, ctx: CommandContext) \
-             -> list[CardDealt | TurnStarted | DealerPlayed | RoundSettled] | TableNotFound | NoRoundInProgress | NotYourTurn: ...",
+             -> list[CardDealt | TurnStarted | DealerPlayed | RoundSettled | SeatReleased] | TableNotFound | NoRoundInProgress | NotYourTurn: ...",
         ],
     );
     let dispatch = source(&files, "table_angzarr.py");
@@ -861,7 +626,6 @@ const ROUTER_ALL: &[&str] = &[
     "NotIdempotent",
     "PageContext",
     "PolicyDispatch",
-    "ProcessManagerDispatch",
     "ProjectorDispatch",
     "Reaction",
     "Rebuilder",
@@ -887,7 +651,6 @@ fn test_the_generated_code_uses_only_the_clients_public_api() {
         till(),
         buyin_python("policy-buyin-wallet"),
         buyin_python("policy-wallet-table"),
-        buy_in_manager(),
     ] {
         for f in files.iter().filter(|f| f.path.ends_with(".py")) {
             for line in f.source.lines() {
@@ -924,7 +687,6 @@ fn test_the_users_files_of_every_kind_name_nothing_of_the_harness() {
         till(),
         buyin_python("policy-buyin-wallet"),
         buyin_python("policy-wallet-table"),
-        buy_in_manager(),
     ] {
         for f in files
             .iter()
@@ -1066,16 +828,16 @@ fn test_a_projectors_descriptor_lists_its_sources_in_order() {
             .map(|d| format!("0a{:02x}{}", d.len(), hex_of(d)))
             .collect();
         // And, after them, that a call hands it one event (`per_call`).
-        format!("32{:02x}{inner}2001", inner.len() / 2 + 2)
+        format!("2a{:02x}{inner}2001", inner.len() / 2 + 2)
     };
     assert!(hex.contains(&sources(&["ledger", "audit"])), "{hex}");
 }
 
 // ------------------------------------------------------------- refusals
 
-/// The toy buy-in (`tests/fixtures/buyin`): the buy-in process manager is
-/// the source of the BuyInWallet policy, whose target, the wallet, takes
-/// Deposit and Hold, Hold refusing with InsufficientFunds.
+/// The toy buy-in (`tests/fixtures/buyin`): the buy-in aggregate is the source
+/// of the BuyInWallet policy, whose target, the wallet, takes Deposit, Hold and
+/// CaptureHeld, Hold refusing with InsufficientFunds.
 fn buyin_python(aggregate: &str) -> Vec<ScaffoldFile> {
     scaffold_python(&descriptors(BUYIN), BUYIN, &app(aggregate))
         .unwrap_or_else(|e| panic!("{aggregate}: {e:?}"))

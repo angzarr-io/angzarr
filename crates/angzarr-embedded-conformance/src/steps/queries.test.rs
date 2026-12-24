@@ -13,9 +13,12 @@
 
 use std::sync::Arc;
 
-use angzarr_coordinator::{Allowlist, BodyKind, Exposure, NoCommands, Reach, ReadOp};
+use angzarr_coordinator::{
+    Allowlist, Arrival, BodyKind, Credential, Exposure, Gate, NoCommands, Principal, Reach, ReadOp,
+    Unauthenticated,
+};
 use angzarr_coordinator_grpc::ServedReads;
-use angzarr_embedded::angzarr_router::error::Code;
+use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{Registry, Timestamp};
@@ -32,8 +35,6 @@ use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::{Request, Status};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::edition_admin::Allowed;
-use crate::tests::editions::in_edition;
 use crate::tests::policy::bare;
 use crate::tests::world::Coordinator as World;
 
@@ -147,6 +148,27 @@ fn as_of(point: PointInTime) -> Option<query::Selection> {
 
 // ---------------------------------------------------------------- givens
 
+/// A gate giving every caller one allowlist.
+#[derive(Clone)]
+pub(crate) struct Allowed(pub(crate) Allowlist);
+
+impl Gate for Allowed {
+    type Identity = ();
+
+    fn identify<'a>(
+        &'a self,
+        _arrival: Arrival,
+        _credential: Option<&'a Credential>,
+    ) -> BoxFuture<'a, Result<Principal<()>, Unauthenticated>> {
+        let allowlist = self.0.clone();
+        Box::pin(async move { Ok(Principal::new((), allowlist)) })
+    }
+
+    fn owns(&self, _identity: &(), _cover: &Cover) -> bool {
+        true
+    }
+}
+
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<World>] = &[
     given(
@@ -160,13 +182,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         r#"^the answering query server holds no registration for the "(\w+)" aggregate$"#,
         |w, c| {
             holds_no_registration(w, c.arg(0));
-            done()
-        },
-    ),
-    given(
-        r#"^a second "order" instance at rules version "[^"]+" behind its own coordinator$"#,
-        |w, _| {
-            second_instance(w);
             done()
         },
     ),
@@ -206,30 +221,9 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     when(
-        r#"^a client's query for the events of order "([\w-]+)" is answered by the coordinator of the instance at "([^"]+)"$"#,
-        |w, c| {
-            answered_by_instance(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    when(
         r#"^I query the aggregate as of (?:sequence (\d+)|time "([^"]+)")$"#,
         |w, c| {
             query_as_of(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    when(
-        r#"^"([\w-]+)" "([\w-]+)" is queried in edition "([\w-]+)"$"#,
-        |w, c| {
-            queried_in_edition(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    when(
-        r#"^a client queries the events of "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#,
-        |w, c| {
-            client_queries_in_edition(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
@@ -244,13 +238,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         r"^the result carries an? (\w+) event at sequence (\d+)$",
         |w, c| {
             carries_event_at(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r"^the (\w+) event at sequence (\d+) is part 0 and carries no part count$",
-        |w, c| {
-            unsplit(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -287,13 +274,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     then(
-        r#"^the result is main's (\d+) events of "([\w-]+)" "([\w-]+)"$"#,
-        |w, c| {
-            main_events(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
         r#"^the command is refused UNIMPLEMENTED with reason (\w+) and arg aggregate "(\w+)"$"#,
         |w, c| {
             command_refused(w, c.arg(0), c.arg(1));
@@ -309,9 +289,6 @@ fn standalone_server(w: &mut World, _aggregate: String) {
 fn holds_no_registration(w: &mut World, aggregate: String) {
     w.absent.insert(aggregate);
 }
-
-/// Each instance is registered, at its version, when it answers.
-fn second_instance(_w: &mut World) {}
 
 /// The events are written when the times they were recorded at are given.
 fn order_with_events(w: &mut World, last: u64) {
@@ -361,11 +338,6 @@ fn client_queries_as_of(w: &mut World, order: String, at: String) {
     query_of(w, cover, point.and_then(as_of));
 }
 
-fn answered_by_instance(w: &mut World, order: String, version: String) {
-    w.registered_at("order", &version);
-    client_queries(w, order);
-}
-
 fn query_as_of(w: &mut World, at: String, time: String) {
     let point = match at.parse() {
         Ok(at) => PointInTime::AsOfSequence(Sequence::at(at)),
@@ -373,15 +345,6 @@ fn query_as_of(w: &mut World, at: String, time: String) {
     };
     let cover = w.order();
     query_of(w, cover, as_of(point));
-}
-
-fn queried_in_edition(w: &mut World, aggregate: String, root: String, edition: String) {
-    let cover = in_edition(&w.cover(&aggregate, &root), Some(&edition));
-    query_of(w, cover, None);
-}
-
-fn client_queries_in_edition(w: &mut World, aggregate: String, root: String, edition: String) {
-    queried_in_edition(w, aggregate, root, edition);
 }
 
 fn sends_to_query_server(w: &mut World, order: String) {
@@ -418,18 +381,6 @@ fn carries_event_at(w: &mut World, event: String, sequence: u64) {
     assert_eq!(at, [event], "{pages:?}");
 }
 
-/// A stored event no rule takes is answered whole: part 0, with no part
-/// count, which only a split's first part carries.
-fn unsplit(w: &mut World, event: String, sequence: u64) {
-    let pages = pages(w);
-    let page = (pages.iter())
-        .find(|page| page.plain_sequence() == sequence)
-        .expect("the page");
-    let payload = angzarr_embedded::angzarr_router::page_event(page).map(bare);
-    assert_eq!(payload, Some(event));
-    assert_eq!(page.sequence, Some(Sequence::at(sequence)), "{page:?}");
-}
-
 fn carries_as_stored(w: &mut World, order: String) {
     let stored = w.pages(&w.cover("order", &order));
     assert_eq!(pages(w), stored);
@@ -456,21 +407,6 @@ fn folds_as_replay(w: &mut World, last: u64) {
     no_snapshot(w);
     let stored = w.pages(&w.order());
     assert_eq!(pages(w), stored[..=last as usize]);
-}
-
-fn main_events(w: &mut World, count: usize, aggregate: String, root: String) {
-    let main = w.pages(&w.cover(&aggregate, &root));
-    assert_eq!(main.len(), count);
-    assert_eq!(pages(w), main);
-}
-
-/// The status the last query was refused with, if a query was made: the
-/// scenario's "the request is refused", which an EndEdition scenario reads
-/// as its own (`steps/editions.test.rs`).
-pub(crate) fn refused_with(w: &World) -> Option<Code> {
-    let answered = w.queried.answered.as_ref()?;
-    let status = answered.as_ref().expect_err("refused");
-    Some(Code::try_from(status.code() as i32).expect("a gRPC code"))
 }
 
 fn command_refused(w: &mut World, reason: String, aggregate: String) {

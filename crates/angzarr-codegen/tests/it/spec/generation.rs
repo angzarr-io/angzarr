@@ -98,16 +98,6 @@ fn warning_naming(w: &mut Generator, label: String, name: String, rest: String) 
     assert_warned(w, coded(&label), &name, &rest);
 }
 
-#[then(regex = r#"^lint reports a warning naming "([^"]+)" and its empty starting_types$"#)]
-fn warning_starting_types(w: &mut Generator, name: String) {
-    assert_warned(
-        w,
-        |w| matches!(w, Warning::NoStartingInput { .. }),
-        &name,
-        "",
-    );
-}
-
 #[then(
     regex = r#"^lint reports a warning naming "([^"]+)": never refused, should this be a fact\?$"#
 )]
@@ -187,13 +177,6 @@ fn error_naming(w: &mut Generator, key: String, name: String, rest: String) {
     }
 }
 
-#[then(regex = r#"^lint reports no error naming "([^"]+)"$"#)]
-fn no_error_naming(w: &mut Generator, name: String) {
-    if let Some(Err(error)) = &w.outcome {
-        assert!(!names(error, &name), "{error:?} names {name}");
-    }
-}
-
 #[then(
     regex = r#"^generation warns that consumer "([^"]+)" of "([^"]+)" is outside this generation and was skipped$"#
 )]
@@ -254,7 +237,6 @@ fn aggregate_arm_no_state(w: &mut Generator, name: String) {
 fn arm(kind: &Option<Kind>) -> &'static str {
     match kind {
         Some(Kind::Aggregate(_)) => "aggregate",
-        Some(Kind::ProcessManager(_)) => "process_manager",
         Some(Kind::Policy(_)) => "policy",
         Some(Kind::Projector(_)) => "projector",
         Some(Kind::Upcaster(_)) => "upcaster",
@@ -264,7 +246,7 @@ fn arm(kind: &Option<Kind>) -> &'static str {
     }
 }
 
-#[then("the descriptor has no aggregate, process_manager or projector arm")]
+#[then("the descriptor has no aggregate or projector arm")]
 fn only_policy(w: &mut Generator) {
     assert_eq!(arm(&w.descriptor().kind), "policy");
 }
@@ -280,11 +262,6 @@ fn arm_is_set(w: &mut Generator, wanted: String, carrying: String) {
     };
     let carried = match kind {
         Some(Kind::Aggregate(a)) => !a.aggregate.is_empty() && state(&a.state),
-        Some(Kind::ProcessManager(p)) => {
-            !p.aggregate.is_empty()
-                && state(&p.state)
-                && (!carrying.contains("input_aggregates") || !p.input_aggregates.is_empty())
-        }
         Some(Kind::Projector(_)) => carrying == "input_aggregates only",
         other => panic!("{other:?}"),
     };
@@ -294,74 +271,6 @@ fn arm_is_set(w: &mut Generator, wanted: String, carrying: String) {
 #[then("no other kind arm is set")]
 fn no_other_arm(_w: &mut Generator) {
     // The kind is a oneof: the arm asserted is the only one.
-}
-
-#[then(
-    regex = r#"^(?:its|the descriptor's) process_manager arm (?:carries|names) aggregate "([\w-]+)"$"#
-)]
-fn pm_aggregate(w: &mut Generator, aggregate: String) {
-    assert_eq!(pm(w).aggregate, aggregate);
-}
-
-/// A process manager's own aggregate and the sources derived from the
-/// events it handles (C-1034).
-#[then(
-    regex = r#"^its process_manager arm carries aggregate "([\w-]+)" and input_aggregates "([\w-]+)"$"#
-)]
-fn pm_aggregate_and_sources(w: &mut Generator, aggregate: String, source: String) {
-    let pm = pm(w);
-    assert_eq!(pm.aggregate, aggregate);
-    assert_eq!(pm.input_aggregates, [source]);
-}
-
-/// A process manager's descriptor lists the events it folds, its own, and
-/// never one it handles (C-1034).
-#[then(regex = r#"^its events are "([^"]+)", the events it folds, and not "([^"]+)"$"#)]
-fn pm_events(w: &mut Generator, folded: String, handled: String) {
-    let events = pm(w).events;
-    assert_eq!(events, [full(&folded)]);
-    assert!(!events.contains(&full(&handled)));
-}
-
-/// What a process manager's descriptor says it sends (C-1034).
-#[then(regex = r#"^its sends are "([^"]+)"$"#)]
-fn pm_sends(w: &mut Generator, sends: String) {
-    assert_eq!(pm(w).sends, [full(&sends)]);
-}
-
-#[then(regex = r#"^it names aggregate "([\w-]+)"$"#)]
-fn it_names_aggregate(w: &mut Generator, aggregate: String) {
-    assert_eq!(pm(w).aggregate, aggregate);
-}
-
-fn pm(w: &Generator) -> angzarr_proto::v1::ProcessManagerDescriptor {
-    let Some(Kind::ProcessManager(pm)) = w.descriptor().kind else {
-        panic!("no process_manager arm");
-    };
-    pm
-}
-
-#[then(regex = r#"^its state type_name is "([^"]+)"$"#)]
-fn pm_state(w: &mut Generator, state: String) {
-    assert_eq!(pm(w).state.map(|s| s.type_name), Some(full(&state)));
-}
-
-#[then(regex = r#"^its starting_types are "([^"]+)", a name with no type URL prefix$"#)]
-fn pm_starting_types(w: &mut Generator, wanted: String) {
-    let starting = pm(w).starting_types;
-    assert_eq!(starting, [full(&wanted)]);
-    assert!(starting.iter().all(|t| !t.starts_with('/')));
-}
-
-#[then(regex = r#"^the descriptor's process_manager arm lists starting type "([^"]+)" only$"#)]
-fn pm_lists_only(w: &mut Generator, wanted: String) {
-    assert_eq!(pm(w).starting_types, [full(&wanted)]);
-}
-
-#[then(regex = r#"^the PM's descriptor lists "([^"]+)" among its starting types$"#)]
-fn pm_lists(w: &mut Generator, wanted: String) {
-    let starting = pm(w).starting_types;
-    assert!(starting.contains(&full(&wanted)), "{starting:?}");
 }
 
 #[then(regex = r#"^its projector arm lists input_aggregates "([\w-]+)" and "([\w-]+)"$"#)]
@@ -380,11 +289,11 @@ fn policy_arm(w: &Generator) -> angzarr_proto::v1::PolicyDescriptor {
 }
 
 #[then(
-    regex = r#"^the descriptor's policy arm carries input_aggregates "([\w-]+)" and "([\w-]+)" and sends "([^"]+)"$"#
+    regex = r#"^the descriptor's policy arm carries input_aggregates "([\w-]+)" and sends "([^"]+)"$"#
 )]
-fn policy_arm_carries(w: &mut Generator, first: String, second: String, sends: String) {
+fn policy_arm_carries(w: &mut Generator, source: String, sends: String) {
     let policy = policy_arm(w);
-    assert_eq!(policy.input_aggregates, [first, second]);
+    assert_eq!(policy.input_aggregates, [source]);
     assert_eq!(policy.sends, [full(&sends)]);
 }
 
@@ -459,7 +368,6 @@ fn input_aggregates_are(w: &mut Generator, first: String, second: String) {
         .collect();
     let aggregates = match w.descriptor().kind {
         Some(Kind::Policy(p)) => p.input_aggregates,
-        Some(Kind::ProcessManager(p)) => p.input_aggregates,
         Some(Kind::Projector(p)) => p.input_aggregates,
         other => panic!("no event handler arm: {other:?}"),
     };

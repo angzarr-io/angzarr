@@ -103,8 +103,6 @@ impl CommandHandlerService for &'static Racing {
                 answer: Some(handle_response::Answer::Accepted(Accepted {
                     events: vec![any("/toy.till.v1.Rung")],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })),
                 rules_version: "till-1".to_string(),
             })

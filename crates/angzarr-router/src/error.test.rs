@@ -265,9 +265,9 @@ fn a_commands_refusal_is_its_answer_and_its_bugs_are_statuses() {
     assert_eq!(panicked, CodedError::panicked());
 }
 
-// Where nothing may refuse (a fact, a policy, a process manager, a
-// projector), a refusal is the bug it is: UNHANDLED_HANDLER_ERROR, its
-// cause the refusal's key, the object dropped (C-0875).
+// Where nothing may refuse (a fact, a policy, a projector), a refusal is the
+// bug it is: UNHANDLED_HANDLER_ERROR, its cause the refusal's key, the object
+// dropped (C-0875).
 #[test]
 fn a_refusal_where_nothing_may_refuse_is_a_bug_caused_by_its_key() {
     let expected = CodedError::bug("test.wallet.InsufficientFunds", []);

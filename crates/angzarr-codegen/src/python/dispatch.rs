@@ -20,7 +20,6 @@ use super::{
 fn dispatch_type(kind: ComponentKind) -> &'static str {
     match kind {
         ComponentKind::Aggregate => "AggregateDispatch",
-        ComponentKind::ProcessManager => "ProcessManagerDispatch",
         ComponentKind::Policy => "PolicyDispatch",
         ComponentKind::Projector => "ProjectorDispatch",
     }
@@ -42,12 +41,6 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
              ``Refused``, a fact's list of events into the events it records, a fold's \
              next state into the state."
             .to_string(),
-        ComponentKind::ProcessManager => format!(
-            "and converts what it returns back: a reaction's ``Reaction``, its own \
-             events into the events it records and each output, with its destination \
-             root, into a command or a fact, in the arm its destination declares; a \
-             fold's next state into the state.{refusal}"
-        ),
         ComponentKind::Policy => format!(
             "and converts what it returns back: each output, with its destination \
              root, into a command or a fact, in the arm its destination declares (a \
@@ -68,8 +61,8 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     format!("{doc}\n\"\"\"\n")
 }
 
-/// The events a decision, a fact's record or a process manager's reaction
-/// returns, a list (decision 14.75), on the wire.
+/// The events a decision or a fact's record returns, a list (decision
+/// 14.75), on the wire.
 const WIRE_EVENTS: &str = "\n\ndef _wire(result) -> list:\n    \
     return [_EVENTS[type(event)](event) for event in result or ()]\n";
 
@@ -97,11 +90,6 @@ const OUTPUTS: &str = "\n\ndef _outputs(result) -> list:\n    \
     else:\n            \
     outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))\n    \
     return outputs\n";
-
-/// A process manager's `Reaction` on the wire: its events and its outputs.
-const REACTION: &str = "\n\ndef _reaction(result) -> _az.Reaction:\n    \
-    \"\"\"The reaction's own events and its outputs, on the wire.\"\"\"\n    \
-    return _az.Reaction(events=_wire(result.events), outputs=_outputs(result.outputs))\n";
 
 /// The event loop a projector's coroutines run on.
 const EVENT_LOOP: &str = "\n\n# The logic's coroutines run on one event loop, on a thread of its own\n\
@@ -131,14 +119,12 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         modules.insert((relative(&here, &pb2_module(m)), alias(m)));
     }
     let stdlib = match unit.kind() {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager | ComponentKind::Policy => "",
+        ComponentKind::Aggregate | ComponentKind::Policy => "",
         ComponentKind::Projector => "import asyncio\nimport threading\n\n",
     };
     // A UUID is what an output's root is on the wire.
     let types = match unit.kind() {
-        ComponentKind::ProcessManager | ComponentKind::Policy => {
-            "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n"
-        }
+        ComponentKind::Policy => "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n",
         ComponentKind::Aggregate | ComponentKind::Projector => "",
     };
     let (domain_from, domain) = relative(&here, &["domain".to_string()]);
@@ -171,7 +157,6 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     );
     out.push_str(&match unit.kind() {
         ComponentKind::Aggregate => aggregate_dispatch(unit, &new),
-        ComponentKind::ProcessManager => process_manager_dispatch(unit, &new),
         ComponentKind::Policy => policy_dispatch(unit, &new),
         ComponentKind::Projector => projector_dispatch(unit, &new),
     });
@@ -272,8 +257,8 @@ fn outputs(unit: &Unit) -> String {
     out
 }
 
-/// A stateful component's events table and `_wire`, and the opening of
-/// its `new_<component>_dispatch` (`new`): its rebuilder.
+/// An aggregate's events table and `_wire`, and the opening of its
+/// `new_<component>_dispatch` (`new`): its rebuilder.
 fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
     let component = &unit.component;
     let mut out = table(
@@ -289,7 +274,7 @@ fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
     (out, opening)
 }
 
-/// A stateful component's folds, each registered with its rebuilder.
+/// An aggregate's folds, each registered with its rebuilder.
 fn folds(unit: &Unit) -> String {
     let (state_to, state_from) = converters(unit.component.fold());
     (unit.component.events.iter())
@@ -331,8 +316,8 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
     out
 }
 
-/// A stateful component's fold of `event` through its logic, `state_to`
-/// and `state_from` its state's converters, registered with its rebuilder.
+/// An aggregate's fold of `event` through its logic, `state_to` and
+/// `state_from` its state's converters, registered with its rebuilder.
 fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> String {
     let method = format!("apply_{}", snake(event.name()));
     let (event_to, _) = converters(event);
@@ -368,48 +353,6 @@ fn input_handler(input: &Input, state_to: &str) -> String {
         &input.message,
         &format!("on_{method}"),
     ));
-    out
-}
-
-/// A process manager's dispatch (decision 14.118): its rebuilder of folds
-/// over its own events, a reaction per event it handles, each answering
-/// its `Reaction` (its own events, and its outputs, each in the arm its
-/// destination declares), and, when a command it sends can refuse, its one
-/// refusal callback (decision 14.140).
-fn process_manager_dispatch(unit: &Unit, new: &str) -> String {
-    let component = &unit.component;
-    let (mut out, opening) = rebuilder(unit, new);
-    out.push_str(&outputs(unit));
-    out.push_str(REACTION);
-    let (state_to, _) = converters(component.fold());
-    out.push_str(&opening);
-    out.push_str(&folds(unit));
-    out.push('\n');
-    out.push_str(&call(
-        4,
-        "dispatch = _az.ProcessManagerDispatch",
-        &format!("\"{}\", \"{}\", rebuilder", unit.name, component.aggregate),
-    ));
-    for event in &component.handles {
-        let method = snake(event.name());
-        let (event_to, _) = converters(event);
-        out.push_str(&format!(
-            "\n    def _{method}(payload, state, ctx):\n        \
-             event = {event_to}(_decode({}(), payload))\n        \
-             return _reaction(logic.{method}(event, {state_to}(state), ctx))\n\n",
-            pb2_class(event),
-        ));
-        out.push_str(&register("dispatch.on_event", event, &method));
-    }
-    if unit.refusal.is_some() {
-        out.push_str(&format!(
-            "\n    def _refused(command, refusal, state, ctx):\n        \
-             command = _sent_command(command)\n        \
-             typed = _typed_refusal(refusal)\n        \
-             return _reaction(logic.refused(command, typed, {state_to}(state), ctx))\n\n    \
-             dispatch.on_refused(_refused)\n"
-        ));
-    }
     out
 }
 

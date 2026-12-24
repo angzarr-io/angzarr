@@ -13,7 +13,7 @@
 //! time; the kernel's run-time checks (UNDECLARED_EVENT, UNDECLARED_REFUSAL,
 //! UNDECLARED_OUTPUT) hold it to that descriptor.
 //!
-//! - an aggregate or process manager: [`Registry::register`](super::Registry::register),
+//! - an aggregate: [`Registry::register`](super::Registry::register),
 //!   or, untyped, [`Registry::command_handler`](super::Registry::command_handler);
 //! - a policy: [`Registry::described_policy`](super::Registry::described_policy);
 //! - a projector: [`Registry::described_projector`](super::Registry::described_projector);

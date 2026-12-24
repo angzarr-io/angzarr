@@ -1,6 +1,4 @@
-//! AggregateDispatch — an aggregate's input → events table. A process manager
-//! is an event handler, not an aggregate that takes inputs (decision 14.118):
-//! it is [`crate::process_manager::ProcessManagerDispatch`].
+//! AggregateDispatch — an aggregate's input → events table.
 //!
 //! One call per input, pure: [`AggregateDispatch::handle`] runs a command's
 //! handler and [`AggregateDispatch::record`] a fact's. The runtime (the
@@ -385,8 +383,6 @@ impl<S> AggregateDispatch<S> {
             (Ok(events), state) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events,
                 state: self.rebuilder.encode_state(&state),
-                outputs: Vec::new(),
-                causes: Vec::new(),
             }),
             (Err(refusal), _) => cpb::handle_response::Answer::Refused(refusal.into_packed()),
         };
@@ -417,8 +413,6 @@ impl<S> AggregateDispatch<S> {
             accepted: Some(cpb::Accepted {
                 events,
                 state: self.rebuilder.encode_state(&state),
-                outputs: Vec::new(),
-                causes: Vec::new(),
             }),
             rules_version: self.rules_version.clone(),
         })

@@ -9,20 +9,21 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use crate::angzarr_router::cpb;
-use crate::angzarr_router::error::{CodedError, PayloadKind};
+use crate::angzarr_router::error::CodedError;
 use crate::toys::prelude::*;
 use crate::toys::{
     at, command, cover, ledger_root, no_retries, opened, registry, Account, AccountCmd,
     Declares as _, Edit as _,
 };
 use crate::v1::angzarr_dead_letter::Payload as Letter;
-use crate::v1::{CommandBook, EventBook, UndecodablePayload};
+use crate::v1::{CommandBook, EventBook};
 use crate::{
     DeadLetterStore, DlqAdminError, Kernel, MemoryDeadLetters, OnHandlerFailure, Payload as _,
     Registry, RuntimeMemory,
 };
+use angzarr_coordinator_base::WireDiagnosticExt as _;
 use angzarr_ports::faulty::{Fault, FaultyStore};
-use angzarr_ports::{DeadLetter, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome, NO_ORIGIN};
+use angzarr_ports::{DeadLetter, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome};
 use angzarr_proto_transport_distributed::v1::dead_letter_replay::Why as ReplayWhy;
 use angzarr_proto_transport_distributed::v1::{
     DeadLetterReplay, ReplayDeadLetterResponse, ReplayOutcome as WireOutcome,
@@ -597,79 +598,48 @@ fn a_letter_whose_component_is_not_running_is_replayed_failed_receiver_unknown()
     assert_eq!(parked.position(1), 0, "nothing delivered");
 }
 
-/// A letter of an outbox entry that does not decode, of a command of type
-/// `/inventory.v1.ReserveStock`, kept at the no-origin place.
-fn undecodable_letter(store: &MemoryStore) -> LetterId {
-    let reason = KernelError::Router(CodedError::undecodable(
-        PayloadKind::Command,
-        "/inventory.v1.ReserveStock",
-        "inventory.v1.ReserveStock",
-        "invalid wire type",
-    ));
+/// A letter of a deletion, kept on account 1's stream: its id.
+fn deletion_letter(store: &MemoryStore) -> LetterId {
     let letter = DeadLetter {
-        stream: NO_ORIGIN.to_cover(),
+        stream: cover("account", 1),
         at: DeadLetterAt::Command(angzarr_ports::Uuid::from_u128(5)),
         letter: AngzarrDeadLetter {
-            source_component: "fulfilment".to_string(),
-            payload: Some(Letter::Undecodable(UndecodablePayload {
-                payload: Some(crate::Any {
-                    type_url: "/inventory.v1.ReserveStock".to_string(),
-                    value: vec![0xff].into(),
-                }),
-                origin: Some(Default::default()),
-                component: "fulfilment".to_string(),
-            })),
-            why: Some(Why::Reason(reason.to_wire())),
+            source_component: "account".to_string(),
+            payload: Some(Letter::RejectedDelete(Default::default())),
             ..AngzarrDeadLetter::default()
         },
     };
     let letters = [letter];
     let write = Write {
         dead_letters: &letters,
-        ..Write::by("fulfilment")
+        ..Write::by("account")
     };
     EventStore::write(store, write).ready().unwrap();
-    let kept = DeadLetterStore::kept_letters(store, None, usize::MAX)
-        .ready()
-        .unwrap();
-    kept.last().unwrap().id
+    let kept = DeadLetterStore::kept_letters(store, None, usize::MAX);
+    kept.ready().unwrap().last().unwrap().id
 }
 
-/// C-1142, decision 14.160: an undecodable outbox entry has no message to
-/// send, so its replay is refused DATA_LOSS under the key that
-/// dead-lettered it, with its kind and type URL, and no replay is
-/// recorded; it can still be read and deleted. Guards a replay recorded
-/// for bytes that never decode, or a letter that cannot be cleared.
+/// Nothing here deletes a stream, so a deletion's letter has nothing to be
+/// replayed to: refused, naming what it holds, with no replay recorded,
+/// and it can still be deleted. Guards a replay reported as landed though
+/// nothing was deleted.
 #[test]
-fn an_undecodable_entrys_letter_is_refused_replay_and_can_be_read_and_deleted() {
+fn a_deletions_letter_is_refused_replay_and_can_be_deleted() {
     let parked = Parked::new(OnHandlerFailure::Park);
-    let id = undecodable_letter(&parked.store);
+    let id = deletion_letter(&parked.store);
     let kernel = parked.kernel();
-    let Err(refused) = kernel
-        .replay_dead_letter(&parked.store, id, &at(30))
-        .ready()
-    else {
-        panic!("refused");
-    };
-    assert_eq!(refused.code(), "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
-    let args = texts(&refused);
-    let arg = |name: &str| {
-        (args.iter())
-            .find(|(n, _)| n == name)
-            .map(|(_, a)| a.as_str())
-    };
-    assert_eq!(arg("kind"), Some("command"));
-    assert_eq!(arg("type_url"), Some("/inventory.v1.ReserveStock"));
+    let replayed = (kernel.replay_dead_letter(&parked.store, id, &at(30))).ready();
+    assert_eq!(
+        replayed,
+        Err(DlqAdminError::NotReplayable {
+            id,
+            payload: "rejected_delete".to_string()
+        })
+    );
     let kept = kernel.dead_letter(&parked.store, id).ready().unwrap();
     assert!(kept.replays.is_empty(), "no replay recorded");
-    let deleted = kernel
-        .delete_dead_letter(&parked.store, id, &at(31))
-        .ready();
+    let deleted = (kernel.delete_dead_letter(&parked.store, id, &at(31))).ready();
     assert_eq!(deleted.unwrap(), crate::toys::removed());
-    assert_eq!(
-        kernel.dead_letter(&parked.store, id).ready(),
-        Err(DlqAdminError::NotFound { id })
-    );
 }
 
 /// C-1031: a store that fails to keep what a call changes fails it
@@ -699,7 +669,7 @@ fn a_store_that_fails_the_delete_answers_the_admins_unavailable_key() {
 #[test]
 fn the_letters_are_listed_in_id_order_a_page_at_a_time() {
     let parked = Parked::new(OnHandlerFailure::Park);
-    let second = undecodable_letter(&parked.store);
+    let second = deletion_letter(&parked.store);
     let first = parked.kept()[0].id;
     let kernel = parked.kernel();
     let page = |after, limit| {
@@ -1033,8 +1003,6 @@ fn first_page(book: &EventBook) -> crate::v1::Sequence {
 struct Keeper {
     failing: Arc<AtomicBool>,
     translating_fails: Arc<AtomicBool>,
-    /// Its refusal callback answers nothing: the refusal accepted.
-    accepting: Arc<AtomicBool>,
     /// How many times React was called.
     reacts: Arc<AtomicUsize>,
     /// How many times its refusal callback was called.
@@ -1082,9 +1050,6 @@ impl crate::angzarr_router::cpb::PolicyService for Keeper {
             self.translations.fetch_add(1, SeqCst);
             if self.translating_fails.load(SeqCst) {
                 return Err(CodedError::bug("toy-keeper-translates-nothing", []));
-            }
-            if self.accepting.load(SeqCst) {
-                return Ok(cpb::HandleRefusalResponse::default());
             }
             let record = crate::pack(&crate::toys::ledger::Record {
                 source_sequence: TRANSLATED,
@@ -1463,16 +1428,15 @@ fn a_resequenced_replay_on_an_ended_edition_is_refused() {
     );
 }
 
-/// dlq-admin.md §4, refusal entries (decision 14.151): a refusal callback
-/// that failed is run again by its letter's replay, handed the refused
-/// command as it was, and its answer sent: the replay recorded APPLIED,
-/// its command booked once, a second replay recorded DUPLICATE without
-/// running the callback (decision 14.168), and no later run calling the
-/// callback again. Guards a refusal letter refused replay, a replay that
-/// re-sends the refused command in place of the callback, or one that
-/// books the translation twice.
+/// A refusal callback that failed leaves its trigger's events, and their
+/// replay runs the whole step again: the policy reacts, its command is
+/// refused again, the callback runs, and its answer is sent. The replay is
+/// recorded APPLIED, its command booked once, a second replay recorded
+/// DUPLICATE without running anything (decision 14.168), and no later run
+/// calling the callback again. Guards a letter that parks its own stream
+/// held by itself for good, or a replay that books the translation twice.
 #[test]
-fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() {
+fn a_failed_refusal_callbacks_letter_replays_the_whole_step_and_sends_its_answer_once() {
     let keeping = Keeping::new();
     keeping.keeper.translating_fails.store(true, SeqCst);
     let kernel = keeping.kernel();
@@ -1482,14 +1446,16 @@ fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() 
     assert!(
         matches!(
             letter.letter.letter.payload,
-            Some(Letter::RejectedRefusal(_))
+            Some(Letter::RejectedEvents(_))
         ),
         "{letter:?}"
     );
     assert_eq!(keeping.keeper.translations.load(SeqCst), 1);
+    let reacts = keeping.keeper.reacts.load(SeqCst);
     keeping.keeper.translating_fails.store(false, SeqCst);
     let first = keeping.replay(letter.id, 30);
     assert_eq!(first.outcome(), WireOutcome::Applied);
+    assert_eq!(keeping.keeper.reacts.load(SeqCst), reacts + 1, "the step");
     assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "run again");
     assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked");
     let again = keeping.replay(letter.id, 31);
@@ -1523,17 +1489,16 @@ fn ledger_cover() -> Cover {
     }
 }
 
-/// dlq-admin.md §4, a letter that holds its handler (decision 14.163):
-/// under PARK a policy's failed refusal callback parks the trigger's
-/// stream, its position past the trigger with its outbox write (decision
-/// 14.118). A replay that fails again is recorded FAILED, the callback's
-/// failure its why, the letter kept as it was and the stream still
-/// parked; one that lands sends the callback's answer and releases the
-/// stream, so no later run hands the trigger again. Guards a held refusal
-/// letter whose landed replay leaves its trigger to be reacted to again,
+/// A letter that holds its handler (decision 14.163): under PARK a policy's
+/// failed refusal callback parks the trigger's stream, its position past the
+/// trigger with its outbox write (decision 14.118). A replay that fails again
+/// is recorded FAILED, the callback's failure its why, the letter kept as it
+/// was and the stream still parked; one that lands sends the callback's answer
+/// and releases the stream, so no later run hands the trigger again. Guards a
+/// held letter whose landed replay leaves its trigger to be reacted to again,
 /// or whose failed replay releases the stream.
 #[test]
-fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lands() {
+fn a_failed_refusal_callbacks_letter_parks_its_stream_until_a_replay_lands() {
     let keeping = Keeping::new();
     keeping.keeper.translating_fails.store(true, SeqCst);
     let kernel = keeping.kernel();
@@ -1584,75 +1549,6 @@ fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lan
     assert_eq!(keeping.recorded(), [TRANSLATED, trigger + 1]);
 }
 
-/// Keeping's refusal letter (its callback failing on account 1's refused
-/// deposit), deleted and kept again with `edit` made to it: the letter
-/// the scenario replays.
-fn refusal_letter_edited(keeping: &Keeping, edit: impl FnOnce(&mut DeadLetter)) -> LetterId {
-    keeping.keeper.translating_fails.store(true, SeqCst);
-    let kernel = keeping.kernel();
-    let refused = deposit(1, crate::toys::LEDGER_LIMIT + 1, 3);
-    let _failed = (kernel.handle::<Account, _>(&keeping.store, refused, &at(20))).ready();
-    let kept = keeping.letter();
-    let deleted = (kernel.delete_dead_letter(&keeping.store, kept.id, &at(21))).ready();
-    assert_eq!(deleted.unwrap(), crate::toys::removed());
-    keeping.keeper.translating_fails.store(false, SeqCst);
-    let mut letter = kept.letter;
-    edit(&mut letter);
-    let owner = letter.letter.source_component.clone();
-    let letters = [letter];
-    let write = Write {
-        dead_letters: &letters,
-        ..Write::by(&owner)
-    };
-    EventStore::write(&keeping.store, write).ready().unwrap();
-    keeping.letter().id
-}
-
-/// dlq-admin.md §4, refusal entries: a refusal letter whose RefusedCommand
-/// carries no trigger (one imported from a runtime that kept none) is
-/// handed to its callback again all the same, never refused as ahead of
-/// its handler, and its answer checked as any is: one citing a cause is
-/// FAILED, ANGZARR_REASON_CAUSE_NOT_IN_BOOK, there being no trigger to
-/// cite; one answering nothing lands, APPLIED. Neither moves a position,
-/// there being no trigger to move past. Guards a replay that takes the
-/// missing trigger for an event at sequence 0 and moves its policy's
-/// position past it.
-#[test]
-fn a_refusal_letter_with_no_trigger_runs_its_callback_and_moves_nothing() {
-    let keeping = Keeping::new();
-    let id = refusal_letter_edited(&keeping, |letter| {
-        letter.stream = NO_ORIGIN.to_cover();
-        let Some(Letter::RejectedRefusal(request)) = &mut letter.letter.payload else {
-            panic!("a refusal letter: {letter:?}");
-        };
-        request.trigger = None;
-    });
-    let account = cover("account", 1);
-    let passed = position(&keeping.store, "keeper", &account);
-    let translations = keeping.keeper.translations.load(SeqCst);
-    let cited = keeping.replay(id, 30);
-    assert_eq!(cited.outcome(), WireOutcome::Failed, "{cited:?}");
-    let Some(ReplayWhy::Reason(reason)) = &cited.why else {
-        panic!("a reason: {cited:?}");
-    };
-    assert_eq!(reason.code, "ANGZARR_REASON_CAUSE_NOT_IN_BOOK");
-    assert!(keeping.recorded().is_empty(), "nothing booked");
-    keeping.keeper.accepting.store(true, SeqCst);
-    let accepted = keeping.replay(id, 31);
-    assert_eq!(accepted.outcome(), WireOutcome::Applied, "{accepted:?}");
-    assert_eq!(
-        keeping.keeper.translations.load(SeqCst),
-        translations + 2,
-        "run again, each replay"
-    );
-    assert_eq!(position(&keeping.store, "keeper", &account), passed);
-    assert_eq!(
-        position(&keeping.store, "keeper", &NO_ORIGIN.to_cover()),
-        0,
-        "no position moved where there was no trigger"
-    );
-}
-
 /// A letter of account 1's first two events (the opening), from
 /// `component` of `kind` as their receiver, at sequence 0.
 fn opening_letter(store: &MemoryStore, component: &str, kind: ComponentKind) -> DeadLetter {
@@ -1680,18 +1576,15 @@ fn opening_letter(store: &MemoryStore, component: &str, kind: ComponentKind) -> 
 /// ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN naming the letter's
 /// component and kind, and nothing is delivered: events of a projector
 /// "keeper" with a policy "keeper" running, events of a projector
-/// "account" with an aggregate "account", and a refusal of a policy
+/// "account" with an aggregate "account", and events of a policy
 /// "summary" with a projector "summary". Guards a letter handed to a
 /// component that never failed on it, or refused as ahead of a position
 /// that was never its handler's.
 #[test]
 fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unknown() {
     let keeping = Keeping::new();
-    refusal_letter_edited(&keeping, |letter| {
-        letter.letter.source_component = "summary".to_string();
-        letter.letter.source_component_kind = ComponentKind::Policy as i32;
-    });
     let letters = [
+        opening_letter(&keeping.store, "summary", ComponentKind::Policy),
         opening_letter(&keeping.store, "keeper", ComponentKind::Projector),
         opening_letter(&keeping.store, "account", ComponentKind::Projector),
     ];

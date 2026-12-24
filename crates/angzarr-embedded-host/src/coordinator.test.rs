@@ -307,17 +307,15 @@ async fn every_call_of_the_service_reaches_the_owner() {
     let port = port(&served).await;
     let seat = HandleSyncRequest {
         command: Some(command(21, SEAT, 21)),
-        projectors: Vec::new(),
+        handlers: Vec::new(),
     };
     let arrive = RecordSyncRequest {
         fact: Some(fact(22, ARRIVE, "arrival-22")),
-        projectors: Vec::new(),
+        handlers: Vec::new(),
     };
     let answers = [
         port.handle_sync(&seat, Deadline::NONE).await.map(drop),
         port.record_sync(&arrive, Deadline::NONE).await.map(drop),
-        port.handle_async(&command(23, SEAT, 23), Deadline::NONE)
-            .await,
     ];
     for answer in answers {
         let missing = answer.as_ref().err().and_then(CodedError::missing_call);

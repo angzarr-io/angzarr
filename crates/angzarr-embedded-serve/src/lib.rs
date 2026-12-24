@@ -1,9 +1,9 @@
-//! Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's
-//! `CommandHandlerCoordinatorService` (`Handle`, `HandleSync`, `Record`,
-//! `RecordSync`; not `HandleAsync`),
-//! `EditionAdminService` (`EndEdition`), `EventQueryService` (`GetEvents`,
-//! `ListStreams`) and `EventStreamService` (`Subscribe`), behind the
-//! application's [`Gate`], over angzarr-embedded's kernel and its store.
+//! Serves an embedded kernel over the coordinator edges:
+//! angzarr-coordinator-grpc's `CommandHandlerCoordinatorService` (`Handle`,
+//! `HandleSync`, `Record`, `RecordSync`), `EditionAdminService` (`EndEdition`),
+//! `EventQueryService` (`GetEvents`, `ListStreams`) and `EventStreamService`
+//! (`Subscribe`), behind the application's [`Gate`], over angzarr-embedded's
+//! kernel and its store.
 //!
 //! - [`ServedApp`]: the edge's command half, an embedded application
 //!   (angzarr-embedded-host's `App`) of one store: a command is its

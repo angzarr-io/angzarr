@@ -28,20 +28,6 @@ const WIRING_DOMAIN: &[(&str, &str)] = &[
     ("wiring.policies.v1", "crate::domain::policies"),
 ];
 
-/// Orders, and a process manager of another package handling its event.
-const CROSSPM: &[&str] = &[
-    "crosspm/orders/v1/orders.proto",
-    "crosspm/shipping/v1/shipping.proto",
-];
-const CROSSPM_WIRE: &[(&str, &str)] = &[
-    ("crosspm.orders.v1", "crate::wire::orders"),
-    ("crosspm.shipping.v1", "crate::wire::shipping"),
-];
-const CROSSPM_DOMAIN: &[(&str, &str)] = &[
-    ("crosspm.orders.v1", "crate::domain::orders"),
-    ("crosspm.shipping.v1", "crate::domain::shipping"),
-];
-
 /// The layer of `package` among `files`' layers, squashed.
 fn layer(files: &[&str], wire: &[(&str, &str)], domain: &[(&str, &str)], package: &str) -> String {
     let layers = markup_domain_with(&descriptors(files), files, wire, domain).unwrap();
@@ -83,23 +69,6 @@ fn test_a_policys_adapter_names_its_sources_event_at_its_packages_layer() {
     ] {
         assert!(adapters.contains(named), "{named} in {adapters}");
     }
-}
-
-/// A process manager handling another package's event names it at that
-/// package's layer, in its interface and in its adapter.
-#[test]
-fn test_a_process_managers_handled_event_is_named_at_its_packages_layer() {
-    let shipping = layer(CROSSPM, CROSSPM_WIRE, CROSSPM_DOMAIN, "crosspm.shipping.v1");
-    assert!(
-        shipping.contains("event:&crate::domain::orders::OrderPlaced,"),
-        "{shipping}"
-    );
-    let adapters =
-        squash(&adapters_with(&descriptors(CROSSPM), CROSSPM, &[], CROSSPM_DOMAIN).unwrap());
-    assert!(
-        adapters.contains("read::<crate::domain::orders::OrderPlaced>"),
-        "{adapters}"
-    );
 }
 
 /// A depot, and its policy declared in a package with no domain types.

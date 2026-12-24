@@ -49,14 +49,6 @@ futures = "0.3"
 # its own `main`, so these cannot share a binary with one another or with
 # the rest of the tests (tests/it, one binary, CLAUDE.md "Tests").
 [[test]]
-name = "cucumber"
-harness = false
-
-[[test]]
-name = "projector"
-harness = false
-
-[[test]]
 name = "policy"
 harness = false
 

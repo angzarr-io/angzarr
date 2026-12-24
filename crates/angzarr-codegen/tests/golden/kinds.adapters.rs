@@ -719,8 +719,9 @@ pub mod adapters {
         fn refused(
             &self,
             refused: &Refused,
+            by: &::angzarr_embedded::markup::RefusedBy,
         ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
-            let (command, refusal) = LedgerAuditPolicyRefusal::read(refused)?;
+            let (command, refusal) = LedgerAuditPolicyRefusal::read(refused, by)?;
             crate::domain::LedgerAuditPolicy::refused(&self.0, command, refusal, refused)
         }
     }
@@ -730,12 +731,13 @@ pub mod adapters {
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
+            by: &::angzarr_embedded::markup::RefusedBy,
         ) -> ::core::result::Result<
             ::std::vec::Vec<::angzarr_embedded::markup::Output>,
             ::angzarr_embedded::markup::Bug,
         > {
             ::angzarr_embedded::markup::refusal_answer(
-                Self::refused(self, refused)
+                Self::refused(self, refused, by)
                     .map_err(::angzarr_embedded::markup::Bug::from),
             )
         }

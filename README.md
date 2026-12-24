@@ -78,8 +78,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-build-wiring-app` | test-only: the wiring fixture's policies, generated alone in a wiring crate, and run |
 | `angzarr-build-reactors-orders-app` | test-only: the reactors fixture's orders aggregate, a crate of its own |
 | `angzarr-build-reactors-payments-app` | test-only: the reactors fixture's payments aggregate, a crate of its own |
-| `angzarr-build-reactors-fulfillment-app` | test-only: the reactors fixture's process manager, generated alone in a crate of its own |
-| `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run |
+| `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of three crates, run |
 | `archlint` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | the NATS JetStream adapter: the publish side and an event hub's feed (native only) |
@@ -172,7 +171,7 @@ Client libraries are provided for the top TIOBE languages:
 - **[Introduction](https://angzarr.io/)** — Problem statement, when Angzarr fits
 - **[Architecture](https://angzarr.io/architecture)** — Core concepts, binaries, data flow
 - **[Getting Started](https://angzarr.io/getting-started)** — Installation, first domain
-- **[Components](https://angzarr.io/components)** — Aggregates, sagas, projectors, process managers
+- **[Components](https://angzarr.io/components)** — Aggregates, policies, projectors, reactors
 - **[Client SDKs](https://angzarr.io/sdks)** — Language-specific client libraries
 - **[Technical Pitch](https://angzarr.io/pitch)** — Detailed rationale and architecture
 

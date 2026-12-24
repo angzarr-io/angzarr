@@ -328,10 +328,7 @@ fn to(stream: u8) -> SubscribeRequest {
 
 fn to_cover(cover: Option<Cover>) -> SubscribeRequest {
     SubscribeRequest {
-        target: Some(subscribe_request::Target::Stream(StreamFrom {
-            cover,
-            ..StreamFrom::default()
-        })),
+        target: Some(subscribe_request::Target::Stream(StreamFrom { cover })),
     }
 }
 
@@ -485,7 +482,6 @@ fn aggregate(edition: Option<&str>) -> SubscribeRequest {
             edition: Some(OneEdition {
                 name: edition.map(str::to_string),
             }),
-            ..AggregateFrom::default()
         })),
     }
 }

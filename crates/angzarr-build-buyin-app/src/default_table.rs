@@ -1,5 +1,5 @@
 //! DefaultTable: the scaffold of `TableState`'s implementation, bodies written:
-//! a seat request, naming the wallet that funds it, starts a buy-in; a
+//! a seat request, naming the wallet that funds it, starts the buy-in it names; a
 //! captured stake seats the player, unless the table is full.
 
 use crate::domain::*;
@@ -19,6 +19,7 @@ impl Table for DefaultTable {
         Ok(SeatRequested {
             wallet: cmd.wallet.clone(),
             cents: cmd.cents,
+            buy_in: cmd.buy_in.clone(),
         }
         .into())
     }

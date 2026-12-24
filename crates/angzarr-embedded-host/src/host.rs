@@ -2,7 +2,6 @@
 //! it to report SERVING on the socket the host chose, describes it, and
 //! hands back a handler of its
 //! kind (a [`RemoteCommandHandler`] per aggregate, a
-//! [`RemoteProcessManagerHandler`] per process manager, a
 //! [`RemotePolicyHandler`] per policy, a [`RemoteProjectorHandler`] per
 //! projector) to register with
 //! the application's registry beside its in-process ones. Then it
@@ -107,8 +106,8 @@ use crate::config::{
 use crate::error::HostError;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
 use crate::remote::{
-    causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
-    RemoteProjectorHandler, RemoteUpcaster, Timed,
+    causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
+    RemoteUpcaster, Timed,
 };
 #[cfg(unix)]
 use crate::rpc::connect_unix;
@@ -331,7 +330,6 @@ struct Launched {
 #[derive(Clone)]
 enum Hosted {
     Aggregate(RemoteCommandHandler),
-    ProcessManager(RemoteProcessManagerHandler),
     Policy(RemotePolicyHandler),
     Projector(RemoteProjectorHandler),
     Upcaster(RemoteUpcaster),
@@ -522,16 +520,6 @@ impl Host {
         })
     }
 
-    /// The handler of the remote process manager configured as `name` (a
-    /// `component` entry of `kind: aggregate` whose child describes a
-    /// process manager).
-    pub fn process_manager(&self, name: &str) -> Option<RemoteProcessManagerHandler> {
-        self.hosted(name).and_then(|hosted| match hosted {
-            Hosted::ProcessManager(handler) => Some(handler.clone()),
-            _ => None,
-        })
-    }
-
     /// The handler of the remote policy configured as `name` (a
     /// `component` entry of `kind: policy`).
     pub fn policy(&self, name: &str) -> Option<RemotePolicyHandler> {
@@ -593,9 +581,6 @@ impl Host {
                         registered.descriptor.clone(),
                     )?;
                     registered.description = Some(description);
-                }
-                Hosted::ProcessManager(handler) => {
-                    registry.described_process_manager(handler.descriptor(), handler.clone())?;
                 }
                 Hosted::Policy(handler) => {
                     registry.described_policy(handler.descriptor(), handler.clone())?;
@@ -681,22 +666,10 @@ fn hosted(
         ComponentKindConfig::Upcaster => {
             Hosted::Upcaster(RemoteUpcaster::new(name, upcasts, link, timed))
         }
-        ComponentKindConfig::Aggregate if is_process_manager(&descriptor) => {
-            Hosted::ProcessManager(RemoteProcessManagerHandler::new(
-                name, descriptor, link, timed,
-            ))
-        }
         ComponentKindConfig::Aggregate => {
             Hosted::Aggregate(RemoteCommandHandler::new(name, descriptor, link, timed))
         }
     }
-}
-
-/// Whether `descriptor` is a process manager's: its child records the
-/// events it is handed, wrapped as facts, through
-/// `CommandHandlerService.Record` (decisions 14.136 and 14.168).
-pub(crate) fn is_process_manager(descriptor: &pb::ComponentDescriptor) -> bool {
-    angzarr_embedded::kind_of(descriptor) == pb::ComponentKind::ProcessManager
 }
 
 impl Drop for Host {
@@ -708,10 +681,9 @@ impl Drop for Host {
     }
 }
 
-/// Refuses a child whose descriptor is of another kind than its `kind`
-/// says ([`HostError::KindMismatch`]: an aggregate is an aggregate or a process
-/// manager). A policy or projector naming no input aggregate is the kernel's
-/// validation's ([`HostError::Descriptor`]).
+/// Refuses a child whose descriptor is of another kind than its `kind` says
+/// ([`HostError::KindMismatch`]). A policy or projector naming no input
+/// aggregate is the kernel's validation's ([`HostError::Descriptor`]).
 pub(crate) fn check_kind(
     aggregate: &str,
     kind: ComponentKindConfig,
@@ -719,10 +691,7 @@ pub(crate) fn check_kind(
 ) -> Result<(), HostError> {
     let described = angzarr_embedded::kind_of(descriptor);
     let agrees = match kind {
-        ComponentKindConfig::Aggregate => matches!(
-            described,
-            pb::ComponentKind::Aggregate | pb::ComponentKind::ProcessManager
-        ),
+        ComponentKindConfig::Aggregate => described == pb::ComponentKind::Aggregate,
         ComponentKindConfig::Policy => described == pb::ComponentKind::Policy,
         ComponentKindConfig::Projector => described == pb::ComponentKind::Projector,
         ComponentKindConfig::Upcaster => described == pb::ComponentKind::Upcaster,
@@ -742,9 +711,8 @@ pub(crate) fn check_kind(
 
 /// Whether `described`, a restarted child's descriptor, is of the same
 /// component as `registered`, the one its component was registered by: the
-/// same name and kind, and for a policy, a projector or a process manager
-/// the same whole declaration (its inputs, its outputs, a process
-/// manager's starts, sends and events), which its registration routes by.
+/// same name and kind, and for a policy or a projector the same whole
+/// declaration (its inputs, its outputs), which its registration routes by.
 fn same_component(
     kind: ComponentKindConfig,
     registered: &pb::ComponentDescriptor,
@@ -753,10 +721,6 @@ fn same_component(
     let routed = match kind {
         // A reader's whole kind is its routing: its inputs and output.
         ComponentKindConfig::Policy | ComponentKindConfig::Projector => {
-            registered.kind == described.kind
-        }
-        // So is a process manager's: its sources, starts, sends and events.
-        ComponentKindConfig::Aggregate if is_process_manager(registered) => {
             registered.kind == described.kind
         }
         ComponentKindConfig::Aggregate | ComponentKindConfig::Upcaster => true,
@@ -1380,19 +1344,18 @@ impl Supervisor {
         self.stop_child(child).await
     }
 
-    /// Registers a child by `descriptor`, its answer to `Describe` (an
-    /// upcaster sidecar, described once it is SERVING, is left as it is:
-    /// [`Supervisor::describe_sidecar`]): the
-    /// `first` child's is the one its component is registered by; a
-    /// restarted child's replaces it, its registered aggregate's descriptor
-    /// replaced whole
+    /// Registers a child by `descriptor`, its answer to `Describe` (an upcaster
+    /// sidecar, described once it is SERVING, is left as it is:
+    /// [`Supervisor::describe_sidecar`]): the `first` child's is the one its
+    /// component is registered by; a restarted child's replaces it, its
+    /// registered aggregate's descriptor replaced whole
     /// ([`Description::replace`](angzarr_embedded::Description::replace)),
-    /// under the lock [`Host::register`] registers under, before the child
-    /// is published. Refused, the old registration kept, when the registry
-    /// refuses it ([`HostError::Register`]) or it describes another
-    /// component than the first child did ([`HostError::DescriptorChanged`]):
-    /// another name or kind, or a policy, projector or process manager
-    /// declared otherwise, which the kernel routes by for good.
+    /// under the lock [`Host::register`] registers under, before the child is
+    /// published. Refused, the old registration kept, when the registry refuses
+    /// it ([`HostError::Register`]) or it describes another component than the
+    /// first child did ([`HostError::DescriptorChanged`]): another name or
+    /// kind, or a policy or projector declared otherwise, which the kernel
+    /// routes by for good.
     fn registered_by(
         &self,
         descriptor: &pb::ComponentDescriptor,

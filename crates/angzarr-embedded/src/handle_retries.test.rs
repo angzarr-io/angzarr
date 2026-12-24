@@ -902,7 +902,11 @@ impl crate::Policy for FlakyAnswering {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<Vec<cpb::Output>, crate::markup::Bug> {
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+        _by: &crate::markup::RefusedBy,
+    ) -> Result<Vec<cpb::Output>, crate::markup::Bug> {
         if self.calls.fetch_add(1, SeqCst) < self.fail_first {
             return Err(crate::markup::Bug::retryable(
                 RetryableStatus::Unavailable,
@@ -992,8 +996,8 @@ fn a_refusal_callback_failing_retryably_is_called_again_until_it_recovers() {
 }
 
 /// One that never recovers is called `max_retries` more times, then its
-/// request dead-lettered as rejected_refusal with its retries (decision
-/// 14.151), so a redrive re-runs the callback.
+/// trigger dead-lettered as rejected_events with its retries, so a replay
+/// runs the whole step again.
 #[test]
 fn a_refusal_callback_failing_retryably_to_its_cap_is_dead_lettered_with_its_retries() {
     let (calls, waited, letters, answered) = through_refusal(usize::MAX, two_retries());
@@ -1003,7 +1007,7 @@ fn a_refusal_callback_failing_retryably_to_its_cap_is_dead_lettered_with_its_ret
     assert!(
         matches!(
             letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
         ),
         "{letter:?}"
     );
@@ -1011,7 +1015,7 @@ fn a_refusal_callback_failing_retryably_to_its_cap_is_dead_lettered_with_its_ret
     assert_eq!(answered, 0);
 }
 
-/// With retrying off the refusal callback is called once, its request
+/// With retrying off the refusal callback is called once, its trigger
 /// dead-lettered with no retries.
 #[test]
 fn a_refusal_callback_failing_retryably_with_retrying_off_is_called_once() {

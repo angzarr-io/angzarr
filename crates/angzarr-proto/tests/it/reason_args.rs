@@ -100,12 +100,10 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
     use reason_args::*;
     use AngzarrReason as R;
     let pinned: &[(AngzarrReason, &[&str])] = &[
-        (R::UndoTargetsCommand, &[STEP, COMMAND_TYPE]),
         (R::ComponentNotDeclared, &[COMPONENT]),
         (R::DescriptorUndecodable, &[COMPONENT, EXT_ERR_TXT]),
         (R::DescriptorNotItsComponent, &[COMPONENT, COMPONENT_KIND]),
         (R::PositionsNotAtomic, &[COMPONENT]),
-        (R::StoreNoOutbox, &[COMPONENT]),
         (R::AggregateNotRegistered, &[AGGREGATE]),
         (R::NoExecutor, &[]),
         (R::ConfigInvalid, &[PATH, CAUSE]),
@@ -127,8 +125,6 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::OverrideOnOwnedEvent, &[EVENT_TYPE, COMPONENT, AGGREGATE]),
         (R::EventFoldedTwice, &[EVENT_TYPE, FIRST, SECOND]),
         (R::EventSourceUnknown, &[COMPONENT, EVENT_TYPE]),
-        (R::StartingTypeNotHandled, &[COMPONENT, STARTING_TYPE]),
-        (R::InputForProcessManager, &[MESSAGE, COMPONENT, INPUT_KIND]),
         (R::CommandAndFact, &[MESSAGE]),
         (
             R::OutsideAggregatePackage,
@@ -137,7 +133,6 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::SendsNotInput, &[COMPONENT, OUTPUT_TYPE]),
         (R::CommutingNotOwnEvent, &[EVENT_TYPE, OTHER_TYPE]),
         (R::CommutingOneSided, &[EVENT_TYPE, OTHER_TYPE, DECLARATION]),
-        (R::CommutingOnProcessManager, &[EVENT_TYPE, COMPONENT]),
         (R::GeneratedNameTaken, &[NAME, FIRST, SECOND]),
         (R::NameReserved, &[MESSAGE, NAME]),
         (R::FlattenFieldUnusable, &[MESSAGE, FIELD]),
@@ -146,9 +141,9 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::StateNameWithoutSuffix, &[MESSAGE, SUGGESTED_NAME]),
         (R::HandlerKindMismatch, &[MESSAGE, INPUT_KIND, HANDLER_KIND]),
     ];
-    assert_eq!(pinned.len(), 42, "the decision's forty-two core keys");
+    assert_eq!(pinned.len(), 37, "the thirty-seven core keys");
     for (n, (key, args)) in pinned.iter().enumerate() {
-        assert_eq!(*key as i32, 56 + i32::try_from(n).unwrap(), "{key:?}");
+        assert_eq!(*key as i32, 54 + i32::try_from(n).unwrap(), "{key:?}");
         assert_eq!(key.args(), *args, "{key:?}");
         assert_eq!(
             key.surface(),
@@ -161,7 +156,7 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
 #[test]
 fn a_key_with_no_args_and_unspecified_have_none() {
     assert!(AngzarrReason::HandlerPanicked.args().is_empty());
-    assert!(AngzarrReason::SyncNoProjectors.args().is_empty());
+    assert!(AngzarrReason::SyncNoHandlers.args().is_empty());
     assert!(AngzarrReason::Unspecified.args().is_empty());
 }
 
@@ -220,7 +215,7 @@ fn every_declared_name_has_its_constant() {
         reason_args::LAST_SEQUENCE,
         reason_args::MESSAGE_TYPE,
         reason_args::OUTPUT_TYPE,
-        reason_args::PROJECTOR,
+        reason_args::HANDLER,
         reason_args::REFUSAL_TYPE,
         reason_args::REFUSED,
         reason_args::REGISTERED,
@@ -250,8 +245,6 @@ fn every_declared_name_has_its_constant() {
         reason_args::PACKAGE,
         reason_args::PATH,
         reason_args::SECOND,
-        reason_args::STARTING_TYPE,
-        reason_args::STEP,
         reason_args::SUGGESTED_NAME,
         reason_args::TYPE_NAME,
         reason_args::VALUE,
@@ -348,14 +341,8 @@ fn a_keys_surface_is_its_options() {
             AngzarrReason::EditionNotForked,
             status(Code::FailedPrecondition),
         ),
-        (
-            AngzarrReason::SyncProjectionFailed,
-            status(Code::Unavailable),
-        ),
-        (
-            AngzarrReason::SyncNoProjectors,
-            status(Code::InvalidArgument),
-        ),
+        (AngzarrReason::SyncHandlerFailed, status(Code::Unavailable)),
+        (AngzarrReason::SyncNoHandlers, status(Code::InvalidArgument)),
         (
             AngzarrReason::MissingRulesVersion,
             Some(ReasonSurface::Readiness),
@@ -398,16 +385,15 @@ fn every_live_key_declares_a_surface_and_none_is_ok() {
 #[test]
 fn a_key_of_one_stream_names_it_first() {
     for key in [
-        AngzarrReason::PmNoInstance,
+        AngzarrReason::StreamEnded,
         AngzarrReason::RetryCapExhausted,
         AngzarrReason::EditionEnded,
         AngzarrReason::SplitIncomplete,
         AngzarrReason::HandlerUnavailable,
         AngzarrReason::RulesVersionMismatch,
         AngzarrReason::EditionNotForked,
-        AngzarrReason::PolicyTargetsItsTrigger,
         AngzarrReason::StateTypeMismatch,
-        AngzarrReason::SyncProjectionFailed,
+        AngzarrReason::SyncHandlerFailed,
     ] {
         assert_eq!(key.args().first(), Some(&reason_args::STREAM), "{key:?}");
     }

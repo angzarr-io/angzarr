@@ -1,18 +1,16 @@
-//! Cucumber harness for the handler-contract tier's `context.feature`:
-//! facts, cover access and projector page context, driven against
-//! hand-built components on the Rust router.
+//! Cucumber harness for the handler-contract tier's `context.feature`: cover
+//! access and projector page context, driven against hand-built components on
+//! the Rust router.
 
 mod common;
 
 use angzarr_router::cpb;
 use angzarr_router::cpb::{CommandHandlerService, PolicyService, ProjectorService};
-use angzarr_router::error::CodedError;
 use angzarr_router::pb;
 use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
-use prost::Message;
 
 #[derive(Debug, Default, World)]
 struct ContextWorld {
@@ -20,7 +18,6 @@ struct ContextWorld {
     applied: conf::SequenceSink,
     /// What the tracking projector read of each event it folded.
     pages: conf::MetaSink,
-    fact: Option<Result<cpb::RecordResponse, CodedError>>,
     /// What a policy handler or a projector fold read of its event.
     read: conf::MetaSink,
     /// The aggregate the order policy delivers to.
@@ -37,16 +34,6 @@ async fn order_policy(w: &mut ContextWorld, target: String) {
 
 #[given("a tracking projector")]
 async fn tracking(_w: &mut ContextWorld) {}
-
-#[when(regex = r"^an? (\w+) fact is recorded over (\d+|no) prior (?:Increased )?events$")]
-async fn fact_recorded(w: &mut ContextWorld, fact: String, prior: String) {
-    let prior = prior.parse().unwrap_or(0);
-    let ledger = conf::ledger_aggregate(w.covers.clone(), w.applied.clone());
-    w.fact = Some(
-        CommandHandlerService::record(&ledger, &conf::ledger_fact(&fact, prior), Deadline::NONE)
-            .await,
-    );
-}
 
 // The router folds the command's own event too, at the sequence it will be
 // given, for the snapshot it answers with.
@@ -143,50 +130,6 @@ async fn saw_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: 
         *w.read.lock().unwrap(),
         vec![(conf::root_of(&label), sequence, Some(metadata(&meta)))]
     );
-}
-
-fn recorded(w: &ContextWorld) -> &[angzarr_router::angzarr_proto::Any] {
-    &w.fact
-        .as_ref()
-        .expect("a fact was recorded")
-        .as_ref()
-        .expect("recording the fact succeeded")
-        .accepted
-        .as_ref()
-        .expect("an accepted answer")
-        .events
-}
-
-#[then(regex = r"^the Increased fact is recorded, flagged by the count (\d+)$")]
-async fn recorded_and_flagged(w: &mut ContextWorld, count: u32) {
-    let recorded: Vec<(String, Option<u32>)> = recorded(w)
-        .iter()
-        .map(|any| {
-            let name = angzarr_router::type_name_from_url(&any.type_url).to_string();
-            let count = (name == "test.counter.CounterState")
-                .then(|| conf::CounterState::decode(any.value.clone()).unwrap().count);
-            (name, count)
-        })
-        .collect();
-    assert_eq!(
-        recorded,
-        vec![
-            ("test.counter.Increased".to_string(), None),
-            ("test.counter.CounterState".to_string(), Some(count)),
-        ]
-    );
-}
-
-#[then(regex = r"^the fact is refused with ([A-Z_]+) as INTERNAL$")]
-async fn fact_refused(w: &mut ContextWorld, code: String) {
-    let err = w
-        .fact
-        .as_ref()
-        .expect("a fact was recorded")
-        .as_ref()
-        .expect_err("the fact is refused");
-    assert_eq!(err.key, code);
-    assert_eq!(err.code, angzarr_router::error::Code::Internal);
 }
 
 fn single_root(sink: &conf::CoverSink) -> Vec<u8> {

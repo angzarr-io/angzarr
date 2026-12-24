@@ -26,7 +26,8 @@ use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::Rea
 use angzarr_proto_transport_distributed::v1::{
     BehindStream, CatchUpRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
     ListBehindStreamsRequest, ListComponentReadinessRequest, ListComponentReadinessResponse,
-    StreamCatchUp, WatchComponentReadinessRequest, WatchRuntimeReadinessRequest,
+    ListHeldStreamsRequest, ListHeldStreamsResponse, StreamCatchUp, WatchComponentReadinessRequest,
+    WatchRuntimeReadinessRequest,
 };
 use tokio::sync::watch;
 use tonic::{Request, Response, Status};
@@ -210,6 +211,13 @@ impl ReadinessAdminService for RuntimeReadiness {
         _request: Request<GetComponentReadinessRequest>,
     ) -> Result<Response<angzarr_proto::v1::ComponentReadiness>, Status> {
         Err(unimplemented("get_component_readiness"))
+    }
+
+    async fn list_held_streams(
+        &self,
+        _request: Request<ListHeldStreamsRequest>,
+    ) -> Result<Response<ListHeldStreamsResponse>, Status> {
+        Err(unimplemented("list_held_streams"))
     }
 
     type WatchComponentReadinessStream = NoComponents;

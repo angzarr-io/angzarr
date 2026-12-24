@@ -16,7 +16,7 @@ SQLite store too (`angzarr_embedded::angzarr_store_sqlite`) with the
 `sqlite` feature, off by default, so an application pins none of them
 itself.
 
-The registry's projectors, policies, reactors and process managers run on
+The registry's projectors, policies and reactors run on
 tasks of their own (`EventHandlers`), each on angzarr-bus's hub, told of a
 stream by every commit and reading it from the store.
 
@@ -28,14 +28,11 @@ stream by every commit and reading it from the store.
   into events, and **apply** folds an event into the state. No state is
   ever stored: every state is a fold of a stream, resumed from a snapshot
   at most.
-- A **process manager** handles events only, from one aggregate or
-  several: it answers its own events, folded into its own state on its own
-  stream, and the commands and facts it sends; a refusal of one it sent
-  comes back to its one refusal callback (`ProcessManager`). Its rollback,
-  each step paired in code with its undo, is `markup::Compensation`'s.
 - A stream is angzarr's: a `Cover` (aggregate, edition, root), its events
   `EventPage`s with angzarr's `EventMeta`, which the kernel stamps.
-- A **policy** carries one aggregate's events into another's commands.
+- A **policy** carries one aggregate's events into commands and facts for
+  any stream, its own trigger's included; a command of its own refused, or
+  whose target had moved, comes back to its refusal callback.
 - A **projector** builds a read model from committed events, one stream's
   book at a time: ONE port (the generated `ProjectorService`), run
   apart from the call that commits, its positions per stream, in the

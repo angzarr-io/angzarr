@@ -16,21 +16,19 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, AggregateDescriptor, CommandPage, ComponentDescriptor,
-    EventBook, EventPage, Sequence, UpcastRule, UpcasterDescriptor,
+    component_descriptor, AggregateDescriptor, ComponentDescriptor, EventPage, Sequence,
+    UpcastRule, UpcasterDescriptor,
 };
 use angzarr_embedded::{log, Answer, Any, Input, Registry, UpcastError, UpcasterReadiness};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Rule};
-use crate::tests::policies::{reaction, reacts, Header};
-use crate::tests::policy::{bare, internal, locked, Root};
-use crate::tests::processed::{catches_up, Projected};
-use crate::tests::world::{package, root as root_of, Coordinator};
+use crate::tests::policy::{bare, internal, locked};
+use crate::tests::world::{package, Coordinator};
 
 /// How a sidecar keys its answer to a stream's pages (decisions 14.96 and
-/// 14.97): by each page's sequence, in an order of its own; or with one of
-/// the keying bugs C-0821 names.
+/// 14.97): by each page's sequence, in an order of its own; or with an
+/// entry too many.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum Keying {
     /// Each page by its sequence, in the request's order.
@@ -38,15 +36,8 @@ pub(crate) enum Keying {
     BySequence,
     /// Each page by its sequence, answered in this order of sequences.
     InOrder(Vec<u64>),
-    /// No entry for this sequence.
-    Missing(u64),
     /// An extra entry for this sequence, which was not asked.
     Extra(u64),
-    /// Two entries for this sequence.
-    Twice(u64),
-    /// This sequence's entry split into parts 0 and 2 of two, with no
-    /// part 1.
-    Gapped(u64),
 }
 
 /// What is wrong with a sidecar's description (C-1114), each a check of
@@ -256,34 +247,8 @@ impl Sidecar {
                         .flat_map(|(s, e)| self.answer_event(*s, e))
                         .collect(),
                 };
-                match &self.keying {
-                    Keying::Missing(sequence) => {
-                        let key = Some(upcasted::Key::Sequence(Sequence::at(*sequence)));
-                        answer.retain(|u| u.key != key)
-                    }
-                    Keying::Extra(sequence) => answer.push(keyed(*sequence, &Any::default())),
-                    Keying::Twice(sequence) => {
-                        if let Some((s, e)) = by(*sequence) {
-                            answer.push(keyed(s, &e));
-                        }
-                    }
-                    Keying::Gapped(sequence) => {
-                        if let Some((s, e)) = by(*sequence) {
-                            let key = Some(upcasted::Key::Sequence(Sequence::at(s)));
-                            answer.retain(|u| u.key != key);
-                            for (sub, sub_count) in [(0, Some(2)), (2, None)] {
-                                answer.push(cpb::Upcasted {
-                                    key: Some(upcasted::Key::Sequence(Sequence {
-                                        sequence: s,
-                                        sub,
-                                        sub_count,
-                                    })),
-                                    payload: Some(self.upcast_one(&e)),
-                                });
-                            }
-                        }
-                    }
-                    Keying::BySequence | Keying::InOrder(_) => {}
+                if let Keying::Extra(sequence) = &self.keying {
+                    answer.push(keyed(*sequence, &Any::default()));
                 }
                 answer
             }
@@ -380,7 +345,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(
+    when(
         r#"^the "(\w+)" upcaster sidecar is configured but unreachable$"#,
         |w, c| {
             sidecar_down(w, c.arg(0));
@@ -409,9 +374,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the "order" upcaster sidecar answers the pages of order "([\w-]+)" (?:with (no entry for|an entry for|two entries for)|(split into parts 0 and 2 of)) sequence (\d+)$"#,
+        r#"^the "order" upcaster sidecar answers the pages of order "([\w-]+)" with entries for sequences 0 and (\d+)$"#,
         |w, c| {
-            keyed_badly(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            w.sidecar("order").keying = Keying::Extra(c.arg(1));
             done()
         },
     ),
@@ -421,49 +386,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move { client_sends(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
         },
     ),
-    then(
-        r"^business code receives an? (\w+) event at sequence (\d+)$",
-        |w, c| {
-            receives_event(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^order "([\w-]+)"'s stored event at sequence (\d+) is still an? (\w+)$"#,
-        |w, c| {
-            still_stored_as(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r#"^business code is handed an? (\w+)( fact)?(?: for "(\w+)")?$"#,
-        |w, c| {
-            handed_as(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(r"^business code is never handed an? (\w+)$", |w, c| {
-        never_handed(w, c.arg(0));
-        done()
-    }),
     then(r"^the (?:command|fact) is accepted$", |w, _| {
         accepted(w);
         done()
     }),
-    then(
-        r#"^the client is refused (\w+) with reason (\w+), which is also its status message$"#,
-        |w, c| {
-            refused_with(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^the refusal's error info carries (\w+) "([^"]+)"$"#,
-        |w, c| {
-            error_info(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
     then(r#"^nothing is recorded on order "([\w-]+)"$"#, |w, c| {
         nothing_recorded_on(w, c.arg(0));
         done()
@@ -483,98 +409,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the sidecar is asked to upcast the command's payload as a lone payload, with no page and no sequence$",
-        |w, _| {
-            asked_lone_payload(w);
-            done()
-        },
-    ),
-    then(r"^it answers one payload keyed no_sequence$", |w, _| {
-        answers_no_sequence(w);
-        done()
-    }),
-    then(
         r#"^the "(\w+)" coordinator reports NOT_SERVING$"#,
         |w, c| {
             reports_not_serving(w, c.arg(0));
             done()
         },
     ),
-    given(
-        r#"^the "(\w+)" upcaster sidecar splits (\w+) into (\w+) and (\w+)$"#,
-        |w, c| {
-            sidecar_splits(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    given(
-        r#"^a projector "(\w+)" that answers success for (\w+) and fails for (\w+)$"#,
-        |w, c| {
-            projector_failing_on(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    when(
-        r#"^the coordinator delivers the stream of order "([\w-]+)" to (?:a projector|"(\w+)")$"#,
-        |w, c| Box::pin(async move { delivers_stream(w, c.arg(0), c.arg(1)).await }),
-    ),
-    then(
-        r"^the projector receives (\w+) as part 0 of sequence (\d+), carrying a part count of (\d+), then (\w+) as part 1 of sequence (\d+)$",
-        |w, c| {
-            receives_parts(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
-            done()
-        },
-    ),
-    then(
-        r"^both parts are in the same book, consecutive and in part order$",
-        |w, _| {
-            parts_in_one_book(w);
-            done()
-        },
-    ),
-    then(
-        r"^each part keeps the EventMeta of the stored event$",
-        |w, _| {
-            parts_keep_meta(w);
-            done()
-        },
-    ),
-    given(
-        r#"^a policy "(\w+)" that sends one (\w+) to "([\w-]+)" "([^"]+)" for each of (\w+) and (\w+)$"#,
-        |w, c| {
-            sends_one_for_each(
-                w,
-                c.arg(0),
-                c.arg(1),
-                c.arg(2),
-                c.arg(3),
-                c.arg(4),
-                c.arg(5),
-            );
-            done()
-        },
-    ),
-    when(
-        r#"^the policy reacts to the stream of order "([\w-]+)"$"#,
-        |w, c| Box::pin(async move { policy_reacts_to_stream(w, c.arg(0)).await }),
-    ),
-    then(
-        r#"^"([\w-]+)" "([^"]+)" handles two (\w+) commands with different command ids$"#,
-        |w, c| {
-            handles_two_distinct(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r#"^one names part 0 of sequence (\d+) of order "([\w-]+)" as its causation and the other part 1$"#,
-        |w, c| {
-            causes_name_parts(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(r"^both parts are delivered again$", |w, _| {
-        Box::pin(parts_delivered_again(w))
-    }),
     given(r#"^the "(\w+)" aggregate is registered$"#, |w, c| {
         aggregate_registered(w, c.arg(0));
         done()
@@ -708,6 +548,35 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         not_called(w, c.arg(0));
         done()
     }),
+    given(
+        r#"^the "(\w+)" upcaster turns (\w+) into (\w+), and (\w+) into (\w+)$"#,
+        |w, c| {
+            sidecar_upcasts(w, c.arg(0), c.arg(1), c.arg(2), String::new());
+            sidecar_upcasts(w, c.arg(0), c.arg(3), c.arg(4), String::new());
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends an? (\w+) (command|fact) for "(\w+)" to order "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                let fact = c
+                    .text(1)
+                    .strip_prefix("command")
+                    .map_or("the fact ", |_| "");
+                client_sends(w, fact.to_string(), c.arg(0), c.arg(2), c.arg(3)).await;
+            })
+        },
+    ),
+    then(
+        r#"^business logic is given an? (\w+) (command|fact) for "(\w+)", and never the old form$"#,
+        |w, c| {
+            let fact = c.text(1).strip_prefix("command").map_or("fact", |_| "");
+            handed_as(w, c.arg(0), fact.to_string(), c.arg(2));
+            never_handed(w, format!("{}V1", c.text(0)));
+            done()
+        },
+    ),
 ];
 
 fn aggregate_upcasting(w: &mut Coordinator, aggregate: String, old: String, current: String) {
@@ -715,7 +584,7 @@ fn aggregate_upcasting(w: &mut Coordinator, aggregate: String, old: String, curr
     w.sidecar(&aggregate).rules.insert(old, current);
 }
 
-fn sidecar_upcasts(
+pub(crate) fn sidecar_upcasts(
     w: &mut Coordinator,
     name: String,
     old: String,
@@ -755,15 +624,6 @@ fn also_stored(w: &mut Coordinator, order: String, event: String, first: u64, se
 
 fn keyed_in_order(w: &mut Coordinator, _order: String, a: u64, b: u64, c: u64) {
     w.sidecar("order").keying = Keying::InOrder(vec![a, b, c]);
-}
-
-fn keyed_badly(w: &mut Coordinator, _order: String, how: String, split: String, sequence: u64) {
-    w.sidecar("order").keying = match how.as_str() {
-        _ if !split.is_empty() => Keying::Gapped(sequence),
-        "no entry for" => Keying::Missing(sequence),
-        "an entry for" => Keying::Extra(sequence),
-        _ => Keying::Twice(sequence),
-    };
 }
 
 /// A client's input of the type `name` to `cover`, its payload `content`'s
@@ -812,44 +672,7 @@ async fn client_sends(
     w.handle(book).await;
 }
 
-fn receives_event(w: &mut Coordinator, event: String, sequence: u64) {
-    let delivered = w.business("order").delivered().pop().expect("delivered");
-    let pages = delivered
-        .history()
-        .map(|e| e.pages.clone())
-        .unwrap_or_default();
-    let page = pages
-        .iter()
-        .find(|p| p.plain_sequence() == sequence)
-        .expect("the event");
-    assert_eq!(
-        angzarr_embedded::angzarr_router::page_event(page).map(bare),
-        Some(event)
-    );
-}
-
-fn still_stored_as(w: &mut Coordinator, order: String, sequence: usize, event: String) {
-    let cover = w.cover("order", &order);
-    let pages = w.pages(&cover);
-    assert_eq!(
-        angzarr_embedded::angzarr_router::page_event(&pages[sequence]).map(bare),
-        Some(event)
-    );
-}
-
 fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
-    if w.handled.is_empty() {
-        if let Some((got, bytes)) = crate::tests::pm_events::last_trigger(w) {
-            // A process manager is handed events only (decision 14.136):
-            // never a fact, whatever the line names.
-            assert_eq!(got, name, "the process manager's trigger");
-            assert!(fact.is_empty(), "a process manager is handed no fact");
-            if !content.is_empty() {
-                assert_eq!(bytes, content.as_bytes(), "the trigger's content");
-            }
-            return;
-        }
-    }
     let aggregate = w
         .handled
         .last()
@@ -867,7 +690,7 @@ fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
 
 /// The bare name of every payload and event any business code was handed:
 /// each aggregate's inputs and the history delivered with them, each
-/// process manager's and policy's events, each projector's runs.
+/// policy's events, each projector's runs.
 fn every_handed_name(w: &Coordinator) -> Vec<String> {
     let mut handed: Vec<String> = Vec::new();
     for aggregate in w.aggregates.values() {
@@ -877,7 +700,6 @@ fn every_handed_name(w: &Coordinator) -> Vec<String> {
             handed.extend(page_names(&history.unwrap_or_default()));
         }
     }
-    handed.extend(crate::tests::pm_events::handed_names(w));
     for policy in &w.policies {
         let sources = locked(&policy.script).sources.clone();
         handed.extend(sources.iter().flat_map(|book| page_names(&book.pages)));
@@ -897,9 +719,9 @@ fn page_names(pages: &[EventPage]) -> Vec<String> {
         .collect()
 }
 
-/// No business code of the scenario, any aggregate's, process manager's,
-/// policy's or projector's, was handed the type, as an input or in a
-/// history: something was handed, and none of it is the type.
+/// No business code of the scenario, any aggregate's, policy's or projector's,
+/// was handed the type, as an input or in a history: something was handed, and
+/// none of it is the type.
 fn never_handed(w: &mut Coordinator, name: String) {
     let handed = every_handed_name(w);
     assert!(!handed.is_empty(), "business code was handed something");
@@ -910,25 +732,6 @@ fn accepted(w: &mut Coordinator) {
     let (_, result) = w.handled.last().expect("an input was handled");
     assert!(
         matches!(result, Ok(Answer::Accepted(_))),
-        "{:?}",
-        w.answer()
-    );
-}
-
-fn refused_with(w: &mut Coordinator, status_name: String, reason: String) {
-    let answer = w.answer();
-    assert_eq!(
-        answer.status(),
-        Some(crate::tests::answer::status(&status_name)),
-        "{answer:?}"
-    );
-    assert_eq!(answer.reason(), Some(reason.as_str()));
-}
-
-fn error_info(w: &mut Coordinator, name: String, value: String) {
-    assert_eq!(
-        w.answer().arg(&name),
-        Some(value.as_str()),
         "{:?}",
         w.answer()
     );
@@ -975,31 +778,6 @@ fn keeps_meta(w: &mut Coordinator) {
     }
 }
 
-fn asked_lone_payload(w: &mut Coordinator) {
-    let requests = w.sidecar("order").requests.clone();
-    assert!(
-        requests
-            .iter()
-            .any(|r| matches!(r.input, Some(upcast_request::Input::LonePayload(_)))),
-        "{requests:?}"
-    );
-}
-
-fn answers_no_sequence(w: &mut Coordinator) {
-    let sidecar = w.sidecar("order");
-    let lone = sidecar
-        .requests
-        .iter()
-        .find(|r| matches!(r.input, Some(upcast_request::Input::LonePayload(_))))
-        .expect("a lone payload asked");
-    let answer = sidecar.answer(lone);
-    assert_eq!(answer.pages.len(), 1);
-    assert!(matches!(
-        answer.pages[0].key,
-        Some(upcasted::Key::NoSequence(_))
-    ));
-}
-
 /// The readiness the kernel holds for the aggregate's upcaster, which its
 /// coordinator reports (decision 14.155; upcasting.md section 5): a
 /// sidecar configured but unreachable never described its rules, so it is
@@ -1009,194 +787,6 @@ fn reports_not_serving(w: &mut Coordinator, aggregate: String) {
     let now = readiness(w, &aggregate);
     assert!(now.is_some(), "{aggregate} has an upcaster");
     assert_ne!(now, Some(UpcasterReadiness::Ready));
-}
-
-fn sidecar_splits(
-    w: &mut Coordinator,
-    aggregate: String,
-    old: String,
-    first: String,
-    second: String,
-) {
-    w.sidecar(&aggregate)
-        .splits
-        .insert(old, vec![first, second]);
-}
-
-/// The projector a scenario names, else the one it speaks of as "a
-/// projector": over `order`, created when first named.
-fn projector_named(w: &mut Coordinator, name: &str) -> String {
-    w.projectors
-        .entry(name.to_string())
-        .or_insert_with(|| Projected {
-            aggregates: vec!["order".to_string()],
-            ..Projected::default()
-        });
-    name.to_string()
-}
-
-fn projector_failing_on(w: &mut Coordinator, name: String, _succeeds: String, fails: String) {
-    projector_named(w, &name);
-    if let Some(projected) = w.projectors.get_mut(&name) {
-        projected.fails_on = Some(fails);
-    }
-}
-
-async fn delivers_stream(w: &mut Coordinator, order: String, name: String) {
-    w.speak_of(&order);
-    let name = match name.is_empty() {
-        true => "projector".to_string(),
-        false => name,
-    };
-    projector_named(w, &name);
-    catches_up(w, name).await;
-}
-
-/// Every book the projector a scenario speaks of was handed.
-fn handed_books(w: &Coordinator) -> Vec<EventBook> {
-    let projected = w.projectors.values().next().expect("a projector");
-    locked(&projected.books).clone()
-}
-
-/// The pages of the first book handed: the type and sequence of each.
-fn handed_parts(w: &Coordinator) -> Vec<(String, Sequence)> {
-    let book = handed_books(w).into_iter().next().expect("a book handed");
-    (book.pages.iter())
-        .map(|page| {
-            let event = angzarr_embedded::angzarr_router::page_event(page).map(bare);
-            (event.unwrap_or_default(), page.sequence.unwrap_or_default())
-        })
-        .collect()
-}
-
-fn receives_parts(
-    w: &mut Coordinator,
-    first: String,
-    sequence: u64,
-    count: u32,
-    second: String,
-    again: u64,
-) {
-    let part = |sub, sub_count| Sequence {
-        sequence,
-        sub,
-        sub_count,
-    };
-    assert_eq!(sequence, again);
-    assert_eq!(
-        handed_parts(w),
-        [(first, part(0, Some(count))), (second, part(1, None))]
-    );
-}
-
-fn parts_in_one_book(w: &mut Coordinator) {
-    let books = handed_books(w);
-    assert_eq!(books.len(), 1, "one book: {books:?}");
-    let subs: Vec<u32> = handed_parts(w).iter().map(|(_, at)| at.sub).collect();
-    assert_eq!(subs, [0, 1]);
-}
-
-fn parts_keep_meta(w: &mut Coordinator) {
-    let stored = w.pages(&w.order());
-    let book = handed_books(w).remove(0);
-    for part in &book.pages {
-        let at = stored
-            .iter()
-            .find(|page| page.plain_sequence() == part.plain_sequence())
-            .expect("its stored event");
-        assert_eq!(part.meta, at.meta);
-    }
-}
-
-fn sends_one_for_each(
-    w: &mut Coordinator,
-    name: String,
-    command: String,
-    aggregate: String,
-    root: String,
-    first: String,
-    second: String,
-) {
-    let header = Header {
-        name,
-        input: "order".to_string(),
-        output: aggregate.clone(),
-    };
-    for on in [first, second] {
-        let reaction = reaction(&on, &aggregate, &command, Root::Named(root.clone()));
-        reacts(w, &header, reaction);
-    }
-}
-
-async fn policy_reacts_to_stream(w: &mut Coordinator, order: String) {
-    w.speak_of(&order);
-    w.begin();
-    let caught = w.catch_up_all().await;
-    assert!(!caught.is_empty(), "the policy reacts");
-}
-
-/// The produced provenance of each `command` `aggregate`'s `root` handled.
-fn produced_handled(
-    w: &mut Coordinator,
-    aggregate: &str,
-    root: &str,
-    command: &str,
-) -> Vec<CommandPage> {
-    (w.business(aggregate).delivered().into_iter())
-        .filter(|delivered| delivered.payload().is_some_and(|p| bare(&p) == command))
-        .filter(|delivered| delivered.cover().and_then(|c| c.root) == Some(root_of(root)))
-        .filter_map(|delivered| match delivered.input()? {
-            Input::Command(book) => book.page,
-            Input::Fact(_) => None,
-        })
-        .collect()
-}
-
-fn handles_two_distinct(w: &mut Coordinator, aggregate: String, root: String, command: String) {
-    let pages = produced_handled(w, &aggregate, &root, &command);
-    assert_eq!(pages.len(), 2, "{pages:?}");
-    assert_ne!(pages[0].command_id, pages[1].command_id);
-}
-
-fn causes_name_parts(w: &mut Coordinator, sequence: u64, order: String) {
-    let cover = w.cover("order", &order);
-    let mut causes: Vec<(u64, u32)> = Vec::new();
-    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
-    for aggregate in aggregates {
-        for delivered in w.business(&aggregate).delivered() {
-            let Some(Input::Command(book)) = delivered.input() else {
-                continue;
-            };
-            let Some(command_page::Provenance::Produced(produced)) =
-                book.page.and_then(|page| page.provenance)
-            else {
-                continue;
-            };
-            let trigger = produced.causation.unwrap_or_default();
-            if trigger.stream.as_ref() == Some(&cover) {
-                let at = trigger.sequence.unwrap_or_default();
-                causes.push((at.sequence, at.sub));
-            }
-        }
-    }
-    causes.sort_unstable();
-    assert_eq!(causes, [(sequence, 0), (sequence, 1)]);
-}
-
-/// Again: its stream is parked at the event it failed, whose letter an
-/// operator replays.
-async fn parts_delivered_again(w: &mut Coordinator) {
-    let name = w.projectors.keys().next().cloned().expect("a projector");
-    let order = w.cover("order", "order-1");
-    crate::tests::handler_failure::replayed(w, &name, &order).await;
-    let books = handed_books(w);
-    assert_eq!(books.len(), 2, "{books:?}");
-    for book in books {
-        let subs: Vec<u32> = (book.pages.iter())
-            .map(|page| page.sequence.unwrap_or_default().sub)
-            .collect();
-        assert_eq!(subs, [0, 1]);
-    }
 }
 
 // ---------------------------------------------------------------------

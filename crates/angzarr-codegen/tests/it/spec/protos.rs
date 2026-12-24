@@ -12,16 +12,15 @@ use test_dir::TestDir;
 /// A component's `ComponentOptions`: its one name and the arm of its kind.
 #[derive(Clone, Debug, Default)]
 pub struct Component {
-    /// `AGGREGATE`, `PROCESS_MANAGER`, `POLICY` or `PROJECTOR`.
+    /// `AGGREGATE`, `POLICY` or `PROJECTOR`.
     pub kind: String,
     /// `component_name`; none declares none.
     pub component_name: Option<String>,
     pub aggregate: Option<String>,
-    pub starting_types: Vec<String>,
-    /// A policy's or process manager's `sends`.
+    /// A policy's `sends`.
     pub sends: Vec<String>,
-    /// An aggregate's or process manager's declared `state`, by full name
-    /// (decision 14.170); none declares none.
+    /// An aggregate's declared `state`, by full name (decision 14.170); none
+    /// declares none.
     pub state: Option<String>,
 }
 
@@ -117,9 +116,6 @@ fn component_option(c: &Component) -> String {
         if let Some(value) = value {
             let _ = write!(arm, " {key}: \"{value}\"");
         }
-    }
-    if !c.starting_types.is_empty() {
-        let _ = write!(arm, " starting_types: {}", list(&c.starting_types));
     }
     if !c.sends.is_empty() {
         let _ = write!(arm, " sends: {}", list(&c.sends));

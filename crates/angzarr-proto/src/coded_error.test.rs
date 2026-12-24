@@ -51,10 +51,7 @@ fn spec_keys_spot_checked_against_the_spec() {
         status(AngzarrReason::NoComponentOfKind),
         Code::Unimplemented
     );
-    assert_eq!(
-        status(AngzarrReason::SyncNoProjectors),
-        Code::InvalidArgument
-    );
+    assert_eq!(status(AngzarrReason::SyncNoHandlers), Code::InvalidArgument);
     // A readiness key never travels as a status: INTERNAL, the bug of
     // answering it.
     assert_eq!(status(AngzarrReason::MissingRulesVersion), Code::Internal);

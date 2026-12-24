@@ -12,9 +12,8 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 
 use crate::BodyKind;
 
-/// The endpoint does not implement `operation` (`handle_async`,
-/// `handle_sync`, `record`, `record_sync`, `end_edition`): UNIMPLEMENTED,
-/// keyed, with the operation.
+/// The endpoint does not implement `operation` (`handle_sync`, `record`,
+/// `record_sync`, `end_edition`): UNIMPLEMENTED, keyed, with the operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unimplemented {
     pub operation: &'static str,
@@ -172,7 +171,7 @@ impl std::error::Error for NoProvenance {}
 pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
     vec![
         Box::new(Unimplemented {
-            operation: "handle_async",
+            operation: "handle_sync",
         }),
         Box::new(Unauthenticated),
         Box::new(PermissionDenied {

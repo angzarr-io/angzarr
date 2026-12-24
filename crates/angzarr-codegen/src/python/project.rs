@@ -53,7 +53,6 @@ pub(super) fn descriptor_py(
 fn add(kind: ComponentKind) -> &'static str {
     match kind {
         ComponentKind::Aggregate => "add_aggregate",
-        ComponentKind::ProcessManager => "add_process_manager",
         ComponentKind::Policy => "add_policy",
         ComponentKind::Projector => "add_projector",
     }

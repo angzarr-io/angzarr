@@ -56,7 +56,6 @@ impl CommandHandlerCoordinatorService for Named {
     crate::toys::never_called! {
         handle(CommandBook) -> angzarr_proto_transport_distributed::v1::CommandResult,
         handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
-        handle_async(CommandBook) -> (),
     }
 }
 
@@ -159,7 +158,7 @@ async fn a_call_waits_in_the_lane_of_the_stream_its_book_names() {
     let recorded = local.record(&fact(stream(1, None)), Deadline::NONE).await;
     let sync = RecordSyncRequest {
         fact: Some(fact(stream(2, Some("what-if")))),
-        projectors: Vec::new(),
+        handlers: Vec::new(),
     };
     let synced = local.record_sync(&sync, Deadline::NONE).await;
     // Neither is implemented, and each is still its stream's.
@@ -172,7 +171,7 @@ async fn a_call_waits_in_the_lane_of_the_stream_its_book_names() {
         .await;
     let sync = HandleSyncRequest {
         command: Some(command(stream(4, None))),
-        projectors: Vec::new(),
+        handlers: Vec::new(),
     };
     let _ = local.handle_sync(&sync, Deadline::NONE).await;
 

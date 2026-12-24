@@ -1,9 +1,7 @@
-//! The Python scaffold: one component's uv project, served to
-//! angzarr-embedded as a child process through angzarr-client-python's
-//! harness (`angzarr_client.child`). The component is an aggregate, a
-//! policy, a process manager (an event handler with its own state and
-//! stream, decision 14.118), or a projector over one or more source
-//! aggregates (decision 14.50).
+//! The Python scaffold: one component's uv project, served to angzarr-embedded
+//! as a child process through angzarr-client-python's harness
+//! (`angzarr_client.child`). The component is an aggregate, a policy, or a
+//! projector over one or more source aggregates (decision 14.50).
 //!
 //! The project is split so that the user never edits a generated file and
 //! a run never rewrites the user's (decision item S):
@@ -93,9 +91,9 @@ pub(crate) const GENERATED: &str = concat!(
 /// gate of a project excludes.
 const GEN: &str = "_gen";
 /// The names `domain.py` gives the harness's types beyond the shared
-/// [`model::RESERVED`]: a reaction's and a projection's context, a refusal
-/// callback's, and a process manager's answer.
-const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext", "Reaction"];
+/// [`model::RESERVED`]: a reaction's and a projection's context, and a
+/// refusal callback's.
+const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext"];
 
 /// Where `buf generate` reads the aggregate's protos from.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -111,11 +109,11 @@ pub enum ProtoInput {
 /// One Python component's project.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PythonApp {
-    /// What the project serves: an aggregate (its aggregate's or process
-    /// manager's, e.g. `player`), or a component's name in an application
-    /// (its `component_name`: `policy-table-player`,
-    /// `projector-wallet-ledger`). The package is `angzarr_<aggregate>`,
-    /// the distribution and its script `angzarr-<aggregate>`.
+    /// What the project serves: an aggregate (its aggregate's, e.g. `player`),
+    /// or a component's name in an application (its `component_name`:
+    /// `policy-table-player`, `projector-wallet-ledger`). The package is
+    /// `angzarr_<aggregate>`, the distribution and its script
+    /// `angzarr-<aggregate>`.
     pub aggregate: String,
     pub protos: ProtoInput,
     /// The build version the component reports as its rules_version.
@@ -137,9 +135,9 @@ struct Unit {
     component: Component,
     /// Its name in an application: its `component_name`.
     name: String,
-    /// What a policy's or a process manager's handlers, and its refusal
-    /// callback when it has one, answer (decision 14.140): each command and fact its `sends` lists, of any aggregate, in the
-    /// order it lists them.
+    /// What a policy's handlers, and its refusal callback when it has one,
+    /// answer (decision 14.140): each command and fact its `sends` lists, of
+    /// any aggregate, in the order it lists them.
     answers_with: Vec<MessageDescriptor>,
     /// The aggregate the first of a policy's `sends` goes to: what the
     /// pinned client's `PolicyDispatch` takes as the policy's output
@@ -153,8 +151,8 @@ struct Unit {
     sent_facts: Vec<MessageDescriptor>,
     /// A projector's source aggregates.
     sources: Vec<String>,
-    /// A policy's or process manager's one refusal callback, when a command
-    /// it sends can refuse (decisions 14.89, 14.140); none otherwise.
+    /// A policy's one refusal callback, when a command it sends can refuse
+    /// (decisions 14.89, 14.140); none otherwise.
     refusal: Option<RefusalPath>,
 }
 
@@ -424,10 +422,9 @@ impl<'a> Project<'a> {
     }
 }
 
-/// `component` with what its kind needs beside it, from the descriptor
-/// set's `pool`: what a policy or a process manager sends, exactly its
-/// `sends` (decision 14.126), and, when a command it sends can refuse, its
-/// refusal path; a projector's sources.
+/// `component` with what its kind needs beside it, from the descriptor set's
+/// `pool`: what a policy sends, exactly its `sends` (decision 14.126), and,
+/// when a command it sends can refuse, its refusal path; a projector's sources.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
     let first_target = match component.kind {
         ComponentKind::Policy => (sent(&component, pool).next())
@@ -435,7 +432,7 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
         _ => String::new(),
     };
     let (answers_with, refusal) = match component.kind {
-        ComponentKind::Policy | ComponentKind::ProcessManager => (
+        ComponentKind::Policy => (
             (sent(&component, pool))
                 .map(|(_, i)| i.message.clone())
                 .collect(),
@@ -488,7 +485,6 @@ fn aggregate_inputs(pool: &[Component]) -> impl Iterator<Item = &Input> {
 fn served(app: &PythonApp, unit: &Unit) -> String {
     match unit.kind() {
         ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
-        ComponentKind::ProcessManager => format!("the {} process manager", unit.name),
         ComponentKind::Policy => format!("the {} policy", unit.name),
         ComponentKind::Projector => format!("the {} projector", unit.name),
     }
@@ -567,8 +563,7 @@ fn alias(message: &MessageDescriptor) -> String {
 }
 
 /// The messages the plain types start from: an aggregate's state, inputs,
-/// what they emit and refuse, and its events; a process manager's state,
-/// its own events and those it handles; a policy's events; an event
+/// what they emit and refuse, and its events; a policy's events; an event
 /// handler's commands and facts it sends and the refusals its callback is
 /// handed; a projector's projection and its events.
 fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
@@ -583,7 +578,6 @@ fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
         roots.extend(input.refuses.iter().cloned());
     }
     roots.extend(component.events.iter().cloned());
-    roots.extend(component.handles.iter().cloned());
     roots.extend(unit.commands.iter().cloned());
     roots.extend(unit.sent_facts.iter().cloned());
     if let Some(path) = &unit.refusal {

@@ -1709,8 +1709,6 @@ pub(crate) fn insert_pages<D: Dialect>(
             .and_then(|causation| match causation {
                 Causation::Command(cause) => cause.command_id.as_ref(),
                 Causation::Fact(cause) => cause.fact_id.as_ref(),
-                // A process manager's event: no input id (decision 14.136).
-                Causation::Event(_) => None,
             })
             .map(|id| id.value.to_vec());
         let (correlation_id, recorded_at) = meta_columns(page);

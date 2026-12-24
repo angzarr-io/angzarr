@@ -1,9 +1,7 @@
-//! A remote component as the kernel sees one: its service's generated trait,
-//! as a component in this process is, over gRPC. An aggregate is a
-//! [`CommandHandlerService`]; a process manager one too, called
-//! on `Record` only with each event wrapped as a fact (decision 14.168); a
-//! policy a [`PolicyService`]; a projector a [`ProjectorService`]. Each is
-//! on its child's socket, its descriptor the one
+//! A remote component as the kernel sees one: its service's generated trait, as
+//! a component in this process is, over gRPC. An aggregate is a
+//! [`CommandHandlerService`]; a policy a [`PolicyService`]; a projector a
+//! [`ProjectorService`]. Each is on its child's socket, its descriptor the one
 //! its current child's `ComponentService.Describe` gave.
 //!
 //! Each call is its service's generated gRPC client's, on the child's
@@ -343,76 +341,6 @@ impl RemotePolicyHandler {
     /// last, while it is down).
     pub fn descriptor(&self) -> pb::ComponentDescriptor {
         self.inner.current()
-    }
-}
-
-/// A remote process manager's handler (decision 14.168): its child serves
-/// `CommandHandlerService`, called on `Record` only, and the kernel hands
-/// it each event of its sources (its descriptor's inputs) wrapped as the
-/// fact `RecordTrigger`, and each refusal of a command it sent as
-/// `RecordRefusal`, never a command or any other fact. Cloning it is
-/// cheap.
-#[derive(Clone)]
-pub struct RemoteProcessManagerHandler {
-    inner: Arc<Remote>,
-}
-
-impl RemoteProcessManagerHandler {
-    pub(crate) fn new(
-        name: String,
-        descriptor: pb::ComponentDescriptor,
-        link: Arc<Link>,
-        (call_timeout, time): Timed,
-    ) -> Self {
-        RemoteProcessManagerHandler {
-            inner: Arc::new(Remote {
-                name,
-                descriptor,
-                link,
-                call_timeout,
-                time,
-            }),
-        }
-    }
-
-    /// The `component` entry name it is configured as.
-    pub fn configured(&self) -> &str {
-        &self.inner.name
-    }
-
-    /// The descriptor its current child answered `Describe` with (its
-    /// last, while it is down): what the kernel registers it by.
-    pub fn descriptor(&self) -> pb::ComponentDescriptor {
-        self.inner.current()
-    }
-}
-
-impl std::fmt::Debug for RemoteProcessManagerHandler {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RemoteProcessManagerHandler")
-            .field("component", &self.inner.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl CommandHandlerService for RemoteProcessManagerHandler {
-    /// `CommandHandlerService.Record` on the child: the wrapped trigger or
-    /// refusal, with its instance's history, answered accepted, its own
-    /// events and its outputs, which the kernel checks, stamps and writes
-    /// in one write.
-    fn record<'a>(
-        &'a self,
-        req: &'a cpb::RecordRequest,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        Box::pin(self.inner.call(move |name, channel, time| async move {
-            let client = command_handler_service_grpc::Client::new(
-                name,
-                CommandHandlerServiceClient::new(channel),
-                time,
-            );
-            client.record(req, deadline).await
-        }))
     }
 }
 

@@ -43,7 +43,6 @@ fn every_component_service_has_a_generated_client_and_server() {
         }
         PolicyService, policy_service_server::PolicyServiceServer, policy_service_client::PolicyServiceClient {
             react => "React", handle_refusal => "HandleRefusal",
-            react_to_refusal => "ReactToRefusal",
         }
         ProjectorService, projector_service_server::ProjectorServiceServer, projector_service_client::ProjectorServiceClient {
             project => "Project", positions => "Positions",
@@ -52,7 +51,6 @@ fn every_component_service_has_a_generated_client_and_server() {
         }
         ReactorService, reactor_service_server::ReactorServiceServer, reactor_service_client::ReactorServiceClient {
             verdict => "Verdict", react => "React", handle_refusal => "HandleRefusal",
-            react_to_refusal => "ReactToRefusal",
         }
         IngesterService, ingester_service_server::IngesterServiceServer, ingester_service_client::IngesterServiceClient {
             read => "Read", positions => "Positions", advance => "Advance",
@@ -149,12 +147,6 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             ".io.angzarr.v1.RefusedCommand",
             "HandleRefusalResponse",
         ),
-        // Deprecated, never called: HandleRefusal takes its place.
-        (
-            "PolicyService.ReactToRefusal",
-            ".io.angzarr.v1.RefusedCommand",
-            "ReactResponse",
-        ),
         (
             "ProjectorService.Project",
             "ProjectRequest",
@@ -190,12 +182,6 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             "ReactorRefusal",
             "HandleRefusalResponse",
         ),
-        // Deprecated, never called: HandleRefusal takes its place.
-        (
-            "ReactorService.ReactToRefusal",
-            "ReactorRefusal",
-            "ReactorResponse",
-        ),
         // Decision 14.173: the ingester's pull and its position asks.
         ("IngesterService.Read", "ReadRequest", "ReadResponse"),
         (
@@ -228,7 +214,7 @@ fn the_contract_imports_only_itself_and_core() {
         .iter()
         .filter(|f| f.package() == "io.angzarr.component.v1")
         .collect();
-    assert_eq!(ours.len(), 8, "the eight services' files");
+    assert_eq!(ours.len(), 7, "the seven services' files");
     for file in ours {
         for import in &file.dependency {
             assert!(

@@ -6,16 +6,15 @@
 //! - The coordinator services, each a tonic-free trait where its calls are all
 //!   unary, with its gRPC client and server (`v1::<service>_grpc`) over
 //!   tonic's stubs:
-//!   `CommandHandlerCoordinatorService` (a command's Handle, HandleAsync and
-//!   HandleSync, answering `CommandResult` and `CommandSyncResult`, accepted
+//!   `CommandHandlerCoordinatorService` (a command's Handle and HandleSync, answering `CommandResult` and `CommandSyncResult`, accepted
 //!   or refused; a fact's Record and RecordSync, answering `Accepted` and
 //!   `AcceptedSync`; decisions 14.105, 14.121 and 14.124);
 //!   `PolicyCoordinatorService` (`Execute`, answering `Addressed` command or
 //!   fact books); `ProjectorCoordinatorService`; `EventQueryService`
 //!   (`Query`, `CorrelationQuery`, `TemporalQuery`, `ListStreams` with its
 //!   aggregate filter); `EventStreamService` (`SubscribeRequest`, a stream, a
-//!   correlation or an aggregate, caught up per stream); `EditionAdminService`
-//!   (`ForkStream`, `ListEditions`, `EndEdition`); and `DlqAdminService`,
+//!   correlation or an aggregate, live only); `EditionAdminService`
+//!   (`ForkStream`, `ListEditions`, `EndEdition`, `EndStream`, `DeleteStream`); and `DlqAdminService`,
 //!   which answers plain results (decision 14.106). No `connect` is
 //!   generated: hand a client the channel your transport made.
 //! - The bus envelope and its claim check (`BusEnvelope`, `ClaimCheck`,

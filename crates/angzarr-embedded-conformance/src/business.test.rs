@@ -18,10 +18,11 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
-    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, RootField, RootKind, Sequence,
-    Uuid,
+    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, RootField, Sequence,
 };
 use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
+
+use angzarr_embedded::v1::RootKind;
 
 use crate::tests::policy::{bare, locked};
 
@@ -137,14 +138,6 @@ impl Delivered {
         self.produced()?.causation
     }
 
-    /// The input's id: a command's command id, a fact's fact id.
-    pub(crate) fn id(&self) -> Option<Uuid> {
-        match self.input()? {
-            Input::Command(book) => book.page?.command_id,
-            Input::Fact(book) => book.page?.fact_id,
-        }
-    }
-
     /// The command handed, for a command.
     pub(crate) fn command(&self) -> Option<&HandleRequest> {
         match self {
@@ -167,8 +160,6 @@ pub(crate) struct Answer {
     /// The types of the events recorded, if not the one named for the
     /// input.
     pub(crate) events: Option<Vec<String>>,
-    /// The causes it names for its events, which an aggregate has none of.
-    pub(crate) causes: Vec<Sequence>,
     /// Never answered: business code is still deciding when its caller
     /// gives the call up.
     pub(crate) stall: bool,
@@ -222,9 +213,6 @@ pub(crate) struct Business {
     store: MemoryStore,
     /// The fact types it has a handler for.
     facts: Mutex<BTreeSet<String>>,
-    /// Whether it has a handler for every fact, as a process manager here
-    /// does.
-    every_fact: Mutex<bool>,
     script: Mutex<Script>,
     /// The command types sent to it, by bare name: what its descriptor
     /// lists.
@@ -271,7 +259,6 @@ impl Business {
             state_type: state_type.to_string(),
             store: store.clone(),
             facts: Mutex::default(),
-            every_fact: Mutex::default(),
             script: Mutex::default(),
             commands: Mutex::default(),
             conflicts: Mutex::default(),
@@ -293,14 +280,6 @@ impl Business {
         locked(&self.rules).push(rule);
     }
 
-    /// Inputs of `rule`'s type refused as `rule` says alone: the rules
-    /// they had are gone.
-    pub(crate) fn replace_rule(&self, rule: Rule) {
-        let mut rules = locked(&self.rules);
-        rules.retain(|r| r.input != rule.input);
-        rules.push(rule);
-    }
-
     /// A command of the type `name` (a bare name) sent to it.
     pub(crate) fn sent(&self, name: &str) {
         locked(&self.commands).insert(name.to_string());
@@ -319,16 +298,6 @@ impl Business {
         } else {
             self.sent(name);
         }
-    }
-
-    /// Its input `input` (a bare name) marks field `number` `(root)`, of
-    /// `kind`.
-    pub(crate) fn declare_root(&self, input: &str, number: u32, kind: RootKind) {
-        let root = RootField {
-            number,
-            kind: kind.into(),
-        };
-        locked(&self.roots).insert(input.to_string(), root);
     }
 
     /// Its input `input`'s descriptor lists `events` as its emits (bare
@@ -391,6 +360,16 @@ impl Business {
             event.to_string(),
             others.iter().map(|o| o.to_string()).collect(),
         );
+    }
+
+    /// Its input `input` (a bare name) marks field `number` `(root)`, of
+    /// `kind`.
+    pub(crate) fn declare_root(&self, input: &str, number: u32, kind: RootKind) {
+        let root = RootField {
+            number,
+            kind: kind.into(),
+        };
+        locked(&self.roots).insert(input.to_string(), root);
     }
 
     /// Its command `command`'s descriptor lists the typed refusal
@@ -506,12 +485,6 @@ impl Business {
         script.nth.insert(n, answer);
     }
 
-    /// The next delivery is never answered ([`Answer::stall`]).
-    pub(crate) fn stall_next(&self) {
-        let next = locked(&self.seen).len() + 1;
-        self.nth(next, |answer| answer.stall = true);
-    }
-
     /// The scenario's first when begins: what was delivered before it was
     /// the givens'.
     pub(crate) fn begin(&self) {
@@ -607,7 +580,7 @@ impl Business {
             return Err(unknown_command_type(&input.type_url).into());
         }
         // A payload with no type URL is of no type a handler is for.
-        let handled = !input.type_url.is_empty() && (*locked(&self.every_fact) || declared);
+        let handled = !input.type_url.is_empty() && declared;
         if is_fact && !handled {
             return Err(Refusal::Error(CodedError {
                 errors: Vec::new(),
@@ -671,7 +644,6 @@ fn typed_name(refusal: &Refusal) -> Option<String> {
 /// at a rules version.
 struct Decided {
     events: Vec<Any>,
-    causes: Vec<Sequence>,
     state: Any,
     rules_version: String,
 }
@@ -716,7 +688,6 @@ impl Process {
         locked(&business.returned).push((n, state.clone()));
         Ok(Decided {
             events,
-            causes: answer.causes,
             state,
             rules_version: answer
                 .rules_version
@@ -743,8 +714,6 @@ impl CommandHandlerService for Process {
                     answer: Some(handle_response::Answer::Accepted(Accepted {
                         events: decided.events,
                         state: Some(decided.state),
-                        outputs: Vec::new(),
-                        causes: decided.causes,
                     })),
                     rules_version: decided.rules_version,
                 }),
@@ -770,8 +739,6 @@ impl CommandHandlerService for Process {
                     accepted: Some(Accepted {
                         events: decided.events,
                         state: Some(decided.state),
-                        outputs: Vec::new(),
-                        causes: decided.causes,
                     }),
                     rules_version: decided.rules_version,
                 }),

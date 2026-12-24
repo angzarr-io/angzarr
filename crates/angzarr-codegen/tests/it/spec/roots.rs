@@ -245,11 +245,9 @@ fn unrooted_component(
     kind: String,
     input: String,
 ) {
-    let words = "an aggregate component".to_string();
     let none = String::new;
     crate::spec::declarations::stateful(
         w,
-        words,
         name,
         aggregate,
         kind.clone(),

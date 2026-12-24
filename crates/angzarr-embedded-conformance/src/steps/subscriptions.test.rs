@@ -28,8 +28,8 @@ use tonic::{Request, Status};
 use angzarr_embedded_serve::{edge, reads};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::edition_admin::Allowed;
 use crate::tests::editions::in_edition;
+use crate::tests::queries::Allowed;
 use crate::tests::queries::{app_of, served_to_all};
 use crate::tests::world::Coordinator as World;
 
@@ -75,15 +75,12 @@ pub(crate) struct Subscribed {
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<World>] = &[
+    given(r#"^payment "([\w-]+)" has events$"#, |w, c| {
+        payment_has_events(w, c.arg(0));
+        done()
+    }),
     given(
-        r#"^payment "([\w-]+)" has events on the main timeline$"#,
-        |w, c| {
-            payment_has_events(w, c.arg(0));
-            done()
-        },
-    ),
-    given(
-        r#"^payment "([\w-]+)" has events at sequences 0 and (\d+) on the main timeline$"#,
+        r#"^payment "([\w-]+)" has events at sequences 0 and (\d+)$"#,
         |w, c| {
             payment_has_events_to(w, c.arg(0), c.arg(1));
             done()
@@ -106,14 +103,7 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         done()
     }),
     given(
-        r#"^order "([\w-]+)" is forked into edition "([\w-]+)"(?: at sequence (\d+))?$"#,
-        |w, c| {
-            order_forked(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    given(
-        r#"^a process manager "(\w+)" has an instance stream at root "([^"]+)"$"#,
+        r#"^aggregate "([\w-]+)" has a stream at root "([^"]+)"$"#,
         |w, c| {
             instance_stream(w, c.arg(0), c.arg(1));
             done()
@@ -127,14 +117,14 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     then(
-        r"^it receives exactly one entry for each of: (.+)$",
+        r"^it receives exactly one entry(?: for each of:|, for) (.+)$",
         |w, c| {
             exactly_one_cover_each(w, c.arg(0));
             done()
         },
     ),
     then(
-        r"^each entry's cover names its aggregate, its edition \(unset for main\) and its root$",
+        r"^each entry's cover names its aggregate and its root$",
         |w, _| {
             each_cover_named(w);
             done()
@@ -159,13 +149,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         subscribes_with(w, c.arg(0));
         done()
     }),
-    when(
-        r#"^a client subscribes to (?:order "([\w-]+)"|aggregate "(\w+)") in edition "([\w-]+)"$"#,
-        |w, c| {
-            subscribes_in_unforked(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
     then(r"^the subscription is refused (\w+)$", |w, c| {
         subscription_refused(w, c.arg(0));
         done()
@@ -276,7 +259,6 @@ fn stream_from(cover: Cover) -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Stream(StreamFrom {
             cover: Some(cover),
-            ..StreamFrom::default()
         })),
     }
 }
@@ -287,16 +269,8 @@ fn aggregate_from(aggregate: &str, edition: Option<OneEdition>) -> SubscribeRequ
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
             aggregate: aggregate.to_string(),
             edition,
-            ..AggregateFrom::default()
         })),
     }
-}
-
-fn order_forked(w: &mut World, order: String, edition: String, at: String) {
-    let main = w.cover("order", &order);
-    let cover = in_edition(&main, Some(&edition));
-    let at = at.parse().unwrap_or(w.pages(&main).len() as u64);
-    w.fork_from(&cover, None, at).expect("forked");
 }
 
 // ------------------------------------------------- ListStreams, answered
@@ -456,19 +430,6 @@ fn try_open(w: &mut World, request: SubscribeRequest) {
 
 fn subscribes_with(w: &mut World, request: String) {
     let request = malformed(w, &w.resolve(&request));
-    try_open(w, request);
-}
-
-fn subscribes_in_unforked(w: &mut World, order: String, aggregate: String, edition: String) {
-    let request = match aggregate.is_empty() {
-        true => stream_from(in_edition(&w.cover("order", &order), Some(&edition))),
-        false => aggregate_from(
-            &aggregate,
-            Some(OneEdition {
-                name: Some(edition),
-            }),
-        ),
-    };
     try_open(w, request);
 }
 

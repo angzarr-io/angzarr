@@ -15,12 +15,10 @@ pub trait Declarations {
     /// refusals: a command it does not list declares none.
     fn declares_refusal(&self, aggregate: &str, command: &str, refusal: &str) -> bool;
 
-    /// The first of `events` that `aggregate`'s descriptor does not let
-    /// `input` (a fact's when `fact`) record, with the component's name:
-    /// a process manager's own events bound every input of it; an
-    /// aggregate's input is bound by its own emits, empty meaning none, and
-    /// an input it does not list emits none. `None` when every event is
-    /// declared.
+    /// The first of `events` that `aggregate`'s descriptor does not let `input`
+    /// (a fact's when `fact`) record, with the component's name: an input is
+    /// bound by its own emits, empty meaning none, and an input it does not
+    /// list emits none. `None` when every event is declared.
     fn undeclared_event<'e>(
         &self,
         aggregate: &str,
@@ -56,12 +54,10 @@ pub fn refusal<D: Declarations + ?Sized>(
     ))
 }
 
-/// `answered`, the event types recorded for `input_type` (a fact's when
-/// `fact`) on `aggregate`: each one its input's emits declares, or a
-/// process manager's own events do, or the handler's bug,
-/// `ANGZARR_REASON_UNDECLARED_EVENT` naming the component, the input and
-/// the first undeclared event (decision 14.146): an empty emits records
-/// nothing.
+/// `answered`, the event types recorded for `input_type` (a fact's when `fact`)
+/// on `aggregate`: each one its input's emits declares, or the handler's bug,
+/// `ANGZARR_REASON_UNDECLARED_EVENT` naming the component, the input and the
+/// first undeclared event (decision 14.146): an empty emits records nothing.
 pub fn events<'e, D: Declarations + ?Sized>(
     declarations: &D,
     aggregate: &str,

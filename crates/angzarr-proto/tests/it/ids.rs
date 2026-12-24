@@ -4,8 +4,8 @@
 //! examples documented in the proto.
 
 use angzarr_proto::ids::{
-    compute_root, external_fact_correlation, external_fact_id, reaction_id, refusal_fact_id,
-    refusal_output_id, trigger_fact_id, UuidError, COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE,
+    compute_root, external_fact_correlation, external_fact_id, reaction_id, refusal_key,
+    refusal_output_id, trigger_key, UuidError, COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE,
     ROOT_NAMESPACE,
 };
 use angzarr_proto::uuid::Uuid as RustUuid;
@@ -224,20 +224,20 @@ fn refusal_output_id_matches_the_documented_worked_examples() {
     assert_ne!(id, reaction_id(&trigger(None), "reminders", 0).unwrap());
 }
 
-/// A process manager's wrapped trigger and wrapped refusal carry fact ids
-/// (decision 14.168; identity-and-streams.md §3.3): the output names with
-/// no index netstring, so the wrapped fact never shares an id with
-/// anything the process manager sends, whatever the index.
+/// Why: a reactor hands the stable key of an event, or of a refusal, to the
+/// outside as its idempotency key: the output names with no index
+/// netstring, so the key is never the id of anything the reactor sends,
+/// whatever the index.
 #[test]
-fn a_wrapped_facts_id_is_its_output_name_without_the_index() {
-    let id = trigger_fact_id(&trigger(None), "reminders").unwrap();
+fn a_reactors_key_is_its_output_name_without_the_index() {
+    let id = trigger_key(&trigger(None), "reminders").unwrap();
     let name = "4:list,0:,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,9:reminders,";
     assert_eq!(
         id,
         Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
     );
     let refused: Uuid = "45764676-e6e4-56fe-8c80-d782423577ee".parse().unwrap();
-    let refusal = refusal_fact_id(&refused, "reminders").unwrap();
+    let refusal = refusal_key(&refused, "reminders").unwrap();
     let name = "36:45764676-e6e4-56fe-8c80-d782423577ee,9:reminders,";
     assert_eq!(
         refusal,
@@ -251,13 +251,10 @@ fn a_wrapped_facts_id_is_its_output_name_without_the_index() {
         );
     }
     assert_eq!(
-        trigger_fact_id(&trigger(None), ""),
+        trigger_key(&trigger(None), ""),
         Err(UuidError::EmptyComponent)
     );
-    assert_eq!(
-        refusal_fact_id(&refused, ""),
-        Err(UuidError::EmptyComponent)
-    );
+    assert_eq!(refusal_key(&refused, ""), Err(UuidError::EmptyComponent));
 }
 
 /// A refused command id that is not 16 bytes, or an empty component, names

@@ -40,7 +40,6 @@ const WELL_KNOWN: &str = "google.protobuf";
 pub(crate) enum ComponentKind {
     Aggregate,
     Policy,
-    ProcessManager,
     /// Only the descriptor's: the markup is the write side.
     Projector,
 }
@@ -53,7 +52,6 @@ impl ComponentKind {
         match self {
             ComponentKind::Aggregate => Proto::Aggregate,
             ComponentKind::Policy => Proto::Policy,
-            ComponentKind::ProcessManager => Proto::ProcessManager,
             ComponentKind::Projector => Proto::Projector,
         }
         .as_str_name()
@@ -63,9 +61,8 @@ impl ComponentKind {
     /// oneof that is set, with that arm's declaration (decision 14.78);
     /// `None` when no arm is.
     fn declared(options: &DynamicMessage) -> Option<(ComponentKind, DynamicMessage)> {
-        const ARMS: [(&str, ComponentKind); 4] = [
+        const ARMS: [(&str, ComponentKind); 3] = [
             ("aggregate", ComponentKind::Aggregate),
-            ("process_manager", ComponentKind::ProcessManager),
             ("policy", ComponentKind::Policy),
             ("projector", ComponentKind::Projector),
         ];
@@ -86,40 +83,23 @@ impl ComponentKind {
         match self {
             ComponentKind::Aggregate => NameKind::Aggregate,
             ComponentKind::Policy => NameKind::Policy,
-            ComponentKind::ProcessManager => NameKind::ProcessManager,
             ComponentKind::Projector => NameKind::Projector,
         }
-    }
-
-    /// An aggregate or a process manager: stateful, owning a stream
-    /// aggregate and folding its own events into its state. Only an
-    /// aggregate takes inputs; a process manager handles events
-    /// (decision 14.118).
-    pub(crate) fn is_stateful(self) -> bool {
-        matches!(
-            self,
-            ComponentKind::Aggregate | ComponentKind::ProcessManager
-        )
     }
 }
 
 /// The write side's kinds: what owns a policy's aggregates.
-pub(crate) const WRITE_KINDS: &[ComponentKind] = &[
-    ComponentKind::Aggregate,
-    ComponentKind::Policy,
-    ComponentKind::ProcessManager,
-];
+pub(crate) const WRITE_KINDS: &[ComponentKind] = &[ComponentKind::Aggregate, ComponentKind::Policy];
 /// Every kind: what the Rust markup (scaffold, adapters, register, domain
 /// layer), the Python scaffold and the descriptors are generated for.
 pub(crate) const ALL_KINDS: &[ComponentKind] = &[
     ComponentKind::Aggregate,
     ComponentKind::Policy,
-    ComponentKind::ProcessManager,
     ComponentKind::Projector,
 ];
 
 /// One input of an aggregate: a command (`(command)`), or a fact (`(fact)`,
-/// decision 14.91). A process manager takes none (decision 14.118).
+/// decision 14.91).
 pub(crate) struct Input {
     pub message: MessageDescriptor,
     /// The events it may record, each a message of the set: one its
@@ -150,30 +130,26 @@ pub(crate) struct Component {
     /// The message its declaration is on: what every `(command)`, `(fact)`
     /// and `(event)` naming it names, and whose package holds its inputs.
     pub anchor: MessageDescriptor,
-    /// An aggregate's or a process manager's declared state (its
-    /// declaration's `state`, decision 14.170): what its events fold into
-    /// and what it is snapshotted as, the anchor or a message of any
-    /// package. `None`, for one declaring none, which folds into its anchor
-    /// ([`Component::fold`]) and is never snapshotted, and for every other
-    /// kind.
+    /// An aggregate's declared state (its declaration's `state`, decision
+    /// 14.170): what its events fold into and what it is snapshotted as, the
+    /// anchor or a message of any package. `None`, for one declaring none,
+    /// which folds into its anchor ([`Component::fold`]) and is never
+    /// snapshotted, and for every other kind.
     pub state: Option<MessageDescriptor>,
     pub kind: ComponentKind,
-    /// The generated names' stem, the name of its interface (the domain
-    /// layer's trait) and of its adapter: an aggregate's or a process
-    /// manager's anchor less one trailing `State` (`WalletState` as
-    /// `Wallet`), so a state anchoring it keeps its own name as a domain
-    /// type; a policy's or projector's anchor as it is ([`stem`]).
+    /// The generated names' stem, the name of its interface (the domain layer's
+    /// trait) and of its adapter: an aggregate's anchor less one trailing
+    /// `State` (`WalletState` as `Wallet`), so a state anchoring it keeps its
+    /// own name as a domain type; a policy's or projector's anchor as it is
+    /// ([`stem`]).
     pub name: String,
     /// Its one required name in an application
     /// (`ComponentOptions.component_name`, decision 14.87).
     pub component_name: String,
-    /// The stream aggregate it owns (an aggregate's or a process manager's).
+    /// The stream aggregate it owns (an aggregate's).
     pub aggregate: String,
     /// A policy's source aggregate, derived from the events it names.
     pub input_aggregate: String,
-    /// A process manager's `starting_types`: the full names of the events
-    /// it handles that may start an instance, as it declares them.
-    pub starting_types: Vec<String>,
     /// What a call hands an event handler (decision 14.174): one event, or
     /// a book of one or more; one event when its declaration says neither.
     pub per_call: CallShape,
@@ -187,26 +163,20 @@ pub(crate) struct Component {
     pub keeps_position: bool,
     /// An aggregate's commands and facts; any other kind takes none.
     pub inputs: Vec<Input>,
-    /// An aggregate's or a process manager's events, each once: those it
-    /// folds, its own, then those an aggregate's inputs emit that nothing
-    /// folds ([`Component::unfolded`]); or the events a policy or projector
-    /// reacts to.
+    /// An aggregate's events, each once: those it folds, its own, then those an
+    /// aggregate's inputs emit that nothing folds ([`Component::unfolded`]); or
+    /// the events a policy or projector reacts to.
     pub events: Vec<MessageDescriptor>,
-    /// The events a process manager handles, each once, in the order its
-    /// entries name them: another aggregate's event, or one whose entry
-    /// overrides its aggregate (component-options.md section 4). Empty for
-    /// any other kind.
-    pub handles: Vec<MessageDescriptor>,
     /// The full names of the events its inputs emit that it does not fold:
     /// recorded, but its state takes nothing from them.
     pub unfolded: BTreeSet<String>,
-    /// An event handler's (a policy's, projector's or process manager's)
-    /// source aggregates, each once, in the order of the events it handles:
-    /// derived from their owners (decisions 14.78, 14.118). Empty for an
-    /// aggregate, which subscribes to nothing.
+    /// An event handler's (a policy's or projector's) source aggregates, each
+    /// once, in the order of the events it handles: derived from their owners
+    /// (decisions 14.78, 14.118). Empty for an aggregate, which subscribes to
+    /// nothing.
     pub sources: Vec<String>,
-    /// A policy's or process manager's `sends`: the full names of the
-    /// commands and facts it may send (decision 14.126).
+    /// A policy's `sends`: the full names of the commands and facts it may send
+    /// (decision 14.126).
     pub sends: Vec<String>,
     /// The events each of an aggregate's events commutes with
     /// (`(commutes_with)`, decision 14.122), by the event's full name; an
@@ -215,25 +185,20 @@ pub(crate) struct Component {
 }
 
 /// The stem of the names generated for a component of `kind` anchored on
-/// `anchor`: an aggregate's or process manager's anchor less one trailing
-/// `State` (`WalletState` as `Wallet`, `BuyInState` as `BuyIn`); any other
-/// anchor as it is. A state of the anchor's package taking that name
-/// collides with its own trait: refused where the domain layer is built
-/// ([`ProtoError::StateName`](crate::ProtoError::StateName)).
+/// `anchor`: an aggregate's anchor less one trailing `State` (`WalletState` as
+/// `Wallet`); any other anchor as it is. A state of the anchor's package taking
+/// that name collides with its own trait: refused where the domain layer is
+/// built ([`ProtoError::StateName`](crate::ProtoError::StateName)).
 pub(crate) fn stem(kind: ComponentKind, anchor: &str) -> String {
-    let stated = matches!(
-        kind,
-        ComponentKind::Aggregate | ComponentKind::ProcessManager
-    );
     match anchor.strip_suffix("State") {
-        Some(stem) if stated && !stem.is_empty() => stem.to_string(),
+        Some(stem) if kind == ComponentKind::Aggregate && !stem.is_empty() => stem.to_string(),
         _ => anchor.to_string(),
     }
 }
 
 impl Component {
-    /// What an aggregate's or a process manager's events fold into: its
-    /// declared state, else its anchor (decision 14.170).
+    /// What an aggregate's events fold into: its declared state, else its
+    /// anchor (decision 14.170).
     pub fn fold(&self) -> &MessageDescriptor {
         self.state.as_ref().unwrap_or(&self.anchor)
     }
@@ -250,17 +215,15 @@ impl Component {
         format!("default_{}", crate::common::snake(&self.name))
     }
 
-    /// Its interface's handlers, each by its method's name, with the
-    /// message it takes: one per input of an aggregate, per event a process
-    /// manager handles or a policy or projector reacts to, and a fold
-    /// (`apply_<event>`) per event an aggregate or process manager folds.
+    /// Its interface's handlers, each by its method's name, with the message it
+    /// takes: one per input of an aggregate, per event a policy or projector
+    /// reacts to, and a fold (`apply_<event>`) per event an aggregate folds.
     fn handlers(&self) -> Vec<(String, &MessageDescriptor)> {
         let (handled, folds): (Vec<&MessageDescriptor>, &[MessageDescriptor]) = match self.kind {
             ComponentKind::Aggregate => (
                 self.inputs.iter().map(|i| &i.message).collect(),
                 &self.events,
             ),
-            ComponentKind::ProcessManager => (self.handles.iter().collect(), &self.events),
             ComponentKind::Policy | ComponentKind::Projector => (self.events.iter().collect(), &[]),
         };
         let folds = folds
@@ -273,9 +236,9 @@ impl Component {
     }
 
     /// A component an application of `components` runs: a policy each of
-    /// whose sources an aggregate or process manager of them owns, and each
-    /// of whose `sends` an aggregate of them takes, a process manager each of whose sources one does (the
-    /// adapter of either names each source), and any other.
+    /// whose sources an aggregate of them owns, and each of whose `sends` an
+    /// aggregate of them takes (its adapter names each source), and any
+    /// other.
     pub fn is_connected(&self, components: &[Component]) -> bool {
         let owned = |aggregate: &String| owner(components, aggregate).is_some();
         match self.kind {
@@ -283,34 +246,16 @@ impl Component {
                 let sent = crate::common::sent(self, components).count();
                 self.sources.iter().all(owned) && sent == self.sends.len()
             }
-            ComponentKind::ProcessManager => self.sources.iter().all(owned),
             _ => true,
         }
     }
 }
 
-/// Whether a generation of `components` generates `component`: a process
-/// manager each of whose sources an aggregate or process manager of `pool`
-/// (the descriptor set's components) owns, in the generation or a reference
-/// outside it, since nothing names a process manager's adapter but its own
-/// registration (decision 14.136); any other component as
-/// [`Component::is_connected`] to `components` says.
-pub(crate) fn generated(
-    component: &Component,
-    components: &[Component],
-    pool: &[Component],
-) -> bool {
-    match component.kind {
-        ComponentKind::ProcessManager => component.is_connected(pool),
-        _ => component.is_connected(components),
-    }
-}
-
-/// The aggregate or process manager of `components` owning `aggregate`.
+/// The aggregate of `components` owning `aggregate`.
 pub(crate) fn owner<'a>(components: &'a [Component], aggregate: &str) -> Option<&'a Component> {
     components
         .iter()
-        .find(|c| c.kind.is_stateful() && c.aggregate == aggregate)
+        .find(|c| c.kind == ComponentKind::Aggregate && c.aggregate == aggregate)
 }
 
 /// Everything generated into one package.
@@ -418,16 +363,14 @@ fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError> {
 }
 
 /// The markup domain layer's packages by name: every type the state
-/// ([`Component::fold`]), inputs, events and refusals of each aggregate,
-/// and the state and own events of each process manager reach, and the
-/// events each projector projects but those of another package that an
-/// aggregate or process manager of the descriptor set folds, each in its own
-/// package's layer (a package of types alone has one). A policy holds no
-/// domain type, a process manager none of the events it handles, and a
-/// projector none of another package's events an owner folds: those are
-/// their owners', generated with them, here or, for a reference, in its own
-/// generation. A projector's event of its own package is its layer's, as
-/// that package's one layer holds every type of it.
+/// ([`Component::fold`]), inputs, events and refusals of each aggregate, reach,
+/// and the events each projector projects but those of another package that an
+/// aggregate of the descriptor set folds, each in its own package's layer (a
+/// package of types alone has one). A policy holds no domain type, and a
+/// projector none of another package's events an owner folds: those are their
+/// owners', generated with them, here or, for a reference, in its own
+/// generation. A projector's event of its own package is its layer's, as that
+/// package's one layer holds every type of it.
 pub(crate) fn build_markup(
     descriptor_set: &[u8],
     files: &[&str],
@@ -439,7 +382,7 @@ pub(crate) fn build_markup(
     let pool = pool_components(descriptor_set)?;
     let folded = |event: &MessageDescriptor| {
         (pool.iter()).any(|owner| {
-            owner.kind.is_stateful()
+            owner.kind == ComponentKind::Aggregate
                 && (owner.events.iter()).any(|e| e.full_name() == event.full_name())
         })
     };
@@ -448,8 +391,7 @@ pub(crate) fn build_markup(
         let events = (c.events.iter())
             .filter(|e| c.kind != ComponentKind::Projector || e.package_name() == own || !folded(e))
             .cloned();
-        c.kind
-            .is_stateful()
+        (c.kind == ComponentKind::Aggregate)
             .then(|| c.fold().clone())
             .into_iter()
             .chain(
@@ -568,7 +510,9 @@ fn packages(
             }
         }
         let fold = component.fold();
-        if component.kind.is_stateful() && fold.package_name() != component.anchor.package_name() {
+        if component.kind == ComponentKind::Aggregate
+            && fold.package_name() != component.anchor.package_name()
+        {
             let states = &mut (packages.entry(fold.package_name().to_string()))
                 .or_default()
                 .states;
@@ -665,12 +609,10 @@ fn declare(
         declared.extend(markup.declared(message, kinds)?);
     }
     resolve::one_option(&markup, &declaring)?;
-    let stateful = markup.stateful();
     // Events first, so a command's `emits` can be checked against them.
     for message in &declaring {
-        let folders = markup.folders(&stateful, message);
         for consumer in markup.consumers(message) {
-            let skipped = attach_event(&mut declared, message, &consumer, &folders);
+            let skipped = attach_event(&mut declared, message, &consumer);
             if let (Some(skipped), Some(warnings)) = (skipped, warnings.as_deref_mut()) {
                 warnings.push(Warning::ConsumerSkipped {
                     consumer: skipped,
@@ -779,7 +721,7 @@ impl<'a> Markup<'a> {
     /// The commuting events of each event `component` folds that declares
     /// some, kept on the component.
     fn commuting(&self, component: &mut Component) {
-        if !component.kind.is_stateful() {
+        if component.kind != ComponentKind::Aggregate {
             return;
         }
         for event in &component.events {
@@ -816,75 +758,55 @@ impl<'a> Markup<'a> {
         values(message, self.event.as_ref())
     }
 
-    /// The kind and aggregate of every aggregate and process manager of the
-    /// set by its anchor's full name.
-    fn stateful(&self) -> BTreeMap<String, (ComponentKind, String)> {
-        let mut stateful = BTreeMap::new();
+    /// The aggregate of every aggregate component of the set by its
+    /// anchor's full name.
+    fn aggregates(&self) -> BTreeMap<String, String> {
+        let mut aggregates = BTreeMap::new();
         for file in self.pool.files() {
             for message in file.messages() {
                 let Some(options) = self.component(&message) else {
                     continue;
                 };
-                if let Some((kind, declaration)) = ComponentKind::declared(&options)
-                    && kind.is_stateful()
+                if let Some((ComponentKind::Aggregate, declaration)) =
+                    ComponentKind::declared(&options)
                 {
-                    stateful.insert(
+                    aggregates.insert(
                         message.full_name().to_string(),
-                        (kind, string_field(&declaration, "aggregate")),
+                        string_field(&declaration, "aggregate"),
                     );
                 }
             }
         }
-        stateful
+        aggregates
     }
 
-    /// The anchors of the components of `stateful` folding `message`, each
-    /// once, in the order its entries name them (component-options.md
-    /// section 4): each aggregate naming it, whose entry always folds; else,
-    /// when no aggregate does, each process manager naming it with no
-    /// aggregate override, whose own event it is. A process manager's entry
-    /// for an event an aggregate folds, or with an override, folds nothing:
-    /// it is a trigger the process manager handles.
+    /// The anchors of `aggregates` folding `message`, each once, in the
+    /// order its entries name them (component-options.md section 4): each
+    /// aggregate naming it, whose entry always folds.
     fn folders(
         &self,
-        stateful: &BTreeMap<String, (ComponentKind, String)>,
+        aggregates: &BTreeMap<String, String>,
         message: &MessageDescriptor,
     ) -> Vec<String> {
-        let entries: Vec<(String, bool)> = (self.consumers(message).iter())
-            .map(|c| {
-                let overridden = !string_field(c, "aggregate").is_empty();
-                (string_field(c, "component"), overridden)
-            })
-            .collect();
-        let of_kind = |wanted: ComponentKind, plain_only: bool| {
-            let mut found: Vec<String> = Vec::new();
-            for (component, overridden) in &entries {
-                let kind = stateful.get(component).map(|(kind, _)| *kind);
-                if kind == Some(wanted)
-                    && !(plain_only && *overridden)
-                    && !found.contains(component)
-                {
-                    found.push(component.clone());
-                }
+        let mut found: Vec<String> = Vec::new();
+        for consumer in self.consumers(message) {
+            let component = string_field(&consumer, "component");
+            if aggregates.contains_key(&component) && !found.contains(&component) {
+                found.push(component);
             }
-            found
-        };
-        let aggregates = of_kind(ComponentKind::Aggregate, false);
-        match aggregates.is_empty() {
-            true => of_kind(ComponentKind::ProcessManager, true),
-            false => aggregates,
         }
+        found
     }
 
     /// The aggregate of the owner of each event of `messages` the set has one
-    /// for, by the event's full name: the one aggregate or process manager
-    /// folding it ([`Markup::folders`], decision 14.78).
+    /// for, by the event's full name: the one aggregate folding it
+    /// ([`Markup::folders`], decision 14.78).
     fn owners(&self, messages: &[MessageDescriptor]) -> BTreeMap<String, String> {
-        let stateful = self.stateful();
+        let aggregates = self.aggregates();
         let mut owners = BTreeMap::new();
         for message in messages {
-            let folders = self.folders(&stateful, message);
-            if let Some((_, aggregate)) = folders.first().and_then(|f| stateful.get(f)) {
+            let folders = self.folders(&aggregates, message);
+            if let Some(aggregate) = folders.first().and_then(|f| aggregates.get(f)) {
                 owners.insert(message.full_name().to_string(), aggregate.clone());
             }
         }
@@ -934,13 +856,11 @@ impl<'a> Markup<'a> {
                 component_name,
                 aggregate: string_field(&declaration, "aggregate"),
                 input_aggregate: String::new(),
-                starting_types: strings_field(&declaration, "starting_types"),
                 per_call: call_shape(&declaration),
                 accepts_resequenced: bool_field(&declaration, "accepts_resequenced"),
                 keeps_position: bool_field(&declaration, "keeps_position"),
                 inputs: Vec::new(),
                 events: Vec::new(),
-                handles: Vec::new(),
                 unfolded: BTreeSet::new(),
                 sources: Vec::new(),
                 sends: strings_field(&declaration, "sends"),
@@ -949,10 +869,9 @@ impl<'a> Markup<'a> {
         }))
     }
 
-    /// The state a stateful component anchored on `anchor` declares
-    /// (`declaration`'s `state`, decision 14.170), resolved against the
-    /// set: `None` when it declares none, and for a stateless kind;
-    /// refused when it names no message.
+    /// The state an aggregate anchored on `anchor` declares (`declaration`'s
+    /// `state`, decision 14.170), resolved against the set: `None` when it
+    /// declares none, and for any other kind; refused when it names no message.
     fn state(
         &self,
         anchor: &MessageDescriptor,
@@ -960,7 +879,7 @@ impl<'a> Markup<'a> {
         declaration: &DynamicMessage,
     ) -> Result<Option<MessageDescriptor>, MarkupError> {
         let named = string_field(declaration, "state");
-        if !kind.is_stateful() || named.is_empty() {
+        if kind != ComponentKind::Aggregate || named.is_empty() {
             return Ok(None);
         }
         match self.pool.get_message_by_name(&named) {
@@ -972,11 +891,10 @@ impl<'a> Markup<'a> {
         }
     }
 
-    /// The input the `(command)` or `(fact)` `message` declares
-    /// (`declared`) added to the component it names, when that is
-    /// generated here; refused when nothing declares it, when it names a
-    /// process manager, which takes events only (decision 14.118), and when
-    /// it is declared outside that component's package (decision 14.154).
+    /// The input the `(command)` or `(fact)` `message` declares (`declared`)
+    /// added to the component it names, when that is generated here; refused
+    /// when nothing declares it, and when it is declared outside that
+    /// component's package (decision 14.154).
     fn attach_input(
         &self,
         components: &mut [Declared],
@@ -986,14 +904,6 @@ impl<'a> Markup<'a> {
         unapplied: Option<&mut Vec<Warning>>,
     ) -> Result<(), CodegenError> {
         let named = string_field(declared, "component");
-        if let Some((ComponentKind::ProcessManager, _)) = self.kind_of(&named) {
-            return Err(MarkupError::InputToProcessManager {
-                message: message.full_name().to_string(),
-                component: named,
-                kind: if fact { "fact" } else { "command" }.to_string(),
-            }
-            .into());
-        }
         if let Some(owner) = Declared::named(components, &named) {
             in_package(message, &owner.component.anchor, fact)?;
             let mut input = command_input(
@@ -1087,19 +997,13 @@ impl Declared {
     }
 
     /// `event`, of an `(event)` entry for this component, added to its
-    /// events, or, for a process manager's entry that does not fold
-    /// (`folds`), to the events it handles; `aggregate` is the entry's
-    /// override. A process manager's sources are its handled events' alone.
-    fn attach(&mut self, event: &MessageDescriptor, aggregate: String, folds: bool) {
-        let handled = self.component.kind == ComponentKind::ProcessManager && !folds;
-        let events = match handled {
-            true => &mut self.component.handles,
-            false => &mut self.component.events,
-        };
+    /// events; `aggregate` is the entry's override.
+    fn attach(&mut self, event: &MessageDescriptor, aggregate: String) {
+        let events = &mut self.component.events;
         if !events.contains(event) {
             events.push(event.clone());
         }
-        if handled || !self.component.kind.is_stateful() {
+        if self.component.kind != ComponentKind::Aggregate {
             self.entries.push((event.clone(), aggregate));
         }
     }
@@ -1126,20 +1030,17 @@ impl Declared {
 }
 
 /// The `(event)` entry `consumer` of `event` attached to the component it
-/// names, which folds it when it is one of `folders`. A consumer outside
-/// the set is a reference to a component generated elsewhere (decision
-/// 14.50), skipped: its name is returned.
+/// names. A consumer outside the set is a reference to a component generated
+/// elsewhere (decision 14.50), skipped: its name is returned.
 fn attach_event(
     components: &mut [Declared],
     event: &MessageDescriptor,
     consumer: &DynamicMessage,
-    folders: &[String],
 ) -> Option<String> {
     let name = string_field(consumer, "component");
-    let folds = folders.contains(&name);
     match Declared::named(components, &name) {
         Some(component) => {
-            component.attach(event, string_field(consumer, "aggregate"), folds);
+            component.attach(event, string_field(consumer, "aggregate"));
             None
         }
         None => Some(name),

@@ -3,9 +3,7 @@
 //! the registry's for every call: every event handler running in process.
 //! Over a broker is not bound here (the tags say why).
 
-use angzarr_embedded::angzarr_ports::{held_at_failure, DeadLetterStore, Holds};
-use angzarr_embedded::v1::{ComponentReadiness, EventBook};
-use std::sync::Arc;
+use angzarr_embedded::v1::EventBook;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
@@ -60,20 +58,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^its projections hold exactly one Projection, projector "(\w+)", covering the OrderCreated event$"#,
-        |w, c| {
-            crate::tests::sync_modes::one_projection_covering(w, c.arg(0));
-            done()
-        },
-    ),
-    then(r#"^"(\w+)" reports no held stream$"#, |w, c| {
-        let name = c.arg::<String>(0);
-        Box::pin(async move {
-            let readiness = readiness(w, &name).await;
-            assert_eq!(readiness.held, [], "{readiness:?}");
-        })
-    }),
 ];
 
 /// The components are the world's, registered into each call's registry
@@ -130,23 +114,4 @@ fn same_request(w: &mut Coordinator, name: &str) {
     let stored = w.pages(&order);
     assert_eq!(book.cover, Some(order), "{name}: the event's stream");
     assert_eq!(book.pages, stored, "{name}: the event as stored");
-}
-
-/// `name`'s readiness as an App reads it: its letters
-/// and the streams their park marks hold, in the store; its halt, as its failure setting says of the
-/// streams parked.
-async fn readiness(w: &mut Coordinator, name: &str) -> ComponentReadiness {
-    let registry = Arc::new(w.registry());
-    let kind = registry.kind_of(name).expect("a component");
-    let counts = w.store.letter_counts().await.expect("counted");
-    let aggregates = registry.catalog().aggregates();
-    let held = held_at_failure(&w.store, name, aggregates).await;
-    let held = held.expect("the park marks");
-    let kernel = w.kernel(&registry);
-    let halted = kernel.halted(name, held.len());
-    let holds = Holds {
-        streams: held,
-        halted,
-    };
-    counts.of(name).readiness(name, kind, holds)
 }

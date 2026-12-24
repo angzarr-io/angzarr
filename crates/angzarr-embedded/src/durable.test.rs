@@ -117,16 +117,13 @@ fn a_policys_bug_is_kept_in_the_write_that_holds_its_position_at_it() {
     assert!(with_letters[0].landed);
 }
 
-/// A refused command of a policy that translates no refusals is kept as
-/// the refusal callback's request, whole (`RejectedRefusal`; decision
-/// 14.151), keyed by its trigger's stream (dead-letters.md: the stream
-/// concerned is rejected_refusal's trigger.cover) at the refused command's
-/// derived id, so two refused commands of one trigger keep a letter each,
-/// in a write of their own: the policy's position moved past its trigger
-/// in its outbox write, before the command was sent and refused (decision
-/// 14.118).
+/// A refused command of a policy that translates no refusals is kept as its
+/// trigger's events (`RejectedEvents`), at the trigger's place, so a replay
+/// runs the whole step again; in a write of its own: the policy's position
+/// moved past its trigger in its outbox write, before the command was sent and
+/// refused (decision 14.118).
 #[test]
-fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
+fn an_unanswered_refusal_is_kept_as_its_trigger_which_its_policy_has_passed() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
@@ -146,17 +143,19 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let letters = &kept(&store, &account);
     assert_eq!(letters.len(), 1, "{letters:?}");
-    let Some(Payload::RejectedRefusal(request)) = &letters[0].letter.payload else {
-        panic!("the refusal callback's request: {letters:?}");
+    let Some(Payload::RejectedEvents(trigger)) = &letters[0].letter.payload else {
+        panic!("the trigger's events: {letters:?}");
     };
-    let refused = request.command.as_ref().expect("the refused command");
-    let id = (refused.page.as_ref())
-        .and_then(|page| page.command_id.clone())
-        .unwrap();
-    assert_eq!(letters[0].stream, account, "its trigger's stream");
+    let deposited = position(store.inner(), "bookkeeping", &account) - 1;
+    assert_eq!(trigger.cover.as_ref(), Some(&account));
+    assert_eq!(trigger.pages[0].plain_sequence(), deposited);
     assert_eq!(
-        letters[0].at,
-        DeadLetterAt::Command(crate::angzarr_ports::Uuid::try_from(&id).unwrap())
+        places(letters),
+        [(
+            account.clone(),
+            DeadLetterAt::Sequence(deposited),
+            "bookkeeping".to_string()
+        )]
     );
     let carrying: Vec<_> = store
         .writes()

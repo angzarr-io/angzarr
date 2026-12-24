@@ -72,7 +72,6 @@ impl wire::CommandHandlerCoordinatorService for Elsewhere {
         record(ReferenceBook) -> wire::Accepted,
         handle_sync(wire::HandleSyncRequest) -> wire::CommandSyncResult,
         record_sync(wire::RecordSyncRequest) -> wire::AcceptedSync,
-        handle_async(CommandBook) -> (),
     }
 }
 
@@ -449,17 +448,6 @@ pub fn serving_component(
     served
 }
 
-/// The toys' registry with process manager `handler` registered as
-/// `descriptor` declares it; refused as the registry refuses it.
-pub fn serving_manager(
-    descriptor: crate::v1::ComponentDescriptor,
-    handler: impl crate::angzarr_router::cpb::CommandHandlerService + 'static,
-) -> Result<Registry, Misconfigured> {
-    let mut served = registry();
-    served.described_process_manager(descriptor, handler)?;
-    Ok(served)
-}
-
 /// Registering a test component with the descriptor its fixture traits
 /// stand in for.
 pub trait Declares {
@@ -728,10 +716,9 @@ pub fn registry() -> Registry {
     registry
 }
 
-/// The account and the ledger, the ledger answering every record as `how`
-/// (a handler's fault, a retryable failure, its own ABORTED): what a
-/// policy's or a process manager's command meets at a ledger that cannot
-/// take it.
+/// The account and the ledger, the ledger answering every record as `how` (a
+/// handler's fault, a retryable failure, its own ABORTED): what a policy's
+/// command meets at a ledger that cannot take it.
 pub fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
     let mut registry = Registry::new();
     register::<Account>(&mut registry, Upcaster::new("account-upcaster", "account")).unwrap();

@@ -79,19 +79,20 @@ async fn waits(
     store.write(write).await
 }
 
-fn held(stream: Cover, code: &str, parked: bool) -> HeldStream {
+fn held(stream: Cover, code: &str, parked: bool, target: &str) -> HeldStream {
     HeldStream {
         stream: Some(stream),
         code: code.to_string(),
         parked,
+        target_aggregate: target.to_string(),
     }
 }
 
 /// Why: what one store's readiness says is that store's alone, so a fault
 /// in it must show with nothing else built: no start or stores by key.
 /// A handler that failed on two streams, one parked by its letter and one
-/// to be tried again, its target being away, must report both, each with the code that stopped it
-/// and whether a person is awaited, or an operator reads "ready" from a
+/// to be tried again, its target being away, must report both, each with the code that stopped it,
+/// whether a person is awaited and the aggregate it waits for, or an operator reads "ready" from a
 /// handler that is stuck. A stream it only has work left on is no failure
 /// and is not named, nor is one of an aggregate the application has no
 /// more, which would keep it degraded for good.
@@ -120,8 +121,8 @@ async fn an_open_store_reports_its_readiness_without_an_app() {
     assert_eq!(
         ready.held,
         [
-            held(parked.to_cover(), "toy-broken", true),
-            held(away.to_cover(), "toy-target-away", false),
+            held(parked.to_cover(), "toy-broken", true, ""),
+            held(away.to_cover(), "toy-target-away", false, "kitchen"),
         ]
     );
     let conditions: Vec<_> = ready.conditions().collect();

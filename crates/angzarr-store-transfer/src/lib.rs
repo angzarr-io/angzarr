@@ -42,8 +42,8 @@
 //!   `transport` (an `Any`), with its `warnings` by name
 //!   (`REPLAY_WARNING_RESEQUENCED`), a projector's `preview` (an `Any`)
 //!   and `heldBy`, the id of the letter holding it while pending, each
-//!   absent with none. A letter about no stream (an undecodable outbox
-//!   entry with no trigger on record) is at angzarr-ports' `NO_ORIGIN`,
+//!   absent with none. A letter about no stream (an ingester's fact
+//!   with no root) is at angzarr-ports' `NO_ORIGIN`,
 //!   the cover with no aggregate and the nil root, and the `end` counts it
 //!   under that cover.
 //! - **A reactor's state crosses with its position** (spec 14.181): what

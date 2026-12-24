@@ -2512,7 +2512,6 @@ fn key_derived(page: &EventPage) -> Option<Uuid> {
             fact_cause::Provenance::Produced(_) => Uuid::try_from(cause.fact_id.as_ref()?).ok(),
         },
         Causation::Command(cause) => Uuid::try_from(cause.command_id.as_ref()?).ok(),
-        Causation::Event(_) => None,
     }
 }
 
@@ -4033,8 +4032,7 @@ fn the_outbox_check_promises_no_order_across_streams() {
 }
 
 /// Why: a store keeping an outbox that offers none, held as a plain
-/// `Store`, has a coordinator refuse every process manager on it (decision
-/// 14.118) though it could run them.
+/// `Store`, hides the entries a step left in it from what relays them.
 #[test]
 fn the_outbox_offer_check_catches_a_store_that_offers_none() {
     catches!(a_store_keeping_an_outbox_offers_it, broken, OutboxHidden);

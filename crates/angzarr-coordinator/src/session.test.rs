@@ -265,7 +265,7 @@ fn a_revoked_principal_is_unauthenticated_on_its_next_request_not_hidden() {
     coordinator.gate().revoke("tok-both");
     for failure in [
         block_on(session.record(fact("table", 1, 2))).unwrap_err(),
-        block_on(session.handle_async(command("table", 1, 3))).unwrap_err(),
+        block_on(session.handle(command("table", 1, 3))).unwrap_err(),
         block_on(session.handle_sync(command("table", 1, 4), Vec::new())).unwrap_err(),
         // Even a request that would have been denied is told as it is.
         block_on(session.record(fact("table", 9, 5))).unwrap_err(),
@@ -425,10 +425,6 @@ fn an_input_with_no_provenance_arm_is_invalid_argument_on_every_verb() {
         no_command
     );
     assert_eq!(
-        block_on(session.handle_async(bare_command())).unwrap_err(),
-        no_command
-    );
-    assert_eq!(
         block_on(session.handle_sync(bare_command(), vec!["p".into()])).unwrap_err(),
         no_command
     );
@@ -496,10 +492,6 @@ fn the_other_entry_points_pass_the_same_gate_before_the_endpoint() {
     let coordinator = Coordinator::new(Bare(Endpoint::new()), (), TestGate::new());
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     assert_eq!(
-        block_on(session.handle_async(command("table", 9, 1))).unwrap_err(),
-        denied("handle_async")
-    );
-    assert_eq!(
         block_on(session.handle_sync(command("table", 9, 1), vec!["p".into()])).unwrap_err(),
         denied("handle_sync")
     );
@@ -512,10 +504,6 @@ fn the_other_entry_points_pass_the_same_gate_before_the_endpoint() {
         denied("record_sync")
     );
     let unimplemented = |operation| Failure::Coded(Unimplemented { operation }.coded());
-    assert_eq!(
-        block_on(session.handle_async(command("table", 1, 1))).unwrap_err(),
-        unimplemented("handle_async")
-    );
     assert_eq!(
         block_on(session.handle_sync(command("table", 1, 1), vec!["p".into()])).unwrap_err(),
         unimplemented("handle_sync")

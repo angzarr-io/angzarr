@@ -8,15 +8,12 @@
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::Processed as _;
-use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{CallShape, Cover, EventBook};
-#[cfg(feature = "purge")]
-use angzarr_embedded::Purge as _;
-use angzarr_embedded::{EventStore as _, StreamRef, Write};
+use angzarr_embedded::StreamRef;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
@@ -99,18 +96,6 @@ impl ProjectorService for Recording {
     }
 }
 
-/// Order `name`'s stream, `n` events long, with `handler`'s position at its
-/// end: what the handler has processed.
-fn processed_to(w: &mut Coordinator, handler: &str, name: &str, n: usize) -> Cover {
-    let cover = w.cover("order", name);
-    let names = vec!["Happened"; n];
-    w.write(&cover, &names);
-    let stream = StreamRef::try_from(&cover).unwrap();
-    let marked = angzarr_embedded::testing::mark(&w.store, handler, stream, n as u64);
-    futures_ready(marked);
-    cover
-}
-
 /// A future the in-memory store answers at once.
 fn futures_ready<T>(
     future: impl std::future::Future<Output = Result<T, angzarr_embedded::StoreError>>,
@@ -120,20 +105,6 @@ fn futures_ready<T>(
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#,
-        |w, c| {
-            projector_processed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    given(
-        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#,
-        |w, c| {
-            policy_processed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
-            done()
-        },
-    ),
     then(
         r#"^"(\w+)" is handed nothing of order "([\w-]+)"$"#,
         |w, c| {
@@ -141,45 +112,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^(?:the|after its affirmative answer the) record of "(\w+)" (?:still )?holds order "([\w-]+)" at (?:next_)?sequence (\d+)$"#,
-        |w, c| {
-            still_holds(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r#"^the coordinator builds the Projection with cover order "([\w-]+)", projector "(\w+)" and next_sequence (\d+)$"#,
-        |w, c| {
-            builds_projection(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
     given(
-        r#"^order "([\w-]+)" is forked into edition "([\w-]+)" with one event of its own$"#,
-        |w, c| {
-            forked(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(r#"^edition "([\w-]+)" is ended$"#, |w, c| {
-        Box::pin(async move { edition_is_ended(w, c.arg(0)).await })
-    }),
-    then(
-        r#"^order "([\w-]+)" in main still holds events at sequences 0 to (\d+)$"#,
-        |w, c| {
-            main_still_holds(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^a projector "(\w+)" of (?:aggregate "([\w-]+)"|aggregates "([\w-]+)" and "([\w-]+)")( that declares a book per call)?$"#,
+        r#"^a projector "(\w+)" of (?:aggregate "([\w-]+)"|aggregates "([\w-]+)" and "([\w-]+)")( that declares a book per call|, with no position recorded)?$"#,
         |w, c| {
             let name: String = c.arg(0);
             projector_of(w, name.clone(), c.arg(1), c.arg(2), c.arg(3));
-            let book: String = c.arg(4);
-            if !book.is_empty() {
-                declares_a_book(w, &name);
+            if c.text(4).starts_with(", with no position") {
+                assert_eq!(futures_ready(w.store.processed(&name)), []);
             }
             done()
         },
@@ -205,98 +144,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(
-        r#"^"(\w+)" (answers UNAVAILABLE|answers INTERNAL|does not answer before its deadline) for its next run$"#,
-        |w, c| {
-            fails_next_run(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
     when(
         r#"^the coordinator delivers (?:the run of sequences (\d+) to (\d+) )?to "(\w+)"(?: and it answers a projection)?$"#,
         |w, c| Box::pin(async move { delivers_run(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
-    then(
-        r#"^the run of sequences (\d+) to (\d+) is delivered to "(\w+)" again$"#,
-        |w, c| Box::pin(async move { delivered_again(w, c.arg(0), c.arg(1), c.arg(2)).await }),
-    ),
-    then(
-        r"^each Project call holds pages of one stream only, in sequence order$",
-        |w, _| {
-            one_stream_each(w);
-            done()
-        },
-    ),
-    then(
-        r"^no order is promised between the order stream's runs and the payment stream's runs$",
-        |w, _| Box::pin(no_order_promised(w)),
-    ),
 ];
-
-/// This module's steps that only a build with `purge` runs, bound.
-#[cfg(feature = "purge")]
-pub(crate) const PURGE_STEPS: &[Binding<Coordinator>] = &[
-    when(r#"^order "([\w-]+)" is purged$"#, |w, c| {
-        purged(w, c.arg(0));
-        done()
-    }),
-    given(
-        r#"^order "([\w-]+)" is purged(?: while "\w+" is not running)?$"#,
-        |w, c| {
-            purged_given(w, c.arg(0));
-            done()
-        },
-    ),
-    when(
-        r#"^the edition "([\w-]+)" of order "([\w-]+)" is purged$"#,
-        |w, c| {
-            edition_purged(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-];
-
-fn projector_processed(
-    w: &mut Coordinator,
-    name: String,
-    aggregate: String,
-    order: String,
-    n: usize,
-) {
-    w.projectors.insert(
-        name.clone(),
-        Projected {
-            aggregates: vec![aggregate],
-            ..Projected::default()
-        },
-    );
-    processed_to(w, &name, &order, n);
-}
-
-fn policy_processed(
-    w: &mut Coordinator,
-    name: String,
-    input: String,
-    output: String,
-    order: String,
-    n: usize,
-) {
-    w.policy(&name, &input, &output);
-    processed_to(w, &name, &order, n);
-}
-
-#[cfg(feature = "purge")]
-pub(crate) fn purged(w: &mut Coordinator, order: String) {
-    let cover = w.cover("order", &order);
-    let stream = StreamRef::try_from(&cover).unwrap();
-    let head = futures_ready(w.store.head(stream)).next_sequence;
-    futures_ready(w.store.purge(stream, head));
-}
-
-#[cfg(feature = "purge")]
-fn purged_given(w: &mut Coordinator, order: String) {
-    purged(w, order);
-}
 
 pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
     match w.projectors.get(&name) {
@@ -307,14 +159,11 @@ pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
     }
 }
 
-/// The books `name`, a projector, a process manager or a policy, was
-/// handed of `cover`.
+/// The books `name`, a projector or a policy, was handed of `cover`.
 pub(crate) fn handed(w: &Coordinator, name: &str, cover: &Cover) -> Vec<EventBook> {
-    let managed = crate::tests::pm_events::manager_books(w, name);
-    let books = match (w.projectors.get(name), managed) {
-        (Some(projected), _) => projected.books.lock().unwrap().clone(),
-        (None, Some(books)) => books,
-        (None, None) => {
+    let books = match w.projectors.get(name) {
+        Some(projected) => projected.books.lock().unwrap().clone(),
+        None => {
             let def = w
                 .policies
                 .iter()
@@ -334,95 +183,6 @@ fn handed_nothing(w: &mut Coordinator, name: String, order: String) {
     assert_eq!(handed(w, &name, &cover), []);
 }
 
-fn still_holds(w: &mut Coordinator, name: String, order: String, n: u64) {
-    let cover = w.cover("order", &order);
-    let record = futures_ready(w.store.processed(&name));
-    // A record with no mark for the stream holds it at its start, 0.
-    let unmarked = n == 0 && !record.iter().any(|(marked, _)| *marked == cover);
-    assert!(unmarked || record.contains(&(cover, n)), "{record:?}");
-}
-
-/// The Projection the coordinator builds from an affirmative answer
-/// (projectors.md section 5): the run's cover, the projector's registered name,
-/// and next_sequence the run's last page's sequence plus one. On the
-/// catch-up path this scenario drives the kernel keeps it as the
-/// projector's position, under the name the projector registered with
-/// (`Kernel::handle_sync` builds it as a value too, for a book its own call
-/// committed): the run handed was the cover's, its last page is the one
-/// before next_sequence, and the named projector's record holds the cover
-/// there.
-fn builds_projection(w: &mut Coordinator, order: String, name: String, n: u64) {
-    let cover = w.cover("order", &order);
-    let books = w.projectors[&name].books.lock().unwrap().clone();
-    let run = books.last().expect("a run handed");
-    assert_eq!(run.cover.as_ref(), Some(&cover), "the run's cover");
-    let last = run.pages.last().map(|p| p.plain_sequence());
-    assert_eq!(last.map(|l| l + 1), Some(n), "the run's last page plus one");
-    still_holds(w, name, order, n);
-}
-
-/// `order`'s stream as the store holds it: every page.
-fn stored(w: &Coordinator, cover: &Cover) -> Vec<angzarr_embedded::v1::EventPage> {
-    let stream = StreamRef::try_from(cover).unwrap();
-    futures_ready(w.store.read(stream, 0, None)).pages
-}
-
-/// `order` in `edition`.
-fn in_edition(w: &Coordinator, order: &str, edition: &str) -> Cover {
-    Cover {
-        edition: Some(edition.to_string()),
-        ..w.cover("order", order)
-    }
-}
-
-fn forked(w: &mut Coordinator, order: String, edition: String) {
-    let cover = in_edition(w, &order, &edition);
-    let head = futures_ready(w.store.head(StreamRef::try_from(&cover).unwrap())).next_sequence;
-    let fork = angzarr_embedded::v1::EventPage {
-        sequence: Some(angzarr_embedded::v1::Sequence::at(head)),
-        body: Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
-            angzarr_embedded::v1::MetaEvent {
-                kind: Some(angzarr_embedded::v1::meta_event::Kind::Created(
-                    angzarr_embedded::v1::EditionCreated { parent: None },
-                )),
-            },
-        )),
-        ..Default::default()
-    };
-    let stream = StreamRef::try_from(&cover).unwrap();
-    futures_ready(
-        w.store
-            .write(Write::append(stream.aggregate, stream, head, &[fork])),
-    );
-    w.write(&cover, &["Happened"]);
-}
-
-#[cfg(feature = "purge")]
-fn edition_purged(w: &mut Coordinator, edition: String, order: String) {
-    let cover = in_edition(w, &order, &edition);
-    let stream = StreamRef::try_from(&cover).unwrap();
-    let head = futures_ready(w.store.head(stream)).next_sequence;
-    futures_ready(w.store.purge(stream, head));
-}
-
-/// Edition `edition` ended through the kernel's EndEdition (decision
-/// 14.129), as an application ends one.
-async fn edition_is_ended(w: &mut Coordinator, edition: String) {
-    let store = w.store.clone();
-    w.end_edition(store, &edition).await;
-    let ended = w.ended.last().expect("EndEdition answered");
-    assert!(matches!(ended, Ok(n) if *n > 0), "{ended:?}");
-}
-
-fn main_still_holds(w: &mut Coordinator, order: String, last: u64) {
-    let cover = w.cover("order", &order);
-    let sequences: Vec<u64> = stored(w, &cover)
-        .iter()
-        .map(|p| p.plain_sequence())
-        .collect();
-    assert_eq!(sequences, (0..=last).collect::<Vec<_>>());
-}
-
 fn projector_of(w: &mut Coordinator, name: String, one: String, first: String, second: String) {
     let aggregates = match one.is_empty() {
         true => vec![first, second],
@@ -435,12 +195,6 @@ fn projector_of(w: &mut Coordinator, name: String, one: String, first: String, s
             ..Projected::default()
         },
     );
-}
-
-/// `name`'s descriptor declares CALL_SHAPE_BOOK.
-fn declares_a_book(w: &mut Coordinator, name: &str) {
-    let projected = w.projectors.get_mut(name).expect("the projector");
-    projected.per_call = CallShape::Book;
 }
 
 fn order_holds(w: &mut Coordinator, order: String, last: usize) {
@@ -461,25 +215,7 @@ fn has_processed(w: &mut Coordinator, name: String, order: String, n: u64) {
     futures_ready(marked);
 }
 
-fn fails_next_run(w: &mut Coordinator, name: String, failure: String) {
-    // A deadline missed reaches the kernel as the port's DEADLINE_EXCEEDED.
-    let error = match failure.as_str() {
-        "answers UNAVAILABLE" => {
-            CodedError::retryable_bug(RetryableStatus::Unavailable, "VIEW_STORE_UNAVAILABLE", [])
-        }
-        "answers INTERNAL" => CodedError::bug("VIEW_STORE_CORRUPT", []),
-        _ => CodedError::retryable_bug(RetryableStatus::DeadlineExceeded, "PROJECTOR_DEADLINE", []),
-    };
-    let projected = w.projectors.get(&name).expect("the projector");
-    *projected.down.lock().unwrap() = Some(error);
-}
-
 async fn delivers_run(w: &mut Coordinator, first: String, last: String, name: String) {
-    if crate::tests::own_position::declares(w, &name) {
-        let run = |at: String| at.parse::<u64>().expect("a run's bound");
-        let (first, last) = (run(first), run(last));
-        return crate::tests::own_position::delivers(w, first, last, name).await;
-    }
     let run = delivered(w, &name).await;
     let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) else {
         return;
@@ -501,77 +237,4 @@ async fn delivered(w: &mut Coordinator, name: &str) -> Vec<u64> {
     let mut run: Vec<u64> = pages.map(|page| page.plain_sequence()).collect();
     run.dedup();
     run
-}
-
-async fn delivered_again(w: &mut Coordinator, first: u64, last: u64, name: String) {
-    *w.projectors[&name].down.lock().unwrap() = None;
-    let run = delivered(w, &name).await;
-    assert_eq!(run, (first..=last).collect::<Vec<_>>());
-}
-
-fn one_stream_each(w: &mut Coordinator) {
-    let books: Vec<EventBook> = w
-        .projectors
-        .values()
-        .flat_map(|p| p.books.lock().unwrap().clone())
-        .collect();
-    let covers: BTreeSet<String> = books.iter().map(|b| format!("{:?}", b.cover)).collect();
-    assert_eq!(covers.len(), 2, "each stream's run: {books:?}");
-    for book in &books {
-        let sequences: Vec<u64> = book.pages.iter().map(|p| p.plain_sequence()).collect();
-        assert!(sequences.windows(2).all(|p| p[0] < p[1]), "{book:?}");
-    }
-}
-
-/// Each stream's runs as `projected` was handed them, by stream, in the
-/// order the streams were first handed.
-fn runs_by_stream(projected: &Projected) -> Vec<(String, Vec<u64>)> {
-    let books = projected.books.lock().unwrap().clone();
-    let mut runs: Vec<(String, Vec<u64>)> = Vec::new();
-    for book in books {
-        let stream = format!("{:?}", book.cover);
-        let sequences = book.pages.iter().map(|p| p.plain_sequence());
-        match runs.iter_mut().find(|(s, _)| *s == stream) {
-            Some((_, run)) => run.extend(sequences),
-            None => runs.push((stream, sequences.collect())),
-        }
-    }
-    runs
-}
-
-/// No order across the streams is promised, so a projector may be handed
-/// either stream first: both orders are driven. The projector is caught up
-/// again from nothing, under a name of its own, taking its sources the
-/// other way round, so it is handed the streams in the other order; each
-/// stream's run is the same either way, so what a stream's run holds does
-/// not depend on the other stream's being handed before or after it.
-async fn no_order_promised(w: &mut Coordinator) {
-    let (name, projected) = (w.projectors.iter())
-        .find(|(_, p)| p.aggregates.len() == 2)
-        .map(|(name, p)| (name.clone(), p.clone()))
-        .expect("a projector of two aggregates");
-    let other = format!("{name}InTheOtherOrder");
-    let reversed = Projected {
-        aggregates: projected.aggregates.iter().rev().cloned().collect(),
-        ..Projected::default()
-    };
-    w.projectors.insert(other.clone(), reversed.clone());
-    catches_up(w, other).await;
-    let first = runs_by_stream(&projected);
-    let second = runs_by_stream(&reversed);
-    let streams = |runs: &[(String, Vec<u64>)]| -> Vec<String> {
-        runs.iter().map(|(stream, _)| stream.clone()).collect()
-    };
-    let mut reordered = streams(&second);
-    reordered.reverse();
-    assert_eq!(streams(&first), reordered, "handed in both orders");
-    let sorted = |mut runs: Vec<(String, Vec<u64>)>| {
-        runs.sort();
-        runs
-    };
-    assert_eq!(
-        sorted(first),
-        sorted(second),
-        "each stream's run, either way"
-    );
 }

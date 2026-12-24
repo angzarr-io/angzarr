@@ -12,21 +12,19 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_ports::SnapshotStore as _;
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ReactorService;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::ids::{reaction_id, trigger_fact_id};
+use angzarr_embedded::ids::{reaction_id, trigger_key};
 use angzarr_embedded::v1::{
     component_descriptor, fact_page, ComponentDescriptor, Cover, EventBook, EventRef, FactPage,
     Produced, ReactorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, EventStore as _, Registry, StreamRef};
+use angzarr_embedded::{Any, Registry, StreamRef};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::handler_failure::{mode, own};
 use crate::tests::policy::{bare, locked, payload, Arm};
 use crate::tests::world::{package, root, Coordinator};
 
@@ -72,70 +70,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         holds_no_booking(w, c.arg(0));
         done()
     }),
-    given(
-        r"^a carrier booking for the trigger's key already exists outside$",
-        |w, _| {
-            booking_exists(w);
-            done()
-        },
-    ),
     given(r#"^every verdict of "(\w+)" fails INTERNAL$"#, |w, c| {
         the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Fails;
-        done()
-    }),
-    given(r#"^"(\w+)"'s failure setting is (PARK|HALT)$"#, |w, c| {
-        has_setting(w, c.arg(0), c.arg(1));
         done()
     }),
     given(r#"^"(\w+)" answers its verdict unset$"#, |w, c| {
         the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Unset;
         done()
     }),
-    given(
-        r#"^"(\w+)" answers SKIP carrying "(\w+)", which its sends do not list$"#,
-        |w, c| {
-            skips_carrying(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)" booked a carrier for the order's "(\w+)" and (\w+) recorded "(\w+)"$"#,
-        |w, c| Box::pin(async move { applied_before(w, c.arg(0)).await }),
-    ),
-    given(
-        r#"^"(\w+)" booked a carrier for the order's "(\w+)" and shipping recorded "(\w+)" naming that carrier$"#,
-        |w, c| {
-            Box::pin(async move {
-                locked(&the_one(w).outside).carrier = FIRST_CARRIER;
-                applied_before(w, c.arg(0)).await;
-            })
-        },
-    ),
-    given(
-        r"^the booking has since been moved to another carrier outside$",
-        |w, _| {
-            locked(&the_one(w).outside).carrier = OTHER_CARRIER;
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)" may also send the (fact|command) (\w+) to aggregate "([\w-]+)"$"#,
-        |w, c| {
-            may_also_send(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)" declares a kept state: the carriers it has booked for an order$"#,
-        |w, c| {
-            the_reactor(w, &c.arg::<String>(0)).keeps_state = true;
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)"'s position did not move past sequence (\d+)$"#,
-        |w, c| Box::pin(async move { not_past(w, c.arg(0), c.arg(1)).await }),
-    ),
     given(
         r#"^"(\w+)" sent the receipt for the order's "(\w+)" and its position did not move past sequence (\d+)$"#,
         |w, c| {
@@ -146,31 +88,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
-    given(
-        r#"^"(\w+)" handled the order's events to sequence (\d+), booking one carrier$"#,
-        |w, c| Box::pin(async move { handled_to(w, c.arg(0), c.arg(1)).await }),
-    ),
     when(
         r#"^the order's "(\w+)" is delivered to "(\w+)"(?: again)?$"#,
         |w, c| Box::pin(async move { delivered(w, c.arg(1)).await }),
-    ),
-    when(
-        r#"^the order's "\w+" is delivered to "(\w+)", which (runs its effect and answers|answers SKIP, carrying) (\w+) for that same order$"#,
-        |w, c| Box::pin(async move { reports_back(w, c.arg(0), c.arg(1), c.arg(2)).await }),
-    ),
-    when(
-        r#"^"(\w+)" answers DELIVER for the order's "\w+", with a state$"#,
-        |w, c| {
-            Box::pin(async move {
-                let name: String = c.arg(0);
-                the_reactor(w, &name).verdict = Verdict::DeliverWithState;
-                delivered(w, name).await;
-            })
-        },
-    ),
-    when(
-        r#"^"(\w+)" restarts and rebuilds its private state$"#,
-        |w, c| Box::pin(async move { restarted(w, c.arg(0)).await }),
     ),
     then(
         r#"^"(\w+)" was asked for its verdict on it, with the trigger's key, and answered DELIVER$"#,
@@ -179,61 +99,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r#"^"(\w+)" answers SKIP, carrying "(\w+)"$"#, |w, c| {
-        let carrying = vec![c.arg::<String>(1)];
-        answered(w, c.arg(0), Answered::Skip(carrying));
-        done()
-    }),
-    then(
-        r#"^"(\w+)" answers SKIP, carrying "(\w+)" naming the other carrier$"#,
-        |w, c| {
-            let carrying = vec![c.arg::<String>(1)];
-            answered(w, c.arg(0), Answered::Skip(carrying));
-            let carried = locked(&the_one(w).outside).carried.clone();
-            assert_eq!(carried, [OTHER_CARRIER], "the carrier it names");
-            done()
-        },
-    ),
-    then(r"^shipping answers it DUPLICATE$", |w, _| {
-        let output = the_one(w).effect.output.clone();
-        duplicate(w, output);
-        done()
-    }),
-    then(
-        r#"^(\w+) holds "(\w+)" once, naming the carrier first booked$"#,
-        |w, c| {
-            holds_once(w, c.arg(0), c.arg(1));
-            names_first_carrier(w);
-            done()
-        },
-    ),
-    then(
-        r"^the order handles (\w+) once, what it decides recorded after sequence (\d+)$",
-        |w, c| {
-            handled_after(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(r"^no state is kept for the order$", |w, _| {
-        Box::pin(no_state_kept(w))
-    }),
     then(r"^(one|no) carrier booking is made$", |w, c| {
         made(w, c.arg(0));
-        done()
-    }),
-    then(r"^one carrier booking exists$", |w, _| {
-        exists_once(w);
-        done()
-    }),
-    then(
-        r#"^(\w+) records "(\w+)" once, under the reaction id of the trigger, "(\w+)" and index (\d+)$"#,
-        |w, c| {
-            recorded_under(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    then(r#"^(\w+) holds "(\w+)" for the order once$"#, |w, c| {
-        holds_once(w, c.arg(0), c.arg(1));
         done()
     }),
     then(
@@ -254,22 +121,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         lettered(w, None);
         done()
     }),
-    then(
-        r"^the trigger is dead-lettered with (\w+) (ANGZARR_REASON_\w+)$",
-        |w, c| {
-            let status: String = c.arg(0);
-            lettered(w, Some((status, c.arg(1))));
-            done()
-        },
-    ),
-    then(
-        r#"^the order's stream is parked for "(\w+)" at sequence (\d+)$"#,
-        |w, c| Box::pin(async move { parked(w, c.arg(0), c.arg(1), false).await }),
-    ),
-    then(
-        r#"^"(\w+)" is halted, the order's stream parked at sequence (\d+)$"#,
-        |w, c| Box::pin(async move { parked(w, c.arg(0), c.arg(1), true).await }),
-    ),
     then(r#"^"(\w+)" is never asked for a verdict$"#, |w, c| {
         never_asked(w, c.arg(0));
         done()
@@ -278,13 +129,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^its effect runs again, with the same key as the first delivery$",
         |w, _| {
             runs_again(w);
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" is handed nothing of the order below sequence (\d+)$"#,
-        |w, c| {
-            handed_nothing_below(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -343,11 +187,6 @@ enum Verdict {
     Fails,
     /// Unset, which is no verdict.
     Unset,
-    /// On a trigger of the effect's type, SKIP, carrying an output of this
-    /// type on the effect's output aggregate; on any other, DELIVER.
-    SkipCarrying(String),
-    /// DELIVER, with a state, which only a SKIP may return.
-    DeliverWithState,
 }
 
 /// What a verdict answered.
@@ -380,12 +219,6 @@ struct Seen {
     /// How many effects had run when the scenario's when began.
     effects_before: usize,
 }
-
-/// The carrier a booking was made with.
-const FIRST_CARRIER: &str = "the first carrier";
-
-/// The carrier a booking is moved to, outside, after it was made.
-const OTHER_CARRIER: &str = "another carrier";
 
 /// The state a reactor that keeps one declares.
 const KEPT_STATE: &str = "shipping.v1.CarriersBooked";
@@ -546,7 +379,7 @@ impl ReactorService for Instance {
                 panic!("a verdict on a trigger, not {req:?}");
             };
             let book = trigger.trigger.clone().unwrap_or_default();
-            let (stream, at, name) = trigger_of(&book);
+            let (_, at, _) = trigger_of(&book);
             let key = trigger.keys.first().cloned();
             let applied = self.seen().records.contains(&key);
             let (answer, response) = match &self.verdict {
@@ -563,25 +396,6 @@ impl ReactorService for Instance {
                     Answered::Unset,
                     Ok(verdict(cpb::ReactorVerdict::Unspecified)),
                 ),
-                Verdict::SkipCarrying(output) if name == self.effect.on => {
-                    let outputs = vec![self.output(&stream, at, output)];
-                    (Answered::Skip(names(&outputs)), skip(outputs))
-                }
-                Verdict::SkipCarrying(_) => {
-                    (Answered::Deliver, Ok(verdict(cpb::ReactorVerdict::Deliver)))
-                }
-                Verdict::DeliverWithState => {
-                    let state = Any {
-                        type_url: format!("/{KEPT_STATE}"),
-                        value: Default::default(),
-                    };
-                    let deliver = verdict(cpb::ReactorVerdict::Deliver);
-                    let response = cpb::VerdictResponse {
-                        state: Some(state),
-                        ..deliver
-                    };
-                    (Answered::Deliver, Ok(response))
-                }
             };
             let mut seen = self.seen();
             if let Ok(response) = &response {
@@ -682,7 +496,7 @@ fn trigger_ref(w: &Coordinator) -> EventRef {
 
 /// The trigger's stable key for reactor `name`.
 fn key(w: &Coordinator, name: &str) -> Option<Uuid> {
-    trigger_fact_id(&trigger_ref(w), name).ok()
+    trigger_key(&trigger_ref(w), name).ok()
 }
 
 /// Reactor `name`'s output `index` on the trigger: its reaction id.
@@ -757,27 +571,6 @@ fn holds_no_booking(w: &mut Coordinator, name: String) {
     assert!(seen.records.is_empty(), "{name} holds a booking");
 }
 
-fn booking_exists(w: &mut Coordinator) {
-    let name = the_one(w).name.clone();
-    let key = key(w, &name);
-    locked(&the_one(w).outside).records.push(key);
-}
-
-fn has_setting(w: &mut Coordinator, name: String, setting: String) {
-    own(w, &name, mode(&setting), None);
-}
-
-fn skips_carrying(w: &mut Coordinator, name: String, carrying: String) {
-    let def = the_reactor(w, &name);
-    let sends = def.descriptor();
-    let listed = full_name(&def.effect.output_aggregate, &carrying);
-    assert!(
-        !format!("{sends:?}").contains(&listed),
-        "its sends list {carrying}"
-    );
-    def.verdict = Verdict::SkipCarrying(carrying);
-}
-
 /// `name`'s effect applied on the trigger before: its outside record
 /// under the trigger's key, and its output recorded at its destination
 /// under its reaction id, as its delivery sent it.
@@ -812,34 +605,6 @@ async fn applied_before(w: &mut Coordinator, name: String) {
     assert_eq!(facts_on(w, &cover, &output).len(), 1, "{output} recorded");
 }
 
-/// `name`'s sends list `output` of `aggregate` too, which takes it.
-fn may_also_send(
-    w: &mut Coordinator,
-    name: String,
-    arm: String,
-    output: String,
-    aggregate: String,
-) {
-    let business = w.business(&aggregate);
-    let arm = match arm.as_str() {
-        "fact" => {
-            business.declare_fact(&output);
-            Arm::Fact
-        }
-        _ => {
-            business.sent(&output);
-            Arm::Command
-        }
-    };
-    let def = the_reactor(w, &name);
-    def.also = Some(Effect {
-        output_aggregate: aggregate,
-        output,
-        arm,
-        ..def.effect.clone()
-    });
-}
-
 /// `name`'s position at the trigger's sequence `at`, the trigger owed.
 async fn not_past(w: &mut Coordinator, name: String, at: u64) {
     let (cover, trigger_at) = trigger(w);
@@ -852,13 +617,6 @@ async fn marked_at(w: &Coordinator, name: &str, cover: &Cover, at: u64) {
     let stream = StreamRef::try_from(cover).expect("a stream");
     let marked = angzarr_embedded::testing::mark(&w.store, name, stream, at);
     marked.await.expect("the position is written");
-}
-
-async fn handled_to(w: &mut Coordinator, name: String, at: u64) {
-    assert_eq!(trigger(w).1, at, "the trigger's sequence");
-    deliver(w, &name).await;
-    let seen = locked(&reactor(w, &name).outside);
-    assert_eq!(seen.records.len(), 1, "one carrier booked");
 }
 
 // ------------------------------------------------------------------- whens
@@ -886,28 +644,6 @@ fn begin(w: &mut Coordinator) {
 async fn delivered(w: &mut Coordinator, name: String) {
     begin(w);
     deliver(w, &name).await;
-}
-
-/// The trigger delivered to `name`, whose effect, or whose verdict, SKIP,
-/// answers `output` for the order the trigger is of.
-async fn reports_back(w: &mut Coordinator, name: String, how: String, output: String) {
-    let def = the_reactor(w, &name);
-    let reporting = def.also.take().expect("what it may also send");
-    assert_eq!(reporting.output, output);
-    def.also = Some(std::mem::replace(&mut def.effect, reporting));
-    if how.starts_with("answers SKIP") {
-        def.verdict = Verdict::SkipCarrying(output);
-    }
-    delivered(w, name).await;
-}
-
-/// A restart: a new instance of `name`, its private state rebuilt afresh
-/// (it was handed nothing), then a start, which sends what a crash left
-/// unsent and goes on with the streams that wait.
-async fn restarted(w: &mut Coordinator, name: String) {
-    begin(w);
-    the_reactor(w, &name).handed.push(Arc::default());
-    w.resume().await.expect("the start resumes");
 }
 
 // ------------------------------------------------------------------- thens
@@ -939,75 +675,6 @@ fn made(w: &mut Coordinator, count: String) {
         let key = key(w, &the_one(w).name);
         assert_eq!(seen.records.last(), Some(&key), "under the trigger's key");
     }
-}
-
-fn exists_once(w: &mut Coordinator) {
-    let name = the_one(w).name.clone();
-    let key = key(w, &name);
-    let seen = locked(&the_one(w).outside);
-    assert_eq!(seen.records, [key], "one booking, under the trigger's key");
-}
-
-fn recorded_under(
-    w: &mut Coordinator,
-    aggregate: String,
-    output: String,
-    name: String,
-    index: u32,
-) {
-    let def = reactor(w, &name);
-    let cover = output_stream(w, def);
-    assert_eq!(cover.aggregate, aggregate);
-    let reaction = reaction(w, &name, index);
-    assert_eq!(facts_on(w, &cover, &output), [Some(reaction)]);
-}
-
-fn holds_once(w: &mut Coordinator, aggregate: String, output: String) {
-    let cover = output_stream(w, the_one(w));
-    assert_eq!(cover.aggregate, aggregate);
-    let held = facts_on(w, &cover, &output);
-    let name = the_one(w).name.clone();
-    assert_eq!(held, [Some(reaction(w, &name, 0))], "held once");
-}
-
-/// The recorded output names the carrier booked first, not the other.
-fn names_first_carrier(w: &mut Coordinator) {
-    let cover = output_stream(w, the_one(w));
-    let named: Vec<String> = (w.pages(&cover).iter())
-        .filter_map(angzarr_embedded::angzarr_router::page_event)
-        .map(|any| String::from_utf8_lossy(&any.value).into_owned())
-        .collect();
-    assert_eq!(named, [FIRST_CARRIER]);
-}
-
-/// The order's business code was handed `input` once, for the order the
-/// trigger is of, and what it decided is its stream's one event past `at`.
-fn handled_after(w: &mut Coordinator, input: String, at: u64) {
-    let (order, _) = trigger(w);
-    let handed: Vec<_> = (w.business(&order.aggregate).delivered().iter())
-        .map(|d| (d.cover(), d.payload().map(|any| bare(&any))))
-        .collect();
-    assert_eq!(handed, [(Some(order.clone()), Some(input.clone()))]);
-    let after: Vec<(u64, String)> = (w.pages(&order).iter())
-        .filter(|page| page.plain_sequence() > at)
-        .filter_map(|page| {
-            let event = angzarr_embedded::angzarr_router::page_event(page)?;
-            Some((page.plain_sequence(), bare(event)))
-        })
-        .collect();
-    let decided = crate::tests::business::recorded(&input).to_string();
-    assert_eq!(after, [(at + 1, decided)]);
-}
-
-/// The store keeps no state of the reactor's for the order.
-async fn no_state_kept(w: &mut Coordinator) {
-    let (order, _) = trigger(w);
-    let key = angzarr_embedded::angzarr_ports::PositionKey {
-        handler: &the_one(w).name,
-        stream: StreamRef::try_from(&order).expect("a stream"),
-    };
-    let kept = w.store.read_reactor_state(key).await.expect("read");
-    assert_eq!(kept.state, None, "a state kept");
 }
 
 /// The output sent again under its reaction id: answered DUPLICATE, its
@@ -1073,25 +740,6 @@ fn lettered(w: &mut Coordinator, reason: Option<(String, String)>) {
     assert_eq!(failed.status, code, "{failed:?}");
 }
 
-/// The trigger's stream parked for `name` at `at`: its position held
-/// there by its park mark; `halted`, whether `name` is halted, as a host
-/// reads it (the streams its marks hold, against the runtime's memory).
-async fn parked(w: &mut Coordinator, name: String, at: u64, halted: bool) {
-    let (cover, _) = trigger(w);
-    assert_eq!(w.position(&name, &cover), at, "held at {at}");
-    let stream = StreamRef::try_from(&cover).expect("a stream");
-    let letters = (w.store.letter_reads()).expect("the store keeps letters");
-    let parked = angzarr_embedded::angzarr_ports::parked(letters, &name, stream);
-    assert!(parked.await.expect("read"), "parked by its park mark");
-    let source = reactor(w, &name).source.clone();
-    let letters = (w.store.letter_reads()).expect("the store keeps letters");
-    let held = angzarr_embedded::angzarr_ports::held_by_marks(letters, &name, [source.as_str()]);
-    let held = held.await.expect("the letters are read");
-    let registry = Arc::new(w.registry());
-    let is_halted = w.kernel(&registry).halted(&name, held.len());
-    assert_eq!(is_halted, halted, "{name} halted");
-}
-
 fn never_asked(w: &mut Coordinator, name: String) {
     let seen = locked(&reactor(w, &name).outside);
     assert_eq!(seen.asked, [], "never asked");
@@ -1113,18 +761,6 @@ fn runs_again(w: &mut Coordinator) {
         "the first delivery's key"
     );
     assert_eq!(again, [key], "run again, with the same key");
-}
-
-fn handed_nothing_below(w: &mut Coordinator, name: String, below: u64) {
-    let def = reactor(w, &name);
-    let latest = def.handed.last().expect("an instance");
-    let handed = locked(latest).clone();
-    assert!(
-        handed.iter().all(|at| *at >= below),
-        "handed {handed:?} below {below}"
-    );
-    let (cover, _) = trigger(w);
-    assert_eq!(w.position(&name, &cover), below, "past what it handled");
 }
 
 /// The scenario's reactor sent nothing: no output reached any aggregate.

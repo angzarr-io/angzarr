@@ -1,11 +1,10 @@
-//! Each component's whole `ComponentDescriptor` (types.proto), generated
-//! at build time from its protos (decision 14.42): its name in an
-//! application (decision 14.87), the build's version as its rules version,
-//! and, in the arm of its kind (decision 14.78), what that kind has: an
-//! aggregate's name and state, a process manager's aggregate, state and
-//! starting types, a policy's and a projector's derived input aggregates. Types are named by their
-//! fully-qualified name, never a type URL (decision 14.101). The business
-//! process answers `ComponentService.Describe` with it unchanged; the
+//! Each component's whole `ComponentDescriptor` (types.proto), generated at
+//! build time from its protos (decision 14.42): its name in an application
+//! (decision 14.87), the build's version as its rules version, and, in the arm
+//! of its kind (decision 14.78), what that kind has: an aggregate's name and
+//! state, a policy's and a projector's derived input aggregates. Types are
+//! named by their fully-qualified name, never a type URL (decision 14.101). The
+//! business process answers `ComponentService.Describe` with it unchanged; the
 //! coordinator validates it.
 //!
 //! It is built as angzarr-proto's `ComponentDescriptor` (the descriptor set
@@ -15,7 +14,7 @@
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
     AggregateDescriptor, CommandDescriptor, ComponentDescriptor, EventDescriptor, FactDescriptor,
-    PolicyDescriptor, ProcessManagerDescriptor, ProjectorDescriptor, RootField, StateDescriptor,
+    PolicyDescriptor, ProjectorDescriptor, RootField, StateDescriptor,
 };
 use prost_reflect::prost::Message;
 use quote::quote;
@@ -85,17 +84,6 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             commands: commands(component),
             events: events(component),
             facts: facts(component),
-        }),
-        ComponentKind::ProcessManager => Kind::ProcessManager(ProcessManagerDescriptor {
-            aggregate: component.aggregate.clone(),
-            state: state(),
-            input_aggregates: component.sources.clone(),
-            starting_types: component.starting_types.clone(),
-            sends: component.sends.clone(),
-            events: (component.events.iter())
-                .map(|event| event.full_name().to_string())
-                .collect(),
-            per_call: component.per_call.into(),
         }),
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
             input_aggregates: component.sources.clone(),

@@ -1,8 +1,7 @@
-//! The state cache (decision 14.166; angzarr-project's `pipeline.md` §4):
-//! the latest state of the aggregate and process manager streams a
-//! runtime handled lately, held in memory in snapshot form, so the next
-//! step on a stream reads only the events after it, never the stream from
-//! its start, and never the store's snapshot.
+//! The state cache (decision 14.166; angzarr-project's `pipeline.md` §4): the
+//! latest state of the aggregate streams a runtime handled lately, held in
+//! memory in snapshot form, so the next step on a stream reads only the events
+//! after it, never the stream from its start, and never the store's snapshot.
 //!
 //! - **What it holds.** A stream's state as a [`Snapshot`] (state, the
 //!   sequence of the last event folded in, the rules version), the form

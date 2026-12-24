@@ -11,7 +11,6 @@ use crate::cpb::{CommandHandlerService, PolicyService, ProjectorService};
 use crate::error::{AngzarrReason, CodedError};
 use crate::pb;
 use crate::policy::{self, PolicyDispatch};
-use crate::process_manager::{ProcessManagerDispatch, Reaction};
 use crate::projector::ProjectorDispatch;
 use crate::rebuild::Rebuilder;
 use crate::router::{Router, RouterBuilder};
@@ -86,42 +85,6 @@ fn recorded_label(resp: &cpb::RecordResponse) -> String {
     label_of(&resp.accepted.as_ref().expect("accepted").events)
 }
 
-/// A process manager in `pm` answering each `test.Created` with a
-/// `test.Started` event and a `test.Reserve` command.
-fn pm(name: &'static str) -> ProcessManagerDispatch<LedgerState> {
-    ProcessManagerDispatch::new(name, "pm", Rebuilder::<LedgerState>::of_message())
-        .with_rules_version("9")
-        .on_event("test.Created", |_, _, _| {
-            Ok(Reaction {
-                events: vec![any_of_type("test.Started")],
-                outputs: vec![reserve()],
-            })
-        })
-}
-
-/// The RecordTrigger a process manager's coordinator wraps `aggregate`'s
-/// event in (decision 14.168).
-fn pm_request(aggregate: &str) -> cpb::RecordRequest {
-    wrapped_fact(crate::test_support::any_of(&cpb::RecordTrigger {
-        trigger: trigger(aggregate).events,
-    }))
-}
-
-/// The RecordRefusal a process manager's coordinator wraps a refusal in.
-fn pm_refusal() -> cpb::RecordRequest {
-    wrapped_fact(crate::test_support::any_of(&cpb::RecordRefusal::default()))
-}
-
-fn wrapped_fact(payload: Any) -> cpb::RecordRequest {
-    cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
-            page: Some(fact_page(payload)),
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
-
 fn build_err(builder: RouterBuilder) -> CodedError {
     match builder.build() {
         Ok(_) => panic!("expected the build to fail"),
@@ -143,12 +106,11 @@ fn with_one(builder: RouterBuilder, kind: &str, name: &'static str) -> RouterBui
     match kind {
         "aggregate" => builder.aggregate(name, aggregate(name, "order", &["test.Create"])),
         "policy" => builder.policy(PolicyDispatch::new(name)),
-        "process manager" => builder.process_manager(name, pm(name)),
         _ => builder.projector(name, ProjectorDispatch::new(name, || ())),
     }
 }
 
-const KINDS: [&str; 4] = ["aggregate", "policy", "process manager", "projector"];
+const KINDS: [&str; 3] = ["aggregate", "policy", "projector"];
 
 // C-0580: one owner, the router, and one arg set, each a component name
 // (decisions 14.87 and 14.88): `registered` and `refused`.
@@ -249,32 +211,6 @@ fn a_router_runs_its_policy() {
     );
 }
 
-// A process manager's business process serves CommandHandlerService on
-// Record only (decision 14.168): the router hands it the trigger its
-// coordinator wrapped and answers accepted, its events, its outputs and its
-// rules version; a wrapped refusal reaches its one callback.
-#[test]
-fn a_router_runs_its_process_manager() {
-    let router = RouterBuilder::new()
-        .process_manager(
-            "pm",
-            pm("pm").on_refused(|_, _, _, _| Ok(Reaction::default())),
-        )
-        .build()
-        .expect("build");
-    let resp = now(router.dispatch_record(&pm_request("order"))).expect("pm");
-    let accepted = resp.accepted.unwrap_or_default();
-    assert_eq!(label_of(&accepted.events), "test.Started");
-    assert_eq!(resp.rules_version, "9");
-    assert_eq!(
-        accepted.outputs,
-        policy::caused_by(vec![reserve()], pb::Sequence::at(0))
-    );
-    let resp = now(router.dispatch_record(&pm_refusal())).expect("translated");
-    let accepted = resp.accepted.unwrap_or_default();
-    assert!(accepted.events.is_empty() && accepted.outputs.is_empty());
-}
-
 fn run(aggregate: &str) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: trigger(aggregate).events,
@@ -305,39 +241,32 @@ fn a_router_refuses_dispatch_of_another_kind() {
         let router: Router = with_one(RouterBuilder::new(), kind, "one")
             .build()
             .expect("build");
-        // Record is an aggregate's verb and a process manager's (decision
-        // 14.168).
-        let answers: [(&[&str], _); 6] = [
+        let answers: [(&str, _); 5] = [
             (
-                &["aggregate"],
+                "aggregate",
                 now(router.dispatch_handle(&command("order", "test.Create"))).err(),
             ),
             (
-                &["aggregate", "process manager"],
+                "aggregate",
                 now(router.dispatch_record(&fact("order", "test.Paid"))).err(),
             ),
             (
-                &["policy"],
+                "policy",
                 now(router.dispatch_react(&trigger("order"))).err(),
             ),
             (
-                &["policy"],
+                "policy",
                 now(router.dispatch_handle_refusal(&crate::pb::RefusedCommand::default())).err(),
             ),
             (
-                &["aggregate", "process manager"],
-                now(router.dispatch_record(&pm_request("order"))).err(),
-            ),
-            (
-                &["projector"],
+                "projector",
                 now(router.dispatch_project(&run("order"))).err(),
             ),
         ];
-        for (verb_kinds, err) in answers {
-            if verb_kinds.contains(&kind) {
+        for (verb_kind, err) in answers {
+            if verb_kind == kind {
                 continue;
             }
-            let verb_kind = verb_kinds.join(" or ");
             let err = err.unwrap_or_else(|| panic!("a {kind} router answered a {verb_kind} verb"));
             assert_eq!(err.key, no_kind, "{kind} router, {verb_kind} verb");
             assert_eq!(err.code, crate::error::Code::Unimplemented);
@@ -448,11 +377,6 @@ fn a_held_component_answers_as_itself() {
     let recorded = now(agg.record(&fact("agg", "test.Seen"), none));
     assert_eq!(recorded.expect("recorded").rules_version, "3");
 
-    let manager: Box<dyn CommandHandlerService> =
-        Box::new(pm("pm").on_refused(|_, _, _, _| Ok(Reaction::default())));
-    let recorded = now(manager.record(&pm_request("order"), none));
-    assert_eq!(recorded.expect("recorded").rules_version, "9");
-
     let projector: Box<dyn ProjectorService> =
         Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(any_of_type("p"))));
     let projected = now(projector.project(&run("order"), none));
@@ -462,20 +386,18 @@ fn a_held_component_answers_as_itself() {
     );
 }
 
-// Why: a process manager is called on Record only (decision 14.168), and a
-// projector the runtime tracks keeps no position (decision 14.172). Asked
-// for what it has no part in, each says so: an empty answer would be taken
-// as a command accepted, or as a projector that has seen nothing.
+// Why: a projector the runtime tracks keeps no position (decision 14.172).
+// Asked for one, it says so: an empty answer would be taken as a projector
+// that has seen nothing.
 #[test]
 fn a_component_does_not_implement_what_its_kind_has_no_part_in() {
     let none = Deadline::NONE;
-    let manager: &dyn CommandHandlerService = &pm("pm");
-    let handled = now(manager.handle(&command("order", "test.Create"), none));
     let projector: &dyn ProjectorService = &ProjectorDispatch::new("p", || ());
     let positions = now(projector.positions(&cpb::PositionsRequest::default(), none));
-    for refused in [handled.unwrap_err(), positions.unwrap_err()] {
-        assert_eq!(refused.code, crate::error::Code::Unimplemented);
-    }
+    assert_eq!(
+        positions.unwrap_err().code,
+        crate::error::Code::Unimplemented
+    );
 }
 
 // --- the registration descriptor (types.proto ComponentDescriptor) -----------
@@ -563,9 +485,9 @@ fn reserve_refused() -> crate::pb::RefusedCommand {
             page: Some(command_page(any_of_type("test.Reserve"))),
             ..Default::default()
         }),
-        refusal: Some(any_of_type("test.Short")),
-        instance: None,
-        moved: None,
+        answer: Some(crate::pb::refused_command::Answer::Refusal(any_of_type(
+            "test.Short",
+        ))),
     }
 }
 

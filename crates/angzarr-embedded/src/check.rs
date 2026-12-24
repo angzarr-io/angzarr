@@ -10,12 +10,11 @@
 //!
 //! [`check`] is the one place an input is checked. It is business-blind: it
 //! knows no aggregate's types, only the [`Catalog`]'s entry for
-//! `cover.aggregate` (is it registered here or remote, is it a process
-//! manager). Everything it refuses is [`Malformed`], before any id is
-//! minted, anything is looked up or any business code runs
-//! (docs/design/pipeline.md §3). What it accepts is a [`Checked`]: the same
-//! input, its required parts taken out of their prost `Option`s, so nothing
-//! downstream unwraps one.
+//! `cover.aggregate` (is it registered here or remote). Everything it refuses
+//! is [`Malformed`], before any id is minted, anything is looked up or any
+//! business code runs (docs/design/pipeline.md §3). What it accepts is a
+//! [`Checked`]: the same input, its required parts taken out of their prost
+//! `Option`s, so nothing downstream unwraps one.
 //!
 //! [`Checked::identify`] then assigns the ids, as angzarr's
 //! `command_identity` region says, and yields an [`Identified`], whose
@@ -766,11 +765,10 @@ impl Identified {
     }
 
     /// The input handed to a remote aggregate's coordinator: as
-    /// [`Identified::to_input`], its id fixed here, but a client's
-    /// correlation the sender left unset is unset still, so the remote
-    /// coordinator applies its own default (a process manager's root,
-    /// decision 14.31; owner ruling, 2026-10-30): remote defaults are the
-    /// remote's.
+    /// [`Identified::to_input`], its id fixed here, but a client's correlation
+    /// the sender left unset is unset still, so the remote coordinator applies
+    /// its own default (decision 14.31; owner ruling, 2026-10-30): remote
+    /// defaults are the remote's.
     pub fn to_remote_input(&self) -> Input {
         let mut input = self.to_input();
         if !self.correlation_sent && !self.is_reaction() {

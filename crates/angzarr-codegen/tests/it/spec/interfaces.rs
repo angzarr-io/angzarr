@@ -120,19 +120,6 @@ fn adapter_items(w: &mut Generator) -> Vec<syn::Item> {
         .collect()
 }
 
-/// The inherent impl of the component `name`'s adapter, over its
-/// implementation `I`, in the adapters.
-fn adapter(w: &mut Generator, name: &str) -> syn::ItemImpl {
-    let ty = format!("{}<I>", stem(name));
-    adapter_items(w)
-        .into_iter()
-        .find_map(|item| match item {
-            syn::Item::Impl(i) if i.trait_.is_none() && text(&i.self_ty) == ty => Some(i),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no adapter of {name}"))
-}
-
 /// The adapter method that handles `message`, with the attribute the spec
 /// names its kind by and its route: the generated `Routed` routes a command
 /// `on_command` (the spec's `#[handles_cmd]`) and a fact `on_fact` (its
@@ -240,18 +227,6 @@ fn one_callback(w: &mut Generator, policy: String) {
     assert_eq!(&names[..2], ["command", "refusal"], "{names:?}");
 }
 
-#[then(regex = r#"^what came back is a choice of exactly "([^"]+)" and "([^"]+)"$"#)]
-fn refusal_choice(w: &mut Generator, first: String, second: String) {
-    let policy = w.last_component.clone().expect("a policy");
-    let callback = callbacks(w, &policy).remove(0);
-    let (_, choice) = parameters(&callback)[1].clone();
-    let mut arms = variants(&domain(w), &choice);
-    arms.sort();
-    let mut wanted = vec![short(&first).to_string(), short(&second).to_string()];
-    wanted.sort();
-    assert_eq!(arms, wanted);
-}
-
 #[then(regex = r#"^the refused command is a choice of exactly "([^"]+)"$"#)]
 fn refused_command_choice(w: &mut Generator, command: String) {
     let policy = w.last_component.clone().expect("a policy");
@@ -260,49 +235,19 @@ fn refused_command_choice(w: &mut Generator, command: String) {
     assert_eq!(variants(&domain(w), &choice), [short(&command)]);
 }
 
-/// A process manager's interface: a handler for another aggregate's event
-/// it names, and an applier for its own (C-1036, decision 14.118).
-#[then(regex = r#"^"([\w-]+)" has a handler for "([^"]+)" and an applier for "([^"]+)"$"#)]
-fn handler_and_applier(w: &mut Generator, name: String, handled: String, folded: String) {
-    let anchor = w.named(&name);
-    let file = domain(w);
-    let interface = interface(&file, short(&anchor));
-    let methods: Vec<String> = trait_methods(&interface)
-        .iter()
-        .map(|f| f.sig.ident.to_string())
-        .collect();
-    let handler = snake(short(&handled));
-    let applier = format!("apply_{}", snake(short(&folded)));
-    assert!(methods.contains(&handler), "no {handler} in {methods:?}");
-    assert!(methods.contains(&applier), "no {applier} in {methods:?}");
-    assert!(
-        !methods.contains(&format!("apply_{handler}")),
-        "{name} folds {handled}: {methods:?}"
-    );
-}
-
-#[then(regex = r#"^"([\w-]+)" is generated with no refusal callback$"#)]
-fn no_callback(w: &mut Generator, policy: String) {
-    assert!(callbacks(w, &policy).is_empty());
-    let imp = adapter(w, short(&w.named(&policy)));
-    assert!(!text(&imp).contains("on_refused"));
+/// A policy sending a command has its one refusal callback, whatever the
+/// command refuses: its target may have moved past the sequence the policy
+/// stated (C-0861).
+#[then(
+    regex = r#"^"([\w-]+)" is generated with one required refusal callback, its choice exactly "the target has moved"$"#
+)]
+fn moved_alone(w: &mut Generator, policy: String) {
+    let callback = callbacks(w, &policy).remove(0);
+    let (_, choice) = parameters(&callback)[1].clone();
+    assert_eq!(variants(&domain(w), &choice), ["TargetMoved"]);
 }
 
 // ---- C-0625, C-0745: a refusal is typed and refused under its status
-
-#[then(regex = r#"^the (\w+) handler returns either its events or an? (\w+) refusal$"#)]
-fn returns_events_or_refusal(w: &mut Generator, message: String, refusal: String) {
-    let file = domain(w);
-    let f = handler(&file, &snake(&message));
-    let returns = text(&f.sig.output);
-    assert!(returns.contains("Vec<"), "{returns}");
-    assert!(
-        returns.ends_with(&format!("Failed<{refusal}>>")),
-        "{returns}"
-    );
-    let (_, _, args) = adapter_handler(w, &message);
-    assert!(args.contains(&format!("refuses({refusal})")), "{args}");
-}
 
 /// The handler of the input declared last, its attribute and its signature.
 fn last_handler(w: &mut Generator) -> (syn::ImplItemFn, String) {
@@ -403,12 +348,6 @@ fn reaction_may_return(w: &mut Generator, policy: String, event: String, output:
 }
 
 // ---- C-1044: a reaction returns only what its policy sends
-
-#[then(regex = r#"^the reaction of "([\w-]+)" returns a list of a choice of exactly "([^"]+)"$"#)]
-fn reaction_returns_exactly(w: &mut Generator, policy: String, output: String) {
-    let anchor = w.named(&policy);
-    assert_eq!(sends(w, short(&anchor)), [short(&output)]);
-}
 
 /// `Outputs::send` and `send_to` take only a type the policy `Sends`:
 /// with no `Sends<output>`, a reaction sending it does not compile.

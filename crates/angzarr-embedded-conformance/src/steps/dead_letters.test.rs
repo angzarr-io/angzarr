@@ -5,12 +5,12 @@
 //! stream's aggregate.
 
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
-use angzarr_embedded::v1::{AngzarrDeadLetter, ComponentKind};
+use angzarr_embedded::v1::AngzarrDeadLetter;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::outcomes::{named, reason_of};
-use crate::tests::policy::{bare, internal, locked};
+use crate::tests::policy::{internal, locked};
 use crate::tests::world::Coordinator;
 
 /// The one dead letter the log was told of.
@@ -42,13 +42,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { delivered_to_policy(w, c.arg(0)).await }),
     ),
     then(
-        r"^the policy handler is attempted (once|\d+ times)$",
-        |w, c| {
-            attempted(w, c.arg(0));
-            done()
-        },
-    ),
-    then(
         r#"^a dead letter is published to "angzarr\.dlq\.([\w-]+)"$"#,
         |w, c| {
             published(w, c.arg(0));
@@ -59,24 +52,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^(?:no dead letter is published|nothing is dead-lettered for the chain's depth)$",
         |w, _| {
             none_published(w);
-            done()
-        },
-    ),
-    then(
-        r"^the dead letter carries the (\w+) event as rejected_events$",
-        |w, c| {
-            carries_event(w, c.arg(0));
-            done()
-        },
-    ),
-    then(r"^the dead letter's retry_count is (\d+)$", |w, c| {
-        retry_count(w, c.arg(0));
-        done()
-    }),
-    then(
-        r#"^the dead letter's source_component is "(\w+)" with source_component_kind (\w+)$"#,
-        |w, c| {
-            source_component(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -127,25 +102,11 @@ async fn delivered_to_policy(w: &mut Coordinator, order: String) {
     w.record(&cover, "OrderCreated", None).await;
 }
 
-fn attempted(w: &mut Coordinator, times: String) {
-    let expected: usize = match times.as_str() {
-        "once" => 1,
-        n => n.trim_end_matches(" times").parse().expect("a count"),
-    };
-    let sources = locked(&w.policies.last().expect("a policy").script)
-        .sources
-        .len();
-    assert_eq!(sources, expected);
-}
-
 fn published(w: &mut Coordinator, aggregate: String) {
     let letter = the_letter(w);
     let cover = match &letter.payload {
         Some(Payload::RejectedEvents(book)) => book.cover.clone(),
         Some(Payload::RejectedCommand(book)) => book.cover.clone(),
-        // An outbox entry that does not decode: its origin's stream
-        // (decision 14.160).
-        Some(Payload::Undecodable(entry)) => entry.origin.clone().and_then(|o| o.stream),
         _ => None,
     };
     assert_eq!(cover.map(|c| c.aggregate), Some(aggregate));
@@ -154,29 +115,6 @@ fn published(w: &mut Coordinator, aggregate: String) {
 
 fn none_published(w: &mut Coordinator) {
     assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
-}
-
-fn carries_event(w: &mut Coordinator, event: String) {
-    let Some(Payload::RejectedEvents(book)) = the_letter(w).payload else {
-        panic!("rejected events");
-    };
-    let names: Vec<String> = book
-        .pages
-        .iter()
-        .filter_map(|p| angzarr_embedded::angzarr_router::page_event(p).map(bare))
-        .collect();
-    assert_eq!(names, [event]);
-}
-
-fn retry_count(w: &mut Coordinator, retries: u32) {
-    assert_eq!(the_letter(w).retry_count, retries);
-}
-
-fn source_component(w: &mut Coordinator, component: String, kind: String) {
-    let letter = the_letter(w);
-    assert_eq!(letter.source_component, component);
-    let expected = ComponentKind::from_str_name(&kind).expect("a component kind");
-    assert_eq!(letter.source_component_kind(), expected);
 }
 
 /// The args a step lists after a code: `arg name "value"` (quoted, checked

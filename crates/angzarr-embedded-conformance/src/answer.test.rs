@@ -14,7 +14,7 @@ use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::v1::DeliveryOutcome;
 use std::convert::Infallible;
 
-use angzarr_embedded::{Answer, Any, Failure, KernelError, StepError};
+use angzarr_embedded::{Answer, Any, Failure, KernelError};
 
 /// One call's answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,30 +111,16 @@ impl Answered {
         }
     }
 
-    /// A kernel failure outside a call's answer (EndEdition's), as its
-    /// caller is answered.
-    pub(crate) fn of_kernel(error: &KernelError) -> Answered {
-        kernel(error)
-    }
-
-    /// A policy step's failure, as the step is answered: its own error.
-    pub(crate) fn of_step(error: &StepError) -> Answered {
-        match error {
-            StepError::Kernel(error) => kernel(error),
-            StepError::Rejected(report) => Answered::Failed {
-                status: Code::FailedPrecondition,
-                reason: report.code().to_string(),
-                args: flat(report),
-            },
-            StepError::PolicyFailed(report) => Answered::Failed {
-                status: Code::Internal,
-                reason: report.code().to_string(),
-                args: flat(report),
-            },
-        }
-    }
-
     /// The status, `None` when OK (accepted or refused).
+    pub(crate) fn delivery(&self) -> Option<&'static str> {
+        match self {
+            Answered::Ok(delivery) => Some(delivery.as_str_name()),
+            Answered::Refused(_) | Answered::Failed { .. } => None,
+        }
+        .map(|name| name.trim_start_matches("DELIVERY_OUTCOME_"))
+    }
+
+    /// The status it failed with, for a failure.
     pub(crate) fn status(&self) -> Option<Code> {
         match self {
             Answered::Ok(_) | Answered::Refused(_) => None,

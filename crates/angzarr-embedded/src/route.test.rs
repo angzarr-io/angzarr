@@ -217,20 +217,16 @@ fn a_spec_key_is_coded_under_its_declared_status() {
     use angzarr_proto::v1::AngzarrReason;
     use angzarr_router::error::Code;
     let coded = super::spec_coded(
-        AngzarrReason::PmNoInstance,
-        [("type_url".to_string(), "/a.B".to_string())],
+        AngzarrReason::EditionNotForked,
+        [("stream".to_string(), "a/1".to_string())],
     );
-    assert_eq!(coded.key, "ANGZARR_REASON_PM_NO_INSTANCE");
+    assert_eq!(coded.key, "ANGZARR_REASON_EDITION_NOT_FORKED");
     assert_eq!(coded.code, Code::FailedPrecondition);
-    assert_eq!(coded.args.get("type_url").map(String::as_str), Some("/a.B"));
+    assert_eq!(coded.args.get("stream").map(String::as_str), Some("a/1"));
     for (grpc, expected) in [
         (
             super::spec_coded(AngzarrReason::ExpectedSequenceMismatch, []).code,
             Code::Aborted,
-        ),
-        (
-            super::spec_coded(AngzarrReason::EditionNotForked, []).code,
-            Code::FailedPrecondition,
         ),
         (
             super::spec_coded(AngzarrReason::HandlerUnavailable, []).code,

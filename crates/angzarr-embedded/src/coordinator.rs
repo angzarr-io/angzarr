@@ -68,7 +68,6 @@ use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::error::{Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
-use super::policy::cause_not_in_book;
 use super::registry::Registry;
 use super::route::{self, Rejected};
 use super::store::{Store, StorePort};
@@ -616,15 +615,6 @@ pub(crate) async fn decide(
     if let Err(undeclared) = emitted(command, &request, registry, &accepted.events) {
         return Err(failed(command, undeclared, registry, dead_letters));
     }
-    if let Err(undeclared) = sends_nothing(aggregate, &accepted.outputs) {
-        return Err(failed(command, undeclared, registry, dead_letters));
-    }
-    if !accepted.causes.is_empty() {
-        // An aggregate's events are caused by its input: it was handed no
-        // book to name a cause in (`Accepted.causes` is a process manager's).
-        let caused = cause_not_in_book(aggregate, &EventBook::default(), None);
-        return Err(failed(command, caused, registry, dead_letters));
-    }
     commuting(command, registry, &accepted.events).map_err(kernel)?;
     let mut accepted = accepted;
     match registry.catalog().state(aggregate) {
@@ -665,11 +655,11 @@ fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<
     .map_err(route::verdict)
 }
 
-/// `events`, answered for `command` (a fact when `request` records one):
-/// each one its input's emits declares, or a process manager's own events
-/// do, or the handler's bug, INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT`
-/// naming the component, the input and the first undeclared event
-/// (decision 14.146; [`angzarr_coordinator_base::rules::events`]).
+/// `events`, answered for `command` (a fact when `request` records one): each
+/// one its input's emits declares, or the handler's bug, INTERNAL
+/// `ANGZARR_REASON_UNDECLARED_EVENT` naming the component, the input and the
+/// first undeclared event (decision 14.146;
+/// [`angzarr_coordinator_base::rules::events`]).
 fn emitted(
     command: &Contextual,
     request: &Request,
@@ -684,22 +674,6 @@ fn emitted(
         events.iter().map(|event| type_name(&event.type_url)),
     )
     .map_err(route::verdict)
-}
-
-/// An aggregate's answered `outputs`: none, since an aggregate has no
-/// sends; any output is its bug, INTERNAL `ANGZARR_REASON_UNDECLARED_OUTPUT`
-/// naming the aggregate and the first output's type (decision 14.168:
-/// `Accepted.outputs` is a process manager's only).
-fn sends_nothing(aggregate: &str, outputs: &[cpb::Output]) -> Result<(), CodedError> {
-    use cpb::output::Body;
-    let Some(first) = outputs.first() else {
-        return Ok(());
-    };
-    let output_type = match &first.body {
-        Some(Body::Command(any) | Body::Fact(any)) => type_name(&any.type_url),
-        None => "",
-    };
-    angzarr_coordinator_base::rules::output(aggregate, &[], output_type).map_err(route::verdict)
 }
 
 /// A stale COMMUTATIVE `command`'s answered `events` against its window

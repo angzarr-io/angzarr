@@ -34,15 +34,6 @@ message OrderPacked {
   string customer = 1;
 }
 
-// A policy of a process manager's event: the owner is the process manager,
-// declared in fulfillment.proto, whose event names this policy there.
-message FulfillmentToShippingPolicy {
-  option (io.angzarr.v1.component) = {
-    component_name: "policy-fulfillment-shipping"
-    policy: {}
-  };
-}
-
 // A projector of two owners' events, and an event without one, that
 // accepts an event out of order (decision 14.168) and keeps its own
 // position (decision 14.172).

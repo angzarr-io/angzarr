@@ -199,15 +199,6 @@ pub enum KernelError {
         sequence: u64,
         reason: Report,
     },
-    /// The registry holds `process_manager`, whose outputs go through the
-    /// store's outbox, written with its events and position (decision
-    /// 14.118), and the store keeps none: the call is refused before
-    /// anything runs. A misconfiguration, never run without one:
-    /// `ANGZARR_REASON_STORE_NO_OUTBOX`, naming the process manager as its
-    /// `component` (decision 14.157).
-    ProcessManagerWithoutOutbox {
-        process_manager: String,
-    },
     Replay(ReplayError),
     /// The store's own error, angzarr-ports' (codes `angzarr-ports-*`). On
     /// the wire ([`KernelError::as_coded`]) a store that could not answer
@@ -236,13 +227,13 @@ pub enum KernelError {
     },
     /// A SIMPLE call ([`Kernel::handle_sync`](super::Kernel::handle_sync))
     /// named no projector to wait for: refused before anything ran.
-    /// angzarr's INVALID_ARGUMENT, `ANGZARR_REASON_SYNC_NO_PROJECTORS`
+    /// angzarr's INVALID_ARGUMENT, `ANGZARR_REASON_SYNC_NO_HANDLERS`
     /// (decision 14.107: a caller that waits for none calls Handle).
     SyncNoProjectors,
     /// A SIMPLE call named `projector`, which is not registered for the
     /// events of the command's `aggregate` (an unknown name included): refused
     /// before anything ran. angzarr's INVALID_ARGUMENT,
-    /// `ANGZARR_REASON_SYNC_PROJECTOR_NOT_SUBSCRIBED`.
+    /// `ANGZARR_REASON_SYNC_HANDLER_NOT_SUBSCRIBED`.
     SyncProjectorNotSubscribed {
         aggregate: String,
         projector: String,
@@ -254,7 +245,7 @@ pub enum KernelError {
     /// committed; the call is answered with no projection at all, and is
     /// never dead-lettered: its caller resends it with the same command id,
     /// a DUPLICATE that waits on the projectors again (decision 14.105).
-    /// angzarr's UNAVAILABLE, `ANGZARR_REASON_SYNC_PROJECTION_FAILED`.
+    /// angzarr's UNAVAILABLE, `ANGZARR_REASON_SYNC_HANDLER_FAILED`.
     SyncProjectionFailed {
         stream: Box<Cover>,
         projector: String,
@@ -493,9 +484,9 @@ impl KernelError {
             KernelError::RulesVersionMismatch { .. } => Spec(K::RulesVersionMismatch),
             KernelError::StateTypeMismatch { .. } => Spec(K::StateTypeMismatch),
             KernelError::HandlerUnavailable { .. } => Spec(K::HandlerUnavailable),
-            KernelError::SyncNoProjectors => Spec(K::SyncNoProjectors),
-            KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncProjectorNotSubscribed),
-            KernelError::SyncProjectionFailed { .. } => Spec(K::SyncProjectionFailed),
+            KernelError::SyncNoProjectors => Spec(K::SyncNoHandlers),
+            KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncHandlerNotSubscribed),
+            KernelError::SyncProjectionFailed { .. } => Spec(K::SyncHandlerFailed),
             KernelError::PositionUnanswered { .. } => Spec(K::ProjectorPositionUnanswered),
             KernelError::UnknownType { .. } => Own(code!("unknown-type")),
             KernelError::InvalidPayload { .. } => Own(code!("invalid-payload")),
@@ -504,7 +495,6 @@ impl KernelError {
             KernelError::BeforeSnapshot { .. } => Own(code!("before-snapshot")),
             KernelError::UnregisteredAggregate { .. } => Spec(K::AggregateNotRegistered),
             KernelError::Unreadable { .. } => Own(code!("unreadable")),
-            KernelError::ProcessManagerWithoutOutbox { .. } => Spec(K::StoreNoOutbox),
             KernelError::Malformed(m) => Wrapped(m.code()),
             KernelError::Replay(error) => Wrapped(error.code()),
             KernelError::Store(error) => Wrapped(error.code()),
@@ -538,7 +528,6 @@ impl KernelError {
             | KernelError::BeforeSnapshot { .. }
             | KernelError::UnregisteredAggregate { .. }
             | KernelError::Unreadable { .. }
-            | KernelError::ProcessManagerWithoutOutbox { .. }
             | KernelError::Replay(_) => Recovery::Bug,
         }
     }
@@ -685,7 +674,6 @@ impl KernelError {
             | KernelError::SyncNoProjectors
             | KernelError::SyncProjectorNotSubscribed { .. }
             | KernelError::UnregisteredAggregate { .. }
-            | KernelError::ProcessManagerWithoutOutbox { .. }
             | KernelError::PositionUnanswered { .. }
             | KernelError::Replay(_)
             | KernelError::Store(_)
@@ -744,9 +732,6 @@ impl KernelError {
                 ("sequence", (*sequence).into()),
                 ("reason", Arg::nested(reason)),
             ],
-            KernelError::ProcessManagerWithoutOutbox { process_manager } => {
-                vec![(args::COMPONENT, process_manager.as_str().into())]
-            }
             KernelError::Store(error) => store_args(error),
             KernelError::Router(error) => error
                 .args
@@ -763,12 +748,12 @@ impl KernelError {
                 projector,
             } => vec![
                 (args::AGGREGATE, aggregate.as_str().into()),
-                (args::PROJECTOR, projector.as_str().into()),
+                (args::HANDLER, projector.as_str().into()),
             ],
             KernelError::SyncProjectionFailed {
                 projector, cause, ..
             } => vec![
-                (args::PROJECTOR, projector.as_str().into()),
+                (args::HANDLER, projector.as_str().into()),
                 (args::CAUSE, Arg::nested(cause)),
             ],
             KernelError::PositionUnanswered { projector, cause } => vec![

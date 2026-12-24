@@ -3,8 +3,8 @@
 
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
-    AggregateDescriptor, ComponentDescriptor, ComponentKind, PolicyDescriptor,
-    ProcessManagerDescriptor, ProjectorDescriptor, StateDescriptor, UpcastRule, UpcasterDescriptor,
+    AggregateDescriptor, ComponentDescriptor, ComponentKind, PolicyDescriptor, ProjectorDescriptor,
+    StateDescriptor, UpcastRule, UpcasterDescriptor,
 };
 use coded_diagnostic::Diagnostic;
 
@@ -29,15 +29,6 @@ fn aggregate() -> AggregateDescriptor {
         aggregate: "order".to_string(),
         state: state(),
         ..AggregateDescriptor::default()
-    }
-}
-
-fn process_manager() -> ProcessManagerDescriptor {
-    ProcessManagerDescriptor {
-        aggregate: "order".to_string(),
-        state: state(),
-        starting_types: vec!["toy.Start".to_string()],
-        ..ProcessManagerDescriptor::default()
     }
 }
 
@@ -79,7 +70,6 @@ fn refused(descriptor: ComponentDescriptor) -> String {
 fn a_well_formed_descriptor_of_each_kind_passes() {
     for kind in [
         Kind::Aggregate(aggregate()),
-        Kind::ProcessManager(process_manager()),
         Kind::Policy(policy()),
         Kind::Projector(projector()),
     ] {
@@ -95,10 +85,6 @@ fn a_well_formed_descriptor_of_each_kind_passes() {
 fn the_kind_is_the_oneofs_arm() {
     for (kind, tag) in [
         (Kind::Aggregate(aggregate()), ComponentKind::Aggregate),
-        (
-            Kind::ProcessManager(process_manager()),
-            ComponentKind::ProcessManager,
-        ),
         (Kind::Policy(policy()), ComponentKind::Policy),
         (Kind::Projector(projector()), ComponentKind::Projector),
         (Kind::Upcaster(upcaster()), ComponentKind::Upcaster),
@@ -140,13 +126,6 @@ fn each_rule_refuses_under_its_key() {
             named(Kind::Aggregate(AggregateDescriptor {
                 aggregate: String::new(),
                 ..aggregate()
-            })),
-            "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
-        ),
-        (
-            named(Kind::ProcessManager(ProcessManagerDescriptor {
-                aggregate: String::new(),
-                ..process_manager()
             })),
             "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
         ),

@@ -1,18 +1,15 @@
 //! Dead letters: what the kernel gives up on, as angzarr's
 //! `AngzarrDeadLetter`.
 //!
-//! angzarr dead-letters what it cannot deliver and has no caller to
-//! answer: a policy's command given up on, a reactor's malformed output, a
-//! projector's or a policy's own failure, a policy's refusal callback that
-//! fails or answers what its checks refuse (the request it was handed,
-//! whole, as `rejected_refusal`: the trigger's book, the refused command
-//! as sent and its refusal; decision 14.151), and a policy's fact its
-//! destination's own bug keeps from being recorded, parked at the retry
-//! cap (decision 14.147), and an outbox entry whose bytes do not decode
-//! (`undecodable`, at its origin; decision 14.160). Any other fact is not:
-//! its sender is answered, and retries (decision 14.120). angzarr-embedded is in
-//! process, so there is no queue and no relay. Every letter goes three
-//! ways:
+//! angzarr dead-letters what it cannot deliver and has no caller to answer: a
+//! policy's command given up on, a reactor's malformed output, a projector's or
+//! a policy's own failure, a policy's refusal callback that fails or answers
+//! what its checks refuse (the trigger's book, as `rejected_events`: a replay
+//! runs the whole step again), and a policy's fact its destination's own bug
+//! keeps from being recorded, parked at the retry cap (decision 14.147). Any
+//! other fact is not: its sender is answered, and retries (decision 14.120).
+//! angzarr-embedded is in process, so there is no queue and no relay. Every
+//! letter goes three ways:
 //!
 //! - **to the application's [`DeadLetterLog`]**, at once, as one line;
 //! - **into the store, durably** (owner ruling Q5, 2026-10-31), when the
@@ -108,16 +105,14 @@ pub trait DeadLetterLog: Send + Sync {
     }
 }
 
-/// A dead letter as one line, keys and values only: [`DEAD_LETTER_PREFIX`],
-/// the component that produced it, its why (a reason's code and its args
-/// as `name=value` in name order, a value quoted where it would not parse
-/// back, `coded_diagnostic::quote`; a typed refusal's type name), then a
-/// retried step's `retry_count`, and the command's
-/// `command_id` and `stream`, the events' first `sequence` and `stream`,
-/// or a refusal callback's refused `command_id` and its trigger's
-/// `stream`, as the letter holds. Built from angzarr's own
-/// `AngzarrDeadLetter`, so a line and an angzarr DLQ entry say the same
-/// things.
+/// A dead letter as one line, keys and values only: [`DEAD_LETTER_PREFIX`], the
+/// component that produced it, its why (a reason's code and its args as
+/// `name=value` in name order, a value quoted where it would not parse back,
+/// `coded_diagnostic::quote`; a typed refusal's type name), then a retried
+/// step's `retry_count`, and the command's `command_id` and `stream`, or the
+/// events' first `sequence` and `stream`, as the letter holds. Built from
+/// angzarr's own `AngzarrDeadLetter`, so a line and an angzarr DLQ entry say
+/// the same things.
 pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
     let mut line = format!("{DEAD_LETTER_PREFIX} {}:", letter.source_component);
     let mut fields = Vec::new();
@@ -163,25 +158,7 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
-        // A failing refusal callback's request (decision 14.151): the
-        // refused command's id, on its trigger's stream.
-        Some(Payload::RejectedRefusal(request)) => {
-            if let Some(id) = refused_id(request) {
-                fields.push(("command_id".to_string(), id.to_string()));
-            }
-            if let Some(cover) = request.trigger.as_ref().and_then(|t| t.cover.as_ref()) {
-                fields.push(("stream".to_string(), cover_text(cover)));
-            }
-        }
-        // An outbox entry that does not decode (decision 14.160): its
-        // origin, the trigger it was written past.
-        Some(Payload::Undecodable(entry)) => {
-            if let Some((cover, sequence)) = origin(entry) {
-                fields.push(("sequence".to_string(), sequence.to_string()));
-                fields.push(("stream".to_string(), cover_text(cover)));
-            }
-        }
-        None => {}
+        Some(Payload::RejectedDelete(_)) | None => {}
     }
     let mut named = std::collections::BTreeSet::new();
     for (name, value) in fields {
@@ -489,21 +466,10 @@ impl<'k> CallLetters<'k> {
     /// ([`keyed`], `trigger` the step's trigger event), now the call's:
     /// what the step's write keeps.
     pub(crate) fn place(&self, trigger: Option<(&Cover, u64)>) -> Vec<DeadLetter> {
-        self.place_entry(trigger, None)
-    }
-
-    /// [`CallLetters::place`], the letters of outbox entry `entry` among
-    /// them: an entry that does not decode is lettered at its id
-    /// ([`keyed`]).
-    pub(crate) fn place_entry(
-        &self,
-        trigger: Option<(&Cover, u64)>,
-        entry: Option<angzarr_ports::Uuid>,
-    ) -> Vec<DeadLetter> {
         let mut held = self.held();
         let placed: Vec<DeadLetter> = std::mem::take(&mut held.raised)
             .into_iter()
-            .filter_map(|letter| keyed(letter, trigger, entry))
+            .filter_map(|letter| keyed(letter, trigger))
             .collect();
         held.placed.extend(placed.iter().cloned());
         placed
@@ -541,21 +507,13 @@ impl DeadLetterLog for CallLetters<'_> {
 
 /// `letter`, keyed as the store keeps it, by its failure's identity: about
 /// the stream and place its payload names (events: their stream and first
-/// sequence; a command: its stream and id; a refusal callback's request:
-/// its trigger's stream and the refused command's id; outbox entry
-/// `entry` that does not decode: its origin's stream, or the no-origin
-/// place ([`NO_ORIGIN`]) for an entry kept with no trigger, at the entry's
-/// id, so two entries of one trigger are two letters), or else
+/// sequence; a command or a fact: its stream and id), or else
 /// `trigger`'s, the event its step ran on (a policy's command the kernel
 /// booked malformed has neither stream nor id), or else, for a fact that
 /// names no stream and was raised on no trigger (an ingester's fact with
-/// no root), the no-origin place at its fact id. `None` for one about
+/// no root), the no-origin place ([`NO_ORIGIN`]) at its fact id. `None` for one about
 /// nothing it can name, which only the log keeps.
-fn keyed(
-    letter: AngzarrDeadLetter,
-    trigger: Option<(&Cover, u64)>,
-    entry: Option<angzarr_ports::Uuid>,
-) -> Option<DeadLetter> {
+fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<DeadLetter> {
     let named = match &letter.payload {
         Some(Payload::RejectedEvents(book)) => book.cover.clone().zip(
             book.pages
@@ -577,24 +535,7 @@ fn keyed(
                 .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                 .map(DeadLetterAt::Command),
         ),
-        // A failing refusal callback's request, on its trigger's stream
-        // (dead-letters.md: the stream concerned is the trigger's) at the
-        // refused command's id: each refused command of one trigger keeps
-        // its own letter.
-        Some(Payload::RejectedRefusal(request)) => (request.trigger.as_ref())
-            .and_then(|trigger| trigger.cover.clone())
-            .zip(
-                refused_id(request)
-                    .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
-                    .map(DeadLetterAt::Command),
-            ),
-        // An outbox entry that does not decode, on its origin's stream
-        // (decision 14.160: it has no cover of its own), at its id.
-        Some(Payload::Undecodable(undecodable)) => entry.map(|id| {
-            let stream = origin(undecodable).map_or_else(no_origin, |(cover, _)| cover.clone());
-            (stream, DeadLetterAt::Command(id))
-        }),
-        None => None,
+        Some(Payload::RejectedDelete(_)) | None => None,
     };
     let (stream, at) = named
         .filter(|(cover, _)| StreamRef::try_from(cover).is_ok())
@@ -617,31 +558,10 @@ fn unplaced_fact(letter: &AngzarrDeadLetter) -> Option<(Cover, DeadLetterAt)> {
     Some((no_origin(), DeadLetterAt::Command(id)))
 }
 
-/// The no-origin place ([`NO_ORIGIN`]), as a cover: where the letter of an
-/// entry kept with no trigger is kept.
+/// The no-origin place ([`NO_ORIGIN`]), as a cover: where the letter of a
+/// fact that names no stream is kept.
 fn no_origin() -> Cover {
     NO_ORIGIN.to_cover()
-}
-
-/// The origin an undecodable outbox entry's letter names: the stream and
-/// sequence of the trigger it was written past.
-fn origin(entry: &angzarr_proto::v1::UndecodablePayload) -> Option<(&Cover, u64)> {
-    let origin = entry.origin.as_ref()?;
-    let sequence = origin.sequence.unwrap_or_default().sequence;
-    origin.stream.as_ref().map(|stream| (stream, sequence))
-}
-
-/// A failing refusal callback's payload: the request it was handed, whole
-/// (rejected_refusal; decision 14.151), so a redrive re-runs that callback.
-pub(crate) fn refusal(request: angzarr_proto::v1::RefusedCommand) -> Payload {
-    Payload::RejectedRefusal(Box::new(request))
-}
-
-/// The id of the command a refusal callback's request holds.
-fn refused_id(request: &angzarr_proto::v1::RefusedCommand) -> Option<&angzarr_proto::v1::Uuid> {
-    (request.command.as_ref())
-        .and_then(|book| book.page.as_ref())
-        .and_then(|page| page.command_id.as_ref())
 }
 
 #[cfg(test)]

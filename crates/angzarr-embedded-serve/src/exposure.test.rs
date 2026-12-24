@@ -325,7 +325,7 @@ impl Subject {
             Call::HandleSync => {
                 let request = HandleSyncRequest {
                     command: Some(seat),
-                    projectors: vec![SUMMARY.to_string()],
+                    handlers: vec![SUMMARY.to_string()],
                 };
                 edge.handle_sync(arrived(request, arrival)).await?;
                 Ok(Vec::new())
@@ -337,7 +337,7 @@ impl Subject {
             Call::RecordSync => {
                 let request = RecordSyncRequest {
                     fact: Some(arrive),
-                    projectors: vec![SUMMARY.to_string()],
+                    handlers: vec![SUMMARY.to_string()],
                 };
                 edge.record_sync(arrived(request, arrival)).await?;
                 Ok(Vec::new())
@@ -378,7 +378,6 @@ impl Subject {
             Call::SubscribeStream => {
                 let from = StreamFrom {
                     cover: Some(stream.clone()),
-                    ..StreamFrom::default()
                 };
                 let target = subscribe_request::Target::Stream(from);
                 self.followed(target, arrival, &stream).await

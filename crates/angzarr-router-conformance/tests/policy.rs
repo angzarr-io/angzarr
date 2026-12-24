@@ -30,16 +30,6 @@ impl PolicyWorld {
         let policy = conf::order_policy(self.seen.clone());
         self.result = Some(PolicyService::react(&policy, &req, Deadline::NONE).await);
     }
-
-    fn outputs(&self) -> &[cpb::Output] {
-        &self
-            .result
-            .as_ref()
-            .expect("a trigger was dispatched")
-            .as_ref()
-            .expect("expected a successful reaction")
-            .outputs
-    }
 }
 
 #[given(regex = r#"^an order policy delivering to "([^"]*)"$"#)]
@@ -56,69 +46,9 @@ async fn increased_at(w: &mut PolicyWorld, seq: u64) {
         .await;
 }
 
-#[when("a Reserve event is dispatched")]
-async fn reserve_event(w: &mut PolicyWorld) {
-    w.react(conf::policy_event_source("test.counter.Reserve", 0))
-        .await;
-}
-
-#[then(
-    regex = r"^the policy emits one output, a Reserve in the command arm with the root business code named, naming sequence (\d+) as its cause$"
-)]
-async fn emits_one_reserve(w: &mut PolicyWorld, cause: u64) {
-    let outputs = w.outputs();
-    assert_eq!(outputs.len(), 1, "exactly one output");
-    let output = &outputs[0];
-    assert_eq!(
-        (output.cover.as_ref())
-            .and_then(|cover| cover.root.as_ref())
-            .map(|r| r.value.to_vec()),
-        Some(conf::root_of(conf::RESERVE_ROOT)),
-        "the root business code named"
-    );
-    match &output.body {
-        Some(cpb::output::Body::Command(any)) => assert_eq!(
-            angzarr_router::type_name_from_url(&any.type_url),
-            "test.counter.Reserve"
-        ),
-        other => panic!("expected the command arm, got {other:?}"),
-    }
-    assert_eq!(
-        output.cause,
-        Some(angzarr_router::pb::Sequence::at(cause)),
-        "the output names the handed event that caused it"
-    );
-}
-
-#[then("the output carries no aggregate, no edition, no command id and no correlation")]
-async fn no_coordinator_fields(w: &mut PolicyWorld) {
-    // An Output is a Cover, a payload in its arm, its cause and a
-    // command's expected sequence (decisions 14.78, 14.179 and 14.196);
-    // the router leaves all of the Cover but its root to the coordinator.
-    let cpb::Output {
-        cover,
-        body: _,
-        cause: _,
-        expected_sequence: _,
-    } = &w.outputs()[0];
-    let cover = cover.as_ref().expect("a cover");
-    assert_eq!(
-        cover,
-        &angzarr_router::pb::Cover {
-            root: cover.root.clone(),
-            ..angzarr_router::pb::Cover::default()
-        }
-    );
-}
-
 #[then(regex = r"^the policy handler saw source sequence (\d+)$")]
 async fn handler_saw_sequence(w: &mut PolicyWorld, seq: u64) {
     assert_eq!(*w.seen.lock().unwrap(), vec![seq]);
-}
-
-#[then("the policy emits no commands")]
-async fn emits_no_commands(w: &mut PolicyWorld) {
-    assert!(w.outputs().is_empty(), "no outputs");
 }
 
 #[tokio::main]

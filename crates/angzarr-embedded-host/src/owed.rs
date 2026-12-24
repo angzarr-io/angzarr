@@ -1,7 +1,7 @@
-//! The host's resend of what its policies and process managers owe (the
-//! owner's ruling): an output a relay left owed holds only its target, and
-//! is sent again at its owner's next step and at a start; an owner with no further traffic would never see either,
-//! so the App resends it on the host's clock.
+//! The host's resend of what its policies owe (the owner's ruling): an output a
+//! relay left owed holds only its target, and is sent again at its owner's next
+//! step and at a start; an owner with no further traffic would never see
+//! either, so the App resends it on the host's clock.
 //!
 //! Wired when the App first opens the store (`open::Opening::open`): when an
 //! owner of a store's runtime memory is left owing (whatever left it so: a

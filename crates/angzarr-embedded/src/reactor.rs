@@ -291,12 +291,11 @@ impl Reacting {
     }
 }
 
-/// The stable key of each stored event of `book` for reactor `name`, in
-/// its order (reactors.md §2): the reaction-id name of the event, its
-/// first part's stream and sequence, with no index netstring
-/// ([`ids::trigger_fact_id`]): the same for every delivery of it, however
-/// it is grouped, and never an output's id. An event no id can be derived
-/// of has the empty key.
+/// The stable key of each stored event of `book` for reactor `name`, in its
+/// order (reactors.md §2): the reaction-id name of the event, its first part's
+/// stream and sequence, with no index netstring ([`ids::trigger_key`]): the
+/// same for every delivery of it, however it is grouped, and never an output's
+/// id. An event no id can be derived of has the empty key.
 fn trigger_keys(book: &EventBook, name: &str) -> Vec<angzarr_proto::v1::Uuid> {
     let key = |event: &[EventPage]| {
         let first = event.first().and_then(|page| page.sequence);
@@ -304,21 +303,21 @@ fn trigger_keys(book: &EventBook, name: &str) -> Vec<angzarr_proto::v1::Uuid> {
             stream: book.cover.clone(),
             sequence: first.map(|at| angzarr_proto::v1::Sequence::at(at.sequence)),
         };
-        ids::trigger_fact_id(&event, name).unwrap_or_default()
+        ids::trigger_key(&event, name).unwrap_or_default()
     };
     stored_events(book).map(key).collect()
 }
 
 /// The refusal's stable key for reactor `name` (reactors.md §5): the
 /// refused command's id with no index netstring
-/// ([`ids::refusal_fact_id`]).
+/// ([`ids::refusal_key`]).
 fn refusal_key(
     refused: &angzarr_router::pb::RefusedCommand,
     name: &str,
 ) -> Option<angzarr_proto::v1::Uuid> {
     let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
     let command_id = page.and_then(|page| page.command_id.as_ref())?;
-    ids::refusal_fact_id(command_id, name).ok()
+    ids::refusal_key(command_id, name).ok()
 }
 
 /// Reactor `component`'s answer of `verdicts`, one a book may not have

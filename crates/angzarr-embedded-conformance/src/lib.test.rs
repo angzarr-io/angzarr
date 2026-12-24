@@ -7,9 +7,7 @@
 //! with its tag: one that passes fails the run, naming the tag that no
 //! longer holds ([`tags::stale`]). With `SPEC_RUN_TAGGED=1` in the
 //! environment the tagged run prints its scenarios as the untagged run
-//! does, to see where each tag's scenario stops. And the handler-contract
-//! tier's `compensation.feature`, every scenario of it, against the
-//! markup's compensation tooling ([`compensation`]).
+//! does, to see where each tag's scenario stops.
 
 use std::future::Future;
 use std::pin::pin;
@@ -25,10 +23,6 @@ mod answer;
 mod bind;
 #[path = "business.test.rs"]
 mod business;
-#[path = "compensation.test.rs"]
-mod compensation;
-#[path = "manager.test.rs"]
-mod manager;
 #[path = "policy.test.rs"]
 mod policy;
 #[path = "tags.test.rs"]
@@ -50,10 +44,6 @@ mod dead_letters;
 mod deliveries;
 #[path = "steps/delivery_configurations.test.rs"]
 pub(crate) mod delivery_configurations;
-#[path = "steps/edition_admin.test.rs"]
-pub(crate) mod edition_admin;
-#[path = "steps/edition_life.test.rs"]
-mod edition_life;
 #[path = "steps/editions.test.rs"]
 pub(crate) mod editions;
 #[path = "steps/expecting.test.rs"]
@@ -66,26 +56,16 @@ pub(crate) mod handler_failure;
 mod history;
 #[path = "steps/ingesters.test.rs"]
 mod ingesters;
-#[path = "steps/inputs.test.rs"]
-mod inputs;
-#[path = "steps/logs.test.rs"]
-mod logs;
+#[path = "steps/messages.test.rs"]
+pub(crate) mod messages;
 #[path = "steps/metrics.test.rs"]
 mod metrics;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
-#[path = "steps/own_position.test.rs"]
-pub(crate) mod own_position;
-#[path = "steps/per_call.test.rs"]
-pub(crate) mod per_call;
-#[path = "steps/pm_events.test.rs"]
-pub(crate) mod pm_events;
 #[path = "steps/policies.test.rs"]
 pub(crate) mod policies;
 #[path = "steps/policy_facts.test.rs"]
 pub(crate) mod policy_facts;
-#[path = "steps/process_managers.test.rs"]
-mod process_managers;
 #[path = "steps/processed.test.rs"]
 pub(crate) mod processed;
 #[path = "steps/queries.test.rs"]
@@ -96,14 +76,10 @@ pub(crate) mod reactors;
 pub(crate) mod readiness;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
-#[path = "steps/root_fields.test.rs"]
-mod root_fields;
 #[path = "steps/runtime_health.test.rs"]
 pub(crate) mod runtime_health;
 #[path = "steps/script.test.rs"]
 mod script;
-#[path = "steps/state_building.test.rs"]
-pub(crate) mod state_building;
 #[path = "steps/store_lost.test.rs"]
 pub(crate) mod store_lost;
 #[path = "steps/streams.test.rs"]
@@ -127,15 +103,6 @@ fn features() -> String {
 fn fs() -> file_system::Os {
     let cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     file_system::Os::new(os::host(), cwd).expect("the real filesystem")
-}
-
-/// The handler-contract tier's compensation.feature, the one file of that
-/// tier this crate binds.
-fn compensation_feature() -> String {
-    format!(
-        "{}/handler-contract/compensation.feature",
-        angzarr_project::FEATURES_DIR
-    )
 }
 
 /// Wakes the thread blocked in [`block_on`].
@@ -162,19 +129,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Whether this build has the purge capability: the scenarios that purge run
-/// only then.
-const PURGES: bool = cfg!(feature = "purge");
-
-/// The scenarios whose steps purge a stream (processed_state.feature: the
-/// record outliving a purge, a purged stream handed its tombstone, a purge
-/// keeping its stream, a repeat purge, an edition's purge;
-/// projector_own_position.feature: a purged stream's tombstone handed to a
-/// projector keeping its own position).
-const PURGE_SCENARIOS: &[&str] = &[
-    "C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882", "C-1087", "C-1283",
-];
-
 /// Every coordinator-contract step, bound: each step module's table.
 fn steps() -> cucumber::step::Collection<world::Coordinator> {
     bind::collection(&[
@@ -185,43 +139,30 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         dead_letters::STEPS,
         deliveries::STEPS,
         delivery_configurations::STEPS,
-        edition_admin::STEPS,
-        edition_life::STEPS,
         editions::STEPS,
         expecting::STEPS,
         facts::STEPS,
         handler_failure::STEPS,
         history::STEPS,
         ingesters::STEPS,
-        inputs::STEPS,
-        logs::STEPS,
+        messages::STEPS,
         metrics::STEPS,
         outcomes::STEPS,
-        own_position::STEPS,
-        per_call::STEPS,
-        pm_events::STEPS,
         policies::STEPS,
         policy_facts::STEPS,
-        process_managers::STEPS,
         processed::STEPS,
         queries::STEPS,
         reactors::STEPS,
         readiness::STEPS,
         refusals::STEPS,
-        root_fields::STEPS,
         runtime_health::STEPS,
         script::STEPS,
-        state_building::STEPS,
         store_lost::STEPS,
         streams::STEPS,
         subscriptions::STEPS,
         sync_modes::STEPS,
         upcasting::STEPS,
         versions::STEPS,
-        #[cfg(feature = "purge")]
-        processed::PURGE_STEPS,
-        #[cfg(feature = "purge")]
-        own_position::PURGE_STEPS,
     ])
 }
 
@@ -238,14 +179,13 @@ fn coordinator_contract() {
             })
             .fail_on_skipped()
             .filter_run(features(), |_, _, scenario| {
-                tags::TIER.of(scenario).is_none() && built(scenario)
+                tags::TIER.of(scenario).is_none()
             }),
     );
     let ended = tagged_run();
-    let unrun: &[&str] = if PURGES { &[] } else { PURGE_SCENARIOS };
     print!(
         "{}",
-        tags::TIER.listing(&fs(), std::path::Path::new(&features()), &ended, unrun)
+        tags::TIER.listing(&fs(), std::path::Path::new(&features()), &ended, &[])
     );
     assert!(
         !writer.execution_has_failed(),
@@ -291,34 +231,9 @@ fn tagged_run() -> Vec<tags::Ended> {
                 Box::pin(std::future::ready(()))
             })
             .filter_run(features(), |_, _, scenario| {
-                tags::TIER.of(scenario).is_some() && built(scenario)
+                tags::TIER.of(scenario).is_some()
             }),
     );
     let mut ended = ended.lock().expect("the endings");
     std::mem::take(&mut *ended)
-}
-
-/// Whether this build runs `scenario`: one that purges only with `purge`.
-fn built(scenario: &cucumber::gherkin::Scenario) -> bool {
-    PURGES || !tags::id(scenario).is_some_and(|id| PURGE_SCENARIOS.contains(&id))
-}
-
-/// compensation.feature, run: every scenario passes, none tagged.
-#[test]
-fn compensation_tooling() {
-    let writer = block_on(
-        cucumber::Cucumber::new()
-            .steps(bind::collection(&[compensation::STEPS]))
-            .with_default_cli()
-            .fail_on_skipped()
-            .run(compensation_feature()),
-    );
-    assert!(
-        !writer.execution_has_failed(),
-        "{} scenarios failed ({} steps failed, {} skipped), {} parsing errors: see the output above",
-        writer.scenarios_stats().failed,
-        writer.steps_stats().failed,
-        writer.steps_stats().skipped,
-        writer.parsing_errors(),
-    );
 }

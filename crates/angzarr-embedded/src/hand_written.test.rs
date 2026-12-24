@@ -641,7 +641,6 @@ impl CommandHandlerCoordinatorService for BankCoordinator {
         record(crate::v1::ReferenceBook) -> Accepted,
         handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
         record_sync(angzarr_proto_transport_distributed::v1::RecordSyncRequest) -> angzarr_proto_transport_distributed::v1::AcceptedSync,
-        handle_async(CommandBook) -> (),
     }
 }
 
@@ -932,8 +931,6 @@ impl CommandHandlerService for PlayerChild {
                         value: Default::default(),
                     }],
                     state: None,
-                    outputs: Vec::new(),
-                    causes: Vec::new(),
                 })),
                 rules_version: "player-1".to_string(),
             })

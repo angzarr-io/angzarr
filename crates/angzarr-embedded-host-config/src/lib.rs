@@ -111,9 +111,8 @@
 //!   which this schema cannot know: angzarr-embedded-host checks it. Where a
 //!   component runs is its language's to say ([`Language::placement`]).
 //!
-//! A component's `kind` is required, with no default: `aggregate` (an
-//! aggregate or a process manager; a child serves
-//! `CommandHandlerService`), `policy` (`PolicyService`), `projector`
+//! A component's `kind` is required, with no default: `aggregate` (a
+//! child serves `CommandHandlerService`), `policy` (`PolicyService`), `projector`
 //! (`ProjectorService`) or `upcaster` (an upcaster, naming the aggregate it
 //! `upcasts`; a child is a sidecar, decision 14.39, serving
 //! `UpcasterService` and gRPC health).
@@ -253,10 +252,9 @@ impl Default for RetryConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HandlersConfig {
-    /// What an event handler (a projector, a policy, a process manager)
-    /// does once its own failure is dead-lettered: `skip` it, `park` its
-    /// stream (the default) or `halt` the handler. The kernel's
-    /// `OnHandlerFailure`.
+    /// What an event handler (a projector, a policy) does once its own failure
+    /// is dead-lettered: `skip` it, `park` its stream (the default) or `halt`
+    /// the handler. The kernel's `OnHandlerFailure`.
     pub on_handler_failure: OnFailure,
     /// How many streams one handler may park: a failure that would park
     /// one more halts it. 100 by default; at least 1 (0 is refused when
@@ -362,8 +360,7 @@ fn inherits() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct ComponentConfig {
     /// The component's name. An in-process aggregate's is its component name
-    /// (decision 14.50): an aggregate's own name, a process manager's `pmg-`
-    /// and its aggregate. A remote aggregate is registered as the aggregate this
+    /// (decision 14.50): its own name. A remote aggregate is registered as the aggregate this
     /// names.
     pub name: String,
     /// The language it is written in: one of the languages the application
@@ -413,7 +410,7 @@ pub struct ComponentConfig {
     /// An event handler's own failure setting's mode (decision 14.163:
     /// every event handler has its own): `skip`, `park` or `halt`, in
     /// place of `handlers.on_handler_failure`; unset, that. Read for an
-    /// event handler (a policy, a projector, a process manager) alone.
+    /// event handler (a policy, a projector) alone.
     #[serde(default)]
     pub on_handler_failure: Option<OnFailure>,
     /// An event handler's own park bound, in place of
@@ -455,8 +452,7 @@ impl Expose {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentKindConfig {
-    /// An aggregate or a process manager (`CommandHandlerService`); which,
-    /// its descriptor says.
+    /// An aggregate (`CommandHandlerService`).
     Aggregate,
     /// A policy (`PolicyService`).
     Policy,

@@ -15,6 +15,7 @@ use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::angzarr_router::cpb::Output;
 use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
+use angzarr_embedded::markup::RefusedBy;
 use angzarr_embedded::testing::Attended;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::{
@@ -70,10 +71,15 @@ fn hold_refused(cents: i64, refusal: Any) -> Refused {
     Refused::new(command, refusal, trigger(), EventMeta::default())
 }
 
+/// The wallet's own refusal, as `refused` holds it.
+fn by(refused: &Refused) -> RefusedBy {
+    RefusedBy::ByBusiness(refused.refusal_object().clone())
+}
+
 /// The callback's answer to `refused`, its command and refusal read as
 /// the generated choices the policy declares, as the outputs it sends.
 fn answer(refused: &Refused) -> Result<Vec<Output>, Bug> {
-    let (command, refusal) = BuyInWalletPolicyRefusal::read(refused)?;
+    let (command, refusal) = BuyInWalletPolicyRefusal::read(refused, &by(refused))?;
     let outputs = DefaultBuyInWalletPolicy.refused(command, refusal, refused)?;
     Ok(outputs.into_outputs().expect("every root derived"))
 }
@@ -97,7 +103,7 @@ fn lost(short: i64) -> Vec<Output> {
 fn the_refused_callback_answers_the_sources_own_fact() {
     let refused = hold_refused(30, any(InsufficientFunds { short: 20 }));
     assert_eq!(
-        BuyInWalletPolicyRefusal::read(&refused),
+        BuyInWalletPolicyRefusal::read(&refused, &by(&refused)),
         Ok((
             BuyInWalletPolicyCommand::Hold(Hold {
                 cents: 30,

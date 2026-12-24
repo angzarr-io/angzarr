@@ -1,9 +1,8 @@
-//! The reactors fixture's orders aggregate on angzarr-embedded: its wire
-//! types, domain layer, adapters, descriptors and register() generated
-//! from its proto alone, its implementation the scaffold's, bodies
-//! written. Its wire types and domain layer are public: the process
-//! manager's and the projector's crates name its events and inputs there,
-//! and nothing else of this crate.
+//! The reactors fixture's orders aggregate on angzarr-embedded: its wire types,
+//! domain layer, adapters, descriptors and register() generated from its proto
+//! alone, its implementation the scaffold's, bodies written. Its wire types and
+//! domain layer are public: the projector's crate names its events there, and
+//! nothing else of this crate.
 
 pub mod wire {
     include!(concat!(env!("OUT_DIR"), "/reactors.orders.v1.rs"));

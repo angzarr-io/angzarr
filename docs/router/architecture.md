@@ -27,13 +27,12 @@ write around each call.
 | folds the starting state it is delivered and every page, in order | loads the snapshot, drops the pages it covers, decides when to write one (14.40) |
 | runs the handler's `Emit` to its end as one decision, with no step cap (14.104) | appends the decision's events at the head it loaded, re-running a lost race on the new head (14.92) |
 | answers the state after every input, with the build's rules version | stamps the events' meta and the snapshot's sequence and rules version |
-| — | admits an input: deduplication, a process manager's start rule by `starting_types`; judges a command's expected sequence, a client's or an event handler's, by its conflict mode, a mismatch ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (14.122) |
+| — | admits an input: deduplication; judges a command's expected sequence, a client's or an event handler's, by its conflict mode, a mismatch ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (14.122) |
 | answers `Describe` with the descriptor it was given, unchanged | validates the descriptor angzarr-cli generated |
 | answers a refusal as an OK answer carrying the typed object (14.124), a failure as a status and a reason key with its args | owns its own keys, and classifies every status (14.37's four classes) |
 | answers a policy's outputs for every event of the book, as business code returned them, each naming its cause's sequence | addresses, stamps and checks each output, and delivers it |
 | runs the policy's one refusal callback, or answers `NO_REFUSAL_HANDLER` | reads the refusal off the target's refused answer, calls HandleRefusal, delivers the fact to the trigger's stream |
-| runs a process manager's reaction and refusal callback over its state, answering its events, state and outputs (14.118) | keys it on the correlation id, appends its events, delivers its outputs |
-| — | serves the client verbs (`HandleAsync`, `HandleSync`, `RecordSync`), `Subscribe` and `ListStreams` |
+| — | serves the client verbs (`HandleSync`, `RecordSync`), `Subscribe` and `ListStreams` |
 | answers an upcaster's rules keyed by sequence or `NoSequence` | calls the sidecar on every read path |
 | — | builds every delivery well formed (no envelope guards in the router) |
 
@@ -57,10 +56,6 @@ fully-qualified type name.
   the deliberate `Bug::from_error` / `.bug()` for a std error), the rules
   version (`with_rules_version`), and the step-idempotence test helpers
   (`check_step_idempotent`, `check_fact_step_idempotent`).
-- `ProcessManagerDispatch<S>`: a process manager, an event handler with
-  its own state (14.118): reactions (`on_event`) and refusal callbacks
-  (`on_refused`) over its state, each answering a `Reaction` of its own
-  events and its outputs.
 - `PolicyDispatch`: its `sends`, reactions (`on_event`,
   each naming its event's aggregate; its input aggregates are those, decision
   14.118), answering `policy::command` and `policy::fact` outputs)
@@ -104,7 +99,6 @@ fully-qualified type name.
 | Emit | Every handler returns an `Emit` (14.104): its events are folded at the sequences they will get, with the meta the coordinator will stamp, before its continuation runs on the state; every step's events are answered in order as one list. A refusal or a bug from any step fails it all. There is no step cap; `check_step_idempotent` runs a step twice and names what the second run emitted |
 | Answers | A business outcome is an OK answer (14.124). `HandleResponse` is `Accepted { events, state }` (the events payloads only, the state the codec's encoding of the state after them, none without a codec) or `refused`, the typed refusal object packed as business code returned it, beside `rules_version`; `RecordResponse` is `accepted` only. A status answers only what has no business answer: a bug, a panic, a type nothing handles. A fact's handling never refuses: a refusal from a fact handler is answered as the bug it is, keyed by the refusal's type |
 | Policy | React runs over every page of the book it is handed, in order; an undeclared type or a meta-event answers nothing (C-0051). Its outputs are a root, a payload in the arm of their kind (14.91) and the sequence of the event that caused each (`cause`), as business code returned them (C-0690, C-0783). A handler sees each event's cover, sequence and metadata. HandleRefusal runs the one refusal callback with the refused command's payload and the typed refusal, the trigger page the command's provenance names and the command as context, answering the fact's payload alone; a refusal it does not handle is a bug (C-0854); with no callback, `ANGZARR_REASON_NO_REFUSAL_HANDLER` naming the refused command's type URL |
-| Process manager | React folds the process manager's history, then runs its reaction for each page of the events it is handed over the state so far, folding the reaction's own events in; it answers those events, the state after them, the outputs (each naming the page that caused it) and the rules version (14.118). HandleRefusal runs its refusal callback over its state, answering the same shape, its outputs caused by the trigger page |
 | Projector | Folds every page of one stream's run into one projection instance, each fold seeing the cover and the page's sequence; undeclared aggregates fold nothing (C-0032); unmatched types and meta-events are skipped (a WARN for an unmatched type); the answer is the finish step's projection payload, none without one. A failing fold is named as a state fold's is, with the projection type as `state_type_url` |
 | Upcaster | Each payload brought through every rule its type reaches, each rule at most once along its path; a split rule answers one stored event's parts, keyed (n, 0..k) in order with the count on (n, 0), each part brought on through its own type's rules (14.123); a stream's pages answered keyed by their sequence (a page with no event goes unanswered), a lone payload keyed `NoSequence`, which cannot split (14.96, 14.97); a failing rule, a split into no parts and a split of a lone payload fail the request as a bug |
 | Describe | `Router::component_descriptor` answers the `ComponentDescriptor` the router was given (angzarr-cli generates it at build time), unchanged, and none when given none |

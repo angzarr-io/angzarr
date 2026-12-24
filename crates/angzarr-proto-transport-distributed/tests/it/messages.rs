@@ -8,8 +8,9 @@
 //! 14.108). Field numbers are contiguous from 1 (decision 14.100).
 
 use angzarr_proto::v1::{
-    angzarr_dead_letter, AngzarrDeadLetter, CommandBook, Cover, DeliveryOutcome, Diagnostic,
-    EditionSummary, EventBook, EventRef, Projection, ReferenceBook, Sequence, Uuid,
+    angzarr_dead_letter, handler_result, AlreadyHandled, AngzarrDeadLetter, CommandBook, Cover,
+    DeliveryOutcome, Diagnostic, EditionSummary, EventBook, EventRef, HandlerResult, ReferenceBook,
+    Sequence, Uuid,
 };
 use angzarr_proto_transport_distributed::cloudevents::v1::{cloud_event, CloudEvent};
 use angzarr_proto_transport_distributed::sererr::v1::CapturedError;
@@ -20,7 +21,7 @@ use angzarr_proto_transport_distributed::v1::{
     DeadLetterEnvelope, DeadLetterRemoved, DeleteDeadLetterResponse, EndEditionRequest,
     ExecuteResponse, ForkStreamRequest, HandleSyncRequest, ListEditionsResponse,
     ListStreamsRequest, OneEdition, PayloadReference, PayloadRetrievalFailed, RecordSyncRequest,
-    StoredDeadLetter, StreamCursor, StreamFrom, SubscribeRequest,
+    StoredDeadLetter, StreamFrom, SubscribeRequest,
 };
 use prost::{Message, Name};
 
@@ -95,7 +96,7 @@ fn the_messages_are_the_transports_by_name() {
 /// Decisions 14.105, 14.121 and 14.124: a command's answer is accepted with
 /// its events and delivery, or refused with its typed refusal (an OK body,
 /// never a status); a fact's is accepted only; a sync answer adds the
-/// projections it waited for.
+/// results it waited for.
 #[test]
 fn a_command_answers_accepted_or_refused_and_a_fact_accepted_only() {
     let accepted = Accepted {
@@ -121,11 +122,9 @@ fn a_command_answers_accepted_or_refused_and_a_fact_accepted_only() {
     let sync = AcceptedSync {
         events: Some(EventBook::default()),
         delivery: DeliveryOutcome::Applied as i32,
-        projections: vec![Projection {
-            cover: Some(stream("what-if")),
-            projector: "draw-history".into(),
-            next_sequence: Some(Sequence::at(3)),
-            projection: None,
+        results: vec![HandlerResult {
+            handler: "draw-history".into(),
+            outcome: Some(handler_result::Outcome::AlreadyHandled(AlreadyHandled {})),
         }],
     };
     round_trip(&sync);
@@ -140,17 +139,16 @@ fn a_command_answers_accepted_or_refused_and_a_fact_accepted_only() {
         round_trip(&result);
         assert_eq!(tags(&result), [tag]);
     }
-    // HandleSync and RecordSync name the projectors they wait for
-    // (decision 14.107).
+    // HandleSync and RecordSync name the handlers they wait for.
     let request = HandleSyncRequest {
         command: Some(CommandBook::default()),
-        projectors: vec!["draw-history".into()],
+        handlers: vec!["draw-history".into()],
     };
     round_trip(&request);
     assert_eq!(tags(&request), [ld(1), ld(2)]);
     let request = RecordSyncRequest {
         fact: Some(ReferenceBook::default()),
-        projectors: vec!["draw-history".into()],
+        handlers: vec!["draw-history".into()],
     };
     round_trip(&request);
     assert_eq!(tags(&request), [ld(1), ld(2)]);
@@ -267,24 +265,18 @@ fn a_correlation_query_tells_main_from_an_empty_edition() {
 }
 
 #[test]
-fn a_subscription_targets_a_stream_a_correlation_or_an_aggregate_and_resumes_per_stream() {
-    // Decisions 14.105, 14.106 and 14.128: per-stream catch-up, an
-    // inclusive start, no store-wide position; an aggregate target is the
-    // broker-free fallback's (C1).
+fn a_subscription_targets_a_stream_a_correlation_or_an_aggregate_and_names_no_start() {
+    // Decisions 14.105, 14.128 and 14.202: live only; an aggregate target
+    // is the broker-free fallback's (C1).
     let from = SubscribeRequest {
         target: Some(subscribe_request::Target::Stream(StreamFrom {
             cover: Some(stream("what-if")),
-            from_sequence: Some(Sequence::at(4)),
         })),
     };
     round_trip(&from);
     let correlation = SubscribeRequest {
         target: Some(subscribe_request::Target::Correlation(CorrelationFrom {
             correlation_id: Some(uuid(0xc0)),
-            seen: vec![StreamCursor {
-                cover: Some(stream("what-if")),
-                next_sequence: Some(Sequence::at(7)),
-            }],
             edition: Some("what-if".into()),
         })),
     };
@@ -292,7 +284,6 @@ fn a_subscription_targets_a_stream_a_correlation_or_an_aggregate_and_resumes_per
     let aggregate = SubscribeRequest {
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
             aggregate: "lists".into(),
-            seen: vec![StreamCursor::default()],
             edition: None,
         })),
     };
@@ -300,14 +291,6 @@ fn a_subscription_targets_a_stream_a_correlation_or_an_aggregate_and_resumes_per
     assert_eq!(tags(&from), [ld(1)]);
     assert_eq!(tags(&correlation), [ld(2)]);
     assert_eq!(tags(&aggregate), [ld(3)]);
-    assert_eq!(
-        StreamCursor {
-            cover: None,
-            next_sequence: Some(Sequence::at(7))
-        }
-        .encode_to_vec(),
-        [ld(2), 2, varint(1), 7]
-    );
 }
 
 /// Decision 14.128: ListStreams filters by aggregate, unset listing every

@@ -2,10 +2,7 @@
 //! of events, HandleRefusal one refusal of a command it sent (decision 14.118;
 //! docs/design/policies.md §6).
 //!
-//! A policy may read events of several aggregates: its sources are the
-//! aggregates of the events it names (decision 14.118; the descriptor's
-//! `input_aggregates`), each event registered with the aggregate that records
-//! it. A policy holds NO state and rebuilds nothing. React is handed ONE
+//! A policy holds NO state and rebuilds nothing. React is handed ONE
 //! stream's EventBook of one or more pages (decision 14.118): each page of a
 //! declared event type answers its outputs, an undeclared one nothing
 //! (C-0051, C-0710). An output is a Cover naming the destination stream's
@@ -19,7 +16,7 @@
 //!
 //! Refusals take ONE path through ONE callback per policy (decision 14.89,
 //! [`PolicyDispatch::on_refused`]): it takes the refused command's payload
-//! and the destination's typed refusal, and answers as React does
+//! and what came back of it ([`Refused`]), and answers as React does
 //! (decision 14.140): outputs, commands or facts, to any aggregate its sends
 //! lists (a compensation back to the source among them), or a bug for a
 //! refusal it does not handle. There is no
@@ -34,6 +31,7 @@ use crate::context::refusal_context;
 use crate::cpb;
 use crate::error::{call_handler, CodedError, HandlerError};
 use crate::pb;
+use crate::pb::refused_command::Answer;
 use crate::{no_refusal_handler, PageContext};
 
 /// The kernel's [`caused_by`], which names the cause of a policy's
@@ -82,14 +80,41 @@ pub fn fact(root: Option<pb::Uuid>, payload: Any) -> cpb::Output {
     to_root(root, cpb::output::Body::Fact(payload))
 }
 
-/// The policy's ONE refusal callback (decision 14.89): the refused
-/// command's payload (one of the commands it sends), the destination's
-/// typed refusal, packed, and the context; answers as React does (decision
-/// 14.140), its outputs built with [`command`] and [`fact`], each for any
-/// aggregate the policy's sends lists, or a bug for a refusal it does not
-/// handle. The router names their cause.
+/// What came back of a command a policy sent (decision 14.196): exactly
+/// one of the two ways a sent command can end without being done.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refused {
+    /// The destination's business refused it: its typed refusal, packed.
+    ByBusiness(Any),
+    /// The destination's stream has moved past the sequence the command
+    /// stated it expected.
+    Moved {
+        expected: pb::Sequence,
+        actual: pb::Sequence,
+    },
+}
+
+impl Refused {
+    /// What `refused` says came back.
+    fn of(refused: &pb::RefusedCommand) -> Refused {
+        match &refused.answer {
+            Some(Answer::Moved(pb::TargetMoved { expected, actual })) => Refused::Moved {
+                expected: expected.unwrap_or_default(),
+                actual: actual.unwrap_or_default(),
+            },
+            Some(Answer::Refusal(refusal)) => Refused::ByBusiness(refusal.clone()),
+            None => Refused::ByBusiness(Any::default()),
+        }
+    }
+}
+
+/// The policy's ONE refusal callback (decision 14.89): the refused command's
+/// payload (one of the commands it sends), what came back of it and the
+/// context; answers as React does (decision 14.140), its outputs built with
+/// [`command`] and [`fact`], each for any aggregate the policy's sends lists,
+/// or a bug for a refusal it does not handle. The router names their cause.
 pub type RefusalFn = Box<
-    dyn for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
+    dyn for<'a> Fn(&Any, &Refused, &RefusalContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
         + Send
         + Sync,
 >;
@@ -152,7 +177,11 @@ impl PolicyDispatch {
     /// sent reaches it.
     pub fn on_refused(
         mut self,
-        thunk: impl for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
+        thunk: impl for<'a> Fn(
+                &Any,
+                &Refused,
+                &RefusalContext<'a>,
+            ) -> Result<Vec<cpb::Output>, HandlerError>
             + Send
             + Sync
             + 'static,
@@ -213,16 +242,14 @@ impl PolicyDispatch {
     }
 
     /// `PolicyService.HandleRefusal`: the policy's one refusal callback run on
-    /// the refused command's payload and the destination's refusal, its
-    /// answer React's (decision 14.140): its outputs, as business code
-    /// returned them, in order, each caused by the trigger event: the
-    /// coordinator checks, addresses, identifies and delivers them. A failing callback, or one
+    /// the refused command's payload and what came back of it, its answer
+    /// React's (decision 14.140): its outputs, as business code returned them,
+    /// in order, each caused by the trigger event: the coordinator checks,
+    /// addresses, identifies and delivers them. A failing callback, or one
     /// answering a bug for a refusal it does not handle, is a policy bug
-    /// (dead-lettered and alerted; C-0854). With no callback (a policy
-    /// written by hand), ANGZARR_REASON_NO_REFUSAL_HANDLER naming the
-    /// refused command's type URL (C-0670), as for a command whose target
-    /// moved: a policy states no expected sequence, so it has no callback
-    /// for one (decision 14.196).
+    /// (dead-lettered and alerted; C-0854). With no callback (a policy written
+    /// by hand), ANGZARR_REASON_NO_REFUSAL_HANDLER naming the refused command's
+    /// type URL (C-0670).
     pub fn handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
@@ -235,12 +262,11 @@ impl PolicyDispatch {
             .as_ref()
             .and_then(|page| page.payload.as_ref())
             .unwrap_or(&untyped);
-        let Some(refused) = self.refused.as_ref().filter(|_| req.moved.is_none()) else {
+        let Some(refused) = &self.refused else {
             return Err(no_refusal_handler(command));
         };
-        let refusal = req.refusal.as_ref().unwrap_or(&untyped);
         let context = refusal_context(req.trigger.as_ref(), sent);
-        let outputs = call_handler(|| refused(command, refusal, &context))?;
+        let outputs = call_handler(|| refused(command, &Refused::of(req), &context))?;
         Ok(cpb::HandleRefusalResponse {
             outputs: caused_by(outputs, context.trigger.sequence),
             state: None,

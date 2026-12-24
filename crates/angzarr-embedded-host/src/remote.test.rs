@@ -667,8 +667,6 @@ async fn every_call_of_every_remote_component_hands_on_its_deadline() {
     let aggregate = RemoteCommandHandler::new(name(), Default::default(), link(), timed(LONG));
     let _ = aggregate.handle(&Default::default(), within).await;
     let _ = aggregate.record(&Default::default(), within).await;
-    let pm = RemoteProcessManagerHandler::new(name(), Default::default(), link(), timed(LONG));
-    let _ = pm.record(&Default::default(), within).await;
     let policy = RemotePolicyHandler::new(name(), Default::default(), link(), timed(LONG));
     let _ = policy.react(&Default::default(), within).await;
     let _ = policy.handle_refusal(&Default::default(), within).await;
@@ -683,7 +681,6 @@ async fn every_call_of_every_remote_component_hands_on_its_deadline() {
 
     let made = [
         "handle",
-        "record",
         "record",
         "react",
         "handle_refusal",

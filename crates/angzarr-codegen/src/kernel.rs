@@ -1,10 +1,10 @@
-//! The kernel's traits, implemented by each generated adapter. The proto is
-//! the only declaration (the owner's ruling R9): what a component declares
-//! (its rules version, emits, refusals, conflict modes, roots, commuting,
-//! starting types, sources, target, sends) is its generated descriptor's,
-//! which `register` hands the kernel, never these impls. They carry only
-//! what runs: angzarr-embedded's `Aggregate`, `Routed`, `State`, `Decides`,
-//! `Ingests`, `Policy`, `ProcessManager`, `EventSource` and `AsyncProjector`.
+//! The kernel's traits, implemented by each generated adapter. The proto is the
+//! only declaration (the owner's ruling R9): what a component declares (its
+//! rules version, emits, refusals, conflict modes, roots, commuting, sources,
+//! target, sends) is its generated descriptor's, which `register` hands the
+//! kernel, never these impls. They carry only what runs: angzarr-embedded's
+//! `Aggregate`, `Routed`, `State`, `Decides`, `Ingests`, `Policy`,
+//! `EventSource` and `AsyncProjector`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -51,10 +51,9 @@ fn markup() -> TokenStream {
     quote!(#root::markup)
 }
 
-/// What an aggregate's or a process manager's adapter (`head`) implements
-/// of the kernel, each handler its inherent method of the input's snake
-/// name, each fold `interface`'s `apply_*` on the implementation it wraps,
-/// handed its page.
+/// What an aggregate's adapter (`head`) implements of the kernel, each handler
+/// its inherent method of the input's snake name, each fold `interface`'s
+/// `apply_*` on the implementation it wraps, handed its page.
 pub(crate) fn aggregate(
     component: &Component,
     head: &Head,
@@ -157,115 +156,6 @@ fn fold(component: &Component, arms: impl Iterator<Item = TokenStream>) -> Token
     }
 }
 
-/// What a process manager's adapter (`head`) implements of the kernel
-/// (decisions 14.118, 14.136): `State` as an aggregate's, its
-/// `markup::ProcessManager` (its aggregate, own events and `sources`, each
-/// the domain layer's `<Aggregate>Event` of a source, each
-/// own event folded by `interface`'s `apply_*`, each handled event decoded
-/// as its type in `handled` (as its layer names it) and handed to
-/// `interface`'s handler, and its one refusal callback, when
-/// it has one, `refused`), and its event set (`EventSource`), so a policy
-/// names it as its source.
-pub(crate) fn process_manager(
-    component: &Component,
-    head: &Head,
-    interface: &TokenStream,
-    (sources, handled): (&[TokenStream], &[TokenStream]),
-    refused: bool,
-) -> TokenStream {
-    let (root, m) = (root(), markup());
-    let event = format_ident!("{}Event", component.name);
-    let aggregate = &component.aggregate;
-    let sources = match sources {
-        [one] => quote!(#one),
-        several => quote!((#(#several,)*)),
-    };
-    let arms = component.events.iter().map(|e| {
-        let v = ident(e.name());
-        let apply = format_ident!("apply_{}", crate::common::snake(e.name()));
-        quote!(#event::#v(event) => #interface::#apply(&mut state.0, event, page),)
-    });
-    let apply = fold(component, arms);
-    let handlers = component.handles.iter().zip(handled).map(|(e, ty)| {
-        let method = format_ident!("{}", crate::scaffold::method(e.name()));
-        quote! {
-            match event.read::<#ty>() {
-                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    let answer = #interface::#method(&self.0, &event, ctx);
-                    return #m::managed_answer(answer.map_err(#m::Bug::from));
-                }
-                ::core::result::Result::Ok(::core::option::Option::None) => {}
-                ::core::result::Result::Err(error) => {
-                    return ::core::result::Result::Err(#m::IntoBug::into_bug(#m::Report::of(&error)));
-                }
-            }
-        }
-    });
-    let callback = refused.then(|| {
-        quote! {
-            fn on_refused(&self, refused: &#m::Refused, by: &#m::RefusedBy) -> ::core::result::Result<#m::Reaction, #m::Bug> {
-                #m::managed_refusal_answer(Self::refused(self, refused, by).map_err(#m::Bug::from))
-            }
-        }
-    });
-    let manager = head.implement(
-        quote!(#m::ProcessManager),
-        quote! {
-            const AGGREGATE: &'static str = #aggregate;
-            type Event = #event;
-            type Sources = #sources;
-
-            fn apply(state: &mut Self, event: &#event, page: &#m::PageContext<'_>) {
-                #apply
-            }
-
-            fn on_event(
-                &self,
-                event: &#m::Received<'_>,
-                ctx: &#m::PolicyContext,
-            ) -> ::core::result::Result<::core::option::Option<#m::Reaction>, #m::Bug> {
-                #(#handlers)*
-                let _ = (event, ctx);
-                ::core::result::Result::Ok(::core::option::Option::None)
-            }
-
-            #callback
-        },
-    );
-    let state = head.implement(
-        quote!(#root::State),
-        quote! {
-            type Anchor = <<Self as #m::Snapshots>::Anchor as #m::DomainMessage>::Wire;
-
-            fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-                #m::snapshot_wire(self)
-            }
-
-            fn restore(&mut self, anchor: Self::Anchor) -> ::core::result::Result<(), #m::Report> {
-                #m::restore_wire(self, anchor)
-            }
-        },
-    );
-    let source = head.implement(
-        quote!(#m::EventSource),
-        quote! {
-            const AGGREGATE: &'static str = #aggregate;
-
-            fn event_types() -> ::std::vec::Vec<::std::string::String> {
-                <#event as #root::Payload>::type_urls()
-                    .iter()
-                    .map(|url| #root::type_name(url).to_string())
-                    .collect()
-            }
-        },
-    );
-    quote! {
-        #state
-        #manager
-        #source
-    }
-}
-
 /// `input`'s route: its full name to its inherent handler, a command's
 /// AGGREGATE_HANDLES one handed its window first.
 fn route(input: &Input) -> TokenStream {
@@ -327,8 +217,8 @@ pub(crate) fn policy(
     });
     let callback = refused.then(|| {
         quote! {
-            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Bug> {
-                #m::refusal_answer(Self::refused(self, refused).map_err(#m::Bug::from))
+            fn on_refused(&self, refused: &#m::Refused, by: &#m::RefusedBy) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Bug> {
+                #m::refusal_answer(Self::refused(self, refused, by).map_err(#m::Bug::from))
             }
         }
     });

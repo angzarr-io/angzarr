@@ -41,8 +41,8 @@ fn test_component_names_are_the_blackjack_spec_names() {
         )
     );
     // The name is the declared one, not a formula of the kind and aggregates.
-    assert_eq!(at("BuyInState").2, "pmg-buy-in");
-    assert_eq!(at("BuyInState").1, NameKind::ProcessManager);
+    assert_eq!(at("BuyInState").2, "buy-in");
+    assert_eq!(at("BuyInState").1, NameKind::Aggregate);
     assert_eq!(at("TablePlayerPolicy").2, "policy-table-player");
     assert_eq!(at("TablePlayerPolicy").3, "");
     assert_eq!(at("WalletLedgerProjection").2, "projector-wallet-ledger");

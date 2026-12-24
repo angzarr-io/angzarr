@@ -215,10 +215,6 @@ impl Commands for Counter {
         })
     }
 
-    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), CodedError>> {
-        Box::pin(async move { self.handle(book).await.map(|_| ()) })
-    }
-
     fn handle_sync<'a>(
         &'a self,
         book: CommandBook,

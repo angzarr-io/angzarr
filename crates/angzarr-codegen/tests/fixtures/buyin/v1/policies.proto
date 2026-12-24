@@ -1,19 +1,41 @@
 syntax = "proto3";
 
-// The two policies (stateless event-to-command mappers): one per (source
+// The policies (stateless event-to-input mappers): one per (source
 // aggregate, target aggregate) pair, each on an empty marker message. Their
 // events are wired by the (event) entries on the events they consume.
 package buyin.v1;
 
 import "io/angzarr/v1/options.proto";
 
-// A buy-in holding its stake has the wallet it names capture it: a policy
-// whose source is a process manager's stream, sending a fact, so it has no
-// refusal callback.
+// Feeds the buy-in from the table: a fact, so it has no refusal callback.
+message TableBuyInPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-table-buyin"
+    policy: {sends: ["buyin.v1.RecordSeatRequested"]}
+  };
+}
+
+// Feeds the buy-in from the wallet: a fact, so it has no refusal callback.
+message WalletBuyInPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-wallet-buyin"
+    policy: {sends: ["buyin.v1.RecordHeld"]}
+  };
+}
+
+// A started buy-in has the wallet it names hold its stake; one holding it
+// has the wallet capture it. A refused Hold is told to the buy-in, its
+// source, as a fact.
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
-    policy: {sends: ["buyin.v1.CaptureHeld"]}
+    policy: {
+      sends: [
+        "buyin.v1.Hold",
+        "buyin.v1.CaptureHeld",
+        "buyin.v1.RecordHoldRefused"
+      ]
+    }
   };
 }
 

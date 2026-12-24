@@ -445,12 +445,11 @@ pub(crate) fn table<D: Aggregate>(
     .with_rules_version(rules_version)
 }
 
-/// The rebuilder of a typed state `S` whose stream stores `E`, an
-/// aggregate's or a typed process manager's: folding each event, upcast by
-/// the kernel before it is handed over, through `apply` (a tombstone puts
-/// the state back to a fresh one from `fresh`), its state's type its
-/// anchor, with the state's codec: a delivered starting state restored
-/// onto a fresh state, and the state every answer carries, as its
+/// The rebuilder of a typed state `S` whose stream stores `E`, an aggregate's:
+/// folding each event, upcast by the kernel before it is handed over, through
+/// `apply` (a tombstone puts the state back to a fresh one from `fresh`), its
+/// state's type its anchor, with the state's codec: a delivered starting state
+/// restored onto a fresh state, and the state every answer carries, as its
 /// [`State::snapshot`] offers it.
 pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
     fresh: Arc<dyn Fn() -> S + Send + Sync>,

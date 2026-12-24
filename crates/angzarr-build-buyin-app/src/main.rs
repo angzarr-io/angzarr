@@ -1,6 +1,6 @@
 //! The buy-in on angzarr-embedded: `angzarr_embedded_host::run` reads the
 //! app's angzarr.yaml and calls the generated `register`, which wires the
-//! wallet, the buy-in (a process manager) and its policy into
+//! wallet, the table, the buy-in that joins them and their policies into
 //! angzarr-embedded, which dispatches each through angzarr-router. Prints
 //! what happened, one line per fact the test checks. The App is async, on
 //! the caller's tokio runtime.
@@ -9,9 +9,7 @@ use angzarr_build_buyin_app::domain::{Deposit, JoinTable};
 use angzarr_build_buyin_app::{adapters, register};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid, event_page};
-use angzarr_embedded::{
-    Aggregate, CommandBookExt, Payload, ProcessManager, Sampled, Timestamp, pack,
-};
+use angzarr_embedded::{Aggregate, CommandBookExt, Payload, Sampled, Timestamp, pack};
 use angzarr_embedded_host::App;
 
 fn root(n: u8) -> Uuid {
@@ -28,8 +26,7 @@ fn cover<D: Aggregate>(root: Uuid) -> Cover {
     }
 }
 
-/// The id of the `n`th command of the run, and so its correlation: the
-/// root of the buy-in it starts (decision 14.136).
+/// The id of the `n`th command of the run.
 fn command_id(n: u8) -> Uuid {
     Uuid::from_bytes([0xc0 | n; 16])
 }
@@ -71,30 +68,6 @@ async fn state<D: Aggregate<State = D> + Default>(app: &App, root: Uuid) -> D {
     state
 }
 
-/// The state of the process manager `P`'s instance at `correlation`: its
-/// own events, folded.
-async fn managed<P: ProcessManager + Default>(app: &App, correlation: Uuid) -> P {
-    let mut state = P::default();
-    let stream = Cover {
-        aggregate: P::AGGREGATE.to_string(),
-        root: Some(correlation),
-        edition: None,
-    };
-    for page in app.events(&stream).await.expect("the stream reads") {
-        let Some(event_page::Body::Event(any)) = page.body.as_ref() else {
-            continue;
-        };
-        let event = P::Event::from_any(any).expect("the event decodes");
-        let at = angzarr_embedded::PageContext {
-            cover: Some(&stream),
-            sequence: page.sequence.expect("a recorded page has its sequence"),
-            meta: page.meta.as_ref(),
-        };
-        P::apply(&mut state, &event, &at);
-    }
-    state
-}
-
 /// Where the host puts its children's sockets, as the generated `main.rs`
 /// chooses: the runtime directory when it fits a socket's path, else `/tmp`.
 fn socket_dir() -> std::path::PathBuf {
@@ -128,39 +101,36 @@ async fn main() {
     let wallet = state::<adapters::Wallet>(&app, root(1)).await;
     println!("wallet balance={} held={}", wallet.balance(), wallet.held());
 
-    // The buy-in, started by the table's SeatRequested, sends the wallet it
-    // names its Hold; the wallet's Held is recorded by the buy-in as BuyInHeld,
-    // which BuyInWallet translates into the wallet's CaptureHeld.
-    let join = |cents| JoinTable {
+    // The table's SeatRequested starts the buy-in (TableBuyIn), whose
+    // BuyInStarted has the wallet it names hold the stake (BuyInWallet); the
+    // wallet's Held is told to the buy-in (WalletBuyIn), whose BuyInHeld has
+    // the wallet capture it.
+    let join = |cents, buy_in| JoinTable {
         wallet: root(1).value.to_vec(),
         cents,
+        buy_in: root(buy_in).value.to_vec(),
     };
-    send::<adapters::Table, _>(&app, 2, root(2), join(30)).await;
+    send::<adapters::Table, _>(&app, 2, root(2), join(30, 3)).await;
     let wallet = state::<adapters::Wallet>(&app, root(1)).await;
     println!("wallet balance={} held={}", wallet.balance(), wallet.held());
     let table = state::<adapters::Table>(&app, root(2)).await;
     println!("table seated={}", table.seated());
-    let buy_in = managed::<adapters::BuyIn>(&app, command_id(2)).await;
+    let buy_in = state::<adapters::BuyIn>(&app, root(3)).await;
     println!("buyin held={} failed={}", buy_in.held(), buy_in.failed());
 
-    // A refusal: the wallet refuses the buy-in's Hold (InsufficientFunds),
-    // records nothing, and the buy-in's refusal callback records its failure
-    // and sends the wallet RecordBuyInRefused.
-    send::<adapters::Table, _>(&app, 3, root(2), join(500)).await;
+    // A refusal: the wallet refuses the Hold (InsufficientFunds), recording
+    // nothing, and BuyInWallet's refusal callback tells the buy-in, which
+    // records its failure.
+    send::<adapters::Table, _>(&app, 3, root(2), join(500, 4)).await;
     let wallet = state::<adapters::Wallet>(&app, root(1)).await;
-    println!(
-        "wallet balance={} held={} refusals={}",
-        wallet.balance(),
-        wallet.held(),
-        wallet.refusals()
-    );
-    let buy_in = managed::<adapters::BuyIn>(&app, command_id(3)).await;
+    println!("wallet balance={} held={}", wallet.balance(), wallet.held());
+    let buy_in = state::<adapters::BuyIn>(&app, root(4)).await;
     println!("buyin held={} failed={}", buy_in.held(), buy_in.failed());
 
     // A policy's refusal: the table, holding one player, refuses the next
     // seat (TableFull); WalletTable's refusal callback refunds the wallet.
     send::<adapters::Wallet, _>(&app, 4, root(1), Deposit { cents: 100 }).await;
-    send::<adapters::Table, _>(&app, 5, root(2), join(40)).await;
+    send::<adapters::Table, _>(&app, 5, root(2), join(40, 5)).await;
     let wallet = state::<adapters::Wallet>(&app, root(1)).await;
     println!("wallet balance={} held={}", wallet.balance(), wallet.held());
     let table = state::<adapters::Table>(&app, root(2)).await;

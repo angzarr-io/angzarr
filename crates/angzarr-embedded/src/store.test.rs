@@ -1,6 +1,5 @@
 //! [`step_write`]: the one rule every reader's position write follows when
-//! the store refuses it, so a policy, a process manager and the bus's
-//! tombstone all agree on when a step is done.
+//! the store refuses it, so a policy and a projector agree on when a step is done.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -47,6 +46,17 @@ fn advance(account: &Cover, held: u64, next: u64) -> Advance<'_> {
         next,
         unfinished: false,
     }
+}
+
+/// `advance`'s mark alone, as `READER`'s step write.
+async fn step_mark(store: &MemoryStore, advance: &Advance<'_>) -> Result<Stepped, StoreError> {
+    let marks = [advance.mark()?];
+    step_write(store, Write::marks(advance.handler, &marks)).await
+}
+
+/// A step offering no state.
+fn no_state() -> StepState<'static> {
+    crate::SnapshotPolicy::default().judged("account", None, None)
 }
 
 /// A dead letter of `READER`'s about account 1 at `sequence`.
@@ -128,84 +138,6 @@ fn a_covered_steps_dead_letters_are_kept() {
     let kept = crate::testing::block_on_ready(store.dead_letters(stream)).unwrap();
     assert_eq!(kept, letters, "the step's letter kept");
     assert_eq!(position(&store), 2);
-}
-
-/// A write with no mark is never covered: its refusal (a process manager's
-/// events at a length another write moved) is the caller's to retry.
-#[test]
-fn a_write_with_no_mark_is_never_covered() {
-    let store = store_at(0);
-    let account = cover("account", 1);
-    let stream = StreamRef::try_from(&account).unwrap();
-    let pages = crate::toys::pages(&store, &account);
-    let write = Write::append("account", stream, 0, &pages[..1]);
-    let refused = crate::testing::block_on_ready(step_write(&store, write)).unwrap_err();
-    assert!(
-        matches!(refused, StoreError::Conflict { .. }),
-        "{refused:?}"
-    );
-}
-
-/// A process manager's write appends at the length it read and moves its
-/// position; the store refuses the append first. When another instance
-/// already moved the position past this step it did the step whole:
-/// covered, the step's letters kept, nothing of it appended. The failure
-/// mode: the Conflict handed back, so the manager's business code runs
-/// again on the new head only to find the step covered there.
-#[test]
-fn a_stale_append_whose_mark_another_instance_moved_past_is_covered() {
-    let store = store_at(1);
-    let account = cover("account", 1);
-    let stream = StreamRef::try_from(&account).unwrap();
-    let pages = crate::toys::pages(&store, &account);
-    let marks = [advance(&account, 0, 1).mark().unwrap()];
-    let letters = [letter(0)];
-    let write = Write {
-        events: Some(Append {
-            stream,
-            expected: 0,
-            pages: &pages[..1],
-            snapshot: None,
-        }),
-        marks: &marks,
-        dead_letters: &letters,
-        ..Write::by(READER)
-    };
-    let stepped = crate::testing::block_on_ready(step_write(&store, write)).unwrap();
-    assert!(matches!(stepped, Stepped::Covered), "{stepped:?}");
-    let kept = crate::testing::block_on_ready(store.dead_letters(stream)).unwrap();
-    assert_eq!(kept, letters, "the step's letter kept");
-    let after = crate::toys::pages(&store, &account);
-    assert_eq!(after, pages, "nothing appended");
-    assert_eq!(position(&store), 1);
-}
-
-/// A stale append whose position nobody moved past this step is a race
-/// the step has yet to win: the Conflict is the caller's, to re-read and
-/// run again. Covering it would lose the step.
-#[test]
-fn a_stale_append_whose_mark_nobody_moved_is_refused() {
-    let store = store_at(0);
-    let account = cover("account", 1);
-    let stream = StreamRef::try_from(&account).unwrap();
-    let pages = crate::toys::pages(&store, &account);
-    let marks = [advance(&account, 0, 1).mark().unwrap()];
-    let write = Write {
-        events: Some(Append {
-            stream,
-            expected: 0,
-            pages: &pages[..1],
-            snapshot: None,
-        }),
-        marks: &marks,
-        ..Write::by(READER)
-    };
-    let refused = crate::testing::block_on_ready(step_write(&store, write)).unwrap_err();
-    assert!(
-        matches!(refused, StoreError::Conflict { .. }),
-        "{refused:?}"
-    );
-    assert_eq!(position(&store), 0, "nothing of the step's landed");
 }
 
 /// Another reader of account 1, beside [`READER`].
@@ -314,7 +246,6 @@ fn logged_step<T>(
 }
 
 const POSITION_MOVED: &str = "angzarr-ports-store-position-moved";
-const CONFLICT: &str = "angzarr-ports-store-conflict";
 const STATE_MOVED: &str = "angzarr-ports-store-reactor-state-moved";
 
 /// The owner's ruling: a write refused for contention is logged at warn.
@@ -343,48 +274,6 @@ fn an_answered_mark_refusal_is_logged_at_warn() {
     assert!(stepped.is_err(), "{stepped:?}");
     let answered =
         crate::toys::Contended::warned(READER, &account, (0, 1), POSITION_MOVED, "answered");
-    assert_eq!(logged, [answered]);
-}
-
-/// A stale append another instance covered (a process manager's step done
-/// by another process) is logged at warn as covered, naming the stream
-/// appended to and the length it expected.
-#[test]
-fn a_covered_stale_append_is_logged_at_warn() {
-    let store = store_at(1);
-    let account = cover("account", 1);
-    let stream = StreamRef::try_from(&account).unwrap();
-    let pages = crate::toys::pages(&store, &account);
-    let marks = [advance(&account, 0, 1).mark().unwrap()];
-    let write = Write {
-        events: Some(Append {
-            stream,
-            expected: 0,
-            pages: &pages[..1],
-            snapshot: None,
-        }),
-        marks: &marks,
-        ..Write::by(READER)
-    };
-    let (stepped, logged) = logged_step(step_write(&store, write));
-    assert!(matches!(stepped, Ok(Stepped::Covered)), "{stepped:?}");
-    let covered = crate::toys::Contended::warned(READER, &account, (0, 2), CONFLICT, "covered");
-    assert_eq!(logged, [covered]);
-}
-
-/// A stale append nobody covered is answered to the caller, which runs it
-/// again under the race re-run cap: logged at warn as answered.
-#[test]
-fn an_answered_stale_append_is_logged_at_warn() {
-    let store = store_at(0);
-    let account = cover("account", 1);
-    let stream = StreamRef::try_from(&account).unwrap();
-    let pages = crate::toys::pages(&store, &account);
-    let write = Write::append("account", stream, 0, &pages[..1]);
-    let (stepped, logged) = logged_step(step_write(&store, write));
-    assert!(stepped.is_err(), "{stepped:?}");
-    let answered =
-        crate::toys::Contended::warned("account", &account, (0, 2), CONFLICT, "answered");
     assert_eq!(logged, [answered]);
 }
 
@@ -598,7 +487,7 @@ fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothin
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
     let mut write =
-        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, StepState::NONE), &[])));
+        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()), &[])));
     assert!(poll_once(write.as_mut()).is_pending(), "its backoff waited");
     assert_eq!(
         crate::toys::pages(&store, &account),
@@ -639,7 +528,7 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
     let mut write =
-        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, StepState::NONE), &[])));
+        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()), &[])));
     for attempt in 1..=2 {
         assert!(
             poll_once(write.as_mut()).is_pending(),
@@ -705,7 +594,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
         &letters,
         Some(publishing(&broker, retry, &wait, &metrics)),
     );
-    let write = std::pin::pin!(port.write(&account, 0, (&pages, StepState::NONE), &[]));
+    let write = std::pin::pin!(port.write(&account, 0, (&pages, no_state()), &[]));
     let (answered, pending) = released(write, &wait);
     assert!(answered.is_ok(), "{answered:?}");
     assert_eq!(pending, 3, "one wait per retry");
@@ -734,7 +623,7 @@ fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
     let mut write =
-        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, StepState::NONE), &[])));
+        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()), &[])));
     let Poll::Ready(answered) = poll_once(write.as_mut()) else {
         panic!("published at once");
     };
@@ -743,35 +632,4 @@ fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
     assert_eq!(wait.asked(), [], "no wait");
     assert_eq!(logged.of(crate::log::PUBLISH), [], "nothing reported");
     assert_eq!(metrics.measures(), [], "nothing counted");
-}
-
-/// A process manager's step writes its events through a write of its own
-/// ([`StorePort::write_managed`]): its publish is retried and, given up,
-/// reported once as a command's is, or a process manager's events would
-/// go unpublished with no trace.
-#[test]
-fn a_process_managers_publish_given_up_is_reported_once() {
-    let (store, account, pages) = committing();
-    let (broker, wait, metrics) = (
-        Broker::failing(usize::MAX),
-        Released::drawing(0.5),
-        Recorder::new(),
-    );
-    let log = crate::MemoryDeadLetters::new();
-    let letters = CallLetters::new(&log, None);
-    let publish = publishing(&broker, two_retries(), &wait, &metrics);
-    let mut port = StorePort::new(&store, &letters, Some(publish));
-    let logged = crate::testing::Logged::new();
-    let managed = port.write_managed(
-        READER,
-        (&account, 0, &pages, StepState::NONE),
-        None,
-        (&[], &[]),
-    );
-    let write = std::pin::pin!(logged.during(managed));
-    let (stepped, pending) = released(write, &wait);
-    assert!(matches!(stepped, Ok(Stepped::Landed)), "{stepped:?}");
-    assert_eq!((broker.tried(), pending), (3, 2), "tried at the cap");
-    assert_eq!(logged.of(crate::log::PUBLISH).len(), 1, "reported once");
-    assert_eq!(metrics.publish_failures("account", BrokerDown::CODE), 1);
 }

@@ -7,10 +7,9 @@ use super::payload::Payload;
 use angzarr_router::PageContext;
 
 /// An aggregate's state: a domain type, registered as its component's anchor
-/// ([`State::Anchor`]): an aggregate's or a process manager's anchor is
-/// its event-sourced state (docs/design/component-options.md §1), so the
-/// anchor's full name is the state type its descriptor registers, and what
-/// a snapshot of it holds.
+/// ([`State::Anchor`]): an aggregate's anchor is its event-sourced state
+/// (docs/design/component-options.md §1), so the anchor's full name is the
+/// state type its descriptor registers, and what a snapshot of it holds.
 ///
 /// Snapshots are a framework optimisation, never business data
 /// (docs/design/snapshots.md). An aggregate is snapshotted only if its
@@ -108,8 +107,7 @@ impl Diagnostic for NotSnapshotted {
 /// - everything `'static` and `Send`.
 /// - **Declared by its proto, never its Rust** (ruling R9): its rules
 ///   version, its commands' and facts' `emits`, `refuses`, conflict modes
-///   and roots, its events' commuting and a process manager's starting
-///   types are its generated descriptor's, which it is registered with
+///   and roots, and its events' commuting are its generated descriptor's, which it is registered with
 ///   ([`Registry::aggregate`](super::Registry::aggregate),
 ///   [`Registry::register`](super::Registry::register)). [`Aggregate::NAME`]
 ///   is the type's key, held to the descriptor's.

@@ -42,7 +42,9 @@ const FILES: &[&str] = &[
     "default_buy_in.rs",
     "default_buy_in_wallet_policy.rs",
     "default_table.rs",
+    "default_table_buy_in_policy.rs",
     "default_wallet.rs",
+    "default_wallet_buy_in_policy.rs",
     "default_wallet_table_policy.rs",
 ];
 
@@ -115,10 +117,8 @@ fn test_scaffold_into_never_overwrites_a_users_file_and_reports_what_it_lacks() 
         [
             "deposit",
             "hold",
-            "record_buy_in_refused",
             "capture_held",
             "refund_captured",
-            "apply_buy_in_refusal_recorded",
             "apply_deposited",
             "apply_held",
             "apply_captured",

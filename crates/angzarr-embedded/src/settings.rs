@@ -144,11 +144,10 @@ impl Settings {
         self
     }
 
-    /// Holds the latest state of each aggregate and process manager stream
-    /// it steps in `cache`, in snapshot form, so the next step on the
-    /// stream reads only the events after it ([`StateCache`]; decision
-    /// 14.166): filled on demand, within the byte budget the host gave it.
-    /// None unless given.
+    /// Holds the latest state of each aggregate stream it steps in `cache`, in
+    /// snapshot form, so the next step on the stream reads only the events
+    /// after it ([`StateCache`]; decision 14.166): filled on demand, within the
+    /// byte budget the host gave it. None unless given.
     pub fn state_cache(mut self, cache: StateCache) -> Settings {
         self.cache = Some(cache);
         self

@@ -126,7 +126,6 @@ macro_rules! service {
 service! {
     CommandHandlerCoordinatorService, CommandHandlerCall, CommandHandlerAnswer;
     Handle handle(CommandBook) -> CommandResult, on command_stream;
-    HandleAsync handle_async(CommandBook) -> (), on command_stream;
     HandleSync handle_sync(HandleSyncRequest) -> CommandSyncResult,
         on |sync: &'a HandleSyncRequest| sync.command.as_ref().and_then(command_stream);
     Record record(ReferenceBook) -> Accepted, on fact_stream;

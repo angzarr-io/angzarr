@@ -30,7 +30,6 @@ mod resolver;
 mod scaffold;
 mod spec;
 mod stand_ins;
-mod starts;
 mod state_apart;
 mod table_generation;
 mod warnings;

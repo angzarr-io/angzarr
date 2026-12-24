@@ -16,9 +16,9 @@ use coded_diagnostic::{Arg, Diagnostic};
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Misconfigured {
     /// A component named `component` (an aggregate, or a reader: a policy,
-    /// reactor, projector, process manager or ingester) is registered
-    /// already: `ANGZARR_REASON_DUPLICATE_COMPONENT`, naming it as the one
-    /// registered and the one refused.
+    /// reactor, projector or ingester) is registered already:
+    /// `ANGZARR_REASON_DUPLICATE_COMPONENT`, naming it as the one registered
+    /// and the one refused.
     DuplicateComponent { component: String },
     /// An upcaster is given for `aggregate`, which is not registered:
     /// `ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE`.
@@ -37,7 +37,7 @@ pub enum Misconfigured {
     /// `component`; the kinds are the registration's and the descriptor's
     /// to read (decision 14.157).
     DescriptorNoKind { component: String },
-    /// An aggregate or process manager naming no aggregate:
+    /// An aggregate naming no aggregate:
     /// `ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE`.
     DescriptorNoAggregate { component: String, kind: String },
     /// A component (`component`, as it is registered; `kind`, its kind)
@@ -245,7 +245,6 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
     use component_descriptor::Kind;
     match &descriptor.kind {
         Some(Kind::Aggregate(_)) => ComponentKind::Aggregate,
-        Some(Kind::ProcessManager(_)) => ComponentKind::ProcessManager,
         Some(Kind::Policy(_)) => ComponentKind::Policy,
         Some(Kind::Projector(_)) => ComponentKind::Projector,
         Some(Kind::Upcaster(_)) => ComponentKind::Upcaster,
@@ -256,13 +255,12 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
 }
 
 /// `descriptor`, held to the coordinator's rules
-/// (docs/design/component-descriptors.md §4), in order: a rules version; a
-/// kind of component dispatched to, so neither none nor the upcaster arm,
-/// a sidecar's (decision 14.155); an aggregate's or a process manager's
-/// aggregate; a policy's, a projector's and a reactor's
-/// input aggregates (decision 14.173). A state is never required: one declaring none is never
-/// snapshotted (decision 14.170). The one
-/// check every component meets: a Rust registration's descriptor as a
+/// (docs/design/component-descriptors.md §4), in order: a rules version; a kind
+/// of component dispatched to, so neither none nor the upcaster arm, a
+/// sidecar's (decision 14.155); an aggregate's aggregate; a policy's, a
+/// projector's and a reactor's input aggregates (decision 14.173). A state is
+/// never required: one declaring none is never snapshotted (decision 14.170).
+/// The one check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
 pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
     use component_descriptor::Kind;
@@ -280,7 +278,6 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             })
         }
         Some(Kind::Aggregate(a)) => &a.aggregate,
-        Some(Kind::ProcessManager(pm)) => &pm.aggregate,
         Some(Kind::Policy(policy)) => {
             if policy.input_aggregates.is_empty() {
                 return Err(Misconfigured::NoInputAggregate {

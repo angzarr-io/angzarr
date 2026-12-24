@@ -91,10 +91,6 @@ fn the_defaults_are_unimplemented_with_their_operation() {
     let endpoint = endpoint();
     let expect = |operation| Failure::Coded(Unimplemented { operation }.coded());
     assert_eq!(
-        block_on(endpoint.handle_async(book("table"))),
-        Err(expect("handle_async"))
-    );
-    assert_eq!(
         block_on(endpoint.handle_sync(book("table"), vec!["p".to_string()])),
         Err(expect("handle_sync"))
     );
@@ -132,10 +128,6 @@ fn no_commands_answers_every_input_commands_not_served() {
     assert_eq!(
         coded.args.get("aggregate").map(String::as_str),
         Some("table")
-    );
-    assert_eq!(
-        block_on(none.handle_async(book("table"))).unwrap_err(),
-        coded
     );
     assert_eq!(
         block_on(none.handle_sync(book("table"), Vec::new())).unwrap_err(),

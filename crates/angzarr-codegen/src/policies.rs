@@ -1,11 +1,10 @@
 //! A generation of policies alone (decision 14.153): the policies of an
-//! application split into one crate per aggregate, generated in a wiring
-//! crate of their own, which depends on every aggregate's crate while none
-//! of those depends on another. Each policy's two ends are references,
-//! read from their own crates' public domain layers at the paths the
-//! generation names; nothing of an aggregate, process manager or projector
-//! is generated here, and nothing is skipped: an end the descriptor set
-//! does not hold fails the generation.
+//! application split into one crate per aggregate, generated in a wiring crate
+//! of their own, which depends on every aggregate's crate while none of those
+//! depends on another. Each policy's two ends are references, read from their
+//! own crates' public domain layers at the paths the generation names; nothing
+//! of an aggregate or projector is generated here, and nothing is skipped: an
+//! end the descriptor set does not hold fails the generation.
 
 use crate::error::{CodegenError, MarkupError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind};
@@ -22,7 +21,7 @@ pub struct PolicyLayer {
     /// The module `adapters`: each policy's adapter over its
     /// implementation, `crate::default_<policy>::Default<Policy>` unless
     /// another is named, its ends named by their domain layers'
-    /// `<Aggregate>Event` and `<Aggregate>Output`.
+    /// `<Aggregate>Event`.
     pub adapters: String,
     /// Each policy's `register_<policy>(registry, implementation)` and
     /// `register(registry)`, over every policy's first implementation, with
@@ -31,16 +30,15 @@ pub struct PolicyLayer {
 }
 
 /// The policies declared in `files`, and nothing else (decision 14.153):
-/// [`PolicyLayer`]. Every aggregate and process manager the descriptor set
-/// declares (in `files` or what they import) is a reference: its types are
-/// read at its package's layer, which `domain` names (a package to the Rust
-/// path of its public domain layer, `::approvals::domain`). Aggregates,
-/// process managers and projectors in `files` are not generated, and draw
-/// no warning.
+/// [`PolicyLayer`]. Every aggregate the descriptor set declares (in `files` or
+/// what they import) is a reference: its types are read at its package's layer,
+/// which `domain` names (a package to the Rust path of its public domain layer,
+/// `::approvals::domain`). Aggregates and projectors in `files` are not
+/// generated, and draw no warning.
 ///
 /// Refused: two policies of one name, which the one wiring layer cannot
 /// hold both of ([`crate::UseError::PolicyNameTaken`]); a policy whose target or
-/// source no aggregate or process manager of the descriptor set owns
+/// source no aggregate of the descriptor set owns
 /// ([`MarkupError::UnownedAggregate`]); an end whose package `domain` names
 /// no path for ([`crate::UseError::NoDomainPath`]).
 pub fn policies(
@@ -66,8 +64,8 @@ pub fn policies(
     })
 }
 
-/// Each of `policy`'s sources owned by an aggregate or a process manager
-/// of `pool`: refused, naming the first that is not.
+/// Each of `policy`'s sources owned by an aggregate of `pool`: refused, naming
+/// the first that is not.
 fn owned_ends(policy: &Component, pool: &[Component]) -> Result<(), MarkupError> {
     match (policy.sources.iter()).find(|source| model::owner(pool, source).is_none()) {
         Some(aggregate) => Err(MarkupError::UnownedAggregate {

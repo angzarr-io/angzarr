@@ -14,12 +14,6 @@
 //!   policy's fact held and sent again, and one refused because its
 //!   edition ended, skipped (the owner's ruling Q4).
 //!
-//! - an event a process manager skipped for want of an instance (the
-//!   owner's ruling Q2, 2026-12-09): never dead-lettered, logged at debug
-//!   under [`PROCESS_MANAGER`] with the reason
-//!   `ANGZARR_REASON_PM_NO_INSTANCE`, naming the process manager, the
-//!   instance's stream and the event's type.
-//!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
 //!   sidecar, its aggregate and the reason; the sidecar counts as
@@ -68,7 +62,7 @@
 //!   ([`STREAM`]), the sequence ([`SEQUENCE`], when it has one) and what
 //!   became of it ([`OUTCOME`]: `held`, handed again after its retry delay,
 //!   and `passed`, its position past it, not handed again, at warn (its
-//!   failure dead-lettered, or a policy's or process manager's output owed in
+//!   failure dead-lettered, or a policy's output owed in
 //!   the outbox, logged under [`RELAY`]); `dead_lettered`, dead-lettered with
 //!   its stream held, at error).
 //!
@@ -82,13 +76,19 @@
 //!
 //! - a relayed step's own failure (not the store's, nor an upcaster
 //!   unreached, which are answered): a start and the host's
-//!   resend relay what a policy or process manager left owed in the outbox, and a step's own failure is answered `Ok`,
+//!   resend relay what a policy left owed in the outbox, and a step's own failure is answered `Ok`,
 //!   dead-lettered or left owed again. At warn under [`RELAY`], naming the
 //!   owner ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its
 //!   code and args ([`ERROR`]).
 //!
+//! - an outbox entry whose bytes do not decode, cleared unsent, with no
+//!   dead letter: at error under [`RELAY`], naming its owner
+//!   ([`COMPONENT`]), its trigger ([`STREAM`], [`SEQUENCE`]), its id
+//!   ([`ENTRY`]), and why: its code ([`REASON`]) and its code and args
+//!   ([`ERROR`]).
+//!
 //! - an output left owed in the outbox (never dead-lettered): a policy's
-//!   or a process manager's output whose step failed past the kernel's
+//!   output whose step failed past the kernel's
 //!   retries and is held to send again (a fact not recorded, a failure
 //!   the kernel would run again), or one owed behind an earlier owed
 //!   output to the same target, unsent. It holds only its target: its
@@ -151,8 +151,6 @@ use super::payload::type_name;
 pub const CONFLICT: &str = "angzarr_embedded::conflict";
 /// The target of a fact not recorded.
 pub const FACT: &str = "angzarr_embedded::fact";
-/// The target of an event a process manager skipped.
-pub const PROCESS_MANAGER: &str = "angzarr_embedded::process_manager";
 /// The target of an upcaster sidecar's description refused.
 pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 /// The target of a store write refused for contention.
@@ -200,14 +198,14 @@ pub const SEQUENCE: &str = "sequence";
 pub const FACT_TYPE: &str = "fact_type";
 /// The field naming a fact's id.
 pub const FACT_ID: &str = "fact_id";
+/// The field naming an outbox entry's id.
+pub const ENTRY: &str = "entry";
 /// The field naming a child's output stream: `stdout` or `stderr`.
 pub const OUTPUT: &str = "output";
 /// The field naming why: the failure's code.
 pub const REASON: &str = "reason";
-/// The field naming a process manager.
+/// The field naming a component.
 pub const COMPONENT: &str = "component";
-/// The field naming an event's full type name.
-pub const EVENT_TYPE: &str = "event_type";
 /// The field naming an upcaster sidecar, as its coordinator configured it.
 pub const SIDECAR: &str = "sidecar";
 /// The field naming an aggregate.
@@ -315,20 +313,6 @@ pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
         fact_id = %fact.command_id(),
         reason = %failure.code(),
         "a fact not recorded",
-    );
-}
-
-/// An event of `event_type` that `process_manager` skipped: the instance
-/// `stream` its correlation names has no event, and the type may not
-/// start one.
-pub(crate) fn pm_no_instance(process_manager: &str, stream: &Cover, event_type: &str) {
-    tracing::debug!(
-        target: PROCESS_MANAGER,
-        component = %process_manager,
-        stream = %cover_text(stream),
-        event_type = %event_type,
-        reason = "ANGZARR_REASON_PM_NO_INSTANCE",
-        "an event skipped for want of an instance",
     );
 }
 
@@ -558,6 +542,27 @@ pub(crate) fn output_owed(owner: &str, target: &Cover, failure: Option<&dyn Diag
             "an output owed behind an earlier owed output to its target",
         ),
     }
+}
+
+/// `owner`'s outbox `entry` read back as `undecodable`, at error under
+/// [`RELAY`], naming its trigger and its id. It is cleared, never sent,
+/// and leaves no dead letter: no message is left to send again.
+pub(crate) fn entry_undecodable(
+    owner: &str,
+    entry: &angzarr_ports::OutboxEntry,
+    undecodable: &dyn Diagnostic,
+) {
+    let trigger = &entry.trigger;
+    tracing::error!(
+        target: RELAY,
+        component = %owner,
+        stream = %trigger.stream.as_ref().map(cover_text).unwrap_or_default(),
+        sequence = trigger.sequence.unwrap_or_default().sequence,
+        entry = %entry.id,
+        reason = %undecodable.code(),
+        error = %undecodable,
+        "an outbox entry that does not decode, cleared unsent",
+    );
 }
 
 /// A copy of the `output` (`stdout` or `stderr`) of the host's child of

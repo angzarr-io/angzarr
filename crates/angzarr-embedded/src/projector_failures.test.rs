@@ -254,7 +254,7 @@ fn a_projector_follows_its_own_setting() {
 /// nothing until its letter is cleared, through a SIMPLE call naming the
 /// projector too. The call cannot answer that projection and gives no
 /// partial answer (sync_modes.feature), so it fails as a named projector
-/// handed nothing does: SYNC_PROJECTION_FAILED, its cause the projector
+/// handed nothing does: SYNC_HANDLER_FAILED, its cause the projector
 /// stopped on the stream; the decision stays committed. Guards a named
 /// projector handed a parked stream's book, out of the park's order.
 #[test]

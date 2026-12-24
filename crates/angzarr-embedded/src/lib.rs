@@ -109,7 +109,6 @@ mod book;
 mod catalog;
 mod check;
 mod codec;
-mod compensation;
 mod coordinator;
 mod dead_letter;
 mod digest;
@@ -126,7 +125,6 @@ mod ingester;
 mod kept;
 pub mod local;
 pub mod log;
-mod managed;
 pub mod markup;
 mod medium;
 mod misconfigured;
@@ -276,7 +274,6 @@ pub use handle::{
 };
 pub use hatch::{GeneratedDescriptors, Projector};
 pub use ingester::{Ingest, Ingested, Ingesting};
-pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
@@ -405,10 +402,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         name: "balances".to_string(),
         message: "the view is corrupt".to_string(),
     }));
-    samples.push(Box::new(markup::UndoTargetsCommand {
-        step: "reserve stock",
-        command: "toy.v1.Restock".to_string(),
-    }));
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
     samples.push(Box::new(event_handlers::UnfinishedAtShutdown {
@@ -529,9 +522,6 @@ fn kernel_samples() -> Vec<KernelError> {
             cause: "not-running".to_string(),
         },
         KernelError::SyncNoProjectors,
-        KernelError::ProcessManagerWithoutOutbox {
-            process_manager: "onboarding".to_string(),
-        },
         KernelError::SyncProjectorNotSubscribed {
             aggregate: sample_aggregate(),
             projector: "balances".to_string(),

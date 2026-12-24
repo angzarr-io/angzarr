@@ -676,14 +676,11 @@ fn last_recorded_at(view: &View<'_>) -> Option<Timestamp> {
 }
 
 /// The command (or fact) that caused `page`: its causation's command or
-/// fact arm (decision 14.102), when it names a well-formed id. An event
-/// cause names no input id: a process manager is deduplicated by its
-/// position on the source stream (decision 14.136).
+/// fact arm (decision 14.102), when it names a well-formed id.
 fn cause(page: &EventPage) -> Option<Uuid> {
     let id = match page.meta.as_ref()?.causation.as_ref()? {
         Causation::Command(cause) => cause.command_id.as_ref(),
         Causation::Fact(cause) => cause.fact_id.as_ref(),
-        Causation::Event(_) => None,
     };
     Uuid::try_from(id?).ok()
 }

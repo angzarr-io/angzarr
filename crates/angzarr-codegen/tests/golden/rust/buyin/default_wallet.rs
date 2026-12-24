@@ -28,14 +28,6 @@ impl Wallet for DefaultWallet {
         todo!()
     }
 
-    fn record_buy_in_refused(
-        &self,
-        _fact: &RecordBuyInRefused,
-        _ctx: &Context,
-    ) -> Result<RecordBuyInRefusedEmits, Bug> {
-        todo!()
-    }
-
     fn capture_held(&self, _fact: &CaptureHeld, _ctx: &Context) -> Result<CaptureHeldEmits, Bug> {
         todo!()
     }
@@ -45,14 +37,6 @@ impl Wallet for DefaultWallet {
         _fact: &RefundCaptured,
         _ctx: &Context,
     ) -> Result<RefundCapturedEmits, Bug> {
-        todo!()
-    }
-
-    fn apply_buy_in_refusal_recorded(
-        _state: &mut Self,
-        _event: &BuyInRefusalRecorded,
-        _page: &PageContext<'_>,
-    ) {
         todo!()
     }
 

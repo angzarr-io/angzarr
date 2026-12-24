@@ -491,7 +491,6 @@ mod exposure {
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::send::BoxFuture;
     use angzarr_embedded::angzarr_router::Deadline;
-    use angzarr_embedded::v1::ComponentKind;
 
     use super::fixtures::*;
     use super::*;
@@ -542,56 +541,18 @@ mod exposure {
         }
     }
 
-    /// `quiet`, registered as `kind`, its component (named as decision
-    /// 14.50 names it by default) exposed `expose`.
-    async fn quiet(kind: ComponentKind, expose: Expose) -> Result<RunApp, HostError> {
-        let name = match kind {
-            ComponentKind::ProcessManager => "pmg-quiet",
-            _ => "quiet",
-        };
-        quiet_as(name, kind, expose).await
-    }
-
-    /// `quiet`, registered as `kind`, listed as component `name`, exposed
-    /// `expose`.
-    async fn quiet_as(
-        name: &str,
-        kind: ComponentKind,
-        expose: Expose,
-    ) -> Result<RunApp, HostError> {
+    /// `quiet`, exposed `expose`.
+    async fn quiet(expose: Expose) -> Result<RunApp, HostError> {
         let mut config = HostConfig {
-            components: vec![in_process(name, expose)],
+            components: vec![in_process("quiet", expose)],
             ..HostConfig::default()
         };
         config.store.in_memory = true;
         run_config(&config, move |registry: &mut Registry| {
-            let mut described = descriptor_of("quiet", kind, &["test.meet.v1.Met"]);
-            match &mut described.kind {
-                Some(angzarr_embedded::v1::component_descriptor::Kind::ProcessManager(pm)) => {
-                    pm.input_aggregates = vec!["meeting".to_string()];
-                    registry.described_process_manager(described, QuietManager)?;
-                }
-                _ => {
-                    registry.command_handler("quiet", Quiet, described)?;
-                }
-            }
+            registry.command_handler("quiet", Quiet, descriptor("quiet"))?;
             Ok(())
         })
         .await
-    }
-
-    /// A process manager answering every event with nothing.
-    struct QuietManager;
-
-    impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for QuietManager {
-        fn record<'a>(
-            &'a self,
-            _: &'a angzarr_embedded::angzarr_router::cpb::RecordRequest,
-            _deadline: Deadline,
-        ) -> BoxFuture<'a, Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError>>
-        {
-            Box::pin(async move { Ok(Default::default()) })
-        }
     }
 
     /// Why: every edge in front of the App asks its exposure, so it must be
@@ -603,57 +564,9 @@ mod exposure {
             (Expose::Loopback, Reach::Loopback),
             (Expose::Ip, Reach::Ip),
         ] {
-            let app = quiet(ComponentKind::Aggregate, expose).await.unwrap();
+            let app = quiet(expose).await.unwrap();
             assert_eq!(app.exposure(), &Exposure::new([("quiet", reach)]));
         }
-    }
-
-    /// Only an aggregate is served through the listener: an aggregate exposed
-    /// but registered as a process manager is refused at run, by its
-    /// descriptor's kind; one not exposed runs.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_exposed_process_manager_is_refused_at_run() {
-        assert_eq!(
-            quiet(ComponentKind::ProcessManager, Expose::Loopback)
-                .await
-                .err(),
-            Some(HostError::NotExposable {
-                aggregate: "pmg-quiet".to_string(),
-                kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
-            })
-        );
-        let hidden = quiet(ComponentKind::ProcessManager, Expose::None).await;
-        assert!(hidden.is_ok(), "{:?}", hidden.err());
-        let aggregate = quiet(ComponentKind::Aggregate, Expose::Loopback).await;
-        assert!(aggregate.is_ok(), "{:?}", aggregate.err());
-    }
-
-    /// An in-process process manager's `component` entry names it by its
-    /// component name (decision 14.50: `pmg-` and its aggregate), not by its
-    /// aggregate: listed by its aggregate it is refused as listed and not
-    /// registered.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_process_manager_is_listed_by_its_component_name() {
-        let named = quiet_as("pmg-quiet", ComponentKind::ProcessManager, Expose::None).await;
-        assert!(named.is_ok(), "{:?}", named.err());
-        assert_eq!(
-            quiet_as("quiet", ComponentKind::ProcessManager, Expose::None)
-                .await
-                .err(),
-            Some(HostError::NotRegistered {
-                aggregate: "quiet".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            })
-        );
-        assert_eq!(
-            quiet_as("pmg-quiet", ComponentKind::Aggregate, Expose::None)
-                .await
-                .err(),
-            Some(HostError::NotRegistered {
-                aggregate: "pmg-quiet".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            })
-        );
     }
 }
 

@@ -9,9 +9,9 @@ use crate::common;
 use angzarr_codegen::adapters;
 use common::*;
 
-/// Fixtures of every kind and shape the adapters write: aggregates with
-/// facts and typed refusals, a process manager, policies, a projector,
-/// AGGREGATE_HANDLES, commuting events and a root field.
+/// Fixtures of every kind and shape the adapters write: aggregates with facts
+/// and typed refusals, policies, a projector, AGGREGATE_HANDLES, commuting
+/// events and a root field.
 const FIXTURES: &[&[&str]] = &[
     &[
         "buyin/v1/wallet.proto",
@@ -30,7 +30,6 @@ fn test_generated_adapters_use_no_markup_macro() {
         assert!(!source.contains("angzarr_embedded_macros"), "{source}");
         for attribute in [
             "#[aggregate(",
-            "#[process_manager(",
             "#[handles_cmd(",
             "#[handles_fact(",
             "#[applies(",
@@ -45,10 +44,10 @@ fn test_generated_adapters_use_no_markup_macro() {
     }
 }
 
-/// No adapter declares anything: a name, rules version, descriptor part,
-/// starting type, source list or sends in Rust would be a second
-/// declaration beside the proto's (ruling R9), and the kernel reads the
-/// generated descriptor the adapter is registered with.
+/// No adapter declares anything: a name, rules version, descriptor part, source
+/// list or sends in Rust would be a second declaration beside the proto's
+/// (ruling R9), and the kernel reads the generated descriptor the adapter is
+/// registered with.
 #[test]
 fn test_no_adapter_declares_what_its_descriptor_declares() {
     for files in FIXTURES {

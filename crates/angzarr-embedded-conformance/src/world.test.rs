@@ -21,15 +21,14 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
-    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, EditionCreated,
-    EventMeta, EventPage, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
-    ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
+    command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
+    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, EventMeta, EventPage,
+    FactOrigin, FactPage, PolicyDescriptor, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
+    StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Answer, Any, EventStore, Failure, Input, Kernel, MemoryDeadLetters, OnRetryable, PositionKey,
-    PositionStore, Recorded, Registry, SnapshotStore, StreamRef, Time, Timestamp, Write,
-    DEAD_LETTER_PREFIX,
+    PositionStore, Registry, SnapshotStore, StreamRef, Time, Timestamp, Write, DEAD_LETTER_PREFIX,
 };
 
 use crate::tests::answer::Answered;
@@ -112,8 +111,6 @@ pub(crate) struct Coordinator {
     /// The observer telling [`Coordinator::failed`].
     told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,
-    /// The process managers, handed events only (decision 14.136).
-    pub(crate) managers: Vec<crate::tests::manager::ManagerDef>,
     /// Aggregates spoken of that no component of is registered.
     pub(crate) absent: BTreeSet<String>,
     /// The window cap, if not the kernel's default.
@@ -155,17 +152,8 @@ pub(crate) struct Coordinator {
     /// Aggregates another coordinator owns, by name: each the inputs its
     /// port was handed, as the policy's coordinator stamped them.
     pub(crate) remotes: BTreeMap<String, Remote>,
-    /// What each EndEdition came to: how many streams it ended, or why
-    /// not.
-    pub(crate) ended: Vec<Result<u64, angzarr_embedded::KernelError>>,
-    /// The appends to one stream the edition store fails while EndEdition
-    /// ends its edition.
-    pub(crate) end_fault: Option<crate::tests::editions::EndFault>,
     /// What the kernel's log seam recorded during the scenario's calls.
     pub(crate) logged: Logged,
-    /// Main's parts as a given read them, to compare after an edition's
-    /// life.
-    pub(crate) main_parts: Option<crate::tests::edition_life::MainParts>,
     /// The projections the last synchronous call answered.
     pub(crate) projections: Vec<angzarr_embedded::v1::Projection>,
     /// What the kernel measured through the metrics port.
@@ -178,15 +166,6 @@ pub(crate) struct Coordinator {
     /// How the kernel's store is served to a client's queries, and what
     /// they were answered.
     pub(crate) queried: crate::tests::queries::Queried,
-    /// The EventBook a scenario describes business code being handed
-    /// (state_building.feature).
-    pub(crate) described: Option<crate::tests::state_building::Described>,
-    /// The kernel's EndEdition served to a caller, and what it was
-    /// answered.
-    pub(crate) admin: Option<crate::tests::edition_admin::AdminCall>,
-    /// The last ForkStream's stream, and what it came to: the store's
-    /// refusal, if any.
-    pub(crate) forked: Option<(Cover, Result<(), angzarr_embedded::StoreError>)>,
     /// The inputs whose callers dropped their calls before an answer, in
     /// order.
     pub(crate) dropped: Vec<Input>,
@@ -212,21 +191,11 @@ pub(crate) struct Coordinator {
     /// ingester_delivery.feature's ingester, and what its serves and its
     /// registration came to (decision 14.173).
     pub(crate) ingesters: Box<crate::tests::ingesters::Ingesters>,
-    /// projector_own_position.feature's projectors, and what its whens
-    /// came to (decision 14.172).
-    pub(crate) kept: Box<crate::tests::own_position::OwnPosition>,
-    /// A registration a step made in a registry of its own (C-1452): its
-    /// refusal, and what the registry holds under its name after it.
-    pub(crate) registration: Option<(
-        Option<angzarr_embedded::Misconfigured>,
-        Option<angzarr_embedded::v1::ComponentKind>,
-    )>,
-    /// Whether the store fails the write of the next snapshot (C-1435).
-    pub(crate) snapshot_fails: bool,
+    /// The message a scenario speaks of (concurrency.feature,
+    /// fact_flow.feature).
+    pub(crate) said: Box<crate::tests::messages::Said>,
     /// expecting.test.rs's reactor.
     pub(crate) desk: Option<crate::tests::expecting::Desk>,
-    /// per_call.test.rs's handler.
-    pub(crate) watching: crate::tests::per_call::Watching,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -313,14 +282,6 @@ impl CommandHandlerCoordinatorService for Remote {
         _: Deadline,
     ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
         unreachable!("the kernel forwards by Record")
-    }
-
-    fn handle_async<'a>(
-        &'a self,
-        _: &'a CommandBook,
-        _: Deadline,
-    ) -> BoxFuture<'a, Result<(), CodedError>> {
-        unreachable!("the kernel forwards by Handle")
     }
 }
 
@@ -423,7 +384,6 @@ impl Coordinator {
                 }
             }),
             policies: Vec::new(),
-            managers: Vec::new(),
             absent: BTreeSet::new(),
             window_cap: None,
             failure_setting: angzarr_embedded::OnHandlerFailure::default(),
@@ -439,18 +399,12 @@ impl Coordinator {
             kept_readiness: None,
             clock: None,
             remotes: BTreeMap::new(),
-            ended: Vec::new(),
-            end_fault: None,
-            main_parts: None,
             projections: Vec::new(),
             logged: Logged::new(),
             metrics: Default::default(),
             subscribed: None,
             listing: None,
             queried: Default::default(),
-            described: None,
-            admin: None,
-            forked: None,
             dropped: Vec::new(),
             readied: Default::default(),
             started: Default::default(),
@@ -459,11 +413,8 @@ impl Coordinator {
             configured: Default::default(),
             reactors: Default::default(),
             ingesters: Default::default(),
-            kept: Default::default(),
-            registration: None,
-            snapshot_fails: false,
+            said: Default::default(),
             desk: None,
-            watching: Default::default(),
         }
     }
 
@@ -779,19 +730,6 @@ impl Coordinator {
         }
     }
 
-    /// `book`, a client's command, expecting `expected` (`None`: unset;
-    /// its `Handling`, decision 14.79).
-    pub(crate) fn handled_as(mut book: CommandBook, expected: Option<u64>) -> CommandBook {
-        if let Some(command_page::Provenance::Client(client)) =
-            book.page.as_mut().and_then(|page| page.provenance.as_mut())
-        {
-            client.handling = expected.map(|expected| Handling {
-                expected_sequence: Some(Sequence::at(expected)),
-            });
-        }
-        book
-    }
-
     /// Every aggregate, registered by its descriptor.
     pub(crate) fn registry(&self) -> Registry {
         let mut registry = Registry::new();
@@ -804,14 +742,6 @@ impl Coordinator {
                 }
             }
         }
-        for def in &self.managers {
-            let reactions = crate::tests::policy::locked(&def.script).reactions.clone();
-            for output in reactions.iter().flat_map(|r| r.outputs.iter()) {
-                if let Some(aggregate) = self.aggregates.get(&output.aggregate) {
-                    aggregate.business.sent_by_policy(&output.command);
-                }
-            }
-        }
         self.register_aggregates(&mut registry);
         for (aggregate, remote) in &self.remotes {
             registry
@@ -821,21 +751,14 @@ impl Coordinator {
         for (aggregate, sidecar) in &self.sidecars {
             crate::tests::upcasting::register(&mut registry, aggregate, sidecar);
         }
-        for def in &self.managers {
-            registry
-                .described_process_manager(def.descriptor(), def.handler())
-                .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
-        }
         self.readied.register_inline(&mut registry);
         if self.caught.inline || self.configured.registered {
             self.register_projectors(&mut registry);
         }
         self.reactors.register(&mut registry);
-        self.kept.register(&mut registry);
         if let Some(desk) = &self.desk {
             desk.register(&mut registry);
         }
-        self.watching.register(&mut registry);
         for def in &self.policies {
             if self.readied.on_app_alone(&def.name) {
                 continue;
@@ -1115,22 +1038,6 @@ impl Coordinator {
         self.samples.next_sample()
     }
 
-    /// EndEdition of `name` through the kernel, on `store`, its answer
-    /// kept.
-    pub(crate) async fn end_edition<E: angzarr_embedded::angzarr_ports::Editions>(
-        &mut self,
-        store: E,
-        name: &str,
-    ) {
-        let registry = Arc::new(self.registry());
-        let sampled = self.samples.next_sample();
-        let ended = self
-            .kernel(&registry)
-            .end_edition(&store, name, &sampled)
-            .await;
-        self.ended.push(ended);
-    }
-
     /// Every event handler the registry runs, caught up on every stream
     /// it is behind on, as an operator triggers it (decision 14.166): how
     /// a scenario hands an event it wrote past the kernel (stored as is,
@@ -1143,7 +1050,6 @@ impl Coordinator {
         let names: Vec<String> = (self.policies.iter())
             .map(|def| def.name.clone())
             .filter(|name| !self.readied.on_app_alone(name))
-            .chain(self.managers.iter().map(|def| def.name.clone()))
             .chain(self.readied.inline.iter().map(|p| p.name.clone()))
             .collect();
         let sampled = self.samples.next_sample();
@@ -1162,23 +1068,6 @@ impl Coordinator {
         caught
     }
 
-    /// The start: the outbox entries a crash left unsent, sent
-    /// ([`Kernel::resume`]); then every handler goes on with the streams
-    /// marked as waiting.
-    /// What the two read is counted for the start.
-    pub(crate) async fn resume(&mut self) -> Result<Recorded, Failure<Infallible>> {
-        let registry = Arc::new(self.registry());
-        let sampled = self.samples.next_sample();
-        let store = crate::tests::catch_up::Counted::over(self.store.clone());
-        let kernel = self.kernel(&registry);
-        let resumed = self.logged.during(kernel.resume(&store, &sampled)).await;
-        let taken_up = self.logged.during(kernel.take_up(&store)).await;
-        taken_up.expect("the start goes on with the streams that wait");
-        self.caught.start = Some(store.counts());
-        self.caught.start_streams = store.read_streams();
-        resumed
-    }
-
     /// An event of the type `event` recorded on `cover`, by a command of
     /// its own (`Record<event>`), under `correlation` if one is named.
     pub(crate) async fn record(&mut self, cover: &Cover, event: &str, correlation: Option<&str>) {
@@ -1187,58 +1076,6 @@ impl Coordinator {
             page.correlation_id = Some(root(correlation));
         }
         self.handle(book).await;
-    }
-
-    /// `cover` forked into its edition at main's head, as angzarr's
-    /// ForkStream forks a stream (decision 14.107): its fork, an empty
-    /// `EditionCreated` in its page's meta-event arm, written there at its
-    /// own sequence.
-    pub(crate) fn fork(&mut self, cover: &Cover) {
-        let main = Cover {
-            edition: None,
-            ..cover.clone()
-        };
-        let head = self.pages(&main).len() as u64;
-        self.fork_from(cover, None, head)
-            .expect("the fork is written");
-    }
-
-    /// `cover` forked into its edition at sequence `at` from edition
-    /// `parent` (main when `None`; decision 14.142), as ForkStream forks
-    /// it: an `EditionCreated` naming its parent, written through the
-    /// store, which refuses a parent that does not hold the stream.
-    pub(crate) fn fork_from(
-        &mut self,
-        cover: &Cover,
-        parent: Option<&str>,
-        at: u64,
-    ) -> Result<(), angzarr_embedded::StoreError> {
-        let page = EventPage {
-            sequence: Some(Sequence::at(at)),
-            body: Some(event_page::Body::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(EditionCreated {
-                    parent: parent.map(str::to_string),
-                })),
-            })),
-            meta: None,
-        };
-        self.store
-            .write(Write::append(
-                sref(cover).aggregate,
-                sref(cover),
-                at,
-                &[page],
-            ))
-            .ready()
-            .map(|_| ())
-    }
-
-    /// Every pending input, handled in order.
-    pub(crate) async fn handle_pending(&mut self) {
-        self.begin();
-        for input in std::mem::take(&mut self.pending) {
-            self.handle(input).await;
-        }
     }
 
     /// The input handled last.
@@ -1294,18 +1131,7 @@ pub(crate) fn cause_of(
             };
             (cause.fact_id.clone(), origin)
         }
-        Some(Causation::Event(_)) | None => (None, None),
-    }
-}
-
-/// An input's fact origin, for an outside system's fact.
-pub(crate) fn origin_of(input: &Input) -> Option<FactOrigin> {
-    let Input::Fact(book) = input else {
-        return None;
-    };
-    match book.page.as_ref()?.provenance.as_ref()? {
-        fact_page::Provenance::External(origin) => Some(origin.clone()),
-        fact_page::Provenance::Produced(_) => None,
+        None => (None, None),
     }
 }
 

@@ -8,7 +8,7 @@
 //!   holds one: each half) and [`Hidden`] (why an aggregate was answered as
 //!   an unknown one: the log's, never the caller's).
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
-//!   to take commands through `Handle`, `HandleAsync` and `HandleSync`,
+//!   to take commands through `Handle` and `HandleSync`,
 //!   facts through `Record` and `RecordSync`, and `EndEdition`), [`Synced`],
 //!   [`NoCommands`].
 //! - With the `reads` feature: [`Queries`] (the read half a [`Session`] reads

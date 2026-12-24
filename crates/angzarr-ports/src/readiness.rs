@@ -2,16 +2,15 @@
 //! (decision 14.159; angzarr-project's `bus-interface.md` §2.3 and
 //! `dead-letters.md` §8).
 //!
-//! Every event handler (a projector, a policy, a process manager) reports
-//! the set of the conditions that hold for it, `ComponentReadiness`:
-//! DEGRADED (a letter it failed on as the receiver, unreplayed, or a
-//! stream of its held at a failure), UNDELIVERED (a letter for a command
-//! or fact it sent, unreplayed) and HALTED (stopped whole by its failure
-//! setting, decision 14.163), the same whether it is served by a
-//! subscription or run inline (decision 14.166). No condition hides
-//! another, and none says a handler is caught up: whether a stream of its
-//! sources is past its position is its coordinator's diagnostic, answered
-//! only when asked (decision 14.166). An aggregate reports none.
+//! Every event handler (a projector, a policy) reports the set of the
+//! conditions that hold for it, `ComponentReadiness`: DEGRADED (a letter it
+//! failed on as the receiver, unreplayed, or a stream of its held at a
+//! failure), UNDELIVERED (a letter for a command or fact it sent, unreplayed)
+//! and HALTED (stopped whole by its failure setting, decision 14.163), the same
+//! whether it is served by a subscription or run inline (decision 14.166). No
+//! condition hides another, and none says a handler is caught up: whether a
+//! stream of its sources is past its position is its coordinator's diagnostic,
+//! answered only when asked (decision 14.166). An aggregate reports none.
 //!
 //! The counts are derived from the letters a [`DeadLetterStore`] keeps
 //! ([`DeadLetterStore::letter_counts`]), never from a counter beside them
@@ -22,15 +21,12 @@
 //! ([`DeadLetterStore::remove_dead_letters`], a removal by id in a write,
 //! a drain, or a purge of its stream). Whose a letter is ([`CountsAgainst`]):
 //!
-//! - `rejected_events` and `rejected_refusal`: the receiver's, its
-//!   `source_component`;
+//! - `rejected_events`: the receiver's, its `source_component`;
 //! - `rejected_command` and `rejected_fact` whose page's provenance is
 //!   `produced`: the sender's, `Produced.component`, whatever the letter's
 //!   `source_component`; with any other provenance (a client's command, an
 //!   external fact), no component's;
-//! - `undecodable`, an outbox entry whose bytes do not decode (decision
-//!   14.160): the sender's, its producer `undecodable.component`, whatever
-//!   the letter's `source_component`.
+//! - `rejected_delete`: no component's, since it names no sender.
 //!
 //! A letter whose sender names no component counts against none.
 //!
@@ -70,15 +66,15 @@ pub enum Against<'a> {
 /// Whose readiness a dead letter counts against (`dead-letters.md` §8).
 pub trait CountsAgainst {
     /// The receiver or the sender it counts against; `None` for a letter
-    /// that is no component's (a client's command, an external fact, no
-    /// payload).
+    /// that is no component's (a client's command, an external fact, a
+    /// delete, no payload).
     fn counts_against(&self) -> Option<Against<'_>>;
 }
 
 impl CountsAgainst for AngzarrDeadLetter {
     fn counts_against(&self) -> Option<Against<'_>> {
         let sender = match self.payload.as_ref()? {
-            Payload::RejectedEvents(_) | Payload::RejectedRefusal(_) => {
+            Payload::RejectedEvents(_) => {
                 return Some(Against::Receiver(&self.source_component));
             }
             Payload::RejectedCommand(book) => match book.page.as_ref()?.provenance.as_ref()? {
@@ -89,7 +85,7 @@ impl CountsAgainst for AngzarrDeadLetter {
                 fact_page::Provenance::Produced(produced) => &produced.component,
                 fact_page::Provenance::External(_) => return None,
             },
-            Payload::Undecodable(entry) => &entry.component,
+            Payload::RejectedDelete(_) => return None,
         };
         (!sender.is_empty()).then_some(Against::Sender(sender))
     }
@@ -146,10 +142,7 @@ impl LetterCount {
         kind: ComponentKind,
         holds: Holds,
     ) -> ComponentReadiness {
-        let handler = matches!(
-            kind,
-            ComponentKind::Projector | ComponentKind::Policy | ComponentKind::ProcessManager
-        );
+        let handler = matches!(kind, ComponentKind::Projector | ComponentKind::Policy);
         let (count, held, halted) = match handler {
             true => (self, holds.streams, holds.halted),
             false => (LetterCount::default(), Vec::new(), false),
@@ -175,6 +168,7 @@ impl LetterCount {
                 .collect(),
             unreplayed_letters: count.unreplayed_letters,
             undelivered_outputs: count.undelivered_outputs,
+            held_count: held.len() as u64,
             held: (held.into_iter())
                 .map(|stream| HeldStream {
                     stream: Some(stream),
