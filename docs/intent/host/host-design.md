@@ -57,10 +57,9 @@ file can bring code: Rust logic takes part as a child, stores, brokers and key s
 **Moving between the two** changes only what the host hands in. A handler keeps its place if its records move with it. A network brings delay and calls that
 fail. There the deployment platform starts and replaces processes. Whoever sets it up has logic in its own container stopped after its coordinator.
 
-**A local application** `[proposed]` is the supplied program, started by a shell or service manager, or launched by a main program in any language. Launched,
-it keeps the rules of a child: it is told where to listen, says when it is ready, and ends, with its own children, when its launcher ends or crashes;
-launching it again is the launcher's. The main program is then a client like any other. The socket, like a child's, is in a directory that only its user can
-enter. A loopback address, where there are no such sockets, is open to every user: there each call, to a child too, must bring a secret from the launcher.
+**A local application** is this program, a Rust shell around components in any language, which are its children. A person or a service manager starts and
+stops it like any other program. Whoever uses the application is an ordinary client over local gRPC. The socket, like a child's, is in a directory that only
+its user can enter. The local form needs a machine with Unix sockets `[proposed]`.
 
 ## Business logic, wherever it is
 **Described first.** Logic in another process is asked for its **description** (its kind, name, version, the message types it takes and sends, and the numbers
