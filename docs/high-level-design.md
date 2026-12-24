@@ -121,14 +121,16 @@ flowchart LR
   reactor -->|"1. acts on"| ext[/External system/]
   ext -->|"2. says what came of it"| reactor
   reactor -->|"3. fact"| order
-  projector -->|writes| model[(Read model)]
-  model -->|is read by| reader[Reader]
+  projector -.->|"either: angzarr keeps it"| kept[("Read model in angzarr's store")]
+  projector -.->|"or: the projector keeps it"| own[(Read model in its own database)]
+  kept -->|is read by| reader[Reader]
+  own -->|is read by| reader
 ```
 
 - **A policy** sends to another aggregate, never back to the one whose event it answers. What an aggregate does next is its own to decide.
 - **A process manager** hears the events of several aggregates, so Shipping's events reach it as well.
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
-- **A projector** is a handler like the other three, but it sends no messages. What comes out of it is a read model.
+- **A projector** is a handler like the other three, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)
 
 Every component, of any kind, has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service:
 
