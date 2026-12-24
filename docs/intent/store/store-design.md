@@ -124,7 +124,7 @@ is asked for its format again first; if that has changed, the application stops 
 | What | A caller who needs it is told | Its handlers | The application reports |
 |---|---|---|---|
 | **Busy**: others are writing | Try again later | Tried again | Nothing |
-| **Cannot be written now**: disk full, or server away | Try again later | Given nothing new until it is over | No restart needed |
+| **Cannot be written now**: disk full, or server away | Try again later | Given nothing new until it is over, but for one try at a time (below) | No restart needed |
 | **Too large**: one step leaves more than the store takes | Do not repeat | A letter, as for any permanent failure | The component's error |
 | **Damaged**: the database says that its own file is broken | It is the store's fault; do not repeat | That stream waits, with no letter | A repair is needed |
 | **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
