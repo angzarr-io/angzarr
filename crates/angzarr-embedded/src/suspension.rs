@@ -19,12 +19,8 @@
 //!   corrected release included. It hands the handler nothing: each stream goes
 //!   on from its position with its next event, or when an operator asks for it.
 //!   [`Kernel::resume_suspension`] is it as an operator's request names it.
-//!
-//! A store that keeps no operational state
-//! ([`EventStore::runtime_store`](crate::EventStore::runtime_store)) suspends no
-//! handler.
 
-use angzarr_ports::{EventStore, StoreError, StreamRef, Suspension};
+use angzarr_ports::{Store, StoreError, StreamRef, Suspension};
 
 use angzarr_coordinator_base::{DiagnosticToWire as _, Refusal as _};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, Cover};
@@ -37,15 +33,12 @@ use super::handle::Kernel;
 use super::log;
 
 /// Whether handler `name` is suspended on `stream`, as `store` says now.
-pub(crate) async fn holds<S: EventStore>(
+pub(crate) async fn holds<S: Store>(
     store: &S,
     name: &str,
     stream: StreamRef<'_>,
 ) -> Result<bool, StoreError> {
-    match store.runtime_store() {
-        Some(kept) => kept.is_suspended(name, stream).await,
-        None => Ok(false),
-    }
+    store.runtime_store().is_suspended(name, stream).await
 }
 
 impl Kernel {
@@ -58,15 +51,12 @@ impl Kernel {
     ///
     /// [`StoreError::SuspensionNotFound`] where it is not in place, nothing
     /// changed; or the store's failure.
-    pub async fn resume<S: EventStore>(
+    pub async fn resume<S: Store>(
         &self,
         store: &S,
         suspension: &Suspension,
     ) -> Result<(), StoreError> {
-        let lifted = match store.runtime_store() {
-            Some(kept) => kept.resume_suspension(suspension).await,
-            None => Err(suspension.not_found()),
-        };
+        let lifted = store.runtime_store().resume_suspension(suspension).await;
         let asked = asked_for(&suspension.component, &suspension.scope());
         let mut act = log::Act::asked(log::RESUME, asked);
         match &lifted {
@@ -86,7 +76,7 @@ impl Kernel {
     /// is no event handler; an aggregate that the handler does not read
     /// (`ANGZARR_REASON_SUSPENSION_SCOPE_UNREAD`); a field that is wrong
     /// (`ANGZARR_REASON_SUSPENSION_REQUEST_INVALID`); and as [`Kernel::resume`].
-    pub async fn resume_suspension<S: EventStore>(
+    pub async fn resume_suspension<S: Store>(
         &self,
         store: &S,
         request: &ResumeSuspensionRequest,

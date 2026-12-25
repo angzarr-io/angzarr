@@ -705,9 +705,11 @@ impl EventStore for MemoryStore {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         Ok(covers_of(&self.lock().data.streams, aggregate))
     }
+}
 
-    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
-        Some(self)
+impl crate::Store for MemoryStore {
+    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore {
+        self
     }
 }
 

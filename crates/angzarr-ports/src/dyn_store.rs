@@ -5,7 +5,7 @@
 //! only where a caller needs one: [`DynReadUntilTime`] (angzarr-reads'
 //! time-travel reads), which `dyn DynReadUntilTime` implements again as
 //! [`ReadUntilTime`], and [`DynRuntimeStore`], what
-//! [`EventStore::runtime_store`](crate::EventStore::runtime_store) answers. The cost is
+//! [`Store::runtime_store`](crate::Store::runtime_store) answers. The cost is
 //! one allocation and one indirect call per operation; a caller generic
 //! over the ports pays nothing.
 
@@ -30,8 +30,7 @@ pub trait DynReadUntilTime: MaybeSend + MaybeSync {
 }
 
 /// [`RuntimeStore`], object-safe: the runtime's operational state, as
-/// [`EventStore::runtime_store`](crate::EventStore::runtime_store) offers
-/// it to a runtime holding the store as a plain [`Store`](crate::Store).
+/// [`Store::runtime_store`](crate::Store::runtime_store) offers it.
 /// Each method means what [`RuntimeStore`]'s of its name does.
 pub trait DynRuntimeStore: MaybeSend + MaybeSync {
     fn suspend<'a>(&'a self, suspended: &'a Suspended) -> BoxFuture<'a, Result<(), StoreError>>;

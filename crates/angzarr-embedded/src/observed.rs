@@ -225,6 +225,12 @@ impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
     }
 }
 
+impl<S: angzarr_ports::Store> angzarr_ports::Store for Observed<S> {
+    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        self.store.runtime_store()
+    }
+}
+
 impl<S: EventStore> EventStore for Observed<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         let landed = work(&write);
@@ -263,10 +269,6 @@ impl<S: EventStore> EventStore for Observed<S> {
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.answered(self.store.covers(aggregate).await)
-    }
-
-    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
-        self.store.runtime_store()
     }
 
     fn name(&self) -> &str {

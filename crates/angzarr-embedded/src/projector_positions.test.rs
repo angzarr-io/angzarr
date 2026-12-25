@@ -333,6 +333,12 @@ impl SnapshotStore for Faulted {
     }
 }
 
+impl angzarr_ports::Store for Faulted {
+    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        self.inner.runtime_store()
+    }
+}
+
 impl PositionStore for Faulted {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         let due = {

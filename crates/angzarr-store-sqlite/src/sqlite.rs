@@ -1138,13 +1138,13 @@ impl SqliteStore {
     }
 }
 
-impl EventStore for SqliteStore {
-    /// It keeps the runtime's operational state ([`RuntimeStore`]), and
-    /// offers it.
-    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
-        Some(self)
+impl angzarr_ports::Store for SqliteStore {
+    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        self
     }
+}
 
+impl EventStore for SqliteStore {
     /// Its file's path, as the host's connections name it, or `:memory:`
     /// for a database in memory: what an operator finds it by.
     fn name(&self) -> &str {

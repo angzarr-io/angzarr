@@ -241,6 +241,12 @@ mod dedup {
         }
     }
 
+    impl angzarr_ports::Store for CommitLandsAfterFirstRead {
+        fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+            self.store.runtime_store()
+        }
+    }
+
     impl crate::EventStore for CommitLandsAfterFirstRead {
         async fn write(
             &self,
@@ -1985,6 +1991,12 @@ mod rules_version {
     impl CountsSnapshotReads {
         fn reads(&self) -> u64 {
             self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl angzarr_ports::Store for CountsSnapshotReads {
+        fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+            self.store.runtime_store()
         }
     }
 

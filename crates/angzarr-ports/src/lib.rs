@@ -20,7 +20,7 @@
 //! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]), and the streams each commit wrote ([`Follower`], [`Touched`]); [`Watch`] is its fallback for other processes | opt-in |
 //! | [`ReadUntilTime`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
-//! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`EventStore::runtime_store`] | opt-in |
+//! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`Store::runtime_store`] | a coordinator's store ([`Store`]) |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and listed store-wide in the order of their [`LetterId`]s | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |

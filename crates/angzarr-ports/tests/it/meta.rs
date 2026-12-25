@@ -1198,6 +1198,12 @@ impl SnapshotStore for Broken {
     }
 }
 
+impl angzarr_ports::Store for Broken {
+    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        self.inner.runtime_store()
+    }
+}
+
 impl PositionStore for Broken {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.inner.position(self.position_key(key)).await
@@ -3231,6 +3237,12 @@ mod migrations {
             key: PositionKey<'_>,
         ) -> Result<angzarr_ports::ReactorState, StoreError> {
             self.data.read_reactor_state(key).await
+        }
+    }
+
+    impl angzarr_ports::Store for SimStore {
+        fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+            self.data.runtime_store()
         }
     }
 

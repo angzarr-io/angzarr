@@ -11,7 +11,7 @@
 //!
 //! | Arm | Needs | Takes |
 //! |---|---|---|
-//! | (none) | [`RuntimeStore`], [`EventStore`] | a store |
+//! | (none) | [`RuntimeStore`], [`Store`] | a store |
 //! | `shared_handles` | [`RuntimeStore`], [`DeadLetterStore`], [`Store`] | two handles |
 //! | `export` | [`RuntimeStore`], [`Export`], [`Store`] | a store |
 //! | `import` | [`RuntimeStore`], [`Import`], [`Store`] | a store |
@@ -29,7 +29,7 @@ use super::{
 use crate::error::StoreError;
 use crate::notify::CommitNotify;
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
-use crate::store::{DeadLetterStore, EventStore, Export, Import, ImportRow, Purge, Store, Write};
+use crate::store::{DeadLetterStore, Export, Import, ImportRow, Purge, Store, Write};
 use crate::stream::StreamRef;
 
 /// Every check's name, in [`runtime_store_contract!`](crate::runtime_store_contract)'s
@@ -327,17 +327,15 @@ where
 }
 
 /// A runtime holds the store as a plain [`Store`]: it finds the
-/// suspensions through [`EventStore::runtime_store`], and what it puts in
+/// suspensions through [`Store::runtime_store`], and what it puts in
 /// place there is the store's own.
 pub async fn a_store_keeping_runtime_state_offers_it<S>(store: S)
 where
-    S: EventStore + RuntimeStore,
+    S: Store + RuntimeStore,
 {
     let s = main_stream("order", 1);
     let suspension = Suspension::of_stream(s, "summary");
-    let offered = store
-        .runtime_store()
-        .expect("a store keeping runtime state offers it");
+    let offered = store.runtime_store();
     assert_eq!(offered.suspend(&since(&suspension, 1)).await, Ok(()));
     assert!(held(&store, "summary", s).await, "the store's own");
     assert_eq!(offered.is_suspended("summary", s).await, Ok(true));

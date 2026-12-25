@@ -1715,6 +1715,12 @@ mod wedge {
         }
     }
 
+    impl angzarr_ports::Store for Locked {
+        fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+            self.store.runtime_store()
+        }
+    }
+
     impl PositionStore for Locked {
         async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
             self.store.position(key).await

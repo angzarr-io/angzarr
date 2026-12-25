@@ -359,16 +359,6 @@ pub trait EventStore: MaybeSend + MaybeSync {
         None
     }
 
-    /// The runtime's operational state the store keeps, when it keeps it
-    /// ([`RuntimeStore`](crate::RuntimeStore)): what a runtime holding the
-    /// store as a plain [`Store`] keeps its suspensions in (decisions
-    /// 14.163 and 14.165). By default none: a store that keeps none
-    /// suspends nothing. A store that keeps it offers it (the
-    /// `runtime_store_contract!` suite holds it to).
-    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
-        None
-    }
-
     /// What the runtime's readiness names this store by: the store a
     /// `WRITER_WEDGED` or `STORE_LOCKED` failure is about
     /// (`RuntimeFailure.store`, decision 14.164), so an operator can find
@@ -486,9 +476,17 @@ pub trait PositionStore: MaybeSend + MaybeSync {
 ///     coordinator(store)
 /// }
 /// ```
-pub trait Store: EventStore + SnapshotStore + PositionStore {}
+pub trait Store: EventStore + SnapshotStore + PositionStore {
+    /// The operational state it keeps: its own, or for a store over another
+    /// that of the one underneath (`runtime_store_contract!` holds it to).
+    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore;
+}
 
-impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
+impl<T: Store + ?Sized> Store for Arc<T> {
+    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore {
+        (**self).runtime_store()
+    }
+}
 
 // ================================================================== purge
 
@@ -904,7 +902,7 @@ pub struct Imported {
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
 ///   still empty. Watchers see one commit, and each stream once.
 /// - **Nothing dropped.** A store that keeps no operational state
-///   ([`EventStore::runtime_store`] none) refuses a suspension, and with it the
+///   ([`RuntimeStore`](crate::RuntimeStore)) refuses a suspension, and with it the
 ///   import: dropped, the handler it holds would run after the move.
 /// - **As given.** Each page lands at its own sequence with its own meta;
 ///   nothing is restamped and no expected length is checked.
@@ -972,9 +970,6 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn lock_wait(&self) -> Option<std::time::Duration> {
         (**self).lock_wait()
-    }
-    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
-        (**self).runtime_store()
     }
     fn name(&self) -> &str {
         (**self).name()

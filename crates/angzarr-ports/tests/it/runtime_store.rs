@@ -26,7 +26,7 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
     FailedEvent, Follower, Import, ImportRow, Imported, Letter, LetterId, Purge, RuntimeStore,
-    Slice, StoreError, StreamRef, Suspended, Suspension, Touched, Uuid, Write, Written,
+    Slice, Store, StoreError, StreamRef, Suspended, Suspension, Touched, Uuid, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -60,8 +60,8 @@ enum Bug {
     ListsOthers,
     /// A component's listing is in the order the suspensions were put.
     ListUnordered,
-    /// It keeps suspensions and offers none.
-    OffersNone,
+    /// It keeps suspensions and offers another store's.
+    OffersAnothers,
     /// An export leaves the suspensions out.
     ExportOmits,
     /// An export gives the suspensions before the streams.
@@ -400,11 +400,14 @@ impl EventStore for Kept {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.events.covers(aggregate).await
     }
-    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
-        if self.is(Bug::OffersNone) {
-            return None;
+}
+
+impl angzarr_ports::Store for Kept {
+    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        match self.is(Bug::OffersAnothers) {
+            true => &self.events,
+            false => self,
         }
-        Some(self)
     }
 }
 
@@ -610,11 +613,15 @@ fn the_listing_check_catches_another_components_or_no_order() {
     );
 }
 
-/// Why: a runtime holds its store as a plain store; one that keeps
-/// suspensions and offers none is a runtime that suspends nothing.
+/// Why: a runtime asks what its store offers; were that not what the store
+/// suspends in, no suspension would hold.
 #[test]
-fn the_offer_check_catches_a_store_that_offers_none() {
-    catches_runtime!(a_store_keeping_runtime_state_offers_it, kept, OffersNone);
+fn the_offer_check_catches_a_store_that_offers_anothers() {
+    catches_runtime!(
+        a_store_keeping_runtime_state_offers_it,
+        kept,
+        OffersAnothers
+    );
 }
 
 /// Why: a suspension is durable where the store is: one handle's that
@@ -832,7 +839,7 @@ fn whole_order() -> Suspended {
 #[tokio::test]
 async fn a_shared_store_offers_the_runtime_state_its_store_keeps() {
     let store = Arc::new(kept(Bug::Honest));
-    let offered = EventStore::runtime_store(&store).expect("offered through the Arc");
+    let offered = Store::runtime_store(&store);
     let suspended = whole_order();
     offered.suspend(&suspended).await.unwrap();
     assert_eq!(
@@ -842,19 +849,16 @@ async fn a_shared_store_offers_the_runtime_state_its_store_keeps() {
 }
 
 /// Why: a caller's tests wrap a store in `FaultyStore` to fault its
-/// writes; a wrapper that hid the runtime state underneath would test a
-/// runtime with nothing suspendable, and one that made it up over a store
-/// offering none would hide that store's gap.
+/// writes; one that offered other runtime state than the store's underneath
+/// would test a runtime whose suspensions hold nothing.
 #[tokio::test]
 async fn the_faulty_store_passes_through_the_runtime_state_underneath() {
     let over_kept = FaultyStore::new(kept(Bug::Honest));
-    let offered = over_kept.runtime_store().expect("the store underneath's");
+    let offered = over_kept.runtime_store();
     offered.suspend(&whole_order()).await.unwrap();
     assert_eq!(
         over_kept.inner().held(),
         [whole_order()],
         "the store underneath's own"
     );
-    let over_none = FaultyStore::new(kept(Bug::OffersNone));
-    assert!(over_none.runtime_store().is_none());
 }

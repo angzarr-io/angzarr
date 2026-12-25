@@ -63,6 +63,12 @@ impl SnapshotStore for RcStore {
     }
 }
 
+impl angzarr_ports::Store for RcStore {
+    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        self.0.runtime_store()
+    }
+}
+
 impl PositionStore for RcStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.0.position(key).await

@@ -15,9 +15,9 @@
 //! of its own with its own operations on [`RuntimeStore`], never a key and
 //! an opaque value.
 //!
-//! Opt-in, as the dead letters are: a store that keeps it
-//! offers it through [`EventStore::runtime_store`](crate::EventStore::runtime_store),
-//! and one that keeps none offers none, and suspends nothing.
+//! A coordinator's store keeps it, and offers it through
+//! [`Store::runtime_store`](crate::Store::runtime_store). One that holds events
+//! alone need not.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -139,7 +139,7 @@ pub struct Suspended {
     pub since: Timestamp,
 }
 
-/// Opt-in: the runtime's durable operational state, beside its positions
+/// The runtime's durable operational state, beside its positions
 /// and its dead letters ([the module](self)). Every call is atomic on its
 /// own; none is part of a handling step's [`Write`](crate::Write), but a store
 /// that keeps this state suspends a whole handler in the write of the failure

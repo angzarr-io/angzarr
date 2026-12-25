@@ -429,8 +429,10 @@ impl EventStore for Yielding {
         let stream = write.events.as_ref().map(|events| events.stream.to_cover());
         self.keep(stream, self.store.write_hooked(write, hook).await)
     }
+}
 
-    fn runtime_store(&self) -> Option<&dyn DynRuntimeStore> {
+impl angzarr_embedded::Store for Yielding {
+    fn runtime_store(&self) -> &dyn DynRuntimeStore {
         self.store.runtime_store()
     }
 }

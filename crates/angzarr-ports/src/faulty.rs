@@ -25,8 +25,8 @@
 //! The wrapper has these ports of the inner store's, each where the inner
 //! store has it, passed through: the base ones ([`EventStore`],
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
-//! and lock wait among them), [`Purge`](crate::Purge),
-//! [`CommitNotify`], [`Watch`], [`ListStreams`],
+//! and lock wait among them), [`Store`](crate::Store)'s runtime state,
+//! [`Purge`](crate::Purge), [`CommitNotify`], [`Watch`], [`ListStreams`],
 //! [`Processed`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
 //! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
@@ -469,6 +469,13 @@ impl<S: EventStore> FaultyStore<S> {
     }
 }
 
+/// The runtime state is the store's underneath, never faulted.
+impl<S: crate::Store> crate::Store for FaultyStore<S> {
+    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore {
+        self.inner.runtime_store()
+    }
+}
+
 impl<S: EventStore> EventStore for FaultyStore<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.scripted_write(write, None).await
@@ -523,12 +530,6 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.inner.covers(aggregate).await
-    }
-
-    /// The runtime state underneath's, where the store underneath keeps
-    /// it: used as it is, never faulted.
-    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
-        self.inner.runtime_store()
     }
 
     /// The name of the store underneath.

@@ -203,6 +203,12 @@ impl SnapshotStore for Closable {
     }
 }
 
+impl angzarr_ports::Store for Closable {
+    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        self.store.runtime_store()
+    }
+}
+
 impl PositionStore for Closable {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.store.position(key).await
