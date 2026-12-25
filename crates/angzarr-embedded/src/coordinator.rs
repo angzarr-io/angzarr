@@ -43,7 +43,7 @@
 //!    A refusal its command does not declare is the handler's bug, INTERNAL
 //!    `ANGZARR_REASON_UNDECLARED_REFUSAL`; a stale COMMUTATIVE command's
 //!    events must be declared commuting with every event of the window, or
-//!    it is ABORTED as the mismatch: its target has moved.
+//!    it is ABORTED as the mismatch.
 
 use angzarr_proto::v1::{
     event_page, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Sequence,
@@ -407,16 +407,15 @@ pub(crate) async fn read_history<S: Store>(
     Ok((history, slice.next_sequence))
 }
 
-/// Step 4: a command whose expected sequence is set, a client's or an event
-/// handler's (decision 14.196), is judged by its conflict mode (decision
-/// 14.122; docs/design/pipeline.md §5), each
+/// Step 4: a client's command whose expected sequence is set is judged by its
+/// conflict mode (decision 14.122; docs/design/pipeline.md §5), each
 /// answer a status, never a refusal, before its handler runs: STRICT
 /// answers anything but the head ABORTED
 /// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (expected, actual);
 /// AGGREGATE_HANDLES and COMMUTATIVE are decided at the head with the
 /// window read; in every mode an expected sequence ahead of the head, or a
-/// window longer than `window_cap` events, is the mismatch. One with none
-/// and a fact are decided on the current state.
+/// window longer than `window_cap` events, is the mismatch. One with none,
+/// an event handler's and a fact are decided on the current state.
 pub(crate) async fn load<S: Store>(
     port: &mut StorePort<'_, S>,
     novel: Novel,

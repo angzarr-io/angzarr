@@ -395,7 +395,6 @@ impl Instance {
                 Arm::Fact => cpb::output::Body::Fact(any),
                 Arm::Command => cpb::output::Body::Command(any),
             }),
-            expected_sequence: None,
         }
     }
 

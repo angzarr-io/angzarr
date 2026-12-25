@@ -250,8 +250,7 @@ fn test_a_policys_interface_requires_its_one_refusal_callback() {
 }
 
 /// What a policy is handed back is a choice with one arm per refusal message
-/// the commands it SENDS name, each once, and one of its target having moved
-/// past the sequence it expected (decision 14.196) (typed only, decision 14.95;
+/// the commands it SENDS name, each once (typed only, decision 14.95;
 /// narrowed to the sends, 14.126); a callback matching it is exhaustive, so a
 /// missing arm does not compile. The command refused is the choice of exactly
 /// those commands. The target's other commands add nothing.
@@ -273,16 +272,10 @@ fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_sent_commands(
     // It sends SeatPlayer (refusing TableFull), never JoinTable (refusing
     // it too), and a fact, never refused.
     assert_eq!(arms("WalletTablePolicyCommand"), ["SeatPlayer"]);
-    assert_eq!(
-        arms("WalletTablePolicyRefusal"),
-        ["TableFull", "TargetMoved"]
-    );
+    assert_eq!(arms("WalletTablePolicyRefusal"), ["TableFull"]);
     // BuyInWallet sends Hold, refusing InsufficientFunds, never Deposit.
     assert_eq!(arms("BuyInWalletPolicyCommand"), ["Hold"]);
-    assert_eq!(
-        arms("BuyInWalletPolicyRefusal"),
-        ["InsufficientFunds", "TargetMoved"]
-    );
+    assert_eq!(arms("BuyInWalletPolicyRefusal"), ["InsufficientFunds"]);
     // No choice of a target's refusals, nor of a policy sending only facts.
     for absent in [
         "WalletStateRefusal",
@@ -297,7 +290,7 @@ fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_sent_commands(
     // A choice built of its types and read from the refused answer.
     assert!(
         flat(&source).contains(&flat(
-            "pub fn read(refused: &Refused, by: &::angzarr_embedded::markup::RefusedBy) -> Result<(WalletTablePolicyCommand, WalletTablePolicyRefusal), Bug>"
+            "pub fn read(refused: &Refused) -> Result<(WalletTablePolicyCommand, WalletTablePolicyRefusal), Bug>"
         )),
         "{source}"
     );
@@ -320,28 +313,28 @@ fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
     assert_eq!(source.matches("fn refused(").count(), 1, "{source}");
 }
 
-/// A command that cannot refuse may still find its target moved (C-0861,
-/// decision 14.196): its policy's callback is required, its choice that
-/// one arm; a policy sending facts alone has no callback.
+/// Why (C-0861): a command that declares no refusal comes back to nobody. A
+/// callback for it would be code that every author has to write and nothing
+/// ever calls.
 #[test]
-fn test_a_target_that_cannot_refuse_comes_back_only_as_moved() {
+fn test_a_policy_whose_commands_cannot_be_refused_has_no_refusal_callback() {
     const UNREFUSED: &[&str] = &["unrefused/v1/unrefused.proto"];
     let source = layer(UNREFUSED, "unrefused.v1");
-    let file = syn::parse_file(&source).unwrap();
-    let choice = file.items.iter().find_map(|item| match item {
-        syn::Item::Enum(e) if e.ident == "OrderToInventoryPolicyRefusal" => {
-            Some(e.variants.iter().map(|v| v.ident.to_string()).collect())
-        }
-        _ => None,
-    });
-    assert_eq!(choice, Some(vec!["TargetMoved".to_string()]), "{source}");
+    let interface = policy_trait(&source, "OrderToInventoryPolicy");
+    assert!(!interface.contains("fn refused("), "{interface}");
+    for absent in [
+        "OrderToInventoryPolicyCommand",
+        "OrderToInventoryPolicyRefusal",
+    ] {
+        assert!(!source.contains(absent), "{absent}:\n{source}");
+    }
     let adapters = adapters(&descriptors(UNREFUSED), UNREFUSED, &[]).unwrap();
-    assert_eq!(adapters.matches("fn on_refused(").count(), 1, "{adapters}");
+    assert!(!adapters.contains("fn on_refused("), "{adapters}");
     let files = scaffold(&descriptors(UNREFUSED), UNREFUSED).unwrap();
     let implementation = &file_at(&files, "default_order_to_inventory_policy.rs").source;
-    assert!(implementation.contains("fn refused("), "{implementation}");
-    // BuyInWallet and WalletTable send commands, TableBuyIn and WalletBuyIn
-    // facts alone.
+    assert!(!implementation.contains("refused"), "{implementation}");
+    // BuyInWallet and WalletTable send commands that can be refused, TableBuyIn
+    // and WalletBuyIn facts alone.
     let buyin = adapters_of_buyin();
     assert_eq!(buyin.matches("fn on_refused(").count(), 2, "{buyin}");
 }
@@ -521,7 +514,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     assert!(
         squash(&source).contains(&squash(
             "::angzarr_embedded::markup::refusal_answer(\
-             Self::refused(self, refused, by).map_err(::angzarr_embedded::markup::Bug::from))"
+             Self::refused(self, refused).map_err(::angzarr_embedded::markup::Bug::from))"
         )),
         "{source}"
     );
@@ -537,7 +530,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
                 syn::FnArg::Receiver(_) => String::new(),
             })
             .collect::<Vec<_>>(),
-        ["&Refused", "&::angzarr_embedded::markup::RefusedBy"]
+        ["&Refused"]
     );
     assert_eq!(
         text(&callback.sig.output),
@@ -545,7 +538,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     );
     assert_eq!(
         text(&callback.block),
-        "{let(command,refusal)=WalletTablePolicyRefusal::read(refused,by)?;\
+        "{let(command,refusal)=WalletTablePolicyRefusal::read(refused)?;\
          crate::domain::WalletTablePolicy::refused(&self.0,command,refusal,refused)}"
     );
     // A policy sending only facts has none.
@@ -560,7 +553,7 @@ const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
 
 /// The one command the ledger's policy sends the audit aggregate, RunAudit,
 /// refuses two types (PostRefused and Unreasoned): the policy's refusal is
-/// the choice of those, in declaration order, and of its target moved.
+/// the choice of those, in declaration order.
 #[test]
 fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
     let source = layer(KINDS, "kinds.v1");
@@ -581,7 +574,7 @@ fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
             _ => None,
         })
         .expect("the policy's refusal choice");
-    assert_eq!(arms, ["PostRefused", "Unreasoned", "TargetMoved"]);
+    assert_eq!(arms, ["PostRefused", "Unreasoned"]);
     let files = scaffold(&descriptors(KINDS), KINDS).unwrap();
     let source = &file_at(&files, "default_ledger_audit_policy.rs").source;
     assert!(

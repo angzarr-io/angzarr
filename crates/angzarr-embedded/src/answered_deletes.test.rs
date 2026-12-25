@@ -485,11 +485,8 @@ async fn overtaken_by_its_delete(view: &Scripted) -> World {
 #[tokio::test(start_paused = true)]
 async fn a_delete_that_says_more_than_its_stream_refuses_the_answer() {
     type Wrong = fn(&mut DeleteStreamRequest, &mut cpb::Output);
-    let wrongs: [(&str, Wrong); 7] = [
+    let wrongs: [(&str, Wrong); 6] = [
         ("cover", |_, output| output.cover = Some(cover("stock", 9))),
-        ("expected_sequence", |_, output| {
-            output.expected_sequence = Some(Sequence::at(1));
-        }),
         ("expected_sequence", |request, _| {
             request.expected_sequence = Some(Sequence::at(1));
         }),

@@ -89,9 +89,7 @@ fn fact(payload: Any) -> cpb::RecordRequest {
 fn refused_take() -> pb::RefusedCommand {
     pb::RefusedCommand {
         command: Some(command(any(TAKE)).command.unwrap_or_default()),
-        answer: Some(pb::refused_command::Answer::Refusal(any(
-            "toy.v1.NotEnough",
-        ))),
+        refusal: Some(any("toy.v1.NotEnough")),
         ..Default::default()
     }
 }

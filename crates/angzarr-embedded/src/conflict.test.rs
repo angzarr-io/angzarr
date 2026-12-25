@@ -11,7 +11,7 @@
 //!   events from the expected sequence to the head); a lost race widens it.
 //! - **COMMUTATIVE**: decided once at the head, accepted only when every
 //!   (window event, answered event) pair of types is declared commuting;
-//!   otherwise it is the mismatch: its target has moved.
+//!   otherwise it is the mismatch.
 //! - In every mode an expected sequence ahead of the head, or a window
 //!   longer than the kernel's window cap, is the mismatch.
 //!
@@ -459,16 +459,14 @@ fn an_aggregate_handles_command_losing_the_race_is_handed_the_widened_window() {
 // ---------------------------------------------------------------- produced
 
 /// `payload` to the order stream from an event handler reacting to that
-/// stream's event 0, expecting `expected`.
-fn produced_expecting(payload: &str, expected: u64) -> CommandBook {
+/// stream's event 0.
+fn produced(payload: &str) -> CommandBook {
     let trigger = crate::v1::EventRef {
         stream: Some(order()),
         sequence: Some(Sequence::at(0)),
     };
     let mut book = command(order(), any(payload)).id(1);
-    let page = book.page_mut();
-    page.expected_sequence = Some(Sequence::at(expected));
-    page.provenance = Some(crate::v1::command_page::Provenance::Produced(
+    book.page_mut().provenance = Some(crate::v1::command_page::Provenance::Produced(
         crate::v1::Produced {
             causation: Some(trigger),
             component: "desk".to_string(),
@@ -478,59 +476,26 @@ fn produced_expecting(payload: &str, expected: u64) -> CommandBook {
     book
 }
 
-/// C-1497 (decision 14.196): an event handler's expected sequence is
-/// judged by its command's own conflict mode, as a client's is: at the
-/// head it is decided; stale under STRICT, or ahead of the head in any
-/// mode, it is the mismatch, business code never called; stale under
-/// AGGREGATE_HANDLES the handler decides, handed the window. Guards the
-/// number ignored, a handler's stale decision landing on events it never
-/// saw.
+/// Why (decision 14.220, ruling 448): a handler's command is decided on its
+/// target as it is when it arrives, whatever the command's conflict mode, and
+/// however far the target has gone on since the event that led to it. Were the
+/// event's own sequence taken for one that the handler expects, a target that
+/// anybody else writes to would never take a handler's command.
 #[test]
-fn a_produced_commands_expected_sequence_is_judged_by_its_commands_mode() {
+fn a_handlers_command_is_decided_on_its_target_as_it_is() {
     use ConflictMode::{AggregateHandles, Commutative, Unspecified as Strict};
-    let window = vec![(2, NOTE_ADDED.to_string())];
-    let decided = |window| Ok(vec![Seen { head: 3, window }]);
-    for (mode, expected, outcome) in [
-        (Strict, 3, decided(Vec::new())),
-        (Strict, 1, Err((1, 3))),
-        (AggregateHandles, 2, decided(window)),
-        (AggregateHandles, 4, Err((4, 3))),
-        (Commutative, 2, decided(Vec::new())),
-        (Commutative, 4, Err((4, 3))),
-    ] {
+    for mode in [Strict, AggregateHandles, Commutative] {
         let store = store_at_three();
         let orders = Orders::new(&store);
         let registry = Arc::new(registry_of(orders, mode, ConflictMode::Unspecified));
-        let book = produced_expecting(ADD_ITEM, expected);
-        let answered = handled(&registry, &store, book, None)
-            .map(|_| orders.seen())
-            .map_err(|failure| mismatch_of(&failure).expect("the mismatch"));
-        assert_eq!(answered, outcome, "{mode:?}, expecting {expected}");
-        assert_eq!(
-            stored(&store).len(),
-            if outcome.is_ok() { 4 } else { 3 },
-            "{mode:?}, expecting {expected}"
-        );
+        handled(&registry, &store, produced(ADD_ITEM), None).expect("decided");
+        let at_the_head = Seen {
+            head: 3,
+            window: Vec::new(),
+        };
+        assert_eq!(orders.seen(), [at_the_head], "{mode:?}");
+        assert_eq!(stored(&store).len(), 4, "{mode:?}");
     }
-}
-
-/// C-1497: a produced COMMUTATIVE command whose events do not commute with
-/// what its target recorded since is answered as a client's is, the ONE key
-/// of a stale expected sequence, EXPECTED_SEQUENCE_MISMATCH {expected,
-/// actual}: its handler is told one thing, that the target has moved.
-/// Nothing is recorded.
-#[test]
-fn a_produced_commands_non_commuting_window_is_the_mismatch() {
-    let store = store_at_three();
-    let orders = Orders::new(&store);
-    let registry = Arc::new(registry_of(
-        orders,
-        ConflictMode::Commutative,
-        ConflictMode::Unspecified,
-    ));
-    let failure = handled(&registry, &store, produced_expecting(ADD_ITEM, 1), None).unwrap_err();
-    assert_eq!(mismatch_of(&failure), Some((1, 3)), "{failure:?}");
-    assert_eq!(stored(&store), background_and(&[]));
 }
 
 // ---------------------------------------------------------------- COMMUTATIVE

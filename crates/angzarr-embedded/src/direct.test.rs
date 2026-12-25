@@ -29,8 +29,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, cover, emitting, policy_descriptor, recording, root, Named};
 use crate::v1::{
     component_descriptor, handler_result, AggregateDescriptor, CommandBook, ComponentDescriptor,
-    Cover, DeleteStreamRequest, EventDescriptor, EventPage, RefusedCommand, Sequence,
-    StateDescriptor, Uuid,
+    Cover, DeleteStreamRequest, EventDescriptor, EventPage, RefusedCommand, StateDescriptor, Uuid,
 };
 use crate::{
     Any, CommandBookExt as _, EventHandlers, Kernel, OnRetryable, OnTasks, Registry, Settings,
@@ -253,8 +252,6 @@ pub(super) struct Rule {
     reactor: bool,
     /// How often its verdict was asked.
     pub(super) verdicts: Shared<u32>,
-    /// The key of each command that came back to it, as a reactor.
-    keys: Shared<Vec<Uuid>>,
 }
 
 /// How a handler's own code fails on an event.
@@ -296,7 +293,6 @@ impl Rule {
             fails_told: Shared::default(),
             reactor: false,
             verdicts: Shared::default(),
-            keys: Shared::default(),
         }
     }
 
@@ -411,8 +407,6 @@ impl cpb::ReactorService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
-        let key = req.key.clone().expect("a key");
-        self.keys.lock().unwrap().push(key);
         let refused = req.refusal.as_ref().expect("the refused command");
         Box::pin(std::future::ready(self.told(refused)))
     }
@@ -978,455 +972,74 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
     }
 }
 
-// --------------------------------------------------------- a moved target
+// ----------------------------------------------------- refused for ever
 
-/// How often the target has moved on: enough to exhaust a stack that grew
-/// with each.
-const MOVES: u64 = 5_000;
+/// How often the target refuses: enough to exhaust a stack that grew with each.
+const REFUSALS: u64 = 5_000;
 
-/// Why (C-1489, ruling 410): a handler that sends again and again to a busy
-/// stream is told of each move, with no limit. If each were a call within the
-/// one before, a busy stream would end the process.
+/// Why (policies.md section 4): a handler may answer a refusal with
+/// another command, and that one's too, with no limit. If each were a call
+/// within the one before, a target that keeps refusing would end the process.
 #[tokio::test(start_paused = true)]
-async fn a_target_that_moved_is_told_of_each_time_and_exhausts_no_stack() {
-    // The stock is at 0: every other sequence is one it is not at.
-    let expecting = |sequence| cpb::Output {
-        expected_sequence: Some(Sequence::at(sequence)),
-        ..does("stock", 7, 10)
-    };
+async fn a_refusal_is_told_each_time_and_exhausts_no_stack() {
     let told = Shared::<Vec<u64>>::default();
     let heard = Arc::clone(&told);
-    let rule = Rule::new((POLICY, "order"), move |_, _| vec![expecting(MOVES)]);
+    let rule = Rule::new((POLICY, "order"), |_, _| vec![does("stock", 7, REFUSALS)]);
     let rule = rule.refused(move |refused| {
-        let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
-        let expected = page.and_then(|page| page.expected_sequence.as_ref());
-        let expected = expected.expect("a sequence").sequence;
-        heard.lock().unwrap().push(expected);
-        vec![expecting(expected - 1)]
+        let value = refused_value(refused);
+        heard.lock().unwrap().push(value);
+        vec![does("stock", 7, value - 1)]
     });
     let world = World::of([rule]);
+    let refuses = std::iter::repeat_n(Does::Refuses, REFUSALS as usize);
+    world.desk.answers(&cover("stock", 7), refuses);
     let live = world.started().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
-    let every: Vec<u64> = (1..=MOVES).rev().collect();
+    let every: Vec<u64> = (1..=REFUSALS).rev().collect();
     assert_eq!(*told.lock().unwrap(), every);
-    assert_eq!(world.recorded("stock", 7), [10]);
+    assert_eq!(world.recorded("stock", 7), [0]);
     assert_eq!(world.stands_at(1), 1);
 }
 
-/// What a refusal callback was told of a target that moved: the sequence the
-/// command expected, and the one the target is at.
-fn told(refused: &RefusedCommand) -> (u64, u64) {
-    let Some(crate::v1::refused_command::Answer::Moved(moved)) = &refused.answer else {
-        panic!("a target that moved, and not {refused:?}");
-    };
-    let at = |at: &Option<Sequence>| at.as_ref().expect("a sequence").sequence;
-    (at(&moved.expected), at(&moved.actual))
-}
-
-/// `output`, expecting its target at `sequence`.
-fn expecting(sequence: u64, output: cpb::Output) -> cpb::Output {
-    cpb::Output {
-        expected_sequence: Some(Sequence::at(sequence)),
-        ..output
-    }
-}
-
-/// The policy's answers to a target that moved: what `again` makes of the
-/// sequence it is at. `meanwhile` runs before the first is given.
-fn following(
-    reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
-    meanwhile: impl Fn() + Send + Sync + 'static,
-    again: impl Fn(u64) -> Vec<cpb::Output> + Send + Sync + 'static,
-) -> Rule {
-    let first = std::sync::Once::new();
-    Rule::new((POLICY, "order"), reacts).refused(move |refused| {
-        let (_, actual) = told(refused);
-        first.call_once(&meanwhile);
-        again(actual)
-    })
-}
-
-/// A world whose target can be moved from within a policy's answer.
-struct Moving(Arc<std::sync::OnceLock<World>>);
-
-impl Moving {
-    fn new() -> Moving {
-        Moving(Arc::default())
-    }
-
-    /// What records `value` in stock 7, wherever it is called.
-    fn moves(&self, value: u64) -> impl Fn() + Send + Sync + 'static {
-        let world = Arc::clone(&self.0);
-        move || {
-            let world = world.get().expect("the world");
-            world.records("stock", 7, value).ready();
-        }
-    }
-
-    fn holds(&self, world: World) -> &World {
-        self.0.get_or_init(|| world)
-    }
-}
-
-/// Why (C-1495, ruling 440): the target moves twice while its hold is sent, and
-/// the event is handed again because of another message. In the second round
-/// the target has moved once more, by the hold itself: the policy is told so
-/// one step sooner than in the first. If each answer took its id from the
-/// command that last came back, that hold would be under an id nobody has
-/// seen, and the wallet would hold the money twice.
-#[tokio::test(start_paused = true)]
-async fn a_command_sent_again_after_its_target_moved_is_recorded_once_over_two_rounds() {
-    let moving = Moving::new();
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    let rule = following(
-        move |value, _| match value {
-            10 => vec![hold(0), notes("stock", 8, 10)],
-            _ => Vec::new(),
-        },
-        moving.moves(2),
-        move |actual| vec![hold(actual)],
-    );
-    let world = moving.holds(World::of([rule]));
-    world.records("stock", 7, 1).await;
-    world.desk.answers(&cover("stock", 8), [Does::Away]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    world.records("order", 1, 11).await;
-    live.quiet().await;
-    assert_eq!(world.asked(POLICY), [10, 10, 11], "two rounds");
-    assert_eq!(world.recorded("stock", 7), [1, 2, 10], "held once");
-    assert_eq!(world.recorded("stock", 8), [10]);
-    assert_eq!(world.stands_at(1), 2);
-}
-
-/// The value of the command that came back.
-fn came_back(refused: &RefusedCommand) -> u64 {
+/// The value of the refused command.
+fn refused_value(refused: &RefusedCommand) -> u64 {
     let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
     let payload = page.and_then(|page| page.payload.as_ref());
     value_of(payload.expect("a payload"))
 }
 
-/// Why (ruling 440, C-1495): an answer to a moved target may hold two commands
-/// of one type to one stream, and the first that lands moves the target on
-/// under the other, which is told so and sent again alone. It is the same
-/// message still. Named by its place in the last answer, it would take the id
-/// of the other, which its stream already has: it would be dropped, and nobody
-/// told.
-#[tokio::test(start_paused = true)]
-async fn each_command_of_an_answer_to_a_moved_target_keeps_an_id_of_its_own() {
-    let hold = |sequence, value| expecting(sequence, does("stock", 7, value));
-    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9, 10)]);
-    let rule = rule.refused(move |refused| match told(refused) {
-        (9, at) => vec![hold(at, 10), hold(at, 20)],
-        (_, at) => vec![hold(at, came_back(refused))],
-    });
-    let world = World::of([rule]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    let mut held = world.recorded("stock", 7);
-    held.sort_unstable();
-    assert_eq!(held, [10, 20], "in whatever order (ruling 409)");
-    assert_eq!(world.stands_at(1), 1);
-}
-
-/// Why (rulings 248 and 438, C-1364): what a policy answers a target that
-/// moved, and what it answers a refusal, are named apart. Here a command
-/// answered to a move finds its own target moved, is sent again, and is then
-/// refused: the answer to that move and the answer to the refusal each send
-/// the same type to the same stream. Were the two under one name, the second
-/// would be dropped as a repeat of the first, and nobody told.
-#[tokio::test(start_paused = true)]
-async fn what_answers_a_move_and_what_answers_a_refusal_both_arrive() {
-    use crate::v1::refused_command::Answer;
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9)]);
-    let rule = rule.refused(move |refused| match &refused.answer {
-        Some(Answer::Moved(_)) => match told(refused).0 {
-            9 => vec![notes("stock", 8, 1), hold(8)],
-            _ => vec![hold(0), notes("stock", 9, 30)],
-        },
-        _ => vec![notes("stock", 8, 2), notes("stock", 9, 40)],
-    });
-    let world = World::of([rule]);
-    world.desk.answers(&cover("stock", 7), [Does::Refuses]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    assert_eq!(world.recorded("stock", 7), [], "refused");
-    assert_eq!(world.recorded("stock", 8), [1, 2]);
-    assert_eq!(world.recorded("stock", 9), [30, 40]);
-    assert_eq!(world.stands_at(1), 1);
-}
-
-/// Why (ruling 440, C-1495): a policy answers each move of its target with a
-/// fact and the command again. The event is handed again, and then the target
-/// has moved another number of times. Named by the command that last came back,
-/// the fact and the command would be under new ids each time, and each would
-/// be recorded once more.
-#[tokio::test(start_paused = true)]
-async fn a_fact_beside_a_command_sent_again_is_recorded_once_whatever_the_moves() {
-    let moving = Moving::new();
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    let rule = following(
-        move |value, _| match value {
-            10 => vec![hold(0), notes("stock", 8, 10)],
-            _ => Vec::new(),
-        },
-        moving.moves(2),
-        move |actual| vec![notes("stock", 9, 99), hold(actual)],
-    );
-    let world = moving.holds(World::of([rule]));
-    world.records("stock", 7, 1).await;
-    world.desk.answers(&cover("stock", 8), [Does::Away]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    world.records("order", 1, 11).await;
-    live.quiet().await;
-    assert_eq!(world.asked(POLICY), [10, 10, 11], "two rounds");
-    assert_eq!(world.recorded("stock", 7), [1, 2, 10], "held once");
-    assert_eq!(world.recorded("stock", 9), [99], "noted once");
-    assert_eq!(world.stands_at(1), 2);
-}
-
-/// Why (C-1495, C-2289, rulings 409 and 440): a policy answers a move with the
-/// command again and a fact beside it, and the fact fails, or a crash cuts it
-/// off. The command goes out all the same, whichever stands first. The event
-/// handed again finds it recorded, and the policy has to be asked about the
-/// move once more, or the fact would be lost and its event count as handled.
-#[tokio::test(start_paused = true)]
-async fn what_stands_beside_a_command_sent_again_is_never_lost() {
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    for (cut, last) in [(Does::Away, true), (Does::Away, false), (Does::Hangs, true)] {
-        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
-            10 => vec![hold(0)],
-            _ => Vec::new(),
-        });
-        let rule = rule.refused(move |refused| {
-            let (again, beside) = (hold(told(refused).1), notes("stock", 8, 99));
-            match last {
-                true => vec![again, beside],
-                false => vec![beside, again],
-            }
-        });
-        let world = World::of([rule]);
-        world.records("stock", 7, 1).await;
-        world.desk.answers(&cover("stock", 8), [cut]);
-        let live = world.started().await;
-        world.records("order", 1, 10).await;
-        let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
-        assert_eq!(
-            world.recorded("stock", 7),
-            [1, 10],
-            "{cut:?}: not held back"
-        );
-        assert_eq!(world.recorded("stock", 8), [], "{cut:?}");
-        assert_eq!(world.stands_at(1), 0, "{cut:?}");
-        live.crash().await;
-
-        let live = world.started().await;
-        world.records("order", 1, 11).await;
-        live.quiet().await;
-        assert_eq!(world.recorded("stock", 8), [99], "{cut:?}");
-        assert_eq!(world.recorded("stock", 7), [1, 10], "{cut:?}");
-        assert_eq!(world.stands_at(1), 2, "{cut:?}");
-    }
-}
-
-/// Why (C-1495, ruling 440): a crash cuts off an answer to a move, one fact of
-/// it recorded, one on its way and the command not yet sent. Handed again, the
-/// event finds the target moving twice where it had moved once. Were an id made
-/// of the number of moves, or of the command that last came back, what was
-/// recorded before the crash would be recorded once more.
-#[tokio::test(start_paused = true)]
-async fn everything_stands_once_though_the_target_moves_more_often_after_a_crash() {
-    let moving = Moving::new();
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    let rule = Rule::new((POLICY, "order"), move |value, _| match value {
-        10 => vec![hold(0)],
-        _ => Vec::new(),
-    });
-    let (moves, moved) = (moving.moves(2), Shared::<Vec<u64>>::default());
-    let heard = Arc::clone(&moved);
-    let rule = rule.refused(move |refused| {
-        let (_, actual) = told(refused);
-        let mut heard = heard.lock().unwrap();
-        heard.push(actual);
-        // The stock moves on once more after the crash.
-        if heard.len() == 2 {
-            moves();
-        }
-        let beside = [("stock", 8, 98), ("stock", 9, 99)];
-        let beside = beside.map(|(to, n, value)| notes(to, n, value));
-        beside.into_iter().chain([hold(actual)]).collect()
-    });
-    let world = moving.holds(World::of([rule]));
-    world.records("stock", 7, 1).await;
-    world.desk.answers(&cover("stock", 9), [Does::Hangs]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
-    assert_eq!(world.recorded("stock", 8), [98]);
-    assert_eq!(world.recorded("stock", 7), [1], "cut off before it");
-    live.crash().await;
-
-    let live = world.started().await;
-    world.records("order", 1, 11).await;
-    live.quiet().await;
-    assert_eq!(*moved.lock().unwrap(), [1, 1, 2], "once, and then twice");
-    assert_eq!(world.recorded("stock", 7), [1, 2, 10]);
-    assert_eq!(world.recorded("stock", 8), [98]);
-    assert_eq!(world.recorded("stock", 9), [99]);
-    assert_eq!(world.stands_at(1), 2);
-}
-
-/// Why (reactors.md): a reactor remembers by its key what it has
-/// done outside, and answers a key it knows with what it answered then. Each
-/// move of a target is another question: under one key for all, the reactor
-/// would answer the second as the first, with a sequence long passed, for ever.
-/// The same move told again, because the event was handed again, is the same
-/// question, and must not run the effect twice.
-#[tokio::test(start_paused = true)]
-async fn each_move_of_a_reactors_target_has_a_key_of_its_own_and_keeps_it() {
-    let moving = Moving::new();
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    let rule = Rule::new((POLICY, "order"), move |value, _| match value {
-        10 => vec![hold(0)],
-        _ => Vec::new(),
-    });
-    let (moves, asked) = ([moving.moves(2), moving.moves(3)], Shared::<u32>::default());
-    let rule = rule.reactor().refused(move |refused| {
-        let mut asked = asked.lock().unwrap();
-        *asked += 1;
-        // The stock moves on twice once the event is handled again.
-        match *asked {
-            2 => moves[0](),
-            3 => moves[1](),
-            _ => (),
-        }
-        vec![notes("stock", 8, 99), hold(told(refused).1)]
-    });
-    let keys = Arc::clone(&rule.keys);
-    let world = moving.holds(World::of([rule]));
-    world.records("stock", 7, 1).await;
-    world.desk.answers(&cover("stock", 8), [Does::Hangs]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
-    live.crash().await;
-
-    let live = world.started().await;
-    world.records("order", 1, 11).await;
-    live.quiet().await;
-    assert_eq!(world.recorded("stock", 7), [1, 2, 3, 10]);
-    let keys = keys.lock().unwrap();
-    assert_eq!(keys.len(), 4, "at 1, at 1 again, sent again at 2 and at 3");
-    assert_eq!(keys[0], keys[1], "the same move");
-    assert_ne!(keys[2], keys[3], "one command, moved twice");
-}
-
-/// Why (ruling 441): what follows a move is recorded, and the event is handed
-/// again all the same, because the fact beside it failed or a crash cut it off.
-/// The target is then found further on, by the reactor's own command. The
-/// command that comes back is the same, and so is the question: under a key
-/// that says where the target was found, the reactor would not know it, and
-/// would run its act outside a second time.
-#[tokio::test(start_paused = true)]
-async fn a_reactor_told_of_a_move_again_is_asked_under_the_key_it_knows() {
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    for (cut, crashes) in [(Does::Away, false), (Does::Hangs, true)] {
-        let moving = Moving::new();
-        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
-            10 => vec![hold(0)],
-            _ => Vec::new(),
-        });
-        let (moves, asked) = (moving.moves(2), Shared::<u32>::default());
-        let rule = rule.reactor().refused(move |refused| {
-            let mut asked = asked.lock().unwrap();
-            *asked += 1;
-            // The stock moves on once more while the event is handled again.
-            if *asked == 2 {
-                moves();
-            }
-            vec![hold(told(refused).1), notes("stock", 8, 99)]
-        });
-        let keys = Arc::clone(&rule.keys);
-        let world = moving.holds(World::of([rule]));
-        world.records("stock", 7, 1).await;
-        world.desk.answers(&cover("stock", 8), [cut]);
-        let mut live = world.started().await;
-        world.records("order", 1, 10).await;
-        let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
-        assert_eq!(world.recorded("stock", 7), [1, 10], "{cut:?}: answered");
-        assert_eq!(world.recorded("stock", 8), [], "{cut:?}: the fact is not");
-        if crashes {
-            live.crash().await;
-            live = world.started().await;
-        }
-        world.records("order", 1, 11).await;
-        live.quiet().await;
-        assert_eq!(world.recorded("stock", 7), [1, 10, 2], "{cut:?}");
-        assert_eq!(world.recorded("stock", 8), [99], "{cut:?}");
-        let keys = keys.lock().unwrap();
-        assert_eq!(keys.len(), 2, "{cut:?}: found at 1, then at 2");
-        assert_eq!(keys[0], keys[1], "{cut:?}: one command, one question");
-    }
-}
-
-/// Why (rulings 248 and 440): in one round a policy answers with a fact first,
-/// in the next with a command in that place, to the same stream. Were an id
-/// made of the place in the answer, the command would be dropped as a repeat
-/// of the fact.
-#[tokio::test(start_paused = true)]
-async fn two_types_at_one_place_in_two_rounds_both_arrive() {
-    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9)]);
-    let rule = rule.refused(move |refused| match told(refused) {
-        // The fact moves the stock on, so the command finds it moved again.
-        (9, at) => vec![notes("stock", 7, 20), hold(at)],
-        (_, at) => vec![hold(at)],
-    });
-    let world = World::of([rule]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    assert_eq!(world.recorded("stock", 7), [20, 10]);
-    assert_eq!(world.stands_at(1), 1);
-}
-
 // ---------------------------------------------------------------- the stop
 
-/// Why (ruling 410, bus-design "An orderly stop"): the host allows a stop so
-/// much time and then ends. A target that never answers, or one that moves
-/// each time a handler has decided again, would keep the process up for ever.
+/// Why (bus-design "An orderly stop"): the host allows a stop so
+/// much time and then ends. A target that never answers, or one that refuses
+/// each command that a handler answers its refusal with, would keep the process
+/// up for ever.
 /// The step is cut off: its event is not handled, and its messages have the
 /// same ids the next time.
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_in_time_whatever_the_target_does() {
-    let moving = || {
-        let ahead = |at| expecting(at, does("stock", 7, 10));
-        // Whatever the stock is at, the policy expects one more.
-        Rule::new((POLICY, "order"), move |_, _| vec![ahead(1)])
-            .refused(move |refused| vec![ahead(told(refused).1 + 1)])
+    let again = || {
+        Rule::new((POLICY, "order"), |_, _| vec![does("stock", 7, 10)])
+            .refused(|_| vec![does("stock", 7, 10)])
     };
-    for (rule, does) in [(noting(), Does::Hangs), (moving(), Does::Takes)] {
+    let refuses = vec![Does::Refuses; 10_000];
+    for (rule, does) in [(noting(), vec![Does::Hangs]), (again(), refuses)] {
         let world = World::of([rule]);
-        world.desk.answers(&cover("stock", 7), [does]);
+        let first = does[0];
+        world.desk.answers(&cover("stock", 7), does);
         let live = world.started().await;
         world.records("order", 1, 10).await;
         let stopping = live.handlers.shutdown(HOUR);
-        // A policy that is told of a move at once, again and again, leaves no
+        // A policy that is told of a refusal at once, again and again, leaves no
         // task waiting, and the clock stands: it is moved here.
         let passing = async {
             tokio::task::yield_now().await;
             tokio::time::advance(HOUR).await;
         };
         tokio::join!(stopping, passing);
-        assert_eq!(world.stands_at(1), 0, "{does:?}");
-        assert_eq!(world.recorded("stock", 7), [], "{does:?}");
+        assert_eq!(world.stands_at(1), 0, "{first:?}");
+        assert_eq!(world.recorded("stock", 7), [], "{first:?}");
     }
 }
 

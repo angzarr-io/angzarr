@@ -53,7 +53,7 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
 /// being registered by hand over its descriptor.
 const PENDING_REACTOR: Tag = Tag {
     name: "pending_reactor_generation",
-    why: "no reactor's interface is generated; a policy's callback, generated, does take the moved target",
+    why: "no reactor's interface is generated",
 };
 
 /// Files left as they were by a refused generation: angzarr-codegen writes

@@ -484,7 +484,6 @@ fn produced_command(cover: Cover, payload: Any) -> CommandBook {
             provenance: Some(command_page::Provenance::Produced(provenance())),
             command_id: Some(stamp()),
             correlation_id: Some(correlation(8)),
-            expected_sequence: None,
         }),
     }
 }
@@ -567,37 +566,6 @@ fn a_produced_fact_records_its_provenance_as_its_cause() {
             fact_id: Some(stamp()),
             provenance: Some(fact_cause::Provenance::Produced(provenance())),
         }))
-    );
-}
-
-/// A produced command carries the sequence its handler said it expects
-/// (decision 14.196) from the page to what is judged, and back to every
-/// book built of it (a remote coordinator's, a dead letter's). Guards the
-/// number dropped at the check, so that a stale decision lands unjudged.
-#[test]
-fn a_produced_command_carries_the_sequence_it_expects() {
-    let sent = edit(produced_command(ledger(), record()), &|b| {
-        b.page_mut().expected_sequence = Some(Sequence::at(4))
-    });
-    let id = identified(sent.clone(), 9);
-    assert_eq!(id.expected_sequence(), Some(4));
-    assert_eq!(id.to_command(), Some(sent));
-}
-
-/// A client says what it expects in its Handling; the page's own
-/// `expected_sequence` beside a client's provenance is malformed
-/// (pipeline.md §2). Guards a client's number set in the wrong place and
-/// silently ignored, its command decided as if it had expected nothing.
-#[test]
-fn a_page_expecting_a_sequence_beside_a_clients_provenance_is_malformed() {
-    let misplaced = edit(ok(), &|b| {
-        b.page_mut().expected_sequence = Some(Sequence::at(4))
-    });
-    let registry = crate::toys::registry();
-    let refused = check(misplaced, registry.catalog()).unwrap_err();
-    assert_eq!(
-        refused.code(),
-        "angzarr-embedded-malformed-misplaced-expected-sequence"
     );
 }
 

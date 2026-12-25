@@ -90,7 +90,7 @@ fn test_a_policy_only_layer_names_every_event_and_input_at_its_packages_domain_p
         "Sends<::wa::domain::RecordScheduleRefused>forApprovalsSchedulerPolicySends",
         "Sends<::wa::domain::RecordFired>forSchedulerApprovalsPolicySends",
         "pubenumApprovalsSchedulerPolicyCommand{Schedule(::ws::domain::Schedule)}",
-        "pubenumApprovalsSchedulerPolicyRefusal{ScheduleRefused(::ws::domain::ScheduleRefused),",
+        "pubenumApprovalsSchedulerPolicyRefusal{ScheduleRefused(::ws::domain::ScheduleRefused)}",
     ] {
         assert!(domain.contains(named), "{named} in {domain}");
     }

@@ -209,31 +209,22 @@ fn refused_command_choice(w: &mut Generator, command: String) {
     assert_eq!(variants(&domain(w), &choice), [short(&command)]);
 }
 
-/// A policy sending a command has its one refusal callback, whatever the
-/// command refuses: its target may have moved past the sequence the policy
-/// stated (C-0861).
-#[then(
-    regex = r#"^"([\w-]+)" is generated with one required refusal callback, its choice exactly "the target has moved"$"#
-)]
-fn moved_alone(w: &mut Generator, policy: String) {
-    let callback = callbacks(w, &policy).remove(0);
-    let (_, choice) = parameters(&callback)[1].clone();
-    assert_eq!(variants(&domain(w), &choice), ["TargetMoved"]);
+/// The policy's interface has no refusal callback: its commands declare no
+/// refusal (C-0861).
+#[then(regex = r#"^"([\w-]+)" is generated without a refusal callback$"#)]
+fn no_callback(w: &mut Generator, policy: String) {
+    assert!(callbacks(w, &policy).is_empty());
 }
 
-/// What came back, as the scenario names it: each refusal, and `the target
-/// has moved`, in the order of the choice's variants.
+/// What came back, as the scenario names it: each refusal, in the order of the
+/// choice's variants.
 #[then(regex = r#"^what came back is a choice of exactly (.+)$"#)]
 fn came_back_choice(w: &mut Generator, choices: String) {
     let policy = w.last();
     let callback = callbacks(w, &policy).remove(0);
     let (_, choice) = parameters(&callback)[1].clone();
-    let wanted: Vec<String> = (quoted(&choices).iter())
-        .map(|named| match named.as_str() {
-            "the target has moved" => "TargetMoved".to_string(),
-            refusal => short(refusal).to_string(),
-        })
-        .collect();
+    let choices = quoted(&choices);
+    let wanted: Vec<&str> = choices.iter().map(|refusal| short(refusal)).collect();
     assert_eq!(variants(&domain(w), &choice), wanted);
 }
 
@@ -565,7 +556,11 @@ fn component_written(w: &mut Generator, component: String) {
         "policy" => {
             w.aggregate("InventoryAggregate", "inventory");
             let sent = format!("inventory.{last_word}");
-            w.input(&sent, "InventoryAggregate").fact = component.contains(" fact ");
+            let input = w.input(&sent, "InventoryAggregate");
+            input.fact = component.contains(" fact ");
+            if !input.fact {
+                input.refuses = vec!["inventory.OutOfStock".to_string()];
+            }
             let policy = w.component(&named[0], "POLICY", "policies");
             policy.follows = vec!["order.OrderPlaced".to_string()];
             policy.sends = vec![sent];

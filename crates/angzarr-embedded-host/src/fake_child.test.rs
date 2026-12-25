@@ -1015,12 +1015,8 @@ impl PolicyService for Fake {
         &self,
         request: Request<angzarr_router::pb::RefusedCommand>,
     ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
-        use angzarr_router::pb::refused_command;
         let request = request.into_inner();
-        let typed = match request.answer {
-            Some(refused_command::Answer::Refusal(any)) => any.type_url,
-            _ => String::new(),
-        };
+        let typed = request.refusal.unwrap_or_default().type_url;
         log(&format!("refused {typed}"));
         let trigger = request.trigger.unwrap_or_default();
         let root = trigger.cover.and_then(|cover| cover.root);

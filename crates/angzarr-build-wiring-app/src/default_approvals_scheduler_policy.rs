@@ -29,10 +29,7 @@ impl ApprovalsSchedulerPolicy for DefaultApprovalsSchedulerPolicy {
         refusal: ApprovalsSchedulerPolicyRefusal,
         ctx: &Refused,
     ) -> Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
-        let ApprovalsSchedulerPolicyRefusal::ScheduleRefused(refused) = refusal else {
-            // It sends no command expecting a sequence, so none moves.
-            return Err(Bug::new("target-moved-unexpected"));
-        };
+        let ApprovalsSchedulerPolicyRefusal::ScheduleRefused(refused) = refusal;
         let approval = ApprovalsRoot::of(ctx.source_root());
         Ok(Outputs::new().send_to(
             approval,

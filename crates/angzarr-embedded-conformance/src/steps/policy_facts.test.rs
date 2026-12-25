@@ -156,17 +156,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^neither command carries an expected sequence, "\w+" having stated none$"#,
-        |w, _| {
-            for message in the_three(w) {
-                if let Input::Command(book) = message {
-                    assert_eq!(book.page.expect("a page").expected_sequence, None);
-                }
-            }
-            done()
-        },
-    ),
     // C-1167
     given(
         r#"^a policy "(\w+)" whose business code answers (\w+) with a (\w+) command for "inventory" "([\w-]+)" and (?:a (\w+) (command|fact)|(\w+), a (?:command|fact) there, sent as a (command|fact)) for "inventory" "([\w-]+)"$"#,

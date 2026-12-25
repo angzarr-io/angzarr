@@ -198,8 +198,6 @@ pub(crate) struct Coordinator {
     pub(crate) resumed: Option<Result<(), CodedError>>,
     /// The handlers whose suspension was reported to the host, in order.
     pub(crate) suspended: Arc<Mutex<Vec<String>>>,
-    /// expecting.test.rs's reactor.
-    pub(crate) desk: Option<crate::tests::expecting::Desk>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -560,7 +558,6 @@ impl Coordinator {
             deleted: None,
             resumed: None,
             suspended: suspended.clone(),
-            desk: None,
         }
     }
 
@@ -905,9 +902,6 @@ impl Coordinator {
             self.register_projectors(&mut registry);
         }
         self.reactors.register(&mut registry);
-        if let Some(desk) = &self.desk {
-            desk.register(&mut registry);
-        }
         for def in &self.policies {
             let (descriptor, policy) = self.policy_parts(&def.name);
             let registered = match def.reactor {

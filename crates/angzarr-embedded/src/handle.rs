@@ -29,8 +29,7 @@
 //!   whatever came of the others, under an id derived from the event, so that
 //!   one sent again is answered as it was;
 //! - **a command refused with a typed refusal** reaches the ONE HandleRefusal
-//!   callback (decision 14.89), and so does one whose target moved past the
-//!   sequence it expected. It answers as React does (decision 14.140): its
+//!   callback (decision 14.89). It answers as React does (decision 14.140): its
 //!   outputs, to any aggregate its sends lists, checked, addressed and stamped
 //!   as React's but with ids derived from the refused command's (decision
 //!   14.145), each a step of its own. A target's failure is no answer,
@@ -52,12 +51,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
-    CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook, Sequence,
-    TargetMoved, Uuid,
+    CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook, Sequence, Uuid,
 };
+use angzarr_proto::Any;
 use angzarr_router::cpb;
-
-use angzarr_proto::v1::refused_command::Answer as SentBack;
 
 use super::aggregate::Aggregate;
 use super::answer::{answer, recorded, undeclared, unrefused, Answer, Handled, Recorded};
@@ -70,9 +67,7 @@ use super::coordinator::{forward, router_failure, Contextual, Decided, Forwarded
 use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelError};
 use super::failures::RuntimeMemory;
 use super::log;
-use super::policy::{
-    addressed, answered, moved_answered, refusal_answered, refusal_request, Order,
-};
+use super::policy::{addressed, answered, refusal_answered, refusal_request, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::settings::Settings;
@@ -741,24 +736,6 @@ fn is_mismatch(failure: &Failure<Rejected>) -> bool {
     )
 }
 
-/// Where the target of a command that expected a sequence is, if `failure`
-/// is its coordinator's refusal of that sequence, here or elsewhere: the
-/// mismatch's own args (decision 14.196).
-fn target_moved(failure: &Failure<Rejected>) -> Option<TargetMoved> {
-    use angzarr_proto::v1::reason_args as args;
-    let Failure::Kernel(KernelError::Router(coded)) = failure else {
-        return None;
-    };
-    if !is_mismatch(failure) {
-        return None;
-    }
-    let at = |name: &str| Some(Sequence::at(coded.args.get(name)?.parse().ok()?));
-    Some(TargetMoved {
-        expected: at(args::EXPECTED),
-        actual: at(args::ACTUAL),
-    })
-}
-
 /// Whether `failure` says that its target's stream ended or was deleted:
 /// nothing is recorded there any more. An accepted cost: a command that the
 /// stream took before an event's own answer deleted it, sent again when that
@@ -852,10 +829,6 @@ struct Turn<'a> {
     event: &'a EventBook,
     tries: &'a Attempts<'a>,
 }
-
-/// One message a handler's event led to, sound ([`Run::sound`]), and its
-/// [`Order::cause`].
-type Due = (Checked, Option<Uuid>);
 
 impl<'k> Run<'k> {
     fn new(kernel: &'k Kernel, sampled: &'k Sampled) -> Run<'k> {
@@ -1004,7 +977,7 @@ impl<'k> Run<'k> {
     /// `due`, the messages of `turn`'s event, each sent as a step of its own
     /// ([`Run::output`]) whatever came of the others: the messages of one
     /// answer have no order among them (ruling 409). What a refusal callback
-    /// answers a command that came back is sent after them, and so on until
+    /// answers a refused command is sent after them, and so on until
     /// nothing more is answered. The deletes among them go last
     /// ([`Run::delete`]), and none goes while anything else failed.
     ///
@@ -1015,20 +988,20 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
-        due: Vec<Due>,
+        due: Vec<Checked>,
     ) -> Result<(), Ended> {
         let mut due = VecDeque::from(due);
         let mut failed: Option<Ended> = None;
         let mut deletes = Vec::new();
         while let Some(message) = due.pop_front() {
-            if deletes::is_delete(&message.0) {
-                deletes.push(message.0);
+            if deletes::is_delete(&message) {
+                deletes.push(message);
                 continue;
             }
             match self.output(port, turn, message).await {
                 Ok(answered) => {
                     if !answered.is_empty() {
-                        // A target may move for ever (ruling 410): a stop, and
+                        // A target may refuse for ever: a stop, and
                         // whatever else has this thread, gets its turn.
                         Yielded::default().await;
                     }
@@ -1043,25 +1016,24 @@ impl<'k> Run<'k> {
 
     /// One message of `turn`'s event as a step of its own, sent a few times
     /// under its one id while it fails: what the refusal callback answers in
-    /// its place, when it is a command that came back
+    /// its place, when it is a command that was refused
     /// ([`Run::handle_refusal`]), and none otherwise.
     async fn output<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
-        (checked, cause): Due,
-    ) -> Result<Vec<Due>, Ended> {
+        checked: Checked,
+    ) -> Result<Vec<Checked>, Ended> {
         let delivered = checked.identify(self.sampled);
         let mut tries = turn.tries.sending();
-        let returned = loop {
+        let refusal = loop {
             match self.sent(port, &delivered).await {
                 Ok(None) => return Ok(Vec::new()),
-                Ok(Some(returned)) => break returned,
+                Ok(Some(refusal)) => break refusal,
                 Err(error) => tries.again(error).await?,
             }
         };
-        self.handle_refusal(turn, (&returned, &delivered, cause.as_ref()))
-            .await
+        self.handle_refusal(turn, &refusal, &delivered).await
     }
 
     /// `turn`'s answer to its event (one stored event), tried a few times: its
@@ -1075,7 +1047,7 @@ impl<'k> Run<'k> {
         &self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
-    ) -> Result<Vec<Due>, Ended> {
+    ) -> Result<Vec<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &cpb::ReactRequest {
             events: Some(event.clone()),
@@ -1097,14 +1069,13 @@ impl<'k> Run<'k> {
 
     /// `delivered`, a message of a handler's, sent once, as a step of its own:
     /// none, when its target took it (or had it already) or is over
-    /// ([`is_over`]), which nothing mends and an operator is told of; what it
-    /// came back with, a command refused or its target having moved past the
-    /// sequence it expected. A status is no answer (ruling 366).
+    /// ([`is_over`]), which nothing mends and an operator is told of; its
+    /// typed refusal, packed, a command refused. A status is no answer (ruling 366).
     async fn sent<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         delivered: &Identified,
-    ) -> Result<Option<SentBack>, KernelError> {
+    ) -> Result<Option<Any>, KernelError> {
         let Err(failure) = self.step(port, delivered).await else {
             return Ok(None);
         };
@@ -1116,37 +1087,32 @@ impl<'k> Run<'k> {
             }
             return Ok(None);
         }
-        if let Some(moved) = target_moved(&failure) {
-            return Ok(Some(SentBack::Moved(moved)));
-        }
         match failure {
-            Failure::Rejected(rejected) if command => {
-                Ok(Some(SentBack::Refusal(rejected.refusal_object().clone())))
-            }
+            Failure::Rejected(rejected) if command => Ok(Some(rejected.refusal_object().clone())),
             Failure::Rejected(rejected) => Err(undeclared(&rejected)),
             Failure::Kernel(error) => Err(error),
         }
     }
 
     /// The refusal callback of `turn`'s policy (decision 46 #5, the one
-    /// refusal path) for `delivered`, sent for its event, its [`Order::cause`]
-    /// `cause`, and sent back with `returned`, tried a few times:
+    /// refusal path) for `delivered`, sent for its event and refused with
+    /// `refusal`, tried a few times:
     /// its outputs, checked and addressed ([`addressed`]) and stamped as
     /// React's, their ids made of the refused command's (decision 14.145;
-    /// [`refusal_answered`]), or as an answer to a move has them
-    /// ([`moved_answered`]). Its failure is the event's, as React's is, and so
+    /// [`refusal_answered`]). Its failure is the event's, as React's is, and so
     /// is an answer its checks refuse (its cause another event among
     /// them): the letter holds the trigger, never the refusal (C-1521).
     async fn handle_refusal(
         &self,
         turn: Turn<'_>,
-        (returned, delivered, cause): (&SentBack, &Identified, Option<&Uuid>),
-    ) -> Result<Vec<Due>, Ended> {
+        refusal: &Any,
+        delivered: &Identified,
+    ) -> Result<Vec<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
-        let request = &refusal_request(returned, event, delivered.to_command());
+        let request = &refusal_request(refusal, event, delivered.to_command());
         let refused = || async move {
             let answer = policy.handle_refusal(request).await.map_err(handlers_own)?;
-            let orders = self.refusal_orders(policy, event, (returned, delivered, cause), answer);
+            let orders = self.refusal_orders(policy, event, delivered, answer);
             self.sound(orders.map_err(KernelError::Router)?)
         };
         turn.tries.trying(refused).await
@@ -1154,12 +1120,11 @@ impl<'k> Run<'k> {
 
     /// `orders`, an answer's, checked as the kernel checks any input: the first
     /// it would refuse is its handler's bug, and nothing of the answer is sent.
-    fn sound(&self, orders: Vec<Order>) -> Result<Vec<Due>, KernelError> {
+    fn sound(&self, orders: Vec<Order>) -> Result<Vec<Checked>, KernelError> {
         let catalog = self.kernel.registry().catalog();
         let sound = orders.into_iter().map(|order| {
             let checked = order.check(catalog);
-            let checked = checked.map_err(|malformed| malformed_output(&order.input, malformed))?;
-            Ok((checked, order.cause))
+            checked.map_err(|malformed| malformed_output(&order.input, malformed))
         });
         sound.collect()
     }
@@ -1168,27 +1133,24 @@ impl<'k> Run<'k> {
     /// orders: each output checked and addressed
     /// ([`addressed`]), its trigger the event that
     /// caused the refused command, stamped with ids from the refused
-    /// command ([`refusal_answered`]), or as an answer to a move has them
-    /// ([`moved_answered`]).
+    /// command ([`refusal_answered`]).
     fn refusal_orders(
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
-        (returned, delivered, cause): (&SentBack, &Identified, Option<&Uuid>),
+        delivered: &Identified,
         answer: cpb::HandleRefusalResponse,
     ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
         let (trigger, meta) = trigger_of(event);
         let catalog = self.kernel.registry().catalog();
         let addressed = addressed(policy.declared(), catalog, &trigger, answer.outputs)?;
         let trigger = (&trigger, &meta);
-        Ok(match returned {
-            SentBack::Refusal(_) => {
-                refusal_answered(policy.name(), delivered.command_id(), trigger, addressed)
-            }
-            SentBack::Moved(_) => {
-                moved_answered(policy.name(), (delivered, cause), trigger, addressed)
-            }
-        })
+        Ok(refusal_answered(
+            policy.name(),
+            delivered.command_id(),
+            trigger,
+            addressed,
+        ))
     }
 
     /// `command`, a handler's message, as a step of its own, as

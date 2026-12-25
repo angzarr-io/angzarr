@@ -51,7 +51,6 @@ pub(crate) fn reaction(on: &str, aggregate: &str, command: &str, root: Root) -> 
         arm: Arm::Command,
         root,
         covering: None,
-        expecting: None,
         holding: Vec::new(),
         deleting: None,
     }
@@ -172,12 +171,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 },
                 "second ReserveStock command, which names no root" => Reaction {
                     root: Root::Unnamed,
-                    ..sound.clone()
-                },
-                "RecordStockHoldRequest fact that states an expected sequence" => Reaction {
-                    command: "RecordStockHoldRequest".to_string(),
-                    arm: Arm::Fact,
-                    expecting: Some(0),
                     ..sound.clone()
                 },
                 "ReleaseStock command, which its sends does not list" => Reaction {

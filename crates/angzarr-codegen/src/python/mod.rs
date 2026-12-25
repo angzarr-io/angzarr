@@ -447,8 +447,7 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
             (sent(&component, pool))
                 .map(|(_, i)| i.message.clone())
                 .collect(),
-            // The pinned client hands its callback a typed refusal alone.
-            RefusalPath::of(returnable(&component, pool).filter(|i| !i.refuses.is_empty())),
+            RefusalPath::of(returnable(&component, pool)),
         ),
         _ => (Vec::new(), None),
     };

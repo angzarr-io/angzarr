@@ -149,9 +149,9 @@ Input ─check──▶ Checked ─identify──▶ Identified ─load, dedupli
    looked up (`find_command`) and the kernel admits the input (decision
    14.42; the router admits nothing): deduplication by the events found
    (they are the answer).
-4. **Judge the expected sequence** (`load`): a command's expected
-   sequence, when its client or the event handler that sent it names one, by
-   its conflict mode (decisions 14.122 and 14.196):
+4. **Judge the expected sequence** (`load`): a client's command's expected
+   sequence, when it names one, by the command's conflict mode (decisions
+   14.122 and 14.220):
    STRICT answers anything but the head ABORTED
    `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` before business code;
    AGGREGATE_HANDLES and COMMUTATIVE read the window.
@@ -182,11 +182,11 @@ impl Checked {
     pub fn cover(&self) -> &Cover;            pub fn aggregate(&self) -> &str;
     pub fn root(&self) -> &Uuid;              // present, 16 bytes
     pub fn edition(&self) -> Option<&str>;    // None: main; never Some("")
-    pub fn body(&self) -> &Body;              // Command { payload, from: Client | Produced, expected_sequence } | Fact { payload, from: External | Produced }
+    pub fn body(&self) -> &Body;              // Command { payload, from: Client { expected_sequence } | Produced } | Fact { payload, from: External | Produced }
     pub fn payload(&self) -> &Any;
     pub fn command_id(&self) -> Option<&Uuid>;       // the input's id as sent, 16 bytes if set
     pub fn correlation_id(&self) -> Option<&Uuid>;
-    pub fn expected_sequence(&self) -> Option<u64>;  // a command's: a client's Handling, an event handler's output
+    pub fn expected_sequence(&self) -> Option<u64>;  // a client's command's, in its Handling
     pub fn is_reaction(&self) -> bool;               // produced provenance
     pub fn identify(self, sampled: &Sampled) -> Identified;
 }
@@ -197,10 +197,9 @@ takes the book apart once; what it returns holds the required parts
 outside their prost `Option`s, so nothing downstream unwraps one. The
 accessors that stay `Option` are the sender's genuine choices. `Body`
 carries each arm's provenance: a fact's origin or producer is never
-optional, and the expected sequence lives in the command's arm, so a fact
-cannot name one: the proto has no place for it. A client states its own in
-its Handling; one on the page itself, a produced command's place, is
-malformed (`malformed-misplaced-expected-sequence`).
+optional, and the expected sequence lives in a client's Handling, so neither
+a fact nor an event handler's command can name one: the proto has no place
+for it (decision 14.220).
 
 **Aggregate-blind.** `check` knows no aggregate's types. It asks the `Catalog`
 only whether `cover.aggregate` is registered (here or remote).
@@ -362,16 +361,13 @@ is replayed from 0, never migrated), then the events after it to the head.
 
 **The conflict modes** (decision 14.122; angzarr's `pipeline.md` §5). A
 command with no expected sequence and a fact are decided on the current
-state. A command that names one, a client's (`Handling.expected_sequence`)
-or an event handler's (`CommandPage.expected_sequence`, copied from its
-output; decision 14.196), is judged by its conflict mode, the one its aggregate's descriptor
+state, and so is every event handler's command, which never names one
+(decision 14.220). A client's command that names one
+(`Handling.expected_sequence`) is judged by its conflict mode, the one its aggregate's descriptor
 declares for its type (`CommandDescriptor.conflict`, from
 `Aggregate::commands`; a command not listed is STRICT). Every answer here is
 a status, never a refusal: ABORTED, the caller re-reads and decides
-again. An event handler is told one thing whatever the mode, a
-non-commuting window included: `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`,
-which its refusal callback is handed as `RefusedCommand.moved`; the command
-is neither sent again with that number nor dead-lettered.
+again.
 
 - **STRICT** (unset): anything but the head is
   `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (args `expected`, `actual`),
@@ -602,7 +598,7 @@ never classifies). A status means there is no business answer (decision
 | Class | Statuses | What the kernel does |
 |---|---|---|
 | fatal, the caller's | FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED | `KernelError::Router`, `Recovery::Business`: to the caller; with no caller left (a policy's command), dead-lettered; never retried |
-| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered; an event handler's command whose expected sequence was refused, to its refusal callback. A handler never answers ABORTED (the owner's ruling Q1): one that does has a bug, taken as INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its own code as the cause, and dead-lettered at once. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
+| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered. A handler never answers ABORTED (the owner's ruling Q1): one that does has a bug, taken as INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its own code as the cause, and dead-lettered at once. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
 | bug, fatal | INTERNAL, UNKNOWN, DATA_LOSS (a remote child's UNAUTHENTICATED arrives INTERNAL) | `KernelError::Router`, `Recovery::Bug`, dead-lettered at once |
 | bug, retryable | every other status (UNAVAILABLE, DEADLINE_EXCEEDED and RESOURCE_EXHAUSTED, a handler's in process or a remote child's as it picked them; UNIMPLEMENTED, but for a call the component had to answer, taken as INTERNAL and named; a remote child's CANCELLED, and a call that failed on the way, arrive UNAVAILABLE) | retried under the capped backoff, then dead-lettered; `Recovery::Retry` |
 

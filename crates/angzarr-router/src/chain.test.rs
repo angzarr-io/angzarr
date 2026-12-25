@@ -63,10 +63,7 @@ fn buyin_wallet() -> PolicyDispatch {
                 }),
             )])
         })
-        .on_refused(|_command, refused, ctx| {
-            let policy::Refused::ByBusiness(refusal) = refused else {
-                panic!("refused by the wallet");
-            };
+        .on_refused(|_command, refusal, ctx| {
             let insufficient =
                 InsufficientFunds::decode(refusal.value.clone()).expect("InsufficientFunds");
             let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
@@ -99,7 +96,6 @@ fn sent(output: &cpb::Output, trigger: &pb::Cover) -> cpb::HandleRequest {
                 ))),
                 command_id: Some(uuid_of(9)),
                 correlation_id: Some(uuid_of(INSTANCE)),
-                expected_sequence: None,
             }),
         }),
         ..Default::default()
@@ -171,7 +167,7 @@ fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
         .handle_refusal(&crate::pb::RefusedCommand {
             trigger: Some(trigger),
             command: Some(command.clone()),
-            answer: Some(crate::pb::refused_command::Answer::Refusal(refusal)),
+            refusal: Some(refusal),
         })
         .expect("translated")
         .outputs

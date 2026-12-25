@@ -1060,21 +1060,17 @@ fn command_page_of(message: &mut Input) -> Option<&mut angzarr_embedded::v1::Com
     }
 }
 
-/// `message`, a command, stating the sequence `stated`: a client's in how
-/// it asks to be handled, a handler's on its page.
+/// `message`, stating the sequence `stated`: only a client's command can, and
+/// one of a handler's that is to is a scenario that cannot be played.
 fn expecting(message: &mut Input, stated: Option<u64>) {
     use angzarr_embedded::v1::Handling;
-    let Input::Command(book) = message else {
-        return;
-    };
-    let page = book.page.as_mut().expect("a page");
-    match page.provenance.as_mut() {
-        Some(command_page::Provenance::Client(client)) => {
-            client.handling = stated.map(|at| Handling {
-                expected_sequence: Some(Sequence::at(at)),
-            });
-        }
-        _ => page.expected_sequence = stated.map(Sequence::at),
+    let handling = stated.map(|at| Handling {
+        expected_sequence: Some(Sequence::at(at)),
+    });
+    let page = command_page_of(message).and_then(|page| page.provenance.as_mut());
+    match page {
+        Some(command_page::Provenance::Client(client)) => client.handling = handling,
+        _ => assert_eq!(handling, None, "a handler's command states no sequence"),
     }
 }
 

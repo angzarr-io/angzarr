@@ -16,7 +16,7 @@ use crate::toys::prelude::*;
 use crate::toys::Edit as _;
 use crate::toys::RECORD;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
-use crate::v1::{refused_command, ComponentKind, Cover, EventBook, EventRef, Sequence};
+use crate::v1::{ComponentKind, Cover, EventBook, EventRef, Sequence};
 use crate::{Kernel, Misconfigured, Payload as _, Registry};
 
 /// The reactor every test registers.
@@ -49,8 +49,6 @@ struct Booker {
     verdicts: Verdicts,
     /// The cents of each Record it answers, over the trigger's own.
     cents: Option<i64>,
-    /// The sequence of the ledger's stream each Record expects.
-    expects: Option<u64>,
     /// What it answers its trigger's event 0 with in place of a Record,
     /// and any other event with nothing.
     back: Option<cpb::Output>,
@@ -69,7 +67,6 @@ impl Booker {
             seen: Arc::default(),
             verdicts: Arc::new(verdicts),
             cents: None,
-            expects: None,
             back: None,
             refusals: Arc::default(),
         }
@@ -118,8 +115,7 @@ impl Booker {
             source_sequence: at.sequence,
             cents: self.cents.unwrap_or(deposited),
         };
-        let mut output = angzarr_router::policy::command(Some(ledger_root()), record.to_any());
-        output.expected_sequence = self.expects.map(Sequence::at);
+        let output = angzarr_router::policy::command(Some(ledger_root()), record.to_any());
         angzarr_router::caused_by(vec![output], at)
     }
 }
@@ -781,7 +777,7 @@ async fn a_refusal_is_verdicted_before_its_effect() {
     let compensated = || (booker.seen().iter()).any(|seen| matches!(seen, Seen::Compensated(..)));
     served(&store, &kernel, live, compensated).await;
     let refused = reaction(0).expect("the refused command's id");
-    let refusal_key = crate::ids::callback_key(&refused, None, BOOKER).ok();
+    let refusal_key = crate::ids::callback_key(&refused, BOOKER).ok();
     assert_eq!(
         booker.seen(),
         [
@@ -791,48 +787,6 @@ async fn a_refusal_is_verdicted_before_its_effect() {
             Seen::Compensated(refusal_key),
         ]
     );
-}
-
-/// Decision 14.196, C-1489: a reactor's command that expected a sequence
-/// its target is not at comes back to its HandleRefusal once, saying that
-/// the target has moved, expected and actual, with no refusal, its verdict
-/// first as for any refusal; the target records nothing, and the command
-/// is neither sent again nor dead-lettered. Guards the number's refusal
-/// taken for a failure a retry may mend, the same number sent again to the
-/// cap and then lettered, its handler never told.
-#[tokio::test]
-async fn a_moved_target_comes_back_to_the_reactor_once() {
-    let store = MemoryStore::new();
-    let mut booker = Booker::delivering();
-    booker.expects = Some(5);
-    let registry = Arc::new(with(&booker));
-    let retrying = crate::OnRetryable::default();
-    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(retrying));
-    let live = || {
-        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
-        crate::toys::handle::<crate::toys::Account>(
-            &store,
-            &Arc::new(crate::toys::registry()),
-            book,
-            &at(10),
-        )
-        .unwrap();
-    };
-    let settled = || position(&store, BOOKER, &account()) >= 1 || !letters(&store).is_empty();
-    served(&store, &kernel, live, settled).await;
-    let refusals = booker.refusals.lock().unwrap().clone();
-    assert_eq!(refusals.len(), 1, "told once: {:?}", letters(&store));
-    let Some(refused_command::Answer::Moved(moved)) = refusals[0].answer else {
-        panic!("that the target has moved: {:?}", refusals[0].answer);
-    };
-    assert_eq!(moved.expected, Some(Sequence::at(5)));
-    assert_eq!(moved.actual, Some(Sequence::at(0)));
-    assert_eq!(ledger_records(&store), [], "nothing recorded");
-    assert_eq!(letters(&store), [], "nothing dead-lettered");
-    let asked = (booker.seen().into_iter())
-        .filter(|seen| matches!(seen, Seen::Asked(..)))
-        .count();
-    assert_eq!(asked, 2, "a verdict on the trigger, then on the refusal");
 }
 
 // --------------------------------------------------------- its own stream

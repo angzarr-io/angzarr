@@ -79,14 +79,6 @@ impl Input {
         }
     }
 
-    /// Its id, as sent.
-    pub(crate) fn id(&self) -> Option<&Uuid> {
-        match self {
-            Input::Command(book) => book.page.as_ref()?.command_id.as_ref(),
-            Input::Fact(book) => book.page.as_ref()?.fact_id.as_ref(),
-        }
-    }
-
     /// The input's arm.
     pub fn arm(&self) -> Arm {
         match self {
@@ -138,10 +130,6 @@ pub enum Malformed {
     /// An external fact whose `fact_id` is set to anything but its
     /// derivation, [`ids::external_fact_id`] of its external id.
     FactIdNotDerived,
-    /// A client's command whose page names an expected sequence: that is a
-    /// produced command's; a client states its own in its Handling
-    /// (pipeline.md §2).
-    MisplacedExpectedSequence,
 }
 
 impl fmt::Display for Malformed {
@@ -167,9 +155,6 @@ impl Diagnostic for Malformed {
             Malformed::ProducedWithoutId => code!("malformed-produced-without-id"),
             Malformed::EmptyExternalId => code!("malformed-empty-external-id"),
             Malformed::FactIdNotDerived => code!("malformed-fact-id-not-derived"),
-            Malformed::MisplacedExpectedSequence => {
-                code!("malformed-misplaced-expected-sequence")
-            }
         }
     }
 
@@ -272,8 +257,7 @@ pub enum Body {
         payload: Any,
         from: CommandFrom,
         /// The stream's next sequence its sender decided against, when it
-        /// states one: a client's in its Handling, an event handler's
-        /// beside its output (decision 14.196).
+        /// states one: a client's alone, in its Handling.
         expected_sequence: Option<u64>,
     },
     /// Records something that already happened; never refused.
@@ -323,8 +307,8 @@ impl Body {
         }
     }
 
-    /// A command's expected sequence, a client's or an event handler's;
-    /// `None` for one that states none and for a fact.
+    /// A client's command's expected sequence; `None` for one that states
+    /// none, for an event handler's command and for a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
         match self {
             Body::Command {
@@ -411,19 +395,13 @@ fn command_body(page: CommandPage) -> Result<(Body, Option<Uuid>, Option<Uuid>),
         provenance,
         command_id,
         correlation_id,
-        expected_sequence,
     } = page;
     let (from, expected) = match provenance.ok_or(Malformed::NoProvenance)? {
-        command_page::Provenance::Client(_) if expected_sequence.is_some() => {
-            return Err(Malformed::MisplacedExpectedSequence)
-        }
         command_page::Provenance::Client(client) => {
             let stated = client.handling.and_then(|h| h.expected_sequence);
             (CommandFrom::Client, stated)
         }
-        command_page::Provenance::Produced(produced) => {
-            (CommandFrom::Produced(produced), expected_sequence)
-        }
+        command_page::Provenance::Produced(produced) => (CommandFrom::Produced(produced), None),
     };
     let body = Body::Command {
         payload: payload.ok_or(Malformed::NoPayload)?,
@@ -554,8 +532,8 @@ impl Checked {
         self.correlation_id.as_ref()
     }
 
-    /// A command's expected sequence, a client's or an event handler's;
-    /// `None` for one that states none and for a fact.
+    /// A client's command's expected sequence; `None` for one that states
+    /// none, for an event handler's command and for a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
         self.body.expected_sequence()
     }
@@ -699,8 +677,8 @@ impl Identified {
         self.produced().is_some()
     }
 
-    /// A command's expected sequence, a client's or an event handler's;
-    /// `None` for one that states none and for a fact.
+    /// A client's command's expected sequence; `None` for one that states
+    /// none, for an event handler's command and for a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
         self.body.expected_sequence()
     }
@@ -728,19 +706,16 @@ impl Identified {
                 expected_sequence,
                 ..
             } => {
-                let expected = expected_sequence.map(Sequence::at);
-                let (provenance, expected_sequence) = match from {
+                let provenance = match from {
                     CommandFrom::Client => {
-                        let handling = expected.map(|at| Handling {
-                            expected_sequence: Some(at),
+                        let handling = expected_sequence.map(|at| Handling {
+                            expected_sequence: Some(Sequence::at(at)),
                         });
-                        let client = ClientProvenance { handling };
-                        (command_page::Provenance::Client(client), None)
+                        command_page::Provenance::Client(ClientProvenance { handling })
                     }
-                    CommandFrom::Produced(produced) => (
-                        command_page::Provenance::Produced(produced.clone()),
-                        expected,
-                    ),
+                    CommandFrom::Produced(produced) => {
+                        command_page::Provenance::Produced(produced.clone())
+                    }
                 };
                 Input::Command(CommandBook {
                     cover,
@@ -749,7 +724,6 @@ impl Identified {
                         provenance: Some(provenance),
                         command_id,
                         correlation_id,
-                        expected_sequence,
                     }),
                 })
             }

@@ -83,6 +83,8 @@ pub fn generated_with(projectors: Projectors) -> Registry {
         crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
     )
     .unwrap();
+    crate::register_lamp_policy(&mut registry, crate::default_lamp_policy::DefaultLampPolicy)
+        .unwrap();
     crate::register_balances(&mut registry, projectors.balances).unwrap();
     crate::register_lights(&mut registry, projectors.lights).unwrap();
     registry
@@ -109,7 +111,6 @@ pub fn send(aggregate: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> 
             })),
             command_id: Some(Uuid::from_bytes([n; 16])),
             correlation_id: correlation,
-            expected_sequence: None,
         }),
     }
 }

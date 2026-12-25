@@ -570,7 +570,6 @@ fn sent_reserve_stock() -> pb::CommandBook {
             })),
             command_id: Some(conf::uuid_of("reserve-1")),
             correlation_id: Some(conf::uuid_of("order-1")),
-            expected_sequence: None,
         }),
     }
 }
@@ -583,9 +582,7 @@ fn handle_refusal_request(
     angzarr_router::pb::RefusedCommand {
         trigger: Some(conf::order_placed_book(&[3])),
         command: Some(sent_reserve_stock()),
-        answer: Some(angzarr_router::pb::refused_command::Answer::Refusal(
-            refusal,
-        )),
+        refusal: Some(refusal),
     }
 }
 

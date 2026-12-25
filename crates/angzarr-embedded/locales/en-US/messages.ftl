@@ -38,7 +38,6 @@ malformed-bad-cause = the produced input's cause cannot name an id: { $reason ->
 malformed-produced-without-id = the produced input has no id: its sender's coordinator derives it
 malformed-empty-external-id = the fact's external id is empty: it is the fact's identity
 malformed-fact-id-not-derived = the fact's id is not the one derived from its external id
-malformed-misplaced-expected-sequence = the command names a client as its sender and an expected sequence on its page: a client states its own in its handling
 
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
@@ -46,7 +45,6 @@ reactor-state-not-kept = reactor { $component } declares a state, and no reactor
 policy-output-no-body = an output holds neither a command nor a fact
 malformed-delete = the delete is malformed in its { $field }
 delete-waits-unwritten = a delete that names handlers to wait for is not built: name none
-fact-output-expects-sequence = a fact output of type { $output_type } expects a sequence, which only a command may
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
 upcast = upcasting a payload for stream { $stream } failed: { $error }

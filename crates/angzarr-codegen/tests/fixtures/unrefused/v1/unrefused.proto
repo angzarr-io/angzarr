@@ -1,5 +1,5 @@
-// A policy whose target command names no refusal: the policy still has its
-// one callback, whose choice is the target having moved alone (C-0861).
+// A policy whose target command names no refusal: the policy has no refusal
+// callback (C-0861).
 syntax = "proto3";
 package unrefused.v1;
 import "io/angzarr/v1/options.proto";

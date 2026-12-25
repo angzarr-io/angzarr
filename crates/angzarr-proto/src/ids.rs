@@ -277,88 +277,36 @@ fn reaction_name(cause: &v1::EventRef, component: &str) -> Result<Vec<u8>, UuidE
     Ok(name)
 }
 
-/// What came of a command a handler sent, that its refusal callback
-/// (HandleRefusal) answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SentBack {
-    /// Its target refused it.
-    Refused,
-    /// Its target had moved past the sequence it expected.
-    Moved,
-}
-
 /// The id of the message `output` that the refusal callback of the event
-/// handler named `component` answers for a command that came back as `back`
-/// says (decision 14.145; identity-and-streams.md §3.3): UUIDv5
-/// ([`COMMAND_NAMESPACE`], name), where name is the netstrings of the id of
-/// `command` (canonical lowercase text), `component` and `output`'s four, and,
-/// for a target that moved, `moved`. Six or seven netstrings where a
-/// [`reaction_id`]'s name has eight, so no two coincide: a compensation never
-/// shares an id with the trigger's own reaction, nor what follows a refusal
-/// with what followed a move of the same command.
-///
-/// `command` is the refused command. Where a target moved, how often it does
-/// differs each time an event is handed, and no id may depend on it (ruling
-/// 440):
-/// - A command that the handler sent for the event itself, or to answer a
-///   refusal, is the `command` of everything in the answer to its move, the
-///   command sent again among them.
-/// - One that was itself in an answer to a move, and moves again, keeps its id:
-///   the first message of its type to its stream in the new answer has it. For
-///   the rest, `command` stays the same if it was the command sent again (the
-///   first of its type to its stream), and is itself if it stood beside that.
-///
-/// What stands beside a command sent again is asked for once more, after a
-/// crash or a failure, because the first command was never recorded, and a
-/// STRICT command found stale is found stale again. Two costs, of a failure at
-/// that very moment. Of a COMMUTATIVE command, whose business logic is asked
-/// although its number is stale, the target may answer the first otherwise once
-/// it holds the one sent again: the handler is then told of no move, and what
-/// stood beside is lost. So it is where the target's stream is over by then.
+/// handler named `component` answers for the refused command `command`, its id
+/// (decision 14.145; identity-and-streams.md §3.3): UUIDv5
+/// ([`COMMAND_NAMESPACE`], name), where name is the netstrings of `command`
+/// (canonical lowercase text), `component` and `output`'s four. Six netstrings
+/// where a [`reaction_id`]'s name has eight, so no two coincide: a compensation
+/// never shares an id with the trigger's own reaction.
 ///
 /// Refuses a malformed command id or root ([`UuidError::Length`]) and an
 /// empty component.
 pub fn callback_output_id(
     command: &v1::Uuid,
-    back: SentBack,
     component: &str,
     output: Placed<'_>,
 ) -> Result<v1::Uuid, UuidError> {
     let mut name = callback_name(command, component)?;
     output.named(&mut name)?;
-    if back == SentBack::Moved {
-        netstring(&mut name, MOVED);
-    }
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
 
-/// The stable key of the command `command`'s coming back, for the reactor named
-/// `component` (`ReactorRefusal.key`): [`callback_output_id`]'s name with no
-/// output, and, where its target had moved, the sequence the command `expected`
-/// (decimal) after `moved` (ruling 441). That number is part of the command:
-/// the same however often the event is handed, and another each time the
-/// command is sent again, which is another question. Where the target was found
-/// is not: what follows the move is recorded there, so after a crash the same
-/// command is found further on. Two netstrings or four, the third `moved` where
-/// a [`trigger_key`]'s is a number: it never equals the id of anything the
-/// reactor sends, nor the key of an event.
+/// The stable key of the refusal of the command `command`, its id, for the
+/// reactor named `component` (`ReactorRefusal.key`): [`callback_output_id`]'s
+/// name with no output, so it never equals the id of anything the reactor
+/// sends.
 ///
 /// Refuses what [`callback_output_id`] refuses.
-pub fn callback_key(
-    command: &v1::Uuid,
-    expected: Option<u64>,
-    component: &str,
-) -> Result<v1::Uuid, UuidError> {
-    let mut name = callback_name(command, component)?;
-    if let Some(expected) = expected {
-        netstring(&mut name, MOVED);
-        netstring(&mut name, expected.to_string().as_bytes());
-    }
+pub fn callback_key(command: &v1::Uuid, component: &str) -> Result<v1::Uuid, UuidError> {
+    let name = callback_name(command, component)?;
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
-
-/// What the name of a command whose target had moved says.
-const MOVED: &[u8] = b"moved";
 
 /// What the names of [`callback_output_id`] and [`callback_key`] begin with.
 fn callback_name(command: &v1::Uuid, component: &str) -> Result<Vec<u8>, UuidError> {

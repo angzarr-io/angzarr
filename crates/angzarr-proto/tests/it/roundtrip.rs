@@ -107,15 +107,11 @@ fn client_command() -> CommandPage {
         })),
         command_id: Some(uuid(0x5e)),
         correlation_id: Some(uuid(0xc0)),
-        expected_sequence: None,
     }
 }
 
-/// A produced command states its expected sequence on its page: it has no
-/// client's Handling to state it in (decision 14.196).
 fn produced_command() -> CommandPage {
     CommandPage {
-        expected_sequence: Some(Sequence::at(4)),
         provenance: Some(command_page::Provenance::Produced(produced())),
         command_id: Some(sent("draws.v1.Draw")),
         ..client_command()
@@ -192,12 +188,9 @@ fn a_command_and_a_fact_each_travel_in_their_own_book_with_their_provenance() {
 #[test]
 fn page_fields_are_numbered_from_one_in_declaration_order() {
     // CommandPage: payload 1; provenance client 2, produced 3; command_id
-    // 4, correlation_id 5, expected_sequence 6 (a produced command's).
+    // 4, correlation_id 5.
     assert_eq!(tags(&client_command()), [ld(1), ld(2), ld(4), ld(5)]);
-    assert_eq!(
-        tags(&produced_command()),
-        [ld(1), ld(3), ld(4), ld(5), ld(6)]
-    );
+    assert_eq!(tags(&produced_command()), [ld(1), ld(3), ld(4), ld(5)]);
     // FactPage: payload 1; provenance external 2, produced 3; fact_id 4,
     // correlation_id 5.
     assert_eq!(tags(&external_fact()), [ld(1), ld(2), ld(4), ld(5)]);

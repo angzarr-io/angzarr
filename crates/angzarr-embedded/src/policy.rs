@@ -37,8 +37,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_proto::ids::{callback_output_id, reaction_id, Placed, SentBack};
-use angzarr_proto::v1::refused_command::Answer;
+use angzarr_proto::ids::{callback_output_id, reaction_id, Placed};
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
     DeleteStreamRequest, EventBook, EventMeta, EventRef, FactPage, Produced, ReferenceBook,
@@ -47,13 +46,13 @@ use angzarr_proto::v1::{
 use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, Bug, Code, CodedError};
-use angzarr_router::policy::{PolicyDispatch, RefusalContext, Refused as RefusedBy};
+use angzarr_router::policy::{PolicyDispatch, RefusalContext};
 use angzarr_router::EventMetaExt as _;
 use prost::Name as _;
 
 use super::aggregate::Aggregate;
 use super::catalog::Catalog;
-use super::check::{check, Arm, Checked, Identified, Input, Malformed};
+use super::check::{check, Arm, Checked, Input, Malformed};
 use super::handle::deletes::{is_named, Undeletable};
 use super::hatch::policy_of;
 use super::markup::{DomainMessage, PolicyContext, Received};
@@ -81,31 +80,6 @@ impl coded_diagnostic::Diagnostic for OutputNoBody {
 
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
         Vec::new()
-    }
-}
-
-/// A fact output carrying an expected sequence, which only a command may
-/// (decision 14.196): its sender's bug, the cause of its
-/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct FactExpectsSequence {
-    /// The fact's full name.
-    pub(crate) output_type: String,
-}
-
-impl std::fmt::Display for FactExpectsSequence {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl coded_diagnostic::Diagnostic for FactExpectsSequence {
-    fn code(&self) -> &str {
-        coded_diagnostic::code!("fact-output-expects-sequence")
-    }
-
-    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        vec![("output_type", self.output_type.as_str().into())]
     }
 }
 
@@ -150,8 +124,7 @@ pub(crate) struct Declared<'a> {
 /// 14.179): the one addressing of an output. One failure refuses the whole
 /// answer as the handler's bug, INTERNAL:
 /// - **cause**: the event it was handed ([`OutputOfAnotherEvent`]);
-/// - **body**: a command or a fact, with its payload, a fact expecting no
-///   sequence ([`FactExpectsSequence`]);
+/// - **body**: a command or a fact, with its payload;
 /// - **root**: its Cover's, 16 bytes (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
 ///   naming the destination aggregate and the output's type; decision
 ///   14.36, as amended);
@@ -204,7 +177,7 @@ fn address(
     output: cpb::Output,
 ) -> Result<(Cover, OutputBody), CodedError> {
     use angzarr_proto::v1::reason_args as args;
-    let body = output_body(output.body, output.expected_sequence)?;
+    let body = output_body(output.body)?;
     let output_type = type_name(&body.payload().type_url).to_string();
     if output_type == DeleteStreamRequest::full_name() {
         return delete_address(declared, trigger, (output.cover, body));
@@ -232,7 +205,7 @@ fn address(
 /// The delete `body` of an answer to an event of `trigger`, as [`address`] has
 /// an output, declared as one: it is for the stream that its request names,
 /// which its own `cover`, where it has one, names too. A handler states no
-/// expected sequence, in either place, and names no handler to be waited for:
+/// expected sequence and names no handler to be waited for:
 /// it is told nothing of what became of it ([`Undeletable`]).
 fn delete_address(
     declared: Declared<'_>,
@@ -245,7 +218,7 @@ fn delete_address(
     let malformed = |field| {
         CodedError::from_diagnostic(Code::Internal, &Undeletable::Malformed { field }.to_wire())
     };
-    let OutputBody::Command(payload, expected) = &body else {
+    let OutputBody::Command(payload) = &body else {
         return Err(malformed("body"));
     };
     let request = <DeleteStreamRequest as prost::Message>::decode(&payload.value[..]);
@@ -255,10 +228,7 @@ fn delete_address(
         ("stream", !is_named(&stream)),
         ("stream.edition", stream.unknown_edition().is_some()),
         ("cover", cover.is_some_and(|cover| cover != stream)),
-        (
-            "expected_sequence",
-            expected.or(request.expected_sequence).is_some(),
-        ),
+        ("expected_sequence", request.expected_sequence.is_some()),
         ("handlers", !request.handlers.is_empty()),
     ];
     if let Some((field, _)) = faults.iter().find(|(_, fault)| *fault) {
@@ -268,34 +238,22 @@ fn delete_address(
     Ok((cover_in(&stream.aggregate, trigger, &root), body))
 }
 
-/// An output's `body` with the sequence it expects: one with neither arm
-/// ([`OutputNoBody`]) and a fact expecting one ([`FactExpectsSequence`])
-/// are its sender's bug.
-fn output_body(
-    body: Option<cpb::output::Body>,
-    expected: Option<Sequence>,
-) -> Result<OutputBody, CodedError> {
+/// An output's `body`: one with neither arm ([`OutputNoBody`]) is its
+/// sender's bug.
+fn output_body(body: Option<cpb::output::Body>) -> Result<OutputBody, CodedError> {
     use coded_diagnostic::Diagnostic as _;
-    match (body, expected) {
-        (Some(cpb::output::Body::Command(any)), expected) => Ok(OutputBody::Command(any, expected)),
-        (Some(cpb::output::Body::Fact(any)), None) => Ok(OutputBody::Fact(any)),
-        (Some(cpb::output::Body::Fact(any)), Some(_)) => {
-            let expects = FactExpectsSequence {
-                output_type: type_name(&any.type_url).to_string(),
-            };
-            let output_type = ("output_type".to_string(), expects.output_type.clone());
-            Err(CodedError::bug(expects.code(), [output_type]))
-        }
-        (None, _) => Err(CodedError::bug(OutputNoBody.code(), [])),
+    match body {
+        Some(cpb::output::Body::Command(any)) => Ok(OutputBody::Command(any)),
+        Some(cpb::output::Body::Fact(any)) => Ok(OutputBody::Fact(any)),
+        None => Err(CodedError::bug(OutputNoBody.code(), [])),
     }
 }
 
 /// One output's payload, in the arm of its kind: a command for its
-/// destination's Handle, with the sequence of that stream it expects, if
-/// any (decision 14.196); a fact for its Record.
+/// destination's Handle; a fact for its Record.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum OutputBody {
-    Command(angzarr_proto::Any, Option<Sequence>),
+    Command(angzarr_proto::Any),
     Fact(angzarr_proto::Any),
 }
 
@@ -303,7 +261,7 @@ impl OutputBody {
     /// The payload, either arm.
     pub(crate) fn payload(&self) -> &angzarr_proto::Any {
         match self {
-            OutputBody::Command(any, _) | OutputBody::Fact(any) => any,
+            OutputBody::Command(any) | OutputBody::Fact(any) => any,
         }
     }
 }
@@ -432,16 +390,16 @@ impl<D: Aggregate> EventSource for D {
 }
 
 /// The request a refusal callback is handed for `command`, as delivered,
-/// sent for `trigger` and sent back with `answer`.
+/// sent for `trigger` and refused with `refusal`.
 pub(crate) fn refusal_request(
-    answer: &Answer,
+    refusal: &Any,
     trigger: &EventBook,
     command: Option<CommandBook>,
 ) -> RefusedCommand {
     RefusedCommand {
         trigger: Some(trigger.clone()),
         command,
-        answer: Some(answer.clone()),
+        refusal: Some(refusal.clone()),
     }
 }
 
@@ -473,14 +431,10 @@ impl Refused {
     }
 
     /// What the router hands a HandleRefusal callback, as a [`Refused`].
-    pub(crate) fn of(refused: &RefusedBy, ctx: &RefusalContext<'_>) -> Refused {
-        let refusal = match refused {
-            RefusedBy::ByBusiness(refusal) => refusal.clone(),
-            RefusedBy::Moved { .. } => Any::default(),
-        };
+    pub(crate) fn of(refusal: &Any, ctx: &RefusalContext<'_>) -> Refused {
         Refused {
             command: ctx.command.clone(),
-            refusal,
+            refusal: refusal.clone(),
             trigger: EventRef {
                 stream: ctx.trigger.cover.cloned(),
                 sequence: Some(ctx.trigger.sequence),
@@ -517,8 +471,7 @@ impl Refused {
         &self.command
     }
 
-    /// The target's typed refusal object, packed; empty for a command its
-    /// target had moved past.
+    /// The target's typed refusal object, packed.
     pub fn refusal_object(&self) -> &Any {
         &self.refusal
     }
@@ -659,24 +612,19 @@ pub trait Policy: Send + Sync + 'static {
     ) -> Result<Option<Vec<cpb::Output>>, Bug>;
 
     /// angzarr's `PolicyService.HandleRefusal`, the policy's ONE refusal
-    /// callback (decision 14.89), for a command it sent that came back, `by`
-    /// saying how: refused by its target's business, or its target's stream
-    /// moved past the sequence the command expected. It answers its outputs,
-    /// React's shape (decision 14.140), each a root and a payload in the arm
+    /// callback (decision 14.89), for a command it sent that its target's
+    /// business refused. It answers its outputs, React's shape (decision 14.140), each a root and a payload in the arm
     /// its type declares, possibly none, to any aggregate its `sends` lists (a
     /// compensation to its source among them), which the kernel addresses by
     /// the declaration of each one's type and identifies from the refused
-    /// command's id (decision 14.145). To a target that moved, the first of the
-    /// command's own type to its own stream is that command sent again, and
-    /// every other one is a message of its own: the callback answers for the
-    /// command that came back, not for what else its event led to. There is no pass-through: by default a
+    /// command's id (decision 14.145). There is no pass-through: by default a
     /// policy translates nothing, a bug ([`no_refusal_handler`],
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
     /// answer that fails the kernel's checks, the trigger is dead-lettered.
     /// A bug it marks retryable is run again with capped backoff first
     /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is.
-    fn on_refused(&self, refused: &Refused, _by: &RefusedBy) -> Result<Vec<cpb::Output>, Bug> {
+    fn on_refused(&self, refused: &Refused) -> Result<Vec<cpb::Output>, Bug> {
         Err(no_refusal_handler(refused))
     }
 }
@@ -690,9 +638,6 @@ pub trait Policy: Send + Sync + 'static {
 pub struct Order {
     pub(crate) input: Input,
     pub(crate) trigger: EventRef,
-    /// Of an answer to a move: what the ids of an answer to a move of its own
-    /// are made of ([`callback_output_id`]'s `command`).
-    pub(crate) cause: Option<Uuid>,
 }
 
 impl Order {
@@ -769,14 +714,13 @@ fn stamped(
             let id = places.next(&cover, &body, &id);
             let correlation_id = correlation_id.clone();
             let input = match body {
-                OutputBody::Command(payload, expected_sequence) => Input::Command(CommandBook {
+                OutputBody::Command(payload) => Input::Command(CommandBook {
                     cover: Some(cover),
                     page: Some(CommandPage {
                         payload: Some(payload),
                         provenance: Some(command_page::Provenance::Produced(produced.clone())),
                         command_id: id,
                         correlation_id,
-                        expected_sequence,
                     }),
                 }),
                 OutputBody::Fact(payload) => Input::Fact(ReferenceBook {
@@ -792,7 +736,6 @@ fn stamped(
             Order {
                 input,
                 trigger: trigger.clone(),
-                cause: None,
             }
         })
         .collect()
@@ -841,42 +784,8 @@ pub(crate) fn refusal_answered(
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
-    let id =
-        |placed: Placed<'_>| callback_output_id(refused, SentBack::Refused, component, placed).ok();
+    let id = |placed: Placed<'_>| callback_output_id(refused, component, placed).ok();
     stamped(component, (trigger, trigger_meta), outputs, id)
-}
-
-/// [`refusal_answered`], for the command `moved` whose target had moved past
-/// the sequence it expected, its [`Order::cause`] `cause`: the ids, and the
-/// cause of each order, as [`callback_output_id`] says.
-pub(crate) fn moved_answered(
-    component: &str,
-    (moved, cause): (&Identified, Option<&Uuid>),
-    (trigger, trigger_meta): (&EventRef, &EventMeta),
-    outputs: Vec<(Cover, OutputBody)>,
-) -> Vec<Order> {
-    let of_moved = Placed {
-        aggregate: moved.aggregate(),
-        root: moved.root(),
-        type_name: type_name(&moved.payload().type_url),
-        place: 0,
-    };
-    let of = cause.unwrap_or(moved.command_id());
-    let id = |placed: Placed<'_>| match cause {
-        Some(_) if placed == of_moved => Some(moved.command_id().clone()),
-        _ => callback_output_id(of, SentBack::Moved, component, placed).ok(),
-    };
-    let again = id(of_moved);
-    let orders = stamped(component, (trigger, trigger_meta), outputs, id);
-    let caused = orders.into_iter().map(|order| {
-        let own = order.input.id();
-        let cause = match own == again.as_ref() {
-            true => Some(of.clone()),
-            false => own.cloned(),
-        };
-        Order { cause, ..order }
-    });
-    caused.collect()
 }
 
 /// The aggregate and full name of each event a policy is handed of each of
@@ -953,10 +862,9 @@ fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
         });
     }
     let translating = Arc::clone(&policy);
-    table.on_refused(move |_command, by, ctx| {
-        let refused = Refused::of(by, ctx);
+    table.on_refused(move |_command, refusal, ctx| {
         translating
-            .on_refused(&refused, by)
+            .on_refused(&Refused::of(refusal, ctx))
             .map_err(angzarr_router::error::HandlerError::from)
     })
 }

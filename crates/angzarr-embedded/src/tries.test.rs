@@ -359,17 +359,13 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
 /// had taken before must not be recorded a second time.
 #[tokio::test(start_paused = true)]
 async fn a_mended_refusal_callback_is_told_again_and_nothing_is_recorded_twice() {
-    use crate::v1::refused_command::Answer as Told;
     for reactor in [false, true] {
         let to =
             |value, _: &crate::v1::Cover| vec![does("stock", 7, value), notes("stock", 8, value)];
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = std::sync::Arc::clone(&told);
         let rule = Rule::new((POLICY, "order"), to).refused(move |refused| {
-            heard
-                .lock()
-                .unwrap()
-                .push(matches!(refused.answer, Some(Told::Refusal(_))));
+            heard.lock().unwrap().push(refused.refusal.is_some());
             Vec::new()
         });
         let rule = rule.failing_told([Fails::With(Code::Internal, "test-broken")]);

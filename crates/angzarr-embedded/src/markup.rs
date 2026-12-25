@@ -618,10 +618,6 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// is a [`Bug`], its event dead-lettered at once, or, marked retryable
 /// ([`Bug::retryable`]), after its few tries.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
-/// Why a command a policy sent came back to its refusal callback: its target's
-/// typed refusal, or the target having moved past the sequence it expected
-/// (decision 14.196).
-pub use angzarr_router::policy::Refused as RefusedBy;
 
 /// One output of a policy's answer as the router carries it (decision
 /// 14.78): a root, and a payload in the arm its type declares. What a
@@ -632,7 +628,7 @@ pub use angzarr_router::cpb::Output;
 /// implements for it: see [`outputs`](super::outputs).
 pub use super::outputs::{
     natural_root, uuid_root, AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable,
-    Sends, SentCommand, SharedFact, Unrooted, Unsendable,
+    Sends, SharedFact, Unrooted, Unsendable,
 };
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`

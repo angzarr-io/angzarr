@@ -233,8 +233,8 @@ pub(crate) fn policy(
     });
     let callback = refused.then(|| {
         quote! {
-            fn on_refused(&self, refused: &#m::Refused, by: &#m::RefusedBy) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Bug> {
-                #m::refusal_answer(Self::refused(self, refused, by).map_err(#m::Bug::from))
+            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Bug> {
+                #m::refusal_answer(Self::refused(self, refused).map_err(#m::Bug::from))
             }
         }
     });

@@ -411,11 +411,7 @@ fn a_hand_written_policy_translates_no_refusal() {
         event_ref(cover("account", 1), 2),
         EventMeta::default(),
     );
-    let answer = crate::Policy::on_refused(
-        &Bookkeeping,
-        &refused,
-        &crate::markup::RefusedBy::ByBusiness(refused.refusal_object().clone()),
-    );
+    let answer = crate::Policy::on_refused(&Bookkeeping, &refused);
     assert_eq!(answer, Err(crate::no_refusal_handler(&refused)));
 }
 
@@ -1478,7 +1474,6 @@ impl crate::Policy for AnsweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         self.0.lock().unwrap().push(refused.clone());
         Ok(vec![crate::angzarr_router::policy::fact(
@@ -1513,7 +1508,6 @@ impl crate::Policy for UnansweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         let trigger = (refused.trigger().sequence.as_ref()).map_or(0, |s| s.sequence);
         let unanswerable = crate::markup::Report::new("toy-unanswerable-refusal");
@@ -1645,7 +1639,6 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
         Some(
             ids::callback_output_id(
                 &refused_id,
-                ids::SentBack::Refused,
                 "answering-bookkeeping",
                 placed(
                     &account,

@@ -6,7 +6,7 @@
 //! 14.145). A failure of any other class never reaches HandleRefusal.
 
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::v1::{refused_command, Cover, RefusedCommand};
+use angzarr_embedded::v1::{Cover, RefusedCommand};
 use angzarr_embedded::{Any, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -253,14 +253,6 @@ async fn records_buy_in(
     w.record(&cover, &event, Some(&correlation)).await;
 }
 
-/// The typed refusal `refused` holds, unless its target moved.
-fn refusal_of(refused: &RefusedCommand) -> Option<Any> {
-    match &refused.answer {
-        Some(refused_command::Answer::Refusal(object)) => Some(object.clone()),
-        _ => None,
-    }
-}
-
 /// The one HandleRefusal request the policy was handed: the refused command.
 fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     let script = locked(&named_policy(w, name).script);
@@ -278,7 +270,6 @@ fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wall
         arm: crate::tests::policy::Arm::Fact,
         root: Root::Named(wallet),
         covering: None,
-        expecting: None,
         holding: Vec::new(),
         deleting: None,
     };
@@ -316,7 +307,7 @@ fn receives_refusal(
     requested: u64,
 ) {
     let translation = the_translation(w, &name);
-    let refused = refusal_of(&translation).expect("a refusal");
+    let refused = translation.refusal.expect("a refusal");
     assert_eq!(bare(&refused), refusal);
     assert_eq!(funds(&refused), (available, requested));
 }

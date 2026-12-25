@@ -30,7 +30,6 @@ fn to_ledger(body: cpb::output::Body) -> cpb::Output {
         }),
         body: Some(body),
         cause: Some(Sequence::at(4)),
-        expected_sequence: None,
     }
 }
 
@@ -66,10 +65,7 @@ fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
     assert_eq!(
         checked,
         [
-            (
-                ledger_in(Some("what-if")),
-                OutputBody::Command(record(), None)
-            ),
+            (ledger_in(Some("what-if")), OutputBody::Command(record())),
             (ledger_in(Some("what-if")), OutputBody::Fact(record())),
         ]
     );
@@ -102,7 +98,6 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
                 }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: Some(Sequence::at(4)),
-                expected_sequence: None,
             }],
         )
         .unwrap_err();
@@ -130,7 +125,6 @@ fn an_output_with_no_body_is_the_policys_bug() {
             }),
             body: None,
             cause: Some(Sequence::at(4)),
-            expected_sequence: None,
         }],
     )
     .unwrap_err();
@@ -209,7 +203,6 @@ fn one_bad_output_refuses_the_whole_answer() {
                 }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: Some(Sequence::at(4)),
-                expected_sequence: None,
             },
         ],
     );
@@ -284,7 +277,7 @@ fn each_output_is_stamped_with_its_trigger_its_policy_and_its_depth() {
         &trigger,
         &recorded_by(2),
         vec![
-            (ledger_in(None), OutputBody::Command(record(), None)),
+            (ledger_in(None), OutputBody::Command(record())),
             (ledger_in(None), OutputBody::Fact(record())),
         ],
     );
@@ -329,9 +322,9 @@ fn an_outputs_id_does_not_depend_on_its_place_in_the_answer() {
         let orders = answered("bookkeeping", &trigger_at(4), &recorded_by(2), outputs);
         ids_of(&orders)
     };
-    let here = || (ledger_in(None), OutputBody::Command(record(), None));
-    let there = || (elsewhere(), OutputBody::Command(record(), None));
-    let other = || (ledger_in(None), OutputBody::Command(another_type(), None));
+    let here = || (ledger_in(None), OutputBody::Command(record()));
+    let there = || (elsewhere(), OutputBody::Command(record()));
+    let other = || (ledger_in(None), OutputBody::Command(another_type()));
     let one = ids(vec![here(), there(), other(), here()]);
     let two = ids(vec![other(), here(), here(), there()]);
     assert_eq!(two, [&one[2], &one[0], &one[3], &one[1]].map(Clone::clone));
@@ -346,33 +339,31 @@ fn an_outputs_id_does_not_depend_on_its_place_in_the_answer() {
     );
 }
 
-/// Rulings 248, 438 and 440: every message a policy answers an event, a refusal
-/// or a move has an id that none of the others has. Guards an answer to a
-/// refusal dropped as a repeat of an answer to a move, and a second command
-/// dropped as a repeat of the one sent again.
+/// Rulings 248 and 438: every message a policy answers an event or a refusal
+/// has an id that none of the others has. Guards an answer to a refusal dropped
+/// as a repeat of what its event led to.
 #[test]
-fn the_three_answers_name_their_messages_apart() {
+fn the_two_answers_name_their_messages_apart() {
     let (trigger, meta) = (trigger_at(4), recorded_by(2));
     let trigger = (&trigger, &meta);
     let reacted = answered("bookkeeping", trigger.0, trigger.1, three());
     let sent = identified(&reacted[1]);
     let refused = super::refusal_answered("bookkeeping", sent.command_id(), trigger, three());
-    let moved = super::moved_answered("bookkeeping", (&sent, None), trigger, three());
-    let all: std::collections::BTreeSet<_> = [ids_of(&reacted), ids_of(&refused), ids_of(&moved)]
+    let all: std::collections::BTreeSet<_> = [ids_of(&reacted), ids_of(&refused)]
         .into_iter()
         .flatten()
         .flatten()
         .map(|id| id.value.to_vec())
         .collect();
-    assert_eq!(all.len(), 9);
+    assert_eq!(all.len(), 6);
 }
 
 /// A note, and the same command twice to one stream.
 fn three() -> Vec<(Cover, OutputBody)> {
     vec![
         (elsewhere(), OutputBody::Fact(record())),
-        (ledger_in(None), OutputBody::Command(record(), None)),
-        (ledger_in(None), OutputBody::Command(record(), None)),
+        (ledger_in(None), OutputBody::Command(record())),
+        (ledger_in(None), OutputBody::Command(record())),
     ]
 }
 
@@ -380,33 +371,6 @@ fn three() -> Vec<(Cover, OutputBody)> {
 fn identified(order: &super::Order) -> crate::check::Identified {
     let checked = order.check(crate::toys::registry().catalog());
     checked.unwrap().identify(&crate::toys::at(1))
-}
-
-/// Ruling 440: however often a target moves, each message of the answers has
-/// one id. The command sent again and what stood beside it keep theirs in the
-/// next answer; the second command, moving on its own, keeps its id too, and
-/// what is answered beside it is of its own. Guards a message recorded twice
-/// because its target moved once more, and one dropped as a repeat of another.
-#[test]
-fn no_id_depends_on_how_often_a_target_moves() {
-    let (trigger, meta) = (trigger_at(4), recorded_by(2));
-    let trigger = (&trigger, &meta);
-    let sent = identified(&answered("bookkeeping", trigger.0, trigger.1, three())[1]);
-    let first = super::moved_answered("bookkeeping", (&sent, None), trigger, three());
-    let moves_again = |order: &super::Order| {
-        let command = identified(order);
-        let moved = (&command, order.cause.as_ref());
-        super::moved_answered("bookkeeping", moved, trigger, three())
-    };
-    let ids = ids_of(&first);
-    let again = moves_again(&first[1]);
-    assert_eq!(ids_of(&again), ids, "the command sent again");
-    assert_eq!(ids_of(&moves_again(&again[1])), ids, "and once more");
-    let beside = moves_again(&first[2]);
-    let of_beside = ids_of(&beside);
-    assert_eq!(of_beside[1], ids[2], "it is itself");
-    assert!(!ids.contains(&of_beside[0]) && !ids.contains(&of_beside[2]));
-    assert_eq!(ids_of(&moves_again(&beside[1])), of_beside, "and once more");
 }
 
 /// A trigger a client's command recorded is depth 0: its outputs are
@@ -417,7 +381,7 @@ fn an_output_of_a_clients_event_is_one_deep() {
         "bookkeeping",
         &trigger_at(1),
         &recorded_by(0),
-        vec![(ledger_in(None), OutputBody::Command(record(), None))],
+        vec![(ledger_in(None), OutputBody::Command(record()))],
     );
     assert_eq!(stamp_of(&orders[0]).0.depth, 1);
 }

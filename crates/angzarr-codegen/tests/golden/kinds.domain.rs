@@ -834,7 +834,6 @@ impl ::angzarr_embedded::markup::Sendable for Post {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Post {}
 impl ::angzarr_embedded::markup::Unrooted for Post {
     type Root = LedgerRoot;
 }
@@ -887,7 +886,6 @@ impl ::angzarr_embedded::markup::Sendable for Open {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Open {}
 impl ::angzarr_embedded::markup::Unrooted for Open {
     type Root = LedgerRoot;
 }
@@ -952,7 +950,6 @@ impl ::angzarr_embedded::markup::Sendable for Four {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Four {}
 impl ::angzarr_embedded::markup::Unrooted for Four {
     type Root = LedgerRoot;
 }
@@ -999,7 +996,6 @@ impl ::angzarr_embedded::markup::Sendable for Maybe {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Maybe {}
 impl ::angzarr_embedded::markup::Unrooted for Maybe {
     type Root = LedgerRoot;
 }
@@ -1052,7 +1048,6 @@ impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for MaybeBoth {}
 impl ::angzarr_embedded::markup::Unrooted for MaybeBoth {
     type Root = LedgerRoot;
 }
@@ -1105,7 +1100,6 @@ impl ::angzarr_embedded::markup::Sendable for Batch {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Batch {}
 impl ::angzarr_embedded::markup::Unrooted for Batch {
     type Root = LedgerRoot;
 }
@@ -1146,7 +1140,6 @@ impl ::angzarr_embedded::markup::Sendable for Raw {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Raw {}
 impl ::angzarr_embedded::markup::Unrooted for Raw {
     type Root = LedgerRoot;
 }
@@ -1453,7 +1446,6 @@ impl ::angzarr_embedded::markup::Sendable for RunAudit {
     const AGGREGATE: &'static str = "audit";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for RunAudit {}
 impl ::angzarr_embedded::markup::Unrooted for RunAudit {
     type Root = AuditRoot;
 }
@@ -2426,60 +2418,38 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
         [::angzarr_embedded::markup::type_url_of::<RunAudit>()].to_vec()
     }
 }
-/// How a command LedgerAuditPolicy sends came back: what its one refusal callback is handed.
+/// Why a command LedgerAuditPolicy sent was refused: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyRefusal {
     PostRefused(PostRefused),
     Unreasoned(Unreasoned),
-    /// Its target's stream has moved past the sequence the command
-    /// expected (`Outputs::send_expecting`): nothing was decided.
-    TargetMoved {
-        /// The sequence the command expected.
-        expected: ::angzarr_embedded::v1::Sequence,
-        /// The stream's next sequence, as its coordinator found it.
-        actual: ::angzarr_embedded::v1::Sequence,
-    },
 }
 impl LedgerAuditPolicyRefusal {
-    /// The command that came back and how, read from what the
+    /// The refused command and its refusal, read from what the
     /// policy's refusal callback is handed. A bug when it holds
     /// neither as the policy's: the kernel hands the callback only
-    /// what came back of a command the policy sent.
+    /// a refusal of a command the policy sent.
     pub fn read(
         refused: &Refused,
-        by: &::angzarr_embedded::markup::RefusedBy,
     ) -> Result<(LedgerAuditPolicyCommand, LedgerAuditPolicyRefusal), Bug> {
         use ::angzarr_embedded::Payload as _;
         let command = LedgerAuditPolicyCommand::from_any(refused.command_payload())
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        match by {
-            ::angzarr_embedded::markup::RefusedBy::Moved { expected, actual } => {
-                Ok((
-                    command,
-                    LedgerAuditPolicyRefusal::TargetMoved {
-                        expected: *expected,
-                        actual: *actual,
-                    },
-                ))
-            }
-            ::angzarr_embedded::markup::RefusedBy::ByBusiness(refusal) => {
-                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-                    PostRefused,
-                >(refusal)
-                    .map_err(|_| Bug::new("refusal-unknown"))?
-                {
-                    return Ok((command, LedgerAuditPolicyRefusal::PostRefused(value)));
-                }
-                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-                    Unreasoned,
-                >(refusal)
-                    .map_err(|_| Bug::new("refusal-unknown"))?
-                {
-                    return Ok((command, LedgerAuditPolicyRefusal::Unreasoned(value)));
-                }
-                Err(Bug::new("refusal-unknown"))
-            }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            PostRefused,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((command, LedgerAuditPolicyRefusal::PostRefused(value)));
         }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            Unreasoned,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((command, LedgerAuditPolicyRefusal::Unreasoned(value)));
+        }
+        Err(Bug::new("refusal-unknown"))
     }
 }
 
@@ -2500,12 +2470,11 @@ impl LedgerAuditPolicyRefusal {
 /// anything else does not compile. Or its `Bug`: a defect, since a policy
 /// reacts to events the application's own aggregates recorded, dead-lettered at
 /// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when it
-/// sends a command, takes the command that came back, a choice of exactly those
-/// commands, and why, a refusal, a choice of exactly those there can be, or
-/// that the target has moved past the sequence the command expected (a missing
-/// arm does not compile), and answers as a reaction does, its `Outputs` of what
-/// its `sends` lists, or its `Bug`: it cannot decline.
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers as a reaction does, its
+/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and

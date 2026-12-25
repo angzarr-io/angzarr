@@ -27,7 +27,7 @@ write around each call.
 | folds the starting state it is delivered and every page, in order | loads the snapshot, drops the pages it covers, decides when to write one (14.40) |
 | runs the handler's `Emit` to its end as one decision, with no step cap (14.104) | appends the decision's events at the head it loaded, re-running a lost race on the new head (14.92) |
 | answers the state after every input, with the build's rules version | stamps the events' meta and the snapshot's sequence and rules version |
-| — | admits an input: deduplication; judges a command's expected sequence, a client's or an event handler's, by its conflict mode, a mismatch ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (14.122) |
+| — | admits an input: deduplication; judges the expected sequence of a client's command by its conflict mode, a mismatch ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (14.122) |
 | answers `Describe` with the descriptor it was given, unchanged | validates the descriptor angzarr-cli generated |
 | answers a refusal as an OK answer carrying the typed object (14.124), a failure as a status and a reason key with its args | owns its own keys, and classifies every status (14.37's four classes) |
 | answers a policy's outputs for every event of the book, as business code returned them, each naming its cause's sequence | addresses, stamps and checks each output, and delivers it |

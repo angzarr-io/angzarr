@@ -280,10 +280,11 @@ const PENDING_DELETE_WAITS: Tag = Tag {
     why: "not built: a delete that names handlers to be waited for is refused, UNIMPLEMENTED",
 };
 
-/// The answer to an event whose stream was deleted while its handler worked.
+/// The answer to an event, or to a refusal, whose stream was deleted while its
+/// handler worked.
 const PENDING_ANSWER_TO_DELETED: Tag = Tag {
     name: "pending_answer_to_deleted",
-    why: "the messages that a handler answers an event with are sent though the event's stream was deleted meanwhile, its deletes alone are not: whether the messages are to be dropped too waits for the owner's ruling",
+    why: "the piece about deletes: no step yet deletes an event's stream while what its handler answered is on its way",
 };
 
 /// What a delete would take, asked for before it.
@@ -409,6 +410,24 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
+/// A dead letter put back, or a stream caught up on: how far the handler goes.
+const PENDING_PUT_BACK: Tag = Tag {
+    name: "pending_put_back",
+    why: "the piece about putting back: a dead letter put back brings its handler up to the stream's newest event, where it is to hand over the failed event alone",
+};
+
+/// The events a handler is given from the bus, the store read for a gap alone.
+const PENDING_EVENTS_FROM_THE_BUS: Tag = Tag {
+    name: "pending_events_from_the_bus",
+    why: "the piece about how events reach handlers: a handler's events are read from the store, not handed on as they arrive",
+};
+
+/// The rows in which a reactor's command states an expected sequence.
+const NO_HANDLERS_SEQUENCE: Tag = Tag {
+    name: "unsupported_handler_sequence",
+    why: "a handler's command states no expected sequence (decision 14.220) and the wire has no place for one, so what these rows ask cannot be sent",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -437,6 +456,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2111", PENDING_OBJECTS_IN_PROCESS),
     // catch_up.feature
     ("C-0994", UNBOUND),
+    ("C-2295", PENDING_EVENTS_FROM_THE_BUS),
+    ("C-2296", PENDING_EVENTS_FROM_THE_BUS),
+    ("C-2297", PENDING_EVENTS_FROM_THE_BUS),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1476", PENDING_BROKER_FEED),
@@ -465,6 +487,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
+    ("C-0160#4", NO_HANDLERS_SEQUENCE),
+    ("C-1008#8", NO_HANDLERS_SEQUENCE),
+    ("C-1013#2", NO_HANDLERS_SEQUENCE),
+    ("C-1016#2", NO_HANDLERS_SEQUENCE),
+    ("C-1017#2", NO_HANDLERS_SEQUENCE),
     ("C-1125", UNBOUND_COMPONENT_TASKS),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
@@ -472,6 +499,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
     ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1900", PENDING_PUT_BACK),
     ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
@@ -514,6 +542,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2260#1", PENDING_MESSAGE_IDS),
     ("C-2260#2", PENDING_ARRIVAL_LOG),
     // handler_failure.feature
+    ("C-1159#1", PENDING_PUT_BACK),
     ("C-2123", UNBOUND),
     ("C-1456", PENDING_REACTOR_STATE),
     ("C-1519", PENDING_REMOTE_FEED),
@@ -547,6 +576,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1180", UNBOUND_SUSPENSION),
     ("C-1183", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
+    ("C-1906#2", PENDING_PUT_BACK),
     ("C-2282", UNBOUND_SUSPENSION),
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
@@ -569,8 +599,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1487#2", PENDING_END),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
+    ("C-2298", PENDING_ANSWER_TO_DELETED),
     ("C-2252", UNBOUND),
-    ("C-1489#3", UNBOUND),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1811", UNBOUND_STORE_KEEPING),

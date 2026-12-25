@@ -475,7 +475,6 @@ impl ::angzarr_embedded::markup::Sendable for ListItem {
     const AGGREGATE: &'static str = "catalog";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for ListItem {}
 impl ::angzarr_embedded::markup::Unrooted for ListItem {
     type Root = CatalogRoot;
 }

@@ -762,7 +762,6 @@ impl ::angzarr_embedded::markup::Sendable for Deposit {
     const AGGREGATE: &'static str = "wallet";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Deposit {}
 impl ::angzarr_embedded::markup::Unrooted for Deposit {
     type Root = WalletRoot;
 }
@@ -809,7 +808,6 @@ impl ::angzarr_embedded::markup::Sendable for Hold {
     const AGGREGATE: &'static str = "wallet";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for Hold {}
 impl ::angzarr_embedded::markup::Unrooted for Hold {
     type Root = WalletRoot;
 }
@@ -1427,7 +1425,6 @@ impl ::angzarr_embedded::markup::Sendable for JoinTable {
     const AGGREGATE: &'static str = "table";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for JoinTable {}
 impl ::angzarr_embedded::markup::Unrooted for JoinTable {
     type Root = TableRoot;
 }
@@ -1474,7 +1471,6 @@ impl ::angzarr_embedded::markup::Sendable for SeatPlayer {
     const AGGREGATE: &'static str = "table";
     const FACT: bool = false;
 }
-impl ::angzarr_embedded::markup::SentCommand for SeatPlayer {}
 impl ::angzarr_embedded::markup::Unrooted for SeatPlayer {
     type Root = TableRoot;
 }
@@ -2144,12 +2140,11 @@ for TableBuyInPolicySends {}
 /// anything else does not compile. Or its `Bug`: a defect, since a policy
 /// reacts to events the application's own aggregates recorded, dead-lettered at
 /// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when it
-/// sends a command, takes the command that came back, a choice of exactly those
-/// commands, and why, a refusal, a choice of exactly those there can be, or
-/// that the target has moved past the sequence the command expected (a missing
-/// arm does not compile), and answers as a reaction does, its `Outputs` of what
-/// its `sends` lists, or its `Bug`: it cannot decline.
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers as a reaction does, its
+/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -2196,12 +2191,11 @@ for WalletBuyInPolicySends {}
 /// anything else does not compile. Or its `Bug`: a defect, since a policy
 /// reacts to events the application's own aggregates recorded, dead-lettered at
 /// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when it
-/// sends a command, takes the command that came back, a choice of exactly those
-/// commands, and why, a refusal, a choice of exactly those there can be, or
-/// that the target has moved past the sequence the command expected (a missing
-/// arm does not compile), and answers as a reaction does, its `Outputs` of what
-/// its `sends` lists, or its `Bug`: it cannot decline.
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers as a reaction does, its
+/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -2271,55 +2265,30 @@ impl ::angzarr_embedded::Payload for BuyInWalletPolicyCommand {
         [::angzarr_embedded::markup::type_url_of::<Hold>()].to_vec()
     }
 }
-/// How a command BuyInWalletPolicy sends came back: what its one refusal callback is handed.
+/// Why a command BuyInWalletPolicy sent was refused: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInWalletPolicyRefusal {
     InsufficientFunds(InsufficientFunds),
-    /// Its target's stream has moved past the sequence the command
-    /// expected (`Outputs::send_expecting`): nothing was decided.
-    TargetMoved {
-        /// The sequence the command expected.
-        expected: ::angzarr_embedded::v1::Sequence,
-        /// The stream's next sequence, as its coordinator found it.
-        actual: ::angzarr_embedded::v1::Sequence,
-    },
 }
 impl BuyInWalletPolicyRefusal {
-    /// The command that came back and how, read from what the
+    /// The refused command and its refusal, read from what the
     /// policy's refusal callback is handed. A bug when it holds
     /// neither as the policy's: the kernel hands the callback only
-    /// what came back of a command the policy sent.
+    /// a refusal of a command the policy sent.
     pub fn read(
         refused: &Refused,
-        by: &::angzarr_embedded::markup::RefusedBy,
     ) -> Result<(BuyInWalletPolicyCommand, BuyInWalletPolicyRefusal), Bug> {
         use ::angzarr_embedded::Payload as _;
         let command = BuyInWalletPolicyCommand::from_any(refused.command_payload())
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        match by {
-            ::angzarr_embedded::markup::RefusedBy::Moved { expected, actual } => {
-                Ok((
-                    command,
-                    BuyInWalletPolicyRefusal::TargetMoved {
-                        expected: *expected,
-                        actual: *actual,
-                    },
-                ))
-            }
-            ::angzarr_embedded::markup::RefusedBy::ByBusiness(refusal) => {
-                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-                    InsufficientFunds,
-                >(refusal)
-                    .map_err(|_| Bug::new("refusal-unknown"))?
-                {
-                    return Ok((
-                        command,
-                        BuyInWalletPolicyRefusal::InsufficientFunds(value),
-                    ));
-                }
-                Err(Bug::new("refusal-unknown"))
-            }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            InsufficientFunds,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((command, BuyInWalletPolicyRefusal::InsufficientFunds(value)));
         }
+        Err(Bug::new("refusal-unknown"))
     }
 }
 
@@ -2340,12 +2309,11 @@ impl BuyInWalletPolicyRefusal {
 /// anything else does not compile. Or its `Bug`: a defect, since a policy
 /// reacts to events the application's own aggregates recorded, dead-lettered at
 /// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when it
-/// sends a command, takes the command that came back, a choice of exactly those
-/// commands, and why, a refusal, a choice of exactly those there can be, or
-/// that the target has moved past the sequence the command expected (a missing
-/// arm does not compile), and answers as a reaction does, its `Outputs` of what
-/// its `sends` lists, or its `Bug`: it cannot decline.
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers as a reaction does, its
+/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -2429,52 +2397,30 @@ impl ::angzarr_embedded::Payload for WalletTablePolicyCommand {
         [::angzarr_embedded::markup::type_url_of::<SeatPlayer>()].to_vec()
     }
 }
-/// How a command WalletTablePolicy sends came back: what its one refusal callback is handed.
+/// Why a command WalletTablePolicy sent was refused: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletTablePolicyRefusal {
     TableFull(TableFull),
-    /// Its target's stream has moved past the sequence the command
-    /// expected (`Outputs::send_expecting`): nothing was decided.
-    TargetMoved {
-        /// The sequence the command expected.
-        expected: ::angzarr_embedded::v1::Sequence,
-        /// The stream's next sequence, as its coordinator found it.
-        actual: ::angzarr_embedded::v1::Sequence,
-    },
 }
 impl WalletTablePolicyRefusal {
-    /// The command that came back and how, read from what the
+    /// The refused command and its refusal, read from what the
     /// policy's refusal callback is handed. A bug when it holds
     /// neither as the policy's: the kernel hands the callback only
-    /// what came back of a command the policy sent.
+    /// a refusal of a command the policy sent.
     pub fn read(
         refused: &Refused,
-        by: &::angzarr_embedded::markup::RefusedBy,
     ) -> Result<(WalletTablePolicyCommand, WalletTablePolicyRefusal), Bug> {
         use ::angzarr_embedded::Payload as _;
         let command = WalletTablePolicyCommand::from_any(refused.command_payload())
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        match by {
-            ::angzarr_embedded::markup::RefusedBy::Moved { expected, actual } => {
-                Ok((
-                    command,
-                    WalletTablePolicyRefusal::TargetMoved {
-                        expected: *expected,
-                        actual: *actual,
-                    },
-                ))
-            }
-            ::angzarr_embedded::markup::RefusedBy::ByBusiness(refusal) => {
-                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-                    TableFull,
-                >(refusal)
-                    .map_err(|_| Bug::new("refusal-unknown"))?
-                {
-                    return Ok((command, WalletTablePolicyRefusal::TableFull(value)));
-                }
-                Err(Bug::new("refusal-unknown"))
-            }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            TableFull,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((command, WalletTablePolicyRefusal::TableFull(value)));
         }
+        Err(Bug::new("refusal-unknown"))
     }
 }
 
@@ -2495,12 +2441,11 @@ impl WalletTablePolicyRefusal {
 /// anything else does not compile. Or its `Bug`: a defect, since a policy
 /// reacts to events the application's own aggregates recorded, dead-lettered at
 /// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when it
-/// sends a command, takes the command that came back, a choice of exactly those
-/// commands, and why, a refusal, a choice of exactly those there can be, or
-/// that the target has moved past the sequence the command expected (a missing
-/// arm does not compile), and answers as a reaction does, its `Outputs` of what
-/// its `sends` lists, or its `Bug`: it cannot decline.
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers as a reaction does, its
+/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and

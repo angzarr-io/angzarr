@@ -774,11 +774,7 @@ impl crate::Policy for FlakyAnswering {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
-    fn on_refused(
-        &self,
-        refused: &crate::Refused,
-        _by: &crate::markup::RefusedBy,
-    ) -> Result<Vec<cpb::Output>, crate::markup::Bug> {
+    fn on_refused(&self, refused: &crate::Refused) -> Result<Vec<cpb::Output>, crate::markup::Bug> {
         if self.calls.fetch_add(1, SeqCst) < self.fail_first {
             return Err(crate::markup::Bug::retryable(
                 RetryableStatus::Unavailable,

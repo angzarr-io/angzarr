@@ -1,8 +1,9 @@
 //! A policy's reaction compiles only for what its proto's `sends`
 //! declares: sending anything else is refused by the compiler with the
-//! runtime's `on_unimplemented` message, naming the proto. Proved by
-//! compiling a reaction against this crate, as an application's own code
-//! would be, with rustc and the libraries cargo built for this test.
+//! runtime's `on_unimplemented` message, naming the proto. So is a policy
+//! whose commands can be refused, without its refusal callback. Proved by
+//! compiling against this crate, as an application's own code would be, with
+//! rustc and the libraries cargo built for this test.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -132,4 +133,35 @@ fn an_undeclared_send_does_not_compile() {
         ),
         "{undeclared}"
     );
+}
+
+/// The buy-in's policy, whose Hold can be refused, with `callback` beside its
+/// reaction.
+fn policy(callback: &str) -> String {
+    format!(
+        "use angzarr_build_surface_app::domain::*;\n\
+         pub struct Mine;\n\
+         impl BuyInWalletPolicy for Mine {{\n    \
+             fn buy_in_started(&self, _: &BuyInStarted, _: &PolicyContext)\n        \
+                 -> Result<Outputs<BuyInWalletPolicySends>, Bug> {{ Ok(Outputs::new()) }}\n    \
+             {callback}\n\
+         }}\n"
+    )
+}
+
+/// Why (C-1042, C-2141): who sends a command that can be refused has to say
+/// what a refusal leads to. Found any later than at the build, the first
+/// refusal would find it, and be a dead letter. With the callback the same
+/// policy compiles, so nothing else is wrong with it.
+#[test]
+fn a_policy_whose_command_can_be_refused_does_not_compile_without_its_callback() {
+    let missing = compile(&policy("")).expect("its refusal callback is required");
+    assert!(
+        missing.contains("missing: `refused`") && missing.contains("impl BuyInWalletPolicy"),
+        "{missing}"
+    );
+    let callback = "fn refused(&self, _: BuyInWalletPolicyCommand, \
+                    _: BuyInWalletPolicyRefusal, _: &Refused) \
+                    -> Result<Outputs<BuyInWalletPolicySends>, Bug> { Ok(Outputs::new()) }";
+    assert_eq!(compile(&policy(callback)), None);
 }

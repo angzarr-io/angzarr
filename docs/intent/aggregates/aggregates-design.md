@@ -16,7 +16,7 @@ and `[inferred]` mean stands there too.
 | Word | Meaning here |
 |---|---|
 | **Client** | Whoever sends a command or fact and is not a handler. |
-| **Expected sequence** | The sequence at which a command's sender believes the stream's next event will land. Optional. A command is **outdated** if the stream has moved past it. |
+| **Expected sequence** | The sequence at which a client believes the stream's next event will land. Optional. A command is **outdated** if the stream has moved past it. |
 | **Conflict mode** | What a type of command wants done when it is outdated. |
 
 ## From arrival to answer
@@ -69,8 +69,8 @@ would be stuck if that were refused. So an id must never be used for a second me
 and the message is not looked at.
 
 The recorded events are the only memory of ids. A message that was refused, or that recorded nothing, is decided afresh
-when it comes again. So a late copy of a refused command may be accepted; a sender that must not have that states the
-expected sequence.
+when it comes again. So a late copy of a refused command may be accepted; a client that must not have that states the
+expected sequence. A handler states none, so a late copy of its refused command is always decided afresh.
 
 | Message | Its id |
 |---|---|
@@ -90,8 +90,8 @@ if a price change is known by the new price alone, a later return to an earlier 
 **A client's command without an id** is refused as malformed, before anything is stored, with an error that says why. So
 is a fact with neither an id nor marked fields that hold something `[proposed]`.
 
-**A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a command may state the
-expected sequence. A number ahead of the stream is always a sequence error. For an outdated command, its type says what
+**A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a client's command may state the
+expected sequence. A handler's command states none. A number ahead of the stream is always a sequence error. For an outdated command, its type says what
 happens:
 
 | Conflict mode | What an outdated command meets |

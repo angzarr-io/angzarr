@@ -75,14 +75,13 @@ pub(crate) fn sent<'a>(
 }
 
 /// The commands `sender` sends that can come back to its one refusal
-/// callback, in the order its `sends` lists them (decisions 14.89, 14.126,
-/// 14.196): every one, its target refusing it or having moved past the
-/// sequence it expected. A fact never comes back.
+/// callback, in the order its `sends` lists them (decisions 14.89, 14.126):
+/// each that declares a refusal (C-0861). A fact is never refused.
 pub(crate) fn returnable<'a>(
     sender: &'a crate::model::Component,
     pool: &'a [crate::model::Component],
 ) -> impl Iterator<Item = &'a crate::model::Input> {
-    (sent(sender, pool).map(|(_, input)| input)).filter(|i| !i.fact)
+    (sent(sender, pool).map(|(_, input)| input)).filter(|i| !i.refuses.is_empty())
 }
 
 /// The refusal messages the commands `sender` sends name, each once, in

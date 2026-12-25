@@ -5,8 +5,8 @@
 
 use angzarr_proto::ids::{
     callback_key, callback_output_id, compute_root, external_fact_correlation, external_fact_id,
-    reaction_id, trigger_key, Placed, SentBack, UuidError, COMMAND_NAMESPACE,
-    FACT_CORRELATION_NAMESPACE, ROOT_NAMESPACE,
+    reaction_id, trigger_key, Placed, UuidError, COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE,
+    ROOT_NAMESPACE,
 };
 use angzarr_proto::uuid::Uuid as RustUuid;
 use angzarr_proto::v1::{Cover, EventRef, Sequence, Uuid};
@@ -231,7 +231,7 @@ fn a_refusals_output_id_matches_the_documented_worked_examples() {
     let (root, refused) = (target(), command());
     let id = |place| {
         let output = placed(&root, CANCEL, place);
-        callback_output_id(&refused, SentBack::Refused, "reminders", output).unwrap()
+        callback_output_id(&refused, "reminders", output).unwrap()
     };
     assert_eq!(id(0).to_string(), "e4d8f882-2c8a-5f6a-9cd5-162fa0095f61");
     assert_eq!(id(1).to_string(), "b22ac24f-8854-5665-85d1-2eaf10d34ee2");
@@ -243,34 +243,6 @@ fn a_refusals_output_id_matches_the_documented_worked_examples() {
     assert_eq!(id(0), v5(name));
 }
 
-/// Why: a command that came back because its target moved is sent again under
-/// its id, and may then be refused: what the handler answered the move and what
-/// it answers the refusal are two messages, and with one id the second would be
-/// lost.
-#[test]
-fn a_move_and_a_refusal_of_one_command_share_no_id() {
-    let (root, came_back) = (target(), command());
-    let output = placed(&root, CANCEL, 0);
-    let id = |back| callback_output_id(&came_back, back, "reminders", output).unwrap();
-    assert_eq!(
-        id(SentBack::Moved).to_string(),
-        "685fdc28-6549-560d-b19e-6fe98793cd3f"
-    );
-    assert_ne!(id(SentBack::Moved), id(SentBack::Refused));
-}
-
-/// Why (reactors.md): a reactor answers a key it knows as it answered before.
-/// A command sent again after a move expects another sequence, and its move is
-/// another question; the same command found stale again is the same key.
-#[test]
-fn a_moves_key_names_the_sequence_its_command_expected() {
-    let key = |expected| callback_key(&command(), expected, "reminders").unwrap();
-    let name = "36:873812ef-90f2-55d2-af5f-5382ea3aaacc,9:reminders,5:moved,1:7,";
-    assert_eq!(key(Some(7)), v5(name));
-    assert_ne!(key(Some(7)), key(Some(8)));
-    assert_ne!(key(Some(7)), key(None), "a move is no refusal");
-}
-
 /// Why: a reactor hands the stable key of an event, or of a command that came
 /// back, to the outside as its idempotency key: the output names with no
 /// output, so the key is never the id of anything the reactor sends.
@@ -279,14 +251,11 @@ fn a_reactors_key_is_its_output_name_without_the_output() {
     let id = trigger_key(&trigger(), "reminders").unwrap();
     let name = "4:list,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,9:reminders,";
     assert_eq!(id, v5(name));
-    let refusal = callback_key(&command(), None, "reminders").unwrap();
+    let refusal = callback_key(&command(), "reminders").unwrap();
     let name = "36:873812ef-90f2-55d2-af5f-5382ea3aaacc,9:reminders,";
     assert_eq!(refusal, v5(name));
     assert_eq!(trigger_key(&trigger(), ""), Err(UuidError::EmptyComponent));
-    assert_eq!(
-        callback_key(&command(), None, ""),
-        Err(UuidError::EmptyComponent)
-    );
+    assert_eq!(callback_key(&command(), ""), Err(UuidError::EmptyComponent));
 }
 
 /// A command id or a target root that is not 16 bytes, or an empty component,
@@ -299,7 +268,7 @@ fn an_output_id_refuses_a_malformed_id_and_an_empty_component() {
     let (root, came_back) = (target(), command());
     let of = |command, component, root| {
         let output = placed(root, CANCEL, 0);
-        callback_output_id(command, SentBack::Refused, component, output)
+        callback_output_id(command, component, output)
     };
     assert_eq!(of(&short, "reminders", &root), Err(UuidError::Length(15)));
     assert_eq!(

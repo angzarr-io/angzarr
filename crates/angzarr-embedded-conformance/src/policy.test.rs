@@ -64,8 +64,6 @@ pub(crate) struct Reaction {
     pub(crate) root: Root,
     /// The aggregate its Cover names, when not the destination.
     pub(crate) covering: Option<String>,
-    /// The sequence it expects its target to be at (decision 14.196).
-    pub(crate) expecting: Option<u64>,
     /// The bytes its payload holds: what a scenario tells two of a type
     /// apart by.
     pub(crate) holding: Vec<u8>,
@@ -310,7 +308,6 @@ impl Reaction {
                 Arm::Fact => cpb::output::Body::Fact(payload),
                 Arm::Command => cpb::output::Body::Command(payload),
             }),
-            expected_sequence: self.expecting.map(angzarr_embedded::v1::Sequence::at),
         }
     }
 }

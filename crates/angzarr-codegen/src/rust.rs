@@ -913,7 +913,7 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
 /// `sends` lists, of any aggregate in `pool`, a fact that any may take and a
 /// delete among them; and, when a command it sends can
 /// come back, `<Sender>Command`, exactly those commands, and `<Sender>Refusal`,
-/// exactly the ways they come back ([`refusal_choices`]). A type of another
+/// exactly their refusals ([`refusal_choices`]). A type of another
 /// package's layer is named at that layer's path in `paths`.
 pub(crate) fn sender_choices(
     sender: &crate::model::Component,
@@ -1012,9 +1012,8 @@ pub(crate) fn at_home_text(
 
 /// `<Sender>Command` and `<Sender>Refusal` of [`sender_choices`], when a
 /// command `sender` sends can come back. The refusal is a choice of exactly the
-/// refusal messages those commands name, each once, and of its target having
-/// moved past the sequence a command expected (decision 14.196). `read` reads
-/// both from what came back. Matching either is exhaustive, so an arm missing
+/// refusal messages those commands name, each once. `read` reads both from the
+/// refused answer. Matching either is exhaustive, so an arm missing
 /// from the callback does not compile.
 fn refusal_choices(
     sender: &crate::model::Component,
@@ -1053,8 +1052,8 @@ fn refusal_choices(
     })
 }
 
-/// A policy's `<Policy>Refusal`, `name`: an arm of each of `refusals` and one
-/// of the target having moved, and its `read`.
+/// A policy's `<Policy>Refusal`, `name`: an arm of each of `refusals`, and its
+/// `read`.
 fn returned_choice(
     name: &syn::Ident,
     command: &syn::Ident,
@@ -1062,7 +1061,7 @@ fn returned_choice(
     policy: &crate::model::Component,
 ) -> TokenStream {
     let doc = format!(
-        " How a command {} sends came back: what its one refusal callback is handed.",
+        " Why a command {} sent was refused: what its one refusal callback is handed.",
         policy.name
     );
     let root = root();
@@ -1070,54 +1069,31 @@ fn returned_choice(
     let arms = refusals.iter().map(|(v, ty)| quote!(#v(#ty)));
     let read = refusals.iter().map(|(v, ty)| {
         quote! {
-            if let Some(value) = #m::decode_message::<#ty>(refusal)
+            if let Some(value) = #m::decode_message::<#ty>(refused.refusal_object())
                 .map_err(|_| Bug::new("refusal-unknown"))?
             {
                 return Ok((command, #name::#v(value)));
             }
         }
     });
-    let refusal = match refusals.is_empty() {
-        true => quote!(_),
-        false => quote!(refusal),
-    };
     quote! {
         #[doc = #doc]
         #[derive(Clone, Debug, PartialEq)]
         pub enum #name {
             #(#arms,)*
-            /// Its target's stream has moved past the sequence the command
-            /// expected (`Outputs::send_expecting`): nothing was decided.
-            TargetMoved {
-                /// The sequence the command expected.
-                expected: #root::v1::Sequence,
-                /// The stream's next sequence, as its coordinator found it.
-                actual: #root::v1::Sequence,
-            },
         }
 
         impl #name {
-            /// The command that came back and how, read from what the
+            /// The refused command and its refusal, read from what the
             /// policy's refusal callback is handed. A bug when it holds
             /// neither as the policy's: the kernel hands the callback only
-            /// what came back of a command the policy sent.
-            pub fn read(
-                refused: &Refused,
-                by: &#m::RefusedBy,
-            ) -> Result<(#command, #name), Bug> {
+            /// a refusal of a command the policy sent.
+            pub fn read(refused: &Refused) -> Result<(#command, #name), Bug> {
                 use #root::Payload as _;
                 let command = #command::from_any(refused.command_payload())
                     .map_err(|_| Bug::new("refused-command-unknown"))?;
-                match by {
-                    #m::RefusedBy::Moved { expected, actual } => Ok((
-                        command,
-                        #name::TargetMoved { expected: *expected, actual: *actual },
-                    )),
-                    #m::RefusedBy::ByBusiness(#refusal) => {
-                        #(#read)*
-                        Err(Bug::new("refusal-unknown"))
-                    }
-                }
+                #(#read)*
+                Err(Bug::new("refusal-unknown"))
             }
         }
     }

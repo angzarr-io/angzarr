@@ -325,13 +325,13 @@ fn projector_methods(
 /// event returning its `Outputs` (the owner's ruling "R9 generated API"),
 /// which hold only what its `sends` lists of its destination, and, when a
 /// command it sends can come back, its one required `refused` callback: the
-/// command (a choice of exactly the commands it sends), what came back (a
-/// choice of exactly their refusal messages and the target having moved, so a
-/// missing arm does not compile) and the refused answer, returning
+/// command (a choice of exactly the commands it sends that can be refused), its
+/// refusal (a choice of exactly their refusal messages, so a missing arm does
+/// not compile) and the refused answer, returning
 /// `Outputs` of anything its `sends` lists, of any aggregate (a
 /// compensation to its source among them), possibly none, or a `Bug`; it
 /// cannot decline (decisions 14.89, 14.126, 14.140). A policy sending no
-/// command needs none. Its interface is in the layer of
+/// command that can be refused has none (C-0861). Its interface is in the layer of
 /// `home` ([`home`]): an event of another package is named at that
 /// package's layer in `paths`.
 fn policy_methods(
@@ -406,16 +406,16 @@ pub(crate) fn fact_choice(aggregate: &Component) -> Option<String> {
         .then(|| format!("{}Fact", aggregate.name))
 }
 
-/// The domain layer's choice of how a command `sender`, a policy, sends an
-/// aggregate of `pool` comes back (`<Sender>Refusal`), when one can: what its
-/// one refusal callback is handed.
+/// The domain layer's choice of the refusals of the commands `sender`, a
+/// policy, sends the aggregates of `pool` (`<Sender>Refusal`), when one can be
+/// refused: what its one refusal callback is handed.
 pub(crate) fn refusal_choice(sender: &Component, pool: &[Component]) -> Option<String> {
     (crate::common::returnable(sender, pool).next().is_some())
         .then(|| format!("{}Refusal", sender.name))
 }
 
-/// The domain layer's choice of the commands `policy` sends
-/// (`<Policy>Command`): the command its refusal callback is handed.
+/// The domain layer's choice of the commands `policy` sends that can be
+/// refused (`<Policy>Command`): the command its refusal callback is handed.
 pub(crate) fn sent_command_name(policy: &Component) -> String {
     format!("{}Command", policy.name)
 }
@@ -543,10 +543,9 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              dead-lettered at once, or, marked `retryable` (a dependency down for now), \
              reacted to again with capped backoff first. \
              Its one `refused` \
-             callback, required when it sends a command, takes the command that came \
-             back, a choice of exactly those commands, and why, a refusal, a choice of \
-             exactly those there can be, or that the target has moved past the sequence \
-             the command expected (a missing arm does not compile), and answers as a \
+             callback, required when a command it sends can be refused, takes the refused \
+             command, a choice of exactly those commands, and its refusal, a choice of \
+             exactly those there can be (a missing arm does not compile), and answers as a \
              reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it \
              cannot decline."
         }
@@ -1078,9 +1077,9 @@ pub(crate) fn one_policy_of_each_name(components: &[&Component]) -> Result<(), U
 /// delegating to the component's interface (the domain layer's trait,
 /// [`markup_domain`]) on its implementation: each adapter is generic over it,
 /// its first (`crate::default_<component>::Default<Component>`) by default. A
-/// policy's adapter has its one refusal callback, reading the target's refusal
-/// choice and answering it through its interface's required `refused` with
-/// outputs (decisions 14.89, 14.140). The adapter of an aggregate that declares
+/// policy's adapter has its one refusal callback, when a command it sends can be
+/// refused, reading the target's refusal choice and answering it through its
+/// interface's required `refused` with outputs (decisions 14.89, 14.140). The adapter of an aggregate that declares
 /// a state implements angzarr-embedded's `markup::Snapshots` over that state's
 /// domain type through its interface's `snapshot` and `restore`. What a child process serves is in
 /// `remote`, an aggregate by its stream aggregate, a policy or a projector by
@@ -1800,20 +1799,15 @@ pub(crate) fn policy_adapter(
             }
         }
     });
-    let root = root();
-    // The one callback: the command that came back and why, read from the
+    // The one callback: the refused command and its refusal, read from the
     // refused answer as the policy's choices of what it sends, handed to
     // the interface; it answers `Outputs` over the policy's sends.
     let callback = refused
         .then(|| {
             let refusal = format_ident!("{}", refusal_choice(component, components)?);
             Some(quote! {
-                fn refused(
-                    &self,
-                    refused: &Refused,
-                    by: &#root::markup::RefusedBy,
-                ) -> ::core::result::Result<Outputs<#marker>, Bug> {
-                    let (command, refusal) = #refusal::read(refused, by)?;
+                fn refused(&self, refused: &Refused) -> ::core::result::Result<Outputs<#marker>, Bug> {
+                    let (command, refusal) = #refusal::read(refused)?;
                     #interface::refused(&self.0, command, refusal, refused)
                 }
             })

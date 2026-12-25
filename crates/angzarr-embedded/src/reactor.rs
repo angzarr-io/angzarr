@@ -41,7 +41,7 @@ use std::sync::Arc;
 use angzarr_ports::BoxFuture;
 use angzarr_proto::ids;
 use angzarr_proto::v1::{
-    component_descriptor, refused_command, ComponentDescriptor, ComponentKind, EventBook, EventRef,
+    component_descriptor, ComponentDescriptor, ComponentKind, EventBook, EventRef,
     ReactorDescriptor, RefusedCommand, Uuid,
 };
 use angzarr_router::cpb;
@@ -237,17 +237,10 @@ fn trigger_key(book: Option<&EventBook>, name: &str) -> Option<Uuid> {
 }
 
 /// The refusal's stable key for reactor `name` (reactors.md §5;
-/// [`ids::callback_key`]): of the command that came back, and, if its target
-/// had moved, of the sequence it expected.
+/// [`ids::callback_key`]).
 fn refusal_key(refused: &RefusedCommand, name: &str) -> Option<Uuid> {
     let page = refused.command.as_ref()?.page.as_ref()?;
-    let expected = match &refused.answer {
-        Some(refused_command::Answer::Moved(_)) => {
-            Some(page.expected_sequence.unwrap_or_default().sequence)
-        }
-        _ => None,
-    };
-    ids::callback_key(page.command_id.as_ref()?, expected, name).ok()
+    ids::callback_key(page.command_id.as_ref()?, name).ok()
 }
 
 /// Reactor `component`'s answer of `verdict`, one it may not give

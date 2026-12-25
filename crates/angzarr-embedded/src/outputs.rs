@@ -14,7 +14,7 @@
 use std::marker::PhantomData;
 
 use angzarr_proto::ids::{compute_root, UuidError};
-use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, DeleteStreamRequest, Sequence, Uuid};
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, DeleteStreamRequest, Uuid};
 
 use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
 
@@ -41,15 +41,6 @@ pub trait Sendable: DomainMessage {
     /// Declared `(fact)`, not `(command)`.
     const FACT: bool;
 }
-
-/// A type its aggregate declares a command: the one kind that states the
-/// sequence its sender expects the target's stream to be at
-/// ([`Outputs::send_expecting`]). A fact, always accepted, states none.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` is not a command: only a command states an expected sequence",
-    label = "declared a fact"
-)]
-pub trait SentCommand: Sendable {}
 
 /// A command or fact type whose `(root)` field names its stream: its
 /// sender names no root.
@@ -224,8 +215,6 @@ struct Sent {
     root: Uuid,
     payload: angzarr_proto::Any,
     fact: bool,
-    /// The sequence a command expects its target's stream to be at.
-    expected: Option<Sequence>,
 }
 
 /// `payload` for `aggregate`'s stream at `root`, as a fact or a command.
@@ -269,7 +258,7 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Rooted,
     {
-        self.rooted(&input, None)
+        self.rooted(&input)
     }
 
     /// These outputs and `input`, of a type naming no stream: sent to
@@ -279,29 +268,7 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Unrooted,
     {
-        self.push(root.uuid().clone(), &input, None)
-    }
-
-    /// These outputs and `command`, of a type naming its own stream, sent
-    /// expecting that stream's next sequence to be `expected` (decision
-    /// 14.196): moved past it, nothing is decided, and the command comes
-    /// back to the refusal callback, its target moved.
-    pub fn send_expecting<C>(self, command: C, expected: Sequence) -> Self
-    where
-        M: Sends<C>,
-        C: Rooted + SentCommand,
-    {
-        self.rooted(&command, Some(expected))
-    }
-
-    /// These outputs and `command`, of a type naming no stream, sent to
-    /// `root` expecting as [`Outputs::send_expecting`] does.
-    pub fn send_to_expecting<C>(self, root: C::Root, command: C, expected: Sequence) -> Self
-    where
-        M: Sends<C>,
-        C: Unrooted + SentCommand,
-    {
-        self.push(root.uuid().clone(), &command, Some(expected))
+        self.push(root.uuid().clone(), &input)
     }
 
     /// These outputs and `fact`, of a type that any aggregate may take, sent
@@ -317,7 +284,6 @@ impl<M> Outputs<M> {
             root: root.uuid().clone(),
             payload: pack_message(&fact),
             fact: true,
-            expected: None,
         });
         self
     }
@@ -341,7 +307,6 @@ impl<M> Outputs<M> {
             root: root.uuid().clone(),
             payload: super::pack(&request),
             fact: false,
-            expected: None,
         });
         self
     }
@@ -361,29 +326,25 @@ impl<M> Outputs<M> {
             return Err(error);
         }
         Ok((self.sent.into_iter())
-            .map(|sent| angzarr_router::cpb::Output {
-                expected_sequence: sent.expected,
-                ..output(sent.aggregate, sent.root, sent.payload, sent.fact)
-            })
+            .map(|sent| output(sent.aggregate, sent.root, sent.payload, sent.fact))
             .collect())
     }
 
     /// These outputs and `input`, sent to the root its `(root)` field
-    /// names, expecting its stream at `expected` when it says.
-    fn rooted<C: Rooted>(self, input: &C, expected: Option<Sequence>) -> Self {
+    /// names.
+    fn rooted<C: Rooted>(self, input: &C) -> Self {
         match input.root() {
-            Ok(root) => self.push(root, input, expected),
+            Ok(root) => self.push(root, input),
             Err(error) => self.fail(error),
         }
     }
 
-    fn push<C: Sendable>(mut self, root: Uuid, input: &C, expected: Option<Sequence>) -> Self {
+    fn push<C: Sendable>(mut self, root: Uuid, input: &C) -> Self {
         self.sent.push(Sent {
             aggregate: C::AGGREGATE,
             root,
             payload: pack_message(input),
             fact: C::FACT,
-            expected,
         });
         self
     }

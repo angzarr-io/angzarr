@@ -201,27 +201,18 @@ impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyCommand {
         [::angzarr_embedded::markup::type_url_of::<::ws::domain::Schedule>()].to_vec()
     }
 }
-/// How a command ApprovalsSchedulerPolicy sends came back: what its one refusal callback is handed.
+/// Why a command ApprovalsSchedulerPolicy sent was refused: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApprovalsSchedulerPolicyRefusal {
     ScheduleRefused(::ws::domain::ScheduleRefused),
-    /// Its target's stream has moved past the sequence the command
-    /// expected (`Outputs::send_expecting`): nothing was decided.
-    TargetMoved {
-        /// The sequence the command expected.
-        expected: ::angzarr_embedded::v1::Sequence,
-        /// The stream's next sequence, as its coordinator found it.
-        actual: ::angzarr_embedded::v1::Sequence,
-    },
 }
 impl ApprovalsSchedulerPolicyRefusal {
-    /// The command that came back and how, read from what the
+    /// The refused command and its refusal, read from what the
     /// policy's refusal callback is handed. A bug when it holds
     /// neither as the policy's: the kernel hands the callback only
-    /// what came back of a command the policy sent.
+    /// a refusal of a command the policy sent.
     pub fn read(
         refused: &Refused,
-        by: &::angzarr_embedded::markup::RefusedBy,
     ) -> Result<
         (ApprovalsSchedulerPolicyCommand, ApprovalsSchedulerPolicyRefusal),
         Bug,
@@ -231,30 +222,17 @@ impl ApprovalsSchedulerPolicyRefusal {
                 refused.command_payload(),
             )
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        match by {
-            ::angzarr_embedded::markup::RefusedBy::Moved { expected, actual } => {
-                Ok((
-                    command,
-                    ApprovalsSchedulerPolicyRefusal::TargetMoved {
-                        expected: *expected,
-                        actual: *actual,
-                    },
-                ))
-            }
-            ::angzarr_embedded::markup::RefusedBy::ByBusiness(refusal) => {
-                if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-                    ::ws::domain::ScheduleRefused,
-                >(refusal)
-                    .map_err(|_| Bug::new("refusal-unknown"))?
-                {
-                    return Ok((
-                        command,
-                        ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value),
-                    ));
-                }
-                Err(Bug::new("refusal-unknown"))
-            }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            ::ws::domain::ScheduleRefused,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((
+                command,
+                ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value),
+            ));
         }
+        Err(Bug::new("refusal-unknown"))
     }
 }
 
@@ -276,12 +254,11 @@ impl ApprovalsSchedulerPolicyRefusal {
 /// anything else does not compile. Or its `Bug`: a defect, since a policy
 /// reacts to events the application's own aggregates recorded, dead-lettered at
 /// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when it
-/// sends a command, takes the command that came back, a choice of exactly those
-/// commands, and why, a refusal, a choice of exactly those there can be, or
-/// that the target has moved past the sequence the command expected (a missing
-/// arm does not compile), and answers as a reaction does, its `Outputs` of what
-/// its `sends` lists, or its `Bug`: it cannot decline.
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers as a reaction does, its
+/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -343,12 +320,11 @@ for SchedulerApprovalsPolicySends {}
 /// anything else does not compile. Or its `Bug`: a defect, since a policy
 /// reacts to events the application's own aggregates recorded, dead-lettered at
 /// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when it
-/// sends a command, takes the command that came back, a choice of exactly those
-/// commands, and why, a refusal, a choice of exactly those there can be, or
-/// that the target has moved past the sequence the command expected (a missing
-/// arm does not compile), and answers as a reaction does, its `Outputs` of what
-/// its `sends` lists, or its `Bug`: it cannot decline.
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers as a reaction does, its
+/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and

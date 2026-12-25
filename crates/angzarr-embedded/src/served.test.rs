@@ -247,7 +247,6 @@ impl crate::Policy for Answering {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         Ok(vec![crate::angzarr_router::policy::fact(
             Some(refused.source_root()),
@@ -510,7 +509,6 @@ impl crate::Policy for Echoing {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         if refused.trigger().stream.is_none() || refused.meta().recorded_at.is_none() {
             return Err(crate::markup::IntoBug::into_bug(
@@ -565,7 +563,6 @@ impl crate::Policy for Unanswering {
     fn on_refused(
         &self,
         _: &crate::Refused,
-        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         Err(crate::markup::IntoBug::into_bug(
             crate::markup::Report::new("toy-unanswering-broken"),
@@ -807,7 +804,6 @@ impl crate::Policy for Rerouting {
     fn on_refused(
         &self,
         _: &crate::Refused,
-        _by: &crate::markup::RefusedBy,
     ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         let record = crate::toys::ledger::Record {
             source_sequence: 0,

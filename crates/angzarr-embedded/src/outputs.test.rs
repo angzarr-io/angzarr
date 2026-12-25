@@ -6,12 +6,12 @@
 //! angzarr-codegen generates of a policy and its target's protos.
 
 use angzarr_proto::ids::compute_root;
-use angzarr_proto::v1::{Cover, Sequence, Uuid};
+use angzarr_proto::v1::{Cover, Uuid};
 use angzarr_router::cpb::output::Body;
 
 use super::{
-    AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable, Sends, SentCommand,
-    SharedFact, Unrooted, Unsendable,
+    AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable, Sends, SharedFact, Unrooted,
+    Unsendable,
 };
 use crate::markup::DomainMessage;
 use crate::wire::WireError;
@@ -93,8 +93,6 @@ impl Sendable for ReserveStock {
     const FACT: bool = false;
 }
 
-impl SentCommand for ReserveStock {}
-
 impl Rooted for ReserveStock {
     fn root(&self) -> Result<Uuid, RootError> {
         super::natural_root::<Self>("inventory", "sku", &self.sku)
@@ -151,24 +149,6 @@ fn each_output_goes_to_the_root_its_type_allows_in_order() {
     ));
     assert_eq!(counted.cover, Some(inventory(Uuid::from_bytes([7; 16]))));
     assert!(matches!(counted.body, Some(Body::Fact(_))));
-}
-
-/// A command states the sequence its sender expects its target's stream to
-/// be at, and one sent without stating it states none, so only the first
-/// can come back as its target having moved (decision 14.196).
-#[test]
-fn a_command_sent_expecting_states_the_sequence_and_no_other_does() {
-    let reserve = || ReserveStock {
-        sku: "SKU-42".to_string(),
-    };
-    let outputs = Outputs::<Restocking>::new()
-        .send(reserve())
-        .send_expecting(reserve(), Sequence::at(3))
-        .into_outputs()
-        .expect("every root derived");
-    let stated: Vec<_> = outputs.iter().map(|sent| sent.expected_sequence).collect();
-    assert_eq!(stated, [None, Some(Sequence::at(3))]);
-    assert_eq!(outputs[0].cover, outputs[1].cover, "to the same stream");
 }
 
 /// A typed root is built from a natural key under its own aggregate.

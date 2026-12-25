@@ -165,8 +165,8 @@ fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
         .map(|(_, ty)| ty)
         .collect();
     payloads.sort();
-    // A policy's refusal choice is no payload: its target having moved is
-    // no message (decision 14.196). Its `read` tells the arms.
+    // A policy's refusal choice is no payload: nothing sends one. Its `read`
+    // tells the arms.
     let mut expected: Vec<String> = (enums.iter())
         .filter(|name| !name.ends_with("Refusal"))
         .cloned()

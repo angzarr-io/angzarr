@@ -31,8 +31,8 @@ stream by every commit and reading it from the store.
 - A stream is angzarr's: a `Cover` (aggregate, edition, root), its events
   `EventPage`s with angzarr's `EventMeta`, which the kernel stamps.
 - A **policy** carries one aggregate's events into commands and facts for
-  any stream, its own trigger's included; a command of its own refused, or
-  whose target had moved, comes back to its refusal callback.
+  any stream, its own trigger's included; a command of its own that is
+  refused comes back to its refusal callback.
 - A **projector** builds a read model from committed events, one stream's
   book at a time: ONE port (the generated `ProjectorService`), run
   apart from the call that commits, its positions per stream, in the
@@ -43,8 +43,8 @@ stream by every commit and reading it from the store.
 One input (a command, `Kernel::handle`, or a fact, `Kernel::record`),
 end to end, in angzarr's normative order: validate (`check`, its
 provenance included), identify, load then deduplicate (by input id, on
-the stream's events), judge a command's expected sequence by its
-conflict mode (STRICT: anything but the head is ABORTED
+the stream's events), judge a client's expected sequence by its
+command's conflict mode (STRICT: anything but the head is ABORTED
 `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, a status, never a refusal;
 AGGREGATE_HANDLES and COMMUTATIVE: decided at the head with the window,
 up to the window cap), decode (upcast by type URL) and decide or ingest.

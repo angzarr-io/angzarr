@@ -50,11 +50,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         ctx: &Refused,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         let BuyInWalletPolicyCommand::Hold(_) = command;
-        let BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal
-        else {
-            // It sends no command expecting a sequence, so none moves.
-            return Err(Bug::new("target-moved-unexpected"));
-        };
+        let BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal;
         let buy_in = BuyInRoot::of(ctx.source_root());
         Ok(Outputs::new().send_to(buy_in, RecordHoldRefused { short }))
     }

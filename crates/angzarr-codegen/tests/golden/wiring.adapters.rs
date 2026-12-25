@@ -46,9 +46,8 @@ pub mod adapters {
         fn refused(
             &self,
             refused: &Refused,
-            by: &::angzarr_embedded::markup::RefusedBy,
         ) -> ::core::result::Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
-            let (command, refusal) = ApprovalsSchedulerPolicyRefusal::read(refused, by)?;
+            let (command, refusal) = ApprovalsSchedulerPolicyRefusal::read(refused)?;
             crate::domain::ApprovalsSchedulerPolicy::refused(
                 &self.0,
                 command,
@@ -63,13 +62,12 @@ pub mod adapters {
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
-            by: &::angzarr_embedded::markup::RefusedBy,
         ) -> ::core::result::Result<
             ::std::vec::Vec<::angzarr_embedded::markup::Output>,
             ::angzarr_embedded::markup::Bug,
         > {
             ::angzarr_embedded::markup::refusal_answer(
-                Self::refused(self, refused, by)
+                Self::refused(self, refused)
                     .map_err(::angzarr_embedded::markup::Bug::from),
             )
         }

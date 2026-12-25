@@ -103,15 +103,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             };
             match c.text(0) {
                 "" => {
-                    let unhandled = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
-                    let expects = "angzarr-embedded-fact-output-expects-sequence";
-                    match malformed(w) {
-                        Some(field) => {
-                            let delete = "angzarr-embedded-malformed-delete";
-                            answer_refused(w, delete, &[("field", field)]);
-                        }
-                        None => answer_refused(w, unhandled, &[("cause", expects)]),
-                    }
+                    let delete = "angzarr-embedded-malformed-delete";
+                    let field = malformed(w);
+                    answer_refused(w, delete, &[("field", field)]);
                 }
                 reason if faulted(w, "without declaring") => {
                     let delete = ("output_type", "DeleteStreamRequest");
@@ -282,8 +276,8 @@ fn faulted(w: &Coordinator, words: &str) -> bool {
         .is_some_and(|fault| fault.contains(words))
 }
 
-/// The field of a delete that the scenario's fault has wrong, if it is one.
-fn malformed(w: &Coordinator) -> Option<&'static str> {
+/// The field of a delete that the scenario's fault has wrong.
+fn malformed(w: &Coordinator) -> &'static str {
     let fields = [
         ("addressed to", "cover"),
         (
@@ -293,7 +287,8 @@ fn malformed(w: &Coordinator) -> Option<&'static str> {
         ("to be waited for", "handlers"),
     ];
     let mut fields = fields.into_iter();
-    fields.find_map(|(words, field)| faulted(w, words).then_some(field))
+    let wrong = fields.find(|(words, _)| faulted(w, words));
+    wrong.expect("a field of a delete").1
 }
 
 fn answer_refused(w: &mut Coordinator, reason: &str, args: &[(&str, &str)]) {

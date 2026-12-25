@@ -4,11 +4,9 @@
 //! oneof members included (decision 14.100), so a renumbered field fails
 //! here before a peer in another language misreads it.
 
-use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
-    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Snapshot,
-    TargetMoved, Uuid,
+    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Snapshot, Uuid,
 };
 use angzarr_proto_component::v1::{
     handle_response, output, upcast_request, upcasted, Accepted, HandleRefusalResponse,
@@ -156,7 +154,6 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
     let cause = Some(Sequence::at(4));
     let command = Output {
         cover: Some(cover()),
-        expected_sequence: Some(Sequence::at(6)),
         body: Some(output::Body::Command(any("/table.v1.SitDown"))),
         cause,
     };
@@ -164,39 +161,27 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
         cover: Some(cover()),
         body: Some(output::Body::Fact(any("/table.v1.Seated"))),
         cause,
-        expected_sequence: None,
     };
-    // cover 1, command 2, fact 3, cause 4, expected_sequence 5 (a
-    // command's alone).
-    assert_eq!(tags(&command), [ld(1), ld(2), ld(4), ld(5)]);
+    // cover 1, command 2, fact 3, cause 4.
+    assert_eq!(tags(&command), [ld(1), ld(2), ld(4)]);
     assert_eq!(tags(&fact), [ld(1), ld(3), ld(4)]);
     round_trip(&ReactResponse {
         outputs: vec![command, fact],
     });
 }
 
-/// Decisions 14.140, 14.151 and 14.196: HandleRefusal is handed core's
-/// RefusedCommand, the trigger, the command and one of what came back (the
-/// refusal, or that its target moved past the sequence it stated), and
-/// answers its outputs with the state a reactor keeps.
+/// Decisions 14.140 and 14.151: HandleRefusal is handed core's
+/// RefusedCommand, the trigger, the command and its refusal, and answers its
+/// outputs with the state a reactor keeps.
 #[test]
-fn handle_refusal_takes_a_refusal_or_a_moved_target_and_answers_outputs_and_state() {
+fn handle_refusal_takes_a_refusal_and_answers_outputs_and_state() {
     let refused = RefusedCommand {
         trigger: Some(events()),
         command: Some(command()),
-        answer: Some(Answer::Refusal(any("/table.v1.AlreadyBet"))),
+        refusal: Some(any("/table.v1.AlreadyBet")),
     };
     round_trip(&refused);
     assert_eq!(tags(&refused), [ld(1), ld(2), ld(3)]);
-    let moved = RefusedCommand {
-        answer: Some(Answer::Moved(TargetMoved {
-            expected: Some(Sequence::at(4)),
-            actual: Some(Sequence::at(6)),
-        })),
-        ..refused
-    };
-    round_trip(&moved);
-    assert_eq!(tags(&moved), [ld(1), ld(2), ld(4)]);
     let answer = HandleRefusalResponse {
         outputs: vec![Output {
             body: Some(output::Body::Fact(any("/player.v1.MoveRefused"))),

@@ -170,7 +170,7 @@ fn root_type(component: &Component) -> TokenStream {
     }
 }
 
-/// `input`'s `Sendable`, a command's `SentCommand`, and its `Rooted` by its `(root)` field or its
+/// `input`'s `Sendable`, and its `Rooted` by its `(root)` field or its
 /// `Unrooted` by its aggregate's root type.
 fn sendable(component: &Component, input: &Input) -> TokenStream {
     let ty = ident(input.message.name());
@@ -180,7 +180,6 @@ fn sendable(component: &Component, input: &Input) -> TokenStream {
     };
     let fact = input.fact;
     let aggregate = &component.aggregate;
-    let command = (!fact).then(|| quote!(impl #m::SentCommand for #ty {}));
     let rooted = match &input.root {
         Some(field) => {
             let f = ident(field.field.name());
@@ -212,8 +211,6 @@ fn sendable(component: &Component, input: &Input) -> TokenStream {
             const AGGREGATE: &'static str = #aggregate;
             const FACT: bool = #fact;
         }
-
-        #command
 
         #rooted
     }

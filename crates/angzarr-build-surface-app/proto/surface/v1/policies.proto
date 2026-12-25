@@ -2,11 +2,13 @@ syntax = "proto3";
 
 // A started buy-in holds its stake on the wallet it names; a refused hold
 // comes back to its refusal callback, which may answer the buy-in's
-// HoldLost, as its sends lists (decision 14.140).
+// HoldLost, as its sends lists (decision 14.140). A lamp aimed is switched on,
+// by a command that declares no refusal: its policy has no callback (C-0861).
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
 import "surface/v1/buy_in.proto";
+import "surface/v1/lamp.proto";
 import "surface/v1/wallet.proto";
 
 message BuyInWalletPolicy {
@@ -20,5 +22,18 @@ message BuyInWalletPolicy {
   message Sends {
     Hold hold = 1;
     HoldLost hold_lost = 2;
+  }
+}
+
+message LampPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-lamp-lamp"
+    policy: {}
+  };
+  message Follows {
+    Aimed aimed = 1;
+  }
+  message Sends {
+    SwitchOn switch_on = 1;
   }
 }

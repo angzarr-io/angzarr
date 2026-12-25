@@ -468,9 +468,7 @@ fn reserve_refused() -> crate::pb::RefusedCommand {
             page: Some(command_page(any_of_type("test.Reserve"))),
             ..Default::default()
         }),
-        answer: Some(crate::pb::refused_command::Answer::Refusal(any_of_type(
-            "test.Short",
-        ))),
+        refusal: Some(any_of_type("test.Short")),
     }
 }
 
