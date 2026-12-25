@@ -66,8 +66,9 @@ harm. One that comes while the stream is being worked on is remembered, in memor
 A **caller who waits** for a handler has that stream taken up next (below).
 
 ### What the handler is given
-**The types it lists**, of the aggregates it follows. An event of another type is passed over: the position moves on
-without a call. angzarr's own events are always given: a stream was deleted, a stream has ended, a subject
+**Every event of the aggregates it follows.** The coordinator does not know which types the author named. The generated code
+passes over the others: it answers that there is nothing to do, and the position moves on. The author's code sees only the types
+it names, and angzarr's own events, which are always given: a stream was deleted, a stream has ended, a subject
 was shredded. What happens if the author wrote nothing for one, Code generation says.
 
 **From where.** A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins
@@ -84,8 +85,7 @@ only if nothing is at work on the stream, the position is directly before the ev
 cases need care:
 - The stream may have been deleted meanwhile. In the same store, the read of the position shows it. A handler
   elsewhere may still be given the event, and then the delete.
-- A broker *(planned)* may bring an event in an old form, whose type the handler does not list. The store's copy is looked at
-  before such an event is passed over.
+- A broker *(planned)* may bring an event in an old form, which the generated code would pass over. So the store's copy is given.
 
 ### When it fails
 **A failure.** A permanent failure puts the event on the DLQ at once. A transient is tried a few times with short pauses, and
@@ -266,7 +266,7 @@ message to another target is new, and both stand. What makes a message the same 
 | A handler in another process may do without a broker *(planned)* | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits for the stream's next event. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Read the store from the position | Sort arriving events in memory; a cache of decoded events | One way covers gaps, repeats and order. Each handler that is behind reads and decodes for itself. |
-| Pass over a type the handler does not list | Give every event | Logic need not answer for what it does not follow. A release that lists more types is given them only from its position on. |
+| The generated code passes over the types that the handler does not name | The coordinator knows the types and leaves the others out | The declaration alone says what a handler follows, and the description need not repeat it. The cost: a call for each unwanted event, which matters only for logic in another process. A release that names more types is given them only from its position on. |
 | In the application's own process, no second call while the first runs | Try again beside it; allow logic only in children | Two calls would overlap. A call that never ends holds its thread until a restart. |
 | A caller goes first | A fair queue | The caller sees his own write soon. A program that calls without pause can starve other streams. |
 
@@ -283,5 +283,5 @@ message to another target is new, and both stand. What makes a message the same 
   MANAGE-BACKFILL-001).
 - **Platform and transports:** *Business logic, wherever it is* (PLATFORM-FAIL-001); *Start and stop* (PLATFORM-STOP-001); *What
   the platform hands in* (PLATFORM-GIVEN-001).
-- **Code generation:** *What an author declares*, for the types a handler lists.
+- **Code generation:** *What an author declares*, for the types a handler names; *What is made from it*, for passing over the others.
 - **NATS:** a durable consumer brings again what was not answered (JetStream documentation, Consumers).

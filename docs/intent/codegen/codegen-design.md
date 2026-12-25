@@ -27,7 +27,7 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 | **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry; a reactor that must remember declares one) | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
 | **An event** | only which events it does not conflict with, if any | its coordinator can then stack commands |
-| **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
+| **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
 | **A field** | that it names the message's stream; that it holds a sensitive value *(planned)*; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
 Marks, and the two names that are saved, a component's and an aggregate's, are standard Protobuf options. **Another type is
@@ -66,7 +66,8 @@ registers a function for each old type with the client library, and that functio
 always of one type.
 
 ## What is made from it
-**The description** holds the whole declaration, the marks on fields included, and the version of the build. The
+**The description** holds the declaration, the marks on fields included, and the version of the build. Of the events that a
+handler follows it names only the aggregates. The
 component answers with it unchanged, and its business logic is not involved.
 
 **The version** must differ whenever the logic does. A snapshot of any other version is dropped, so an unchanged number
@@ -97,7 +98,8 @@ rank among them: listed otherwise, one is done twice and another is lost. No lan
 each generated function says it.
 
 **The wiring** is one generated adapter for each component, between its gRPC service and these functions. It picks the
-function by the message's type, and folds the events into the state. Between two Rust components in one program it
+function by the message's type, and folds the events into the state. For an event that a handler does not follow it answers that
+there is nothing to do. Between two Rust components in one program it
 passes the message as the object it is; for that, an application's message types are generated once and shared. The list of a project's components is generated too, and asks for the logic of each. So one that was added
 and not connected does not build, or does not start.
 
