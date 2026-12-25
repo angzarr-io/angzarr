@@ -67,7 +67,8 @@
 //! - an event handler suspended for the streams it stopped at
 //!   (`angzarr_bus::Report::Suspended`), whatever the host's report callback
 //!   does with it: at error under [`BUS`], naming the handler
-//!   ([`SUBSCRIPTION`]). It is handed nothing until an operator resumes it.
+//!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
+//!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
 //!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
@@ -123,6 +124,8 @@ pub const BUS: &str = "angzarr_embedded::bus";
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The event handler that tells of it, by name.
 pub const SUBSCRIPTION: &str = "subscription";
+/// The field naming the store a handler is suspended in, as the host names it.
+pub const STORE_NAME: &str = "store";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -445,11 +448,12 @@ pub fn item_failed(failed: &Failed) {
     );
 }
 
-/// Event handler `name` suspended for the streams it stopped at, at error under
-/// [`BUS`]: an alert.
-pub fn handler_suspended(name: &str) {
+/// Event handler `name` suspended for the streams it stopped at in the store the
+/// host names `store`, at error under [`BUS`]: an alert.
+pub fn handler_suspended(store: &str, name: &str) {
     tracing::error!(
         target: BUS,
+        store = %store,
         subscription = %name,
         "a handler failed on too many streams: it is suspended until an operator resumes it",
     );
