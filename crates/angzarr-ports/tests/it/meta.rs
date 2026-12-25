@@ -267,6 +267,9 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge refused for a stale head removes the letters anyway.
     RefusedPurgeTakesLetters,
+    #[cfg(feature = "purge")]
+    /// A purge that finds the stream deleted already removes the letters.
+    RepeatedPurgeTakesLetters,
     /// Its change token counts events only, not dead letters' changes.
     LettersUnwatched,
     /// A letter's id is its place in the listing, so a removed letter's id
@@ -1313,6 +1316,10 @@ impl Purge for Broken {
             .push(stream.to_cover());
         if let (Bug::PurgeKeepsSnapshot, Some(s)) = (self.bug, snapshot) {
             contract::put_snapshot(&self.inner, stream, &s).await?;
+        }
+        if self.is(Bug::RepeatedPurgeTakesLetters) && deleted == 0 {
+            let taken = (None, stream.to_cover());
+            self.shared.taken.lock().unwrap().push(taken);
         }
         if self.is(Bug::PurgeKeepsLetters) {
             self.shared.left.lock().unwrap().extend(letters);
@@ -2715,6 +2722,7 @@ fn an_honest_broken_store_passes_every_check() {
         a_second_purge_keeps_the_first_tombstone,
         a_handlers_record_outlives_a_purge_until_forgotten,
         a_purge_takes_the_letters_on_its_stream,
+        a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
         a_failure_on_an_event_purged_meanwhile_is_refused,
     );
     passes!(broken_pair;
@@ -3603,6 +3611,11 @@ fn the_purged_letter_checks_catch_deleted_bytes_kept_or_brought_back() {
         broken,
         PurgedFailureLands,
         FailureDropped,
+    );
+    catches!(
+        a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
+        broken,
+        RepeatedPurgeTakesLetters,
     );
 }
 

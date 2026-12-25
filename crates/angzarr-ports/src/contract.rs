@@ -3302,6 +3302,41 @@ where
 }
 
 #[cfg(feature = "purge")]
+/// Why (C-0881): a handler that failed on the delete itself has not erased its
+/// copies, and the letter that says so is the only trace of it: a deleted stream
+/// has no next event. A stream deleted again changes nothing, that letter among
+/// it, nor what was kept beside it.
+pub async fn a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete<S>(store: S)
+where
+    S: Store + Purge + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    append(&store, k.stream, 0, &[page(0, 1)]).await.unwrap();
+    store.purge(k.stream, 1, &deleting()).await.unwrap();
+    put(&store, k, 1).await.unwrap();
+    let on_the_delete = Fails {
+        event: tombstone::page(1, deleting()),
+        ..fails(k.stream, 1, 1, 1)
+    };
+    let failed = put_failure(&store, k.handler, &on_the_delete).await;
+    failed.expect("a letter about the delete");
+    let mailer = key("order-mailer", k.stream);
+    let state = snapshot(1, "v1");
+    put_snapshot(&store, k.stream, &state).await.unwrap();
+    put_state(&store, mailer, 2, &state).await.unwrap();
+    let letters = every_letter(&store).await;
+    assert_eq!(letters.len(), 1);
+
+    assert_eq!(store.purge(k.stream, 2, &deleting()).await, Ok(0));
+    assert_eq!(every_letter(&store).await, letters);
+    let kept = Ok(Some(state));
+    assert_eq!(store.read_snapshot(k.stream).await, kept);
+    assert_eq!(state_of(&store, mailer).await, kept);
+    let pages = store.read(k.stream, 0, None).await.unwrap().pages;
+    assert_eq!(pages, [tombstone::page(1, deleting())]);
+}
+
+#[cfg(feature = "purge")]
 /// Why (C-1811, C-1347): a purge may come while a handler is trying the event
 /// it deletes. The failure written after it would bring the event's bytes
 /// back, in a letter no later purge has a reason to look for. The handler is
@@ -4991,6 +5026,7 @@ macro_rules! store_contract {
     (dead_letters_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_purge_takes_the_letters_on_its_stream,
+            a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
             a_failure_on_an_event_purged_meanwhile_is_refused,
         );
     };

@@ -1306,6 +1306,11 @@ impl angzarr_ports::Purge for SqliteStore {
                     return Err(StoreError::conflict(stream, expected, actual));
                 }
                 let cover = stream.to_cover();
+                let from = (ex.last_tombstone(stream).await?).map_or(0, |last| last + 1);
+                if from > 0 && actual <= from {
+                    // Deleted already: what is kept on it is of the delete.
+                    return Ok(0);
+                }
                 // The stream is kept: the events after its last tombstone are
                 // deleted and a tombstone follows them, if there were any, at the
                 // head. The tombstone is inserted first, where the stream runs on
@@ -1313,8 +1318,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 // events below it are deleted: a stream is dense from 0 or from its
                 // latest tombstone, so it holds events after `from` exactly when
                 // its head is past `from`.
-                let from = (ex.last_tombstone(stream).await?).map_or(0, |last| last + 1);
-                let deleted = if actual <= from {
+                let deleted = if actual == 0 {
                     0
                 } else {
                     let closed = [tombstone::page(actual, meta.clone())];
