@@ -407,7 +407,7 @@ fn what_a_stopped_step_saw_starts_no_other_and_a_later_event_does() {
         assert_eq!(next(&mut lanes), book(1, 3));
         lanes.notice(wrote(1, head));
         let error = unreachable_target();
-        lanes.finished(&ledger(1), Outcome::Stopped { seen: 3, error });
+        lanes.finished(&ledger(1), Outcome::Stopped { saw: 0..3, error });
         assert_eq!(next(&mut lanes), then);
     }
 }

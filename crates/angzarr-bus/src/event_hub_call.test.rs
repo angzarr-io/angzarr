@@ -443,6 +443,55 @@ fn at_once<T>(future: &mut BoxFuture<'_, T>) -> Option<T> {
     }
 }
 
+/// Why: a caller's own event is handled, and a later one of its stream, which
+/// is another's, fails in the turn it waits for. Told of that failure, it takes
+/// its read model for stale and sends its command again; an operator asks again
+/// for a dead letter that is gone. Who asked for the later one hears of it.
+#[test]
+fn a_later_events_failure_is_not_told_to_who_asked_for_less() {
+    let went = || Some(Turned::To { next: 1 });
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    world.disk.commit(1, 1);
+    world.run();
+    let mine = call(&world, &hub, 1, 1);
+    let theirs = call(&world, &hub, 1, 2);
+    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(answer(&mine).turned, Turned::To { next: 1 });
+    assert_eq!(answer(&theirs).turned, stopped());
+    assert_eq!(told.map(|told| told.take()), [went(), Some(stopped())]);
+
+    // The same where what the later one needs is away, and in a suspension.
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    for _ in 0..2 {
+        world.ledger.next_on(1, Does::Away("busy"));
+    }
+    world.disk.commit(1, 1);
+    world.run();
+    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
+    world.pass(Duration::from_secs(1));
+    let busy = Some(Turned::Away(failure("busy")));
+    assert_eq!(told.map(|told| told.take()), [went(), busy]);
+
+    world.ledger.pause(1, true);
+    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
+    world.pass(Duration::from_secs(2));
+    assert_eq!(told.map(|told| told.take()), [went(), Some(Turned::Paused)]);
+    let mine = call(&world, &hub, 1, 1);
+    world.run();
+    assert_eq!(answer(&mine).turned, Turned::To { next: 1 });
+}
+
 /// How a turn ends that gives the event up.
 fn stopped() -> Turned {
     Turned::Stopped(failure("bad-event"))

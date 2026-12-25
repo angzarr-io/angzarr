@@ -143,7 +143,7 @@ impl<T> Roots<T> {
                 }
                 waiting
             }
-            Ended::Stopped { .. } | Ended::Paused | Ended::Away { .. } => BTreeMap::new(),
+            Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => BTreeMap::new(),
         };
         let answered = std::mem::replace(&mut root.tickets, waiting);
         self.dropped(stream);
@@ -160,17 +160,16 @@ impl<T> Roots<T> {
     /// The callers of `stream` that a turn which ended so answers, and what
     /// with. One whose events are not all handled waits for the next.
     pub(super) fn heard(&mut self, stream: &StreamKey, how: &Ended) -> Vec<(Caller, Turned)> {
-        let turned = how.turned();
-        let callers = std::mem::take(&mut self.root(stream).callers);
-        let (heard, waiting) = callers.into_iter().partition(|(head, _)| match how {
-            Ended::At { next, .. } => head <= next,
-            Ended::Stopped { .. } | Ended::Paused | Ended::Away { .. } => true,
-        });
-        self.root(stream).callers = waiting;
+        let root = self.root(stream);
+        let mut heard = Vec::new();
+        for (head, caller) in std::mem::take(&mut root.callers) {
+            match how.turned(head) {
+                Turned::To { next } if next < head => root.callers.push((head, caller)),
+                turned => heard.push((caller, turned)),
+            }
+        }
         self.settle(stream);
-        let heard: Vec<(u64, Caller)> = heard;
-        let heard = heard.into_iter();
-        heard.map(|(_, caller)| (caller, turned.clone())).collect()
+        heard
     }
 
     /// Whether a message or a caller of `stream` waits for a turn.

@@ -22,13 +22,17 @@ fn at(next: u64) -> Ended {
 
 fn away(after: Duration) -> Ended {
     let error = CodedError::panicked();
-    Ended::Away { after, error }
+    Ended::Away {
+        at: Some(0),
+        after,
+        error,
+    }
 }
 
 /// A turn that gave the event up.
 fn stopped() -> Ended {
     Ended::Stopped {
-        seen: 1,
+        saw: 0..1,
         error: CodedError::panicked(),
     }
 }
@@ -51,7 +55,7 @@ fn a_position_answers_the_messages_it_passed() {
 /// which the next one, brought by it, answers: that one may remove the letter.
 #[test]
 fn a_letter_answers_what_came_before_its_turn() {
-    for ended in [stopped(), Ended::Paused] {
+    for ended in [stopped(), Ended::Paused { at: 0 }] {
         let mut roots = Roots::new();
         came(&mut roots, 9, 'a');
         roots.begin(&key(1));

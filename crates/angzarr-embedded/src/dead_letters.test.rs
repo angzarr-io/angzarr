@@ -250,6 +250,28 @@ async fn a_letter_handled_since_the_call_began_is_told_as_handled() {
     assert_eq!(view.handed(), [0, 1, 2], "nothing twice");
 }
 
+/// Why (MANAGE-REPLAY-001): the same where what the stream's next event needs is
+/// away. That is no news of the letter: it was handled, it is gone, and the
+/// operator could ask nobody again what became of it.
+#[tokio::test(start_paused = true)]
+async fn a_letter_handled_meanwhile_is_told_so_though_the_next_event_is_held() {
+    let (_, world, letter) = failed_once([]).await;
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let _handlers = world.running_over(&store).await;
+    let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
+    let lost = crate::StoreError::Lost { cause: gone };
+    let faults = std::iter::repeat_n(Fault::Error(lost), 9);
+    store.fail([Fault::Sound].into_iter().chain(faults));
+    let which = || Some(Which::Id(id_of(&letter)));
+    let mut waits = world.kernel.put_back(&*world.store, which()).await;
+    let waits = waits.as_mut().expect("answered");
+    let mut first = world.kernel.put_back(&*world.store, which()).await;
+    let first = first.as_mut().expect("answered");
+    assert_eq!(first.next().await, Some(Ok(handled(&letter))));
+    first.next().await.expect("why").expect_err("away");
+    assert_eq!(waits.next().await, Some(Ok(handled(&letter))));
+}
+
 /// Why (C-1153): a handler renamed or removed leaves its letters. Answered as
 /// handled, or taken off, its event is lost with nobody told.
 #[tokio::test(start_paused = true)]

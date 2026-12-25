@@ -1,6 +1,7 @@
 //! [`Reader`]: one turn of one stream, from the read of the handler's
 //! position to the answers of the messages that waited for it.
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -115,32 +116,43 @@ pub(super) enum Ended {
     /// The position is `next`, and nothing holds the stream. `more`: there is
     /// something past it, or may be.
     At { next: u64, more: bool },
-    /// The handler gave the event up, its letter kept, for this. The stream had
-    /// events up to `seen`.
-    Stopped { seen: u64, error: CodedError },
-    /// The handler is paused there.
-    Paused,
-    /// Nothing of it is in the store. It is tried again after this.
-    Away { after: Duration, error: CodedError },
+    /// The handler gave the first of the events `saw` up, its letter kept, for
+    /// this. They are all the stream had from its position on.
+    Stopped { saw: Range<u64>, error: CodedError },
+    /// The handler is paused, its position `at`.
+    Paused { at: u64 },
+    /// Nothing of it is in the store. It is tried again after this. The
+    /// position is `at`, where it could be read.
+    Away {
+        at: Option<u64>,
+        after: Duration,
+        error: CodedError,
+    },
 }
 
 impl Ended {
     fn outcome(&self) -> Outcome {
         match self.clone() {
             Ended::At { next, more } => Outcome::At { next, more },
-            Ended::Stopped { seen, error } => Outcome::Stopped { seen, error },
-            Ended::Paused => Outcome::Parked,
-            Ended::Away { after, error } => Outcome::Held { after, error },
+            Ended::Stopped { saw, error } => Outcome::Stopped { saw, error },
+            Ended::Paused { .. } => Outcome::Parked,
+            Ended::Away { after, error, .. } => Outcome::Held { after, error },
         }
     }
 
-    /// How it is told to who asked.
-    pub(super) fn turned(&self) -> Turned {
-        match self.clone() {
-            Ended::At { next, .. } => Turned::To { next },
-            Ended::Stopped { error, .. } => Turned::Stopped(error),
-            Ended::Paused => Turned::Paused,
-            Ended::Away { error, .. } => Turned::Away(error),
+    /// How it is told to whoever asked for the events below `head`, by a call
+    /// or not: where the handler is past them they are handled, and what met it
+    /// at a later one is not theirs.
+    pub(super) fn turned(&self, head: u64) -> Turned {
+        let (at, met) = match self.clone() {
+            Ended::At { next, .. } => return Turned::To { next },
+            Ended::Stopped { saw, error } => (Some(saw.start), Turned::Stopped(error)),
+            Ended::Paused { at } => (Some(at), Turned::Paused),
+            Ended::Away { at, error, .. } => (at, Turned::Away(error)),
+        };
+        match at {
+            Some(next) if head <= next => Turned::To { next },
+            _ => met,
         }
     }
 
@@ -148,7 +160,7 @@ impl Ended {
     pub(super) fn answer(&self) -> Answer {
         match self {
             Ended::Away { after, .. } => Answer::Again(*after),
-            Ended::At { .. } | Ended::Stopped { .. } | Ended::Paused => Answer::Done,
+            Ended::At { .. } | Ended::Stopped { .. } | Ended::Paused { .. } => Answer::Done,
         }
     }
 }
@@ -190,7 +202,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     ) -> Result<Stepped<H::Answer>, CodedError> {
         let coded = |error| self.handler.coded(&error);
         if self.handler.paused(stream).await.map_err(coded)? {
-            return Ok((Ended::Paused, None));
+            return Ok((Ended::Paused { at: position }, None));
         }
         if task.answered(position) {
             // Whether there is more was not looked at.
@@ -257,7 +269,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 let ended = self.away(stream, Some(position), task, (error, tries));
                 Ok((ended, None))
             }
-            Handled::Stopped(error) => Ok((Ended::Stopped { seen, error }, None)),
+            Handled::Stopped(error) => {
+                let saw = position..seen;
+                Ok((Ended::Stopped { saw, error }, None))
+            }
         }
     }
 
@@ -276,7 +291,11 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             self.handler.held(stream, position, &error, failed);
         }
         let after = self.retry.after(task.failures, self.time.draw());
-        Ended::Away { after, error }
+        Ended::Away {
+            at: position,
+            after,
+            error,
+        }
     }
 
     /// `stream`'s turn, begun: the event a message carried, if one is kept,
@@ -380,7 +399,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             };
             let (ended, answer) = self.through(&stream, &task).await;
             let ended = turn.ended.insert(ended);
-            let turned = ended.turned();
+            let turned = ended.turned(request.head);
             // One that found its events handled learned nothing of the rest,
             // nor of what holds it; and for an operator's nothing is owed.
             let as_it_was = matches!(ended, Ended::At { .. }) && (request.only || answer.is_none());
@@ -398,15 +417,16 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
     }
 
     /// The one round of tries is the answer of everybody who asked for an event
-    /// it saw.
+    /// it saw, and whoever asked for less has it handled ([`Ended::turned`]).
     fn stopped(
         &self,
         &Through { head, .. }: &Through,
-        seen: u64,
+        saw: &Range<u64>,
         error: &CodedError,
     ) -> Option<Called<H::Answer>> {
-        (head <= seen).then(|| Called {
-            turned: Turned::Stopped(error.clone()),
+        let (saw, error) = (saw.clone(), error.clone());
+        (head <= saw.end).then(|| Called {
+            turned: Ended::Stopped { saw, error }.turned(head),
             answer: None,
         })
     }

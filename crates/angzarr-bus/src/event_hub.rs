@@ -330,7 +330,7 @@ impl<H: Handler> Hub<H> {
     /// Tell the handler of `stream`, whose head is `head`, whoever else did,
     /// and answer how its turns ended: once every event below `head` is
     /// handled, or at the first turn after this that fails or finds the
-    /// handler paused. What the store has past `head` is owed as well, and is
+    /// handler paused before one of them. What the store has past `head` is owed as well, and is
     /// handled after the answer.
     ///
     /// The stream is told of now, and is handled whether or not the future is
