@@ -69,7 +69,7 @@ harm.
 
 **While the handler is busy** with a stream, that stream's later events stay with the bus. A broker keeps them itself, and
 angzarr holds no copy. The in-process bus keeps them in memory, up to a limit; past it, it drops them, and they are read later as a
-gap. It lets go of them too when the event before them goes on the DLQ `[proposed]`. Nothing is saved for them, since the event store has them.
+gap. It lets go of them too when the event before them goes on the DLQ. Nothing is saved for them, since the event store has them.
 
 A **caller who waits** for a handler has that stream taken up next (below).
 
@@ -245,11 +245,11 @@ every failed one raises an alert.
 within the limits of age and amount that the platform sets. NATS is the first, and RabbitMQ is next; others are added
 as they are needed, and each passes the same shared tests.
 
-**When a broker is told "done"** *(planned)*. When the event is handled, when it is itself a dead letter, or when the handler is
-suspended there. Otherwise the answer is no (a nack), and the broker brings the event again. So it is for an event that waits
+**When a broker is told "done"** *(planned)*. When the event is handled, or when it is itself a dead letter.
+Otherwise the answer is no (a nack), and the broker brings the event again. So it is for an event that waits
 behind a failed one: the failed event is read from the event store and tried first, and if it fails again, the later one is
 not done. If the failed one is handled, the later one follows at once. If not, the later one reaches the broker's own limit and goes on the
-broker's DLQ too, though it never failed itself. There is one exception. A
+broker's DLQ too, though it never failed itself. A suspended handler's events are not done either, so a long suspension fills the broker's DLQ. There is one exception. A
 copy too damaged to say which stream it is of is "done", with an alert, since bringing it again would not mend it.
 
 ## A handler asked again
