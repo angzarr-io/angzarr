@@ -192,7 +192,7 @@ async fn a_consumer_that_is_there_is_brought_to_the_settings() {
     let made = made.await.expect("made");
     world.write(1, 2).await;
     // A batch of two, so that nobody asks for messages once it is taken.
-    let taken = made.fetch().max_messages(2).messages().await;
+    let taken = made.batch().max_messages(2).messages().await;
     let taken: Vec<_> = soon(taken.expect("asked").collect()).await;
     let taken: Vec<_> = (taken.into_iter())
         .collect::<Result<_, _>>()
