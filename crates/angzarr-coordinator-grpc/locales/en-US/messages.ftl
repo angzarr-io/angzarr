@@ -9,6 +9,7 @@ authorization-repeated = the request carries more than one authorization header
 authorization-not-text = the authorization header is not text
 authorization-not-bearer = the authorization header is not a bearer credential
 authorization-empty = the bearer credential is empty
+temporal-query-no-point = the query is as of a point in time and names no point: neither a time nor a sequence
 listen-socket-in-use = another process is listening on { $path }
 listen-not-a-socket = { $path } exists and is not a socket
 listen-directory-not-private = the directory of the socket, { $path }, is not a directory we own with mode 0700

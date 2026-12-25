@@ -30,6 +30,7 @@ fn grpc_errors_have_catalog_messages() {
         "listen-not-a-socket",
         "listen-directory-not-private",
         "listen-io",
+        "temporal-query-no-point",
     ]
     .into_iter()
     .map(|suffix| format!("angzarr-coordinator-grpc-{suffix}"))
