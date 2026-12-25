@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_ports::faulty::{At, Fault};
+use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{tombstone, Cause, Purge as _};
 use angzarr_proto_transport_distributed::v1::{
     delete_stream_response::Outcome, CatchUpOutcome, DeleteStreamResponse, Deleted,
@@ -181,6 +181,87 @@ async fn a_delete_of_what_is_not_there_is_done() {
     assert_eq!(held(&world, &gone), left, "one mark, the first");
     assert_eq!(held(&world, &never), []);
     assert_eq!(world.stands_at(1), 1);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-1464's rule, for a delete): what a handler makes of an event is
+/// dropped once the event is gone, and a stream deleted by it is gone for good,
+/// whatever its other messages can be compensated for. The delete goes only if
+/// the event is still there; the handler goes on from the delete it was
+/// overtaken by.
+#[tokio::test(start_paused = true)]
+async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked() {
+    let (order, stock) = (cover("order", 1), cover("stock", 8));
+    let store = Arc::new(std::sync::OnceLock::<Arc<FaultyStore<MemoryStore>>>::new());
+    let (held_by, own, to) = (Arc::clone(&store), order.clone(), stock.clone());
+    let world = World::of([answering(move || {
+        let store = held_by.get().expect("the world's");
+        let meta = EventMeta::default();
+        let purged = store.purge(sref(&own), 1, &meta);
+        purged.ready().expect("deleted");
+        vec![deletes(to.clone())]
+    })]);
+    let _first = store.set(Arc::clone(&world.store));
+    world.records("stock", 8, 5).await;
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 8), [5], "kept");
+    assert_eq!(world.asked(POLICY), [10, GONE]);
+    assert_eq!(world.stands_at(1), 2);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why: a store that cannot say whether the event is still there has not said
+/// that it is. Nothing is deleted on a guess.
+#[tokio::test(start_paused = true)]
+async fn no_delete_goes_while_the_store_cannot_say_whether_its_event_is_there() {
+    let stock = cover("stock", 8);
+    let store = Arc::new(std::sync::OnceLock::<Arc<FaultyStore<MemoryStore>>>::new());
+    let (held_by, to) = (Arc::clone(&store), stock.clone());
+    let calls = Arc::new(Mutex::new(0));
+    let called = Arc::clone(&calls);
+    let world = World::of([answering(move || {
+        let mut calls = called.lock().unwrap();
+        *calls += 1;
+        if *calls == 1 {
+            held_by.get().expect("the world's").fail_read(1);
+        }
+        vec![deletes(to.clone())]
+    })]);
+    let _first = store.set(Arc::clone(&world.store));
+    let at = Arc::new(Mutex::new(Vec::new()));
+    let purged_at = Arc::clone(&at);
+    (world.store).before(At::Purge, move |_| {
+        purged_at.lock().unwrap().push(*calls.lock().unwrap());
+    });
+    world.records("stock", 8, 5).await;
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(*at.lock().unwrap(), [2], "at the call after");
+    assert!(is_gone(&world, &stock));
+}
+
+/// Why: a handler may delete what it keeps of a stream when that stream is
+/// deleted. The event it answers is then the delete, which is there.
+#[tokio::test(start_paused = true)]
+async fn a_delete_answered_to_a_delete_goes() {
+    let rule = Rule::new((POLICY, "order"), |value, _| match value {
+        GONE => vec![deletes(cover("stock", 8))],
+        _ => Vec::new(),
+    });
+    let world = World::of([rule.deleting()]);
+    world.records("stock", 8, 5).await;
+    world.records("order", 1, 10).await;
+    let order = cover("order", 1);
+    let meta = EventMeta::default();
+    let purged = world.store.purge(sref(&order), 1, &meta);
+    purged.ready().expect("deleted");
+    let live = world.started().await;
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+    live.quiet().await;
+    assert!(is_gone(&world, &cover("stock", 8)));
     assert_eq!(world.letters(), []);
 }
 

@@ -348,7 +348,9 @@ impl Run<'_> {
     /// answered: the stream that the event is on last, and not while another
     /// is not deleted. A build that cannot delete sends none, and logs each: the
     /// handler asked for what this build is not to do, which is no failure of
-    /// its event.
+    /// its event. None is sent either if the event was deleted meanwhile: what a
+    /// delete removes nothing brings back, and the handler goes on from the
+    /// delete that overtook it.
     ///
     /// # Errors
     ///
@@ -366,6 +368,9 @@ impl Run<'_> {
             return Ok(());
         }
         let (last, first): (Vec<_>, Vec<_>) = deletes.partition(own);
+        if (first.is_empty() && last.is_empty()) || self.event_gone(port, turn).await? {
+            return Ok(());
+        }
         for deletes in [first, last] {
             let mut failed = None;
             for delete in &deletes {
@@ -376,6 +381,31 @@ impl Run<'_> {
             failed.map_or(Ok(()), Err)?;
         }
         Ok(())
+    }
+
+    /// Whether the event of `turn` was deleted since it was handed on, its
+    /// stream's delete standing after it: asked a few times of a store that
+    /// cannot say.
+    async fn event_gone<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
+    ) -> Result<bool, Ended> {
+        let (Some(stream), Some(event)) = (&turn.event.cover, turn.event.pages.last()) else {
+            return Ok(false);
+        };
+        let mut tries = turn.tries.sending();
+        loop {
+            match last_of(port, stream).await {
+                Ok((_, last)) => {
+                    let after = |last: &EventPage| {
+                        tombstone::is(last) && last.plain_sequence() > event.plain_sequence()
+                    };
+                    return Ok(last.as_ref().is_some_and(after));
+                }
+                Err(error) => tries.again(KernelError::Store(error)).await?,
+            }
+        }
     }
 
     /// `delete`, tried a few times under its one id: done once its stream is
