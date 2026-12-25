@@ -140,7 +140,7 @@ pub(crate) const WINDOW: u64 = angzarr_reads::Limits::DEFAULT.max_pages as u64;
 
 /// What a subscription is sent the commits of: one stream, or every stream of
 /// one aggregate.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Target {
     Stream(Cover),
     Aggregate(String),
@@ -290,15 +290,12 @@ struct Serving<'a, C, R, G: Gate> {
 }
 
 impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
-    /// What `commits` tells of `target`, sent as it comes, until the
+    /// What `commits` tells, of `target` alone, sent as it comes, until the
     /// subscription ends: a subscriber gone or too slow, a caller revoked or
     /// refused its stream, a read that failed.
     async fn follow(&self, target: &Target, mut commits: Follower) -> Ending {
         loop {
             for told in commits.next().await {
-                if !target.holds(&told.stream) {
-                    continue;
-                }
                 if let Err(ending) = self.deliver(target, told).await {
                     return ending;
                 }
@@ -498,7 +495,9 @@ where
         // no refusal (nothing is audited).
         let may = session.may_read(ReadOp::Subscribe, target.named());
         let followed = if may.map_err(|refused| status_of(&refused))? {
-            Some((target, self.coordinator.reads().follow()))
+            let commits = self.coordinator.reads().follow();
+            let named = target.clone();
+            Some((target, commits.only(move |written| named.holds(written))))
         } else {
             None
         };

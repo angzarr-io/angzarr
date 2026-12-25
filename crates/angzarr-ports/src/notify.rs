@@ -110,12 +110,17 @@ struct Signal {
 /// What one follower has yet to take, and the task that waits for it.
 #[derive(Default)]
 struct Following {
+    /// The streams it is told of; none, every one.
+    only: Option<Wanted>,
     /// Each stream told of since its last take.
     behind: HashMap<Cover, Behind>,
     /// The bytes of the events in it.
     kept: usize,
     waiting: Option<Waker>,
 }
+
+/// Whether a follower is to be told of a stream.
+type Wanted = Box<dyn Fn(&Cover) -> bool + Send + Sync>;
 
 /// What was told of one stream.
 struct Behind {
@@ -138,6 +143,9 @@ impl Following {
             pages,
         } in touched
         {
+            if self.only.as_ref().is_some_and(|wanted| !wanted(stream)) {
+                continue;
+            }
             let behind = (self.behind.entry(stream.clone())).or_insert_with(|| Behind {
                 written: *from..*head,
                 pages: BTreeMap::new(),
@@ -153,8 +161,8 @@ impl Following {
                 }
                 let size = page.size();
                 if self.kept + size <= KEPT {
-                    self.kept += size;
-                    behind.pages.insert(page.plain_sequence(), Arc::clone(page));
+                    let again = behind.pages.insert(page.plain_sequence(), Arc::clone(page));
+                    self.kept = self.kept + size - again.map_or(0, |page| page.size());
                 }
             }
         }
@@ -297,6 +305,18 @@ pub struct Follower {
 }
 
 impl Follower {
+    /// It, told of no stream but those that are `wanted`: the events of the
+    /// others take none of its room.
+    #[must_use]
+    pub fn only(self, wanted: impl Fn(&Cover) -> bool + Send + Sync + 'static) -> Follower {
+        let mut signal = lock(&self.shared);
+        let following = signal.followers.entry(self.place).or_default();
+        following.behind.retain(|stream, _| wanted(stream));
+        following.only = Some(Box::new(wanted));
+        drop(signal);
+        self
+    }
+
     /// The streams written since the last call, each once, from the first
     /// event written to its highest head, with the events there was room for,
     /// in no order; it waits until there is one. Dropped while it

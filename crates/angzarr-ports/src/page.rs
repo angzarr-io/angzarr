@@ -133,7 +133,8 @@ impl Page {
             .event()
             .and_then(|event| event.as_opaque().or(event.bytes()));
         let event = bytes.map_or(0, |any| any.type_url.len() + any.value.len());
-        std::mem::size_of::<Page>() + event
+        let meta = self.meta.as_ref().map_or(0, prost::Message::encoded_len);
+        std::mem::size_of::<Page>() + meta + event
     }
 
     /// Whether it is a purge's tombstone ([`crate::tombstone`]).
