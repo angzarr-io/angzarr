@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use angzarr_proto::v1::{event_page, meta_event, EditionCreated, EventPage, MetaEvent, Sequence};
+use angzarr_proto::v1::{event_page, EventPage, Sequence};
 use angzarr_proto::Any;
 use prost::{Message as _, Name as _};
 
@@ -133,25 +133,11 @@ fn test_a_value_the_codec_does_not_know_is_unencodable() {
     );
 }
 
-/// Why: the bus judges tombstones and forks on the page it carries, with
-/// no bytes to read.
+/// Why: the bus judges tombstones on the page it carries, with no bytes to
+/// read.
 #[test]
-fn test_a_tombstone_and_a_fork_are_known_without_a_codec() {
-    let tombstone = Page::decoded(tombstone::page(3), &Opaque);
-    assert!(tombstone.is_tombstone());
-    assert!(!tombstone.is_fork());
-    let fork = Page::decoded(
-        EventPage {
-            meta: None,
-            sequence: Some(Sequence::at(0)),
-            body: Some(event_page::Body::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(EditionCreated::default())),
-            })),
-        },
-        &Opaque,
-    );
-    assert!(fork.is_fork());
-    assert!(!fork.is_tombstone());
+fn test_a_tombstone_is_known_without_a_codec() {
+    assert!(Page::decoded(tombstone::page(3), &Opaque).is_tombstone());
     assert!(!Page::decoded(stored(known()), &Opaque).is_tombstone());
 }
 

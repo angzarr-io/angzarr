@@ -284,49 +284,11 @@ fn an_empty_book_asks_the_upcaster_nothing() {
     assert!(books[0].pages.is_empty());
 }
 
-// ---------------------------------------------------------------- editions
-
-/// An edition no fork of exists is NOT_FOUND, asked before any read, for
-/// both reads of a stream.
-#[test]
-fn an_unknown_edition_is_not_found() {
-    let handle = player(2);
-    let reads = reads_over(&handle);
-    let errors = [
-        block_on(reads.events(&query(cover_in("player", 1, "nope"), Select::All))).unwrap_err(),
-        block_on(reads.event_book(&query(cover_in("player", 1, "nope"), Select::All))).unwrap_err(),
-    ];
-    for error in errors {
-        let coded = error.coded();
-        assert_eq!(coded.code, Code::NotFound);
-        assert_eq!(coded.key, "angzarr-ports-store-unknown-edition");
-    }
-    assert_eq!(handle.calls(), 0, "no store read");
-    assert_eq!(handle.editions_asked(), ["nope", "nope"]);
-}
-
-/// A known edition reads as the store reads it: main below the fork, then
-/// its own events, under the edition's cover. Main (no edition) asks nothing.
-#[test]
-fn a_known_edition_reads_by_its_fork() {
-    let handle = player(2);
-    let edition = contract::edition_stream("player", 1, "x");
-    block_on(contract::fork(&handle.store, edition));
-    let reads = reads_over(&handle);
-    let books = block_on(reads.events(&query(cover_in("player", 1, "x"), Select::All))).unwrap();
-    assert_eq!(books.len(), 1);
-    assert_eq!(books[0].cover, Some(cover_in("player", 1, "x")));
-    assert_eq!(sequences(&books[0]), [0, 1, 2], "main's two, then the fork");
-    assert_eq!(handle.editions_asked(), ["x"]);
-
-    block_on(reads.events(&query(cover("player", 1), Select::All))).unwrap();
-    assert_eq!(handle.editions_asked(), ["x"], "main is never asked about");
-}
-
 // -------------------------------------------------------------- validation
 
-/// A malformed cover or edition is INVALID_ARGUMENT before any
-/// store call, with its own key: a table of requests and what each is.
+/// A malformed cover is INVALID_ARGUMENT before any store call, one that
+/// names an edition too (C-2291: none is known), with its own key: a table of
+/// requests and what each is.
 #[test]
 fn a_malformed_cover_is_invalid_argument() {
     let handle = player(2);
@@ -345,13 +307,16 @@ fn a_malformed_cover_is_invalid_argument() {
         root: None,
         ..cover("player", 1)
     };
-    let empty_edition = cover_in("player", 1, "");
+    let unknown = |edition: &str| Invalid::UnknownEdition {
+        edition: edition.to_string(),
+    };
     let rows = [
         (no_aggregate, Invalid::NoAggregate),
         (with_root(15), Invalid::BadRoot),
         (with_root(17), Invalid::BadRoot),
         (aggregate_only, Invalid::NoTarget),
-        (empty_edition, Invalid::EmptyEdition),
+        (cover_in("player", 1, "what-if"), unknown("what-if")),
+        (cover_in("player", 1, ""), unknown("")),
     ];
     for (cover, expected) in rows {
         let query = query(cover, Select::All);
@@ -364,37 +329,20 @@ fn a_malformed_cover_is_invalid_argument() {
         }
     }
     assert_eq!(handle.calls(), 0, "refused before any store call");
-    assert!(handle.editions_asked().is_empty());
 }
 
 // ----------------------------------------------------------- list streams
 
-/// One stream per edition in a list, every edition and aggregate, each once.
+/// Every stream of every aggregate in a list, each once.
 #[test]
-fn list_streams_answers_one_cover_per_stream_of_every_edition() {
+fn list_streams_answers_one_cover_per_stream_of_every_aggregate() {
     let handle = Handle::new();
     block_on(seed(&handle.store, main_stream("player", 1), 2));
     block_on(seed(&handle.store, main_stream("order", 2), 1));
-    block_on(contract::fork(
-        &handle.store,
-        contract::edition_stream("player", 1, "x"),
-    ));
-    block_on(contract::fork(
-        &handle.store,
-        contract::edition_stream("order", 2, "y"),
-    ));
     let listed = block_on(reads_over(&handle).list_streams(None)).unwrap();
     let mut listed: Vec<Cover> = listed.into_iter().map(|(cover, _)| cover).collect();
-    let mut expected = vec![
-        cover("player", 1),
-        cover("order", 2),
-        cover_in("player", 1, "x"),
-        cover_in("order", 2, "y"),
-    ];
-    let key = |c: &Cover| format!("{c:?}");
-    listed.sort_by_key(key);
-    expected.sort_by_key(key);
-    assert_eq!(listed, expected);
+    listed.sort_by(|one, other| one.aggregate.cmp(&other.aggregate));
+    assert_eq!(listed, [cover("order", 2), cover("player", 1)]);
 }
 
 // ------------------------------------------------------------- unary book

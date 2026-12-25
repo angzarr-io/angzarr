@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::{
-    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied,
-    Exposure, Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
+    Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied, Exposure,
+    Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
 };
-use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
+use angzarr_coordinator_base::{Answer, Answered, Code, CodedError};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Write};
@@ -53,14 +53,11 @@ pub const WRITER: &str = "writer-secret";
 pub const READER: &str = "reader-secret";
 /// A token with the writer's allowlist that owns only stream 7.
 pub const SEVEN: &str = "seven-secret";
-/// The administrator's token: may end an edition, and nothing else.
-pub const ADMIN: &str = "admin-secret";
 
 /// The counter's command half: every accepted input appends one event to
 /// its stream, unless the stream holds its id already, which is a
 /// duplicate and writes nothing (the endpoint's own rule: the kernel's, in
-/// a real runtime). `Overflow` is refused. Ending an edition is the base's
-/// all-or-retry driver over the store.
+/// a real runtime). `Overflow` is refused.
 pub struct Counter {
     store: Arc<MemoryStore>,
     served: Exposure,
@@ -270,16 +267,6 @@ impl Commands for Counter {
             Ok(projected(answered, projectors))
         })
     }
-
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), CodedError>> {
-        // The counter's store is in memory: nothing it answers is worth a
-        // retry inside the call, so its failure is answered as it converts.
-        Box::pin(async move {
-            let meta = EventMeta::default();
-            let ended = angzarr_ports::Editions::end_edition(&*self.store, &name, &meta).await;
-            ended.map(|_| ()).map_err(|error| error.coded())
-        })
-    }
 }
 
 /// The type of the counter's projections.
@@ -364,11 +351,6 @@ impl Gate for Tokens {
                 ))
             } else if credential.secret_matches(SEVEN.as_bytes()) {
                 Some(Principal::new("seven", sends))
-            } else if credential.secret_matches(ADMIN.as_bytes()) {
-                Some(Principal::new(
-                    "admin",
-                    Allowlist::none().admin(AdminOp::EndEdition),
-                ))
             } else {
                 None
             }

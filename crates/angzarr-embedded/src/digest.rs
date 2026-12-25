@@ -37,7 +37,7 @@ impl Kernel {
         let covers = store.covers(D::NAME).await.map_err(KernelError::Store)?;
         let mut folded = Vec::with_capacity(covers.len());
         for cover in covers {
-            let (stream, head) = self.load::<D, S>(store, &cover).await?;
+            let (stream, head) = self.load_stored::<D, S>(store, &cover).await?;
             folded.push(Folded {
                 state: stream.state().snapshot().map(|anchor| pack(&anchor)),
                 cover,

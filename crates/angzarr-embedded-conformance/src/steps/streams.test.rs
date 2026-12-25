@@ -177,17 +177,14 @@ pub(crate) fn chain_reason(w: &Coordinator) -> String {
 }
 
 /// A stream as a reason's `stream` arg names it (decision 14.65):
-/// `aggregate/root`, then `@edition` outside the main timeline.
+/// `aggregate/root`.
 pub(crate) fn text(cover: &Cover) -> String {
     let root = cover
         .root
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
-    match &cover.edition {
-        Some(edition) => format!("{}/{root}@{edition}", cover.aggregate),
-        None => format!("{}/{root}", cover.aggregate),
-    }
+    format!("{}/{root}", cover.aggregate)
 }
 
 /// Whether `value` is the arg a scenario names: a type by its bare name.

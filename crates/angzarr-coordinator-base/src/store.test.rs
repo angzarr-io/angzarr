@@ -6,11 +6,11 @@ use crate::Code;
 
 const ROOT: &str = "07070707-0707-0707-0707-070707070707";
 
-fn cover(edition: Option<&str>) -> Cover {
+fn cover() -> Cover {
     Cover {
         aggregate: "account".to_string(),
         root: Some(Uuid::from_bytes([7; 16])),
-        edition: edition.map(str::to_string),
+        edition: None,
     }
 }
 
@@ -33,14 +33,13 @@ fn row<const N: usize>(
 /// One row per `StoreError` variant: its key, its status and its args.
 fn table() -> Vec<Row> {
     let mut rows = [race_rows(), stream_rows()].concat();
-    rows.extend(edition_rows());
     rows.extend(migration_rows());
     rows.extend(import_rows());
     rows.extend(purge_rows());
     rows.extend(runtime_rows());
     rows.extend(failure_rows());
     rows.push(row(
-        StoreError::conflict(cover(None), 1, 2).then(StoreError::transient(io())),
+        StoreError::conflict(cover(), 1, 2).then(StoreError::transient(io())),
         "angzarr-ports-store-cascade",
         Code::Aborted,
         [],
@@ -96,13 +95,13 @@ fn race_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
     vec![
         row(
-            StoreError::conflict(cover(None), 1, 2),
+            StoreError::conflict(cover(), 1, 2),
             "angzarr-ports-store-conflict",
             Code::Aborted,
             [("stream", &stream), ("expected", "1"), ("actual", "2")],
         ),
         row(
-            StoreError::position_moved("feed", cover(None), 1, 2),
+            StoreError::position_moved("feed", cover(), 1, 2),
             "angzarr-ports-store-position-moved",
             Code::Aborted,
             [
@@ -113,7 +112,7 @@ fn race_rows() -> Vec<Row> {
             ],
         ),
         row(
-            StoreError::reactor_state_moved("mailer", cover(None), 1, 2),
+            StoreError::reactor_state_moved("mailer", cover(), 1, 2),
             "angzarr-ports-store-reactor-state-moved",
             Code::Aborted,
             [
@@ -141,7 +140,6 @@ fn race_rows() -> Vec<Row> {
 /// The rows of the append, read and open-store failures.
 fn stream_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
-    let in_edition = format!("account/{ROOT}@what-if");
     vec![
         row(
             StoreError::foreign_row("a", "outbox", "b"),
@@ -150,13 +148,13 @@ fn stream_rows() -> Vec<Row> {
             [("owner", "a"), ("row", "outbox"), ("of", "b")],
         ),
         row(
-            StoreError::discontinuous(cover(None), 2, 3),
+            StoreError::discontinuous(cover(), 2, 3),
             "angzarr-ports-store-discontinuous",
             Code::Internal,
             [("stream", &stream), ("expected", "2"), ("found", "3")],
         ),
         row(
-            StoreError::malformed_stream(cover(None)),
+            StoreError::malformed_stream(cover()),
             "angzarr-ports-store-malformed-stream",
             Code::InvalidArgument,
             [("stream", &stream)],
@@ -168,7 +166,7 @@ fn stream_rows() -> Vec<Row> {
             [("cause", "angzarr-store-sqlite-io"), ("cause.errno", "5")],
         ),
         row(
-            StoreError::unreadable(cover(None), 4, io()),
+            StoreError::unreadable(cover(), 4, io()),
             "angzarr-ports-store-unreadable",
             Code::DataLoss,
             [
@@ -179,7 +177,7 @@ fn stream_rows() -> Vec<Row> {
             ],
         ),
         row(
-            StoreError::dead_letter_unreadable(cover(None), io()),
+            StoreError::dead_letter_unreadable(cover(), io()),
             "angzarr-ports-store-dead-letter-unreadable",
             Code::DataLoss,
             [
@@ -187,55 +185,6 @@ fn stream_rows() -> Vec<Row> {
                 ("cause", "angzarr-store-sqlite-io"),
                 ("cause.errno", "5"),
             ],
-        ),
-        row(
-            StoreError::unknown_edition(cover(Some("what-if"))),
-            "angzarr-ports-store-unknown-edition",
-            Code::NotFound,
-            [("stream", &in_edition)],
-        ),
-        row(
-            StoreError::EditionNameRequired,
-            "angzarr-ports-edition-name-required",
-            Code::InvalidArgument,
-            [],
-        ),
-        row(
-            StoreError::EditionNotFound {
-                name: "what-if".to_string(),
-            },
-            "angzarr-ports-edition-not-found",
-            Code::NotFound,
-            [("name", "what-if")],
-        ),
-    ]
-}
-
-/// The editions' rows.
-fn edition_rows() -> Vec<Row> {
-    let stream = format!("account/{ROOT}");
-    let in_edition = format!("account/{ROOT}@what-if");
-    vec![
-        // The spec's key: `stream` is the stream, `edition` its edition.
-        row(
-            StoreError::edition_not_forked(cover(Some("what-if"))),
-            "ANGZARR_REASON_EDITION_NOT_FORKED",
-            Code::FailedPrecondition,
-            [("stream", &stream), ("edition", "what-if")],
-        ),
-        // The owner's ruling Q4: an input to an ended edition's stream is
-        // refused per stream under the spec's key, its stream and edition.
-        row(
-            StoreError::edition_ended(cover(Some("what-if"))),
-            "ANGZARR_REASON_EDITION_ENDED",
-            Code::FailedPrecondition,
-            [("stream", &stream), ("edition", "what-if")],
-        ),
-        row(
-            StoreError::edition_already_forked(cover(Some("what-if"))),
-            "angzarr-ports-store-edition-already-forked",
-            Code::AlreadyExists,
-            [("stream", &in_edition)],
         ),
     ]
 }
@@ -280,14 +229,14 @@ fn import_rows() -> Vec<Row> {
             [],
         ),
         row(
-            StoreError::import_duplicate_row(cover(None), "position", "h"),
+            StoreError::import_duplicate_row(cover(), "position", "h"),
             "angzarr-ports-store-import-duplicate-row",
             Code::InvalidArgument,
             [("stream", &stream), ("kind", "position"), ("place", "h")],
         ),
         row(
             StoreError::ImportSnapshotPastHead {
-                stream: Box::new(cover(None)),
+                stream: Box::new(cover()),
                 sequence: 2,
                 head: 2,
             },
@@ -372,7 +321,7 @@ fn migration_rows() -> Vec<Row> {
         row(
             StoreError::WireUnrecognised {
                 table: "events".to_string(),
-                stream: Box::new(cover(None)),
+                stream: Box::new(cover()),
                 sequence: 4,
             },
             "angzarr-ports-store-wire-unrecognised",
@@ -397,8 +346,8 @@ fn migration_rows() -> Vec<Row> {
     ]
 }
 
-/// Every store error is a coded error: the store failing to answer and an
-/// unforked edition under the spec's keys, the rest under the ports' own
+/// Every store error is a coded error: the store failing to answer under
+/// the spec's keys, the rest under the ports' own
 /// codes, each under its status, its args flattened.
 #[test]
 fn store_errors_convert_to_keyed_coded() {
@@ -460,7 +409,7 @@ fn an_unwritable_store_is_answered_store_unavailable_with_its_cause_alone() {
 /// failure its spec key, STORE_UNAVAILABLE), each typed, in order.
 #[test]
 fn a_cascade_has_its_firsts_status_and_lists_each_error_coded_alone() {
-    let conflict = StoreError::conflict(cover(None), 1, 2);
+    let conflict = StoreError::conflict(cover(), 1, 2);
     let rollback = StoreError::transient(io());
     let coded = conflict.clone().then(rollback.clone()).coded();
     assert_eq!(coded.code, Code::Aborted);

@@ -35,8 +35,6 @@
 //! [`CommitNotify`], [`Watch`], [`ListStreams`],
 //! [`Processed`], [`Outbox`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
-//! [`Editions`](crate::Editions) (nor so
-//! [`EditionKnown`](crate::EditionKnown)),
 //! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
 //! [`Import`](crate::Import), [`Migrations`](crate::Migrations) or
 //! [`Backup`](crate::Backup).

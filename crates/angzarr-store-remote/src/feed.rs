@@ -13,7 +13,7 @@ use tonic::Streaming;
 use crate::remote::unavailable;
 use crate::RemoteStore;
 
-/// One subscription to the events of one aggregate, in every edition
+/// One subscription to the events of one aggregate
 /// (`EventStreamService.Subscribe`), as a [`Feed`]: what commits once it is
 /// open. A handler of several aggregates has one of these for each, all
 /// attached to its one hub.

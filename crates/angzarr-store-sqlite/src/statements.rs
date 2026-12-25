@@ -6,14 +6,11 @@
 //! `schema_version` (read for the file's header alone, see
 //! `connect::opened`), the transaction's `BEGIN` verb, the backup's
 //! `VACUUM INTO` and the migrations' DDL, whose text sqlx's ledger
-//! checksums. The reads of one stream share one condition, [`view`], over
-//! one common table expression, [`chain`]: the stream as read in its
-//! edition.
+//! checksums. The reads of one stream share one condition, its key
+//! ([`keyed`]).
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
-use angzarr_ports::angzarr_proto::v1::{
-    event_page, meta_event, Cover, EventPage, MetaEvent, Snapshot,
-};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
@@ -26,9 +23,9 @@ use prost::Message;
 use prost::Name;
 use prost_types::Timestamp;
 use sea_query::{
-    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, ExprTrait,
-    Func, Iden, InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr,
-    SqliteQueryBuilder, UnionType, UpdateStatement, Value, WithClause,
+    Alias, Asterisk, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
+    InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
+    UnionType, UpdateStatement, Value,
 };
 use sea_query_sqlx::{SqlxBinder, SqlxValues};
 use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
@@ -36,9 +33,9 @@ use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, Chain, DeadLetterReplays, DeadLetters, Events, FeedParkMarks,
-    KeepsSnapshots, Keyed, Outbox, ParkMarks, Positions, PragmaDataVersion, PragmaIntegrityCheck,
-    ReactorStates, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations, StoreIdentity, WireStamp,
+    Backfills, BulkLoad, DeadLetterReplays, DeadLetters, Events, FeedParkMarks, KeepsSnapshots,
+    Keyed, Outbox, ParkMarks, Positions, PragmaDataVersion, PragmaIntegrityCheck, ReactorStates,
+    RuntimeState, Snapshots, SqliteMaster, SqlxMigrations, StoreIdentity, WireStamp,
 };
 use crate::Dialect;
 
@@ -124,9 +121,7 @@ fn snapshot_columns<T: KeepsSnapshots>() -> SelectStatement {
 }
 
 /// `value` as a literal of the statement's own text, not a bound
-/// parameter: its constants (main's `''`, which the partial index
-/// `events_of_editions` is defined by; the chain's unbounded `upto`) are
-/// the same on every run.
+/// parameter: its constants are the same on every run.
 fn literal(value: impl Into<Value>) -> SimpleExpr {
     SimpleExpr::Constant(value.into())
 }
@@ -163,105 +158,23 @@ pub(crate) fn instant_column(at: &Timestamp) -> i64 {
     i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// The timeline of `stream` as read in its edition, as the table `chain
-/// (edition, upto)`: the edition, read below no bound, then each ancestor
-/// back to main, each read below the least fork of the editions after it
-/// (decision 14.142). An edition's fork is its first own row; its
-/// `parent` names the edition before it (NULL: main). An edition stream
-/// with no row of its own goes straight to main, unbounded: it reads as
-/// main's. Main ends the chain.
-fn chain(stream: StreamRef<'_>) -> WithClause {
-    let (aggregate, edition, root) = stream_key(stream);
-    let (layer, row) = (Alias::new("c"), Alias::new("f"));
-    let of_layer = || {
-        Cond::all()
-            .add(Expr::col((row.clone(), Events::Domain)).eq(aggregate.clone()))
-            .add(Expr::col((row.clone(), Events::Root)).eq(root.clone()))
-            .add(Expr::col((row.clone(), Events::Edition)).equals((layer.clone(), Chain::Edition)))
-    };
-    let parent = Query::select()
-        .column((row.clone(), Events::Parent))
-        .from_as(Events::Table, row.clone())
-        .cond_where(of_layer())
-        .order_by((row.clone(), Events::Sequence), Order::Asc)
-        .limit(1)
-        .to_owned();
-    let fork = Query::select()
-        .expr(Func::min(Expr::col((row.clone(), Events::Sequence))))
-        .from_as(Events::Table, row.clone())
-        .cond_where(of_layer())
-        .to_owned();
-    let upto = || Expr::col((layer.clone(), Chain::Upto));
-    let ancestor = Query::select()
-        .expr(Func::coalesce([scalar(parent), literal("")]))
-        .expr(Func::least([
-            upto(),
-            Func::coalesce([scalar(fork), upto()]).into(),
-        ]))
-        .from_as(Chain::Table, layer.clone())
-        .cond_where(Expr::col((layer.clone(), Chain::Edition)).ne(literal("")))
-        .to_owned();
-    let timeline = Query::select()
-        .expr(Expr::val(edition))
-        .expr(literal(i64::MAX))
-        .union(UnionType::All, ancestor)
-        .to_owned();
-    let table = CommonTableExpression::new()
-        .query(timeline)
-        .columns([Chain::Edition, Chain::Upto])
-        .table_name(Chain::Table)
-        .to_owned();
-    WithClause::new().recursive(true).cte(table).to_owned()
-}
-
-/// The rows of `stream` as read in its edition, over [`chain`]: each
-/// layer's rows below its bound. `edition IN (SELECT ..)` is there so
-/// SQLite searches the key (domain, edition, root) for the stream's rows,
-/// not the domain's every row.
-fn view(stream: StreamRef<'_>) -> Condition {
-    let (aggregate, _, root) = stream_key(stream);
-    let editions = Query::select()
-        .column(Chain::Edition)
-        .from(Chain::Table)
-        .to_owned();
-    let bound = Query::select()
-        .column(Chain::Upto)
-        .from(Chain::Table)
-        .cond_where(
-            Expr::col((Chain::Table, Chain::Edition)).equals((Events::Table, Events::Edition)),
-        )
-        .to_owned();
-    Cond::all()
-        .add(Expr::col(Events::Domain).eq(aggregate))
-        .add(Expr::col(Events::Root).eq(root))
-        .add(Expr::col(Events::Edition).in_subquery(editions))
-        .add(Expr::col(Events::Sequence).lt(scalar(bound)))
-}
-
-/// Rows `(sequence, page, wire)` of `stream` as read in its edition that
-/// `condition` holds of, over [`chain`]; ordered by the caller.
+/// Rows `(sequence, page, wire)` of `stream` that `condition` holds of;
+/// ordered by the caller.
 fn timeline(stream: StreamRef<'_>, condition: Condition) -> SelectStatement {
     Query::select()
         .columns([Events::Sequence, Events::Page, Events::Wire])
         .from(Events::Table)
-        .cond_where(view(stream))
+        .cond_where(keyed::<Events>(stream_key(stream)))
         .cond_where(condition)
         .to_owned()
 }
 
-/// `select` reading [`chain`] of `stream`.
-fn in_edition(stream: StreamRef<'_>, select: &mut SelectStatement) -> SelectStatement {
-    select.with_cte(chain(stream)).to_owned()
-}
-
-/// Rows `(sequence, page, wire)`: the stream's last page, as read in its edition.
+/// Rows `(sequence, page, wire)`: the stream's last page.
 pub(crate) fn last(stream: StreamRef<'_>) -> SelectStatement {
-    in_edition(
-        stream,
-        timeline(stream, Cond::all())
-            .order_by(Events::Sequence, Order::Desc)
-            .limit(1),
-    )
+    timeline(stream, Cond::all())
+        .order_by(Events::Sequence, Order::Desc)
+        .limit(1)
+        .to_owned()
 }
 
 /// Rows `(sequence, page, wire)` with `from <= sequence < to`, in order.
@@ -269,10 +182,9 @@ pub(crate) fn pages(stream: StreamRef<'_>, from: u64, to: u64) -> SelectStatemen
     let range = Cond::all()
         .add(Expr::col(Events::Sequence).gte(sequence_column(from)))
         .add(Expr::col(Events::Sequence).lt(sequence_column(to)));
-    in_edition(
-        stream,
-        timeline(stream, range).order_by(Events::Sequence, Order::Asc),
-    )
+    timeline(stream, range)
+        .order_by(Events::Sequence, Order::Asc)
+        .to_owned()
 }
 
 /// Rows `(sequence, page, wire)` with `from <= sequence`, and the stream's
@@ -281,116 +193,39 @@ pub(crate) fn pages(stream: StreamRef<'_>, from: u64, to: u64) -> SelectStatemen
 /// the end and the head are one moment, with no transaction round trips.
 /// Each member searches the stream's key, as [`pages`] and [`last`] do.
 pub(crate) fn pages_and_last(stream: StreamRef<'_>, from: u64) -> SelectStatement {
-    let rows = |part: &mut SelectStatement, name: &str| {
+    let rows = |part: SelectStatement, name: &str| {
         Query::select()
             .columns([Events::Sequence, Events::Page, Events::Wire])
-            .from_subquery(part.to_owned(), Alias::new(name))
+            .from_subquery(part, Alias::new(name))
             .to_owned()
     };
     let after = Cond::all().add(Expr::col(Events::Sequence).gte(sequence_column(from)));
-    let mut both = rows(
-        timeline(stream, after).order_by(Events::Sequence, Order::Asc),
-        "pages",
-    );
-    let last = rows(
-        timeline(stream, Cond::all())
-            .order_by(Events::Sequence, Order::Desc)
-            .limit(1),
-        "head",
-    );
-    in_edition(stream, both.union(UnionType::All, last))
+    let mut after = timeline(stream, after);
+    after.order_by(Events::Sequence, Order::Asc);
+    rows(after, "pages")
+        .union(UnionType::All, rows(last(stream), "head"))
+        .to_owned()
 }
 
 /// Rows `(sequence, page, wire)` the command `command_id` caused: the
 /// dedup lookup.
 pub(crate) fn of_command(stream: StreamRef<'_>, command_id: Uuid) -> SelectStatement {
     let caused = Cond::all().add(Expr::col(Events::CommandId).eq(command_id.as_bytes().to_vec()));
-    in_edition(
-        stream,
-        timeline(stream, caused).order_by(Events::Sequence, Order::Asc),
-    )
+    timeline(stream, caused)
+        .order_by(Events::Sequence, Order::Asc)
+        .to_owned()
 }
 
 /// Rows `(sequence, page, wire)` recorded at or before `until`.
 pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement {
     let before = Cond::all().add(Expr::col(Events::RecordedAt).lte(instant_column(until)));
-    in_edition(
-        stream,
-        timeline(stream, before).order_by(Events::Sequence, Order::Asc),
-    )
-}
-
-/// Rows `(sequence, page, wire)`: the stream's own last two rows in its
-/// edition, the latest first: what says it has ended.
-pub(crate) fn own_last_two(stream: StreamRef<'_>) -> SelectStatement {
-    Query::select()
-        .columns([Events::Sequence, Events::Page, Events::Wire])
-        .from(Events::Table)
-        .cond_where(keyed::<Events>(stream_key(stream)))
-        .order_by(Events::Sequence, Order::Desc)
-        .limit(2)
+    timeline(stream, before)
+        .order_by(Events::Sequence, Order::Asc)
         .to_owned()
 }
 
-/// Row `(MIN(sequence))`: the stream's own first sequence in its edition,
-/// NULL while it has no row of its own there.
-pub(crate) fn own_first(stream: StreamRef<'_>) -> SelectStatement {
-    Query::select()
-        .expr(Func::min(Expr::col(Events::Sequence)))
-        .from(Events::Table)
-        .cond_where(keyed::<Events>(stream_key(stream)))
-        .to_owned()
-}
-
-/// Whether a row is an edition's, not main's: the condition of the partial
-/// index `events_of_editions`, which holds exactly those rows, so it stays
-/// in a statement for the planner to use the index.
-fn of_editions() -> SimpleExpr {
-    Expr::col(Events::Edition).ne(literal(""))
-}
-
-/// Rows `(edition, domain, root, fork)` of every edition stream holding a
-/// row of its own, `fork` its first, the sequence of its fork: by edition
-/// name, then stream, as `ListEditions` gives them.
-pub(crate) fn list_editions() -> SelectStatement {
-    let stream = [Events::Edition, Events::Domain, Events::Root];
-    Query::select()
-        .columns(stream)
-        .expr(Func::min(Expr::col(Events::Sequence)))
-        .from(Events::Table)
-        .cond_where(of_editions())
-        .group_by_columns(stream)
-        .order_by_columns(ascending(stream))
-        .to_owned()
-}
-
-/// Row `(1)` while some stream holds a row of edition `name`, a fork of
-/// it: the edition exists.
-pub(crate) fn edition_exists(name: &str) -> SelectStatement {
-    Query::select()
-        .expr(literal(1))
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::Edition).eq(name))
-        .cond_where(of_editions())
-        .limit(1)
-        .to_owned()
-}
-
-/// Rows `(domain, root)` of every stream forked in edition `name`, by
-/// stream: what `EndEdition` ends.
-pub(crate) fn edition_streams(name: &str) -> SelectStatement {
-    Query::select()
-        .distinct()
-        .columns([Events::Domain, Events::Root])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::Edition).eq(name))
-        .cond_where(of_editions())
-        .order_by_columns(ascending([Events::Domain, Events::Root]))
-        .to_owned()
-}
-
-/// Rows `(edition, root)` of `aggregate`'s streams holding a row of their
-/// own, main first (`''` sorts first), then by edition, each by root.
+/// Rows `(edition, root)` of `aggregate`'s streams holding a row,
+/// main first (`''` sorts first), then by edition, each by root.
 pub(crate) fn covers(aggregate: &str) -> SelectStatement {
     Query::select()
         .distinct()
@@ -407,8 +242,7 @@ pub(crate) fn covers(aggregate: &str) -> SelectStatement {
 /// root. One seek of the key for the stream and one for its last sequence
 /// (SQLite's min/max optimization over the key's prefix), so listing every
 /// stream with its head, one such row at a time, costs per stream and never
-/// per event (decision 14.166). A stream's head is its own rows' (an
-/// edition stream holds its fork's row and every one after it).
+/// per event (decision 14.166).
 pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -> SelectStatement {
     let listed = Alias::new("s");
     let at = |column: Events| Expr::col((listed.clone(), column));
@@ -781,8 +615,8 @@ fn stored_id(id: LetterId) -> i64 {
     i64::try_from(id.0).unwrap_or(i64::MAX)
 }
 
-/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why,
-/// warnings, preview, held_by)`: the replays of the letters of `ids`, each
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
+/// the replays of the letters of `ids`, each
 /// letter's oldest first.
 pub(crate) fn replays_of(ids: &[LetterId]) -> SelectStatement {
     let ids: Vec<i64> = ids.iter().map(|id| stored_id(*id)).collect();
@@ -791,8 +625,8 @@ pub(crate) fn replays_of(ids: &[LetterId]) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why,
-/// warnings, preview, held_by)`: every replay, each letter's oldest first.
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
+/// every replay, each letter's oldest first.
 /// An export's.
 pub(crate) fn export_replays() -> SelectStatement {
     replay_rows()
@@ -808,9 +642,6 @@ fn replay_rows() -> SelectStatement {
             DeadLetterReplays::OutcomeAt,
             DeadLetterReplays::WhyKind,
             DeadLetterReplays::Why,
-            DeadLetterReplays::Warnings,
-            DeadLetterReplays::Preview,
-            DeadLetterReplays::HeldBy,
         ])
         .from(DeadLetterReplays::Table)
         .order_by(DeadLetterReplays::Letter, Order::Asc)
@@ -835,9 +666,6 @@ pub(crate) fn put_replay(
             DeadLetterReplays::OutcomeAt,
             DeadLetterReplays::WhyKind,
             DeadLetterReplays::Why,
-            DeadLetterReplays::Warnings,
-            DeadLetterReplays::Preview,
-            DeadLetterReplays::HeldBy,
         ])
         .values([
             stored_id(id).into(),
@@ -847,32 +675,20 @@ pub(crate) fn put_replay(
             replay.outcome_at.map(|at| at.encode_to_vec()).into(),
             why_kind.into(),
             why.into(),
-            rows::stored_warnings(&replay.warnings).into(),
-            replay.preview.as_ref().map(Message::encode_to_vec).into(),
-            replay.held_by.map(stored_id).into(),
         ])
         .map_err(unavailable)?
         .to_owned())
 }
 
-/// Row `(n, outcome)`: the latest replay of the letter of id `id`, if it
+/// Row `(n)`: the latest replay of the letter of id `id`, if it
 /// has one.
 pub(crate) fn latest_replay(id: LetterId) -> SelectStatement {
     Query::select()
-        .columns([DeadLetterReplays::N, DeadLetterReplays::Outcome])
+        .columns([DeadLetterReplays::N])
         .from(DeadLetterReplays::Table)
         .cond_where(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
         .order_by(DeadLetterReplays::N, Order::Desc)
         .limit(1)
-        .to_owned()
-}
-
-/// Delete the letter of id `id`'s replay at place `n`.
-pub(crate) fn remove_replay(id: LetterId, n: u64) -> DeleteStatement {
-    Query::delete()
-        .from_table(DeadLetterReplays::Table)
-        .cond_where(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
-        .cond_where(Expr::col(DeadLetterReplays::N).eq(i64::try_from(n).unwrap_or(i64::MAX)))
         .to_owned()
 }
 
@@ -1670,7 +1486,6 @@ pub(crate) fn insert_pages<D: Dialect>(
             Events::CorrelationId,
             Events::RecordedAt,
             Events::Wire,
-            Events::Parent,
         ])
         .to_owned();
     for page in pages {
@@ -1695,22 +1510,10 @@ pub(crate) fn insert_pages<D: Dialect>(
                 correlation_id.into(),
                 recorded_at.into(),
                 i64::from(WireVersion::CURRENT.0).into(),
-                parent(page).into(),
             ])
             .map_err(unavailable)?;
     }
     Ok(insert)
-}
-
-/// The edition a fork page names as its parent (`EditionCreated.parent`,
-/// decision 14.142): `None` for main, and for a page that is no fork.
-pub(crate) fn parent(page: &EventPage) -> Option<String> {
-    match &page.body {
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(created)),
-        })) => created.parent.clone(),
-        _ => None,
-    }
 }
 
 /// Row `(snapshot, wire)`: the snapshot of `T` at `key`.

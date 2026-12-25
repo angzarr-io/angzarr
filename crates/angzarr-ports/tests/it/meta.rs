@@ -25,19 +25,17 @@ use angzarr_ports::angzarr_proto::ids::external_fact_id;
 use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::fact_cause;
-use angzarr_ports::angzarr_proto::v1::{
-    Cover, EditionSummary, EventBook, EventMeta, EventPage, Sequence, Snapshot,
-};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Snapshot};
 use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
-    DeadLetterStore, EditionKnown, Editions, EventStore, Export, ExportRow, Follower, Head, Import,
-    ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState, ReadStore,
-    ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError, StreamRef,
-    Touched, Unlanded, Uuid, Waiting, Watch, Write, Written,
+    DeadLetterStore, EventStore, Export, ExportRow, Follower, Head, Import, ImportRow, Imported,
+    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position,
+    PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime,
+    Replay, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Touched, Unlanded, Uuid,
+    Waiting, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -161,8 +159,6 @@ enum Bug {
     PurgeTakesEveryStreamsStates,
     /// A reactor's state lands over whatever version is stored: no condition.
     ReactorStateUnconditional,
-    /// Ending an edition takes the reactors' states.
-    EndTakesReactorStates,
     // ---- the write
     /// A refused write still lands its positions.
     ConflictLandsPositions,
@@ -207,9 +203,6 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge of an edition stream is guarded by main's head.
     PurgeGuardsByMain,
-    #[cfg(feature = "purge")]
-    /// A purge of an edition stream with no row of its own purges main's.
-    PurgeUnforkedTakesMain,
     #[cfg(not(feature = "purge"))]
     /// A purge where it is not enabled answers as if it purged.
     UnenabledPurgeAnswers,
@@ -219,55 +212,19 @@ enum Bug {
     #[cfg(not(feature = "purge"))]
     /// A purge where it is not enabled replaces the snapshot, then refuses.
     UnenabledPurgeTakesSnapshot,
-    // ---- editions' forks (every store)
-    /// An unforked edition stream reads empty, not as main's.
-    UnforkedReadsEmpty,
-    /// Outside input to an unforked edition stream is taken (and lost).
-    AcceptsUnforkedInput,
-    /// A second fork of a stream is taken.
-    SecondForkAccepted,
-    /// A forked stream reads main's later events too.
-    ForkSeesMainsLater,
-    /// An edition stream with no snapshot of its own reads main's.
-    SnapshotFallsThrough,
-    /// A fork is taken only at main's head: one stated below it is refused
-    /// as a conflict.
-    ForkOnlyAtHead,
-    /// A fork is moved to main's head at write time, whatever it states.
-    ForkMovedToHead,
-    /// A fork stated above main's head is taken, moved down to the head.
-    ForkAboveHeadAccepted,
-    /// A fork's parent is dropped: every stream is forked from main.
-    ForkIgnoresParent,
-    /// A mark, or a reactor's state, on a stream of an edition no stream is
-    /// forked in is refused.
+    // ---- editions
+    /// An edition's stream with no event reads as main's of its root.
+    AbsentReadsMain,
+    /// A mark, or a reactor's state, on a stream of an edition the store
+    /// holds no stream of is refused.
     RecordsNeedTheirEdition,
     /// An import refuses such a position or state too.
     ImportRecordsNeedTheirEdition,
-    // ---- editions (the administration)
-    /// `ListEditions` lists one fork per edition, its first stream's.
-    ListsOneForkPerEdition,
-    /// Ending answers how many streams it ended, and writes nothing.
-    EndWritesNothing,
-    /// Ending answers every forked stream of the edition, ended before or
-    /// not.
-    EndCountsEveryStream,
-    /// Ending an edition no stream is forked in answers 0.
-    EndAcceptsUnknown,
-    /// An event written after a stream's end is taken (and lost).
-    EndedTakesEvents,
-    /// A write of marks on an ended stream is refused too.
-    EndedRefusesMarks,
-    #[cfg(feature = "purge")]
-    /// A purge of an ended stream is refused `EditionEnded`.
-    EndedRefusesPurge,
     // ---- read units
     /// Its read units read the live store.
     ReadUnitIsLive,
-    /// Its read units read an unknown edition (as main's), not refusing it.
-    ReadUnitAnyEdition,
-    /// Its read units read a forked stream's own events alone.
-    ReadUnitNoFallThrough,
+    /// Its read units read an edition's stream with no event as main's.
+    ReadUnitAbsentReadsMain,
     /// Its read units' head is the live store's.
     ReadUnitHeadIsLive,
     /// Its read units' snapshot is the live store's, escaping the moment.
@@ -299,8 +256,6 @@ enum Bug {
     HandsOverRefusals,
     /// It hands over the streams a write moved positions on too.
     HandsOverPositions,
-    /// Of a commit to several streams it hands one over.
-    HandsOverOneStream,
     // ---- core's reads
     /// `read_until_time` excludes events recorded at `until`.
     UntilTimeExclusive,
@@ -445,8 +400,7 @@ enum Bug {
     ExportStreamsByRoot,
     /// The export gives a stream's pages newest first.
     ExportPagesReversed,
-    /// The export gives an edition stream as it reads: main's pages below
-    /// its fork too.
+    /// The export gives main's pages under an edition's stream too.
     ExportEditionReadsMain,
     /// The export gives positions only on streams holding events (as a
     /// lister of `covers` would).
@@ -484,14 +438,6 @@ enum Bug {
     /// An import numbers the pages after a stream's latest tombstone
     /// itself, so a hole above it is accepted.
     ImportAnyHoleAfterTombstone,
-    /// An import checks forks against the rows before them, in row order.
-    ImportInRowOrder,
-    /// An import drops an edition stream with no fork, answering as if it
-    /// landed.
-    ImportUnforkedEdition,
-    /// An import drops the events after an edition's end, answering as if
-    /// they landed.
-    ImportAfterEnd,
     /// An import drops the suspensions it cannot keep, answering as if
     /// they landed.
     ImportDropsUnkept,
@@ -535,8 +481,6 @@ struct Shared {
     positions: Mutex<Vec<(String, Owned)>>,
     /// Every outbox id ever cleared.
     cleared: Mutex<Vec<Uuid>>,
-    /// Every stream an `EndEdition` ended.
-    ended: Mutex<Vec<Cover>>,
     /// Every stream ever purged.
     #[cfg(feature = "purge")]
     purged_ever: Mutex<Vec<Cover>>,
@@ -592,14 +536,6 @@ fn broken_pair(bug: Bug) -> (Broken, Broken) {
         ..a.clone()
     };
     (a, b)
-}
-
-fn is_fork(page: &EventPage) -> bool {
-    angzarr_ports::is_fork(page)
-}
-
-fn is_ended(page: &EventPage) -> bool {
-    angzarr_ports::is_ended(page)
 }
 
 fn main_of(s: StreamRef<'_>) -> StreamRef<'_> {
@@ -709,31 +645,6 @@ impl Broken {
         }
         Ok(())
     }
-
-    /// `slice` without the history below its fork (a forked stream's own
-    /// events alone).
-    fn strip_history(mut slice: Slice) -> Slice {
-        if let Some(at) = slice.pages.iter().position(is_fork) {
-            slice.pages.drain(..at);
-        }
-        slice
-    }
-
-    /// Every stream of edition `name` that holds a row, as `(stream, its
-    /// fork's sequence)`.
-    async fn edition_streams(&self, name: &str) -> Vec<(Owned, u64)> {
-        let mut found = Vec::new();
-        for (cover, _) in self.inner.list_streams(None).await.unwrap() {
-            if cover.edition.as_deref() != Some(name) {
-                continue;
-            }
-            let s = StreamRef::try_from(&cover).unwrap();
-            let pages = self.inner.read(s, 0, None).await.unwrap().pages;
-            let at = (pages.iter().find(|p| is_fork(p))).map_or(0, EventPage::plain_sequence);
-            found.push((Owned::of(s), at));
-        }
-        found
-    }
 }
 
 /// A write as a [`Broken`] store's bug bends it, owning its parts.
@@ -775,15 +686,6 @@ impl Bent<'_> {
             parks: &self.parks,
             feed_parks: &self.feed_parks,
             reactor_state: self.reactor_state,
-        }
-    }
-
-    /// What a store that took the write would answer: the stream's length
-    /// after its pages.
-    fn as_if_landed(&self) -> Written {
-        let (_, expected) = self.stream.expect("a write to a stream");
-        Written {
-            next_sequence: Some(expected + self.pages.len() as u64),
         }
     }
 
@@ -853,9 +755,6 @@ impl Broken {
             _ => append.expected,
         };
         let mut pages = append.pages.to_vec();
-        if pages.first().is_some_and(is_fork) && stream.edition.is_some() {
-            expected = self.bent_fork(stream, expected, &mut pages).await?;
-        }
         if self.is(Bug::ChecksThenLands) {
             expected = self
                 .checked_then_landed(stream, expected, &mut pages)
@@ -883,34 +782,6 @@ impl Broken {
         let head = self.inner.head(stream).await?.next_sequence;
         renumber(pages, head);
         Ok(head)
-    }
-
-    /// A fork's pages, as the bug bends them: the length now expected.
-    async fn bent_fork(
-        &self,
-        stream: StreamRef<'_>,
-        expected: u64,
-        pages: &mut [EventPage],
-    ) -> Result<u64, StoreError> {
-        if self.is(Bug::ForkIgnoresParent) {
-            pages[0] = contract::created_page(pages[0].plain_sequence());
-        }
-        let head = self.inner.head(stream).await?.next_sequence;
-        let moved = match self.bug {
-            Bug::ForkOnlyAtHead if expected < head => {
-                return Err(StoreError::conflict(stream, expected, head));
-            }
-            Bug::ForkMovedToHead => true,
-            Bug::ForkAboveHeadAccepted => expected > head,
-            _ => false,
-        };
-        let expected = if moved {
-            renumber(pages, head);
-            head
-        } else {
-            expected
-        };
-        Ok(expected)
     }
 
     /// The position key `key` is kept under, as the bug bends it.
@@ -1028,33 +899,24 @@ impl Broken {
     }
 
     /// The honest store's refusal of `bent`, as the bug bends it: the
-    /// refusal, a retry that landed, or the answer the bug gives instead.
+    /// refusal, or a retry that landed.
     async fn on_refusal(
         &self,
         refused: StoreError,
         bent: &mut Bent<'_>,
-    ) -> Result<ControlFlow<Written, Written>, StoreError> {
+    ) -> Result<Written, StoreError> {
         self.kept_despite(bent).await?;
         match refused {
             StoreError::Conflict { actual, .. } if self.is(Bug::LastWriterWins) => {
                 renumber(&mut bent.pages, actual);
                 bent.stream = bent.stream.map(|(stream, _)| (stream, actual));
-                Ok(ControlFlow::Continue(self.inner.write(bent.write()).await?))
+                self.inner.write(bent.write()).await
             }
             StoreError::Conflict { .. } => {
                 if let Some(landed) = self.landed_despite(bent) {
                     self.inner.write(landed).await?;
                 }
                 Err(refused)
-            }
-            StoreError::EditionEnded { .. } if self.is(Bug::EndedTakesEvents) => {
-                Ok(ControlFlow::Break(bent.as_if_landed()))
-            }
-            StoreError::EditionNotForked { .. } if self.is(Bug::AcceptsUnforkedInput) => {
-                Ok(ControlFlow::Break(bent.as_if_landed()))
-            }
-            StoreError::EditionAlreadyForked { .. } if self.is(Bug::SecondForkAccepted) => {
-                Ok(ControlFlow::Break(bent.as_if_landed()))
             }
             refused => Err(refused),
         }
@@ -1091,7 +953,6 @@ impl Broken {
                 | Bug::ReactorStateIgnoresEdition
                 | Bug::ReactorStateNeverDeleted
                 | Bug::ForgetTakesEveryReactorsState
-                | Bug::EndTakesReactorStates
                 | Bug::FailureForgetsState
         )
     }
@@ -1222,22 +1083,11 @@ impl Broken {
             Bug::RecordsNeedTheirEdition => self.editions_judged(write).await,
             Bug::PositionsJudgedFirst => self.positions_judged(write).await,
             Bug::StateJudgedFirst => self.state_judged(write).await,
-            Bug::EndedRefusesMarks if write.events.is_none() => self.ends_judged(write).await,
             Bug::LettersJudgedFirst => {
                 (write.dead_letters.iter()).try_for_each(|letter| letter.key().map(drop))
             }
             _ => Ok(()),
         }
-    }
-
-    async fn ends_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
-        for mark in write.marks {
-            let last = self.inner.read(mark.stream, 0, None).await?.pages.pop();
-            if last.as_ref().is_some_and(is_ended) {
-                return Err(StoreError::edition_ended(mark.stream));
-            }
-        }
-        Ok(())
     }
 
     async fn claims_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
@@ -1266,9 +1116,13 @@ impl Broken {
     async fn editions_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
         let marked = write.marks.iter().map(|mark| mark.stream);
         let kept = write.reactor_state.map(|kept| kept.stream);
-        for name in marked.chain(kept).filter_map(|stream| stream.edition) {
-            if !self.inner.edition_known(name).await? {
-                return Err(StoreError::EditionNotFound { name: name.into() });
+        let held = self.inner.list_streams(None).await?;
+        for stream in marked.chain(kept).filter(|stream| stream.edition.is_some()) {
+            if !held
+                .iter()
+                .any(|(s, _)| s.edition.as_deref() == stream.edition)
+            {
+                return Err(StoreError::malformed_stream(stream));
             }
         }
         Ok(())
@@ -1342,7 +1196,6 @@ impl Broken {
                 | Bug::HandsOverStaleHead
                 | Bug::HandsOverRefusals
                 | Bug::HandsOverPositions
-                | Bug::HandsOverOneStream
         )
     }
 
@@ -1463,10 +1316,7 @@ impl EventStore for Broken {
                 self.hands_over_write(&bent);
                 return Err(refused);
             }
-            Err(refused) => match self.on_refusal(refused, &mut bent).await? {
-                ControlFlow::Break(answer) => return Ok(answer),
-                ControlFlow::Continue(written) => written,
-            },
+            Err(refused) => self.on_refusal(refused, &mut bent).await?,
         };
         self.landed(&bent).await;
         self.rows_after(&bent).await?;
@@ -1492,14 +1342,8 @@ impl EventStore for Broken {
         if self.is(Bug::ForgetsTheEnd) && slice.pages.is_empty() {
             slice.next_sequence = from;
         }
-        let forked_at = (slice.pages.iter().find(|p| is_fork(p))).map(EventPage::plain_sequence);
-        if self.is(Bug::UnforkedReadsEmpty) && stream.edition.is_some() && forked_at.is_none() {
-            return Ok(Slice::default());
-        }
-        if let (Bug::ForkSeesMainsLater, Some(at)) = (self.bug, forked_at) {
-            let later = self.inner.read(main_of(stream), at, None).await?.pages;
-            let after = slice.pages.iter().position(is_fork).unwrap() + 1;
-            slice.pages.splice(after..after, later);
+        if self.is(Bug::AbsentReadsMain) && slice.next_sequence == 0 {
+            return self.inner.read(main_of(stream), from, to).await;
         }
         Ok(slice)
     }
@@ -1589,11 +1433,7 @@ impl EventStore for Broken {
 
 impl SnapshotStore for Broken {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
-        let own = self.inner.read_snapshot(stream).await?;
-        if own.is_none() && self.is(Bug::SnapshotFallsThrough) && stream.edition.is_some() {
-            return self.inner.read_snapshot(main_of(stream)).await;
-        }
-        Ok(own)
+        self.inner.read_snapshot(stream).await
     }
 
     async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
@@ -1853,13 +1693,6 @@ impl Purge for Broken {
         if self.is(Bug::PurgeIsANoOp) {
             return Ok(self.inner.head(stream).await?.next_sequence);
         }
-        if self.is(Bug::PurgeUnforkedTakesMain) && stream.edition.is_some() {
-            let main = StreamRef::main(stream.aggregate, stream.root);
-            let head = self.inner.head(main).await?.next_sequence;
-            if head == expected {
-                self.inner.purge(main, head).await?;
-            }
-        }
         let expected = self.purge_guard(stream, expected).await?;
         let snapshot = self.inner.read_snapshot(stream).await?;
         let letters = self.letters_kept(stream, Bug::PurgeKeepsLetters).await;
@@ -1867,12 +1700,6 @@ impl Purge for Broken {
             Bug::PurgeTakesPositions => self.positions_on(stream).await?,
             _ => Vec::new(),
         };
-        if self.is(Bug::EndedRefusesPurge) {
-            let read = self.inner.read(stream, 0, None).await?;
-            if read.pages.iter().any(angzarr_ports::is_ended) {
-                return Err(StoreError::edition_ended(stream));
-            }
-        }
         let waited = self.waits().await?;
         let deleted = match self.inner.purge(stream, expected).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
@@ -1926,50 +1753,6 @@ impl Purge for Broken {
     }
 }
 
-impl Editions for Broken {
-    async fn list_editions(&self) -> Result<Vec<EditionSummary>, StoreError> {
-        let mut listed = self.inner.list_editions().await?;
-        if self.is(Bug::ListsOneForkPerEdition) {
-            for summary in &mut listed {
-                summary.forks.truncate(1);
-            }
-        }
-        Ok(listed)
-    }
-
-    async fn end_edition(&self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        let streams = self.edition_streams(name).await;
-        if streams.is_empty() && self.is(Bug::EndAcceptsUnknown) {
-            return Ok(0);
-        }
-        if self.is(Bug::EndWritesNothing) {
-            return Ok(streams.len() as u64);
-        }
-        let ended = self.inner.end_edition(name, meta).await?;
-        if let (Bug::HandsOverOneStream, Some((stream, _))) = (self.bug, streams.first()) {
-            let head = self.inner.head(stream.get()).await?.next_sequence;
-            self.local.signal.wrote(&[Touched {
-                stream: stream.get().to_cover(),
-                from: head - 1,
-                head,
-            }]);
-        }
-        self.shared
-            .ended
-            .lock()
-            .unwrap()
-            .extend(streams.iter().map(|(stream, _)| stream.get().to_cover()));
-        match self.bug {
-            Bug::EndTakesReactorStates => {
-                self.states_taken(|_, _| true);
-                Ok(ended)
-            }
-            Bug::EndCountsEveryStream => Ok(streams.len() as u64),
-            _ => Ok(ended),
-        }
-    }
-}
-
 /// A read unit on a [`Broken`] store.
 struct BrokenRead {
     inner: MemoryRead,
@@ -2005,11 +1788,10 @@ impl ReadUnit for BrokenRead {
             return self.store.read(stream, from, to).await;
         }
         match self.inner.read(stream, from, to).await {
-            Err(StoreError::UnknownEdition { .. }) if self.store.is(Bug::ReadUnitAnyEdition) => {
-                self.store.read(stream, from, to).await
-            }
-            Ok(slice) if self.store.is(Bug::ReadUnitNoFallThrough) => {
-                Ok(Broken::strip_history(slice))
+            Ok(slice)
+                if slice.next_sequence == 0 && self.store.is(Bug::ReadUnitAbsentReadsMain) =>
+            {
+                self.inner.read(main_of(stream), from, to).await
             }
             read => read,
         }
@@ -2571,32 +2353,26 @@ impl Broken {
                 group[..pages].reverse();
             }
             Bug::ExportEditionReadsMain if stream.edition.is_some() => {
-                let fork = group.iter().find_map(|r| match r {
-                    ExportRow::Page { sequence, .. } => Some(*sequence),
-                    _ => None,
-                });
                 let main = Cover {
                     edition: None,
                     ..stream.clone()
                 };
-                let below: Vec<ExportRow> = all
+                let mains: Vec<ExportRow> = all
                     .iter()
                     .filter_map(|r| match r {
                         ExportRow::Page {
                             stream: s,
                             sequence,
                             stored,
-                        } if *s == main && fork.is_some_and(|f| *sequence < f) => {
-                            Some(ExportRow::Page {
-                                stream: stream.clone(),
-                                sequence: *sequence,
-                                stored: stored.clone(),
-                            })
-                        }
+                        } if *s == main => Some(ExportRow::Page {
+                            stream: stream.clone(),
+                            sequence: *sequence,
+                            stored: stored.clone(),
+                        }),
                         _ => None,
                     })
                     .collect();
-                group.splice(0..0, below);
+                group.splice(0..0, mains);
             }
             Bug::ExportPositionsOfEventStreamsOnly if !has_pages => {
                 group.retain(|r| !matches!(r, ExportRow::Position { .. }));
@@ -2752,8 +2528,8 @@ fn records_in_editions_held(rows: &[ImportRow]) -> Result<(), StoreError> {
     let held = |name| (rows.iter().filter_map(page_row)).any(|(s, _)| s.edition == name);
     for row in rows {
         if let ImportRow::Position { stream, .. } | ImportRow::ReactorState { stream, .. } = row {
-            if let (Some(name), false) = (&stream.edition, held(stream.edition.clone())) {
-                return Err(StoreError::EditionNotFound { name: name.clone() });
+            if stream.edition.is_some() && !held(stream.edition.clone()) {
+                return Err(StoreError::malformed_stream(stream.clone()));
             }
         }
     }
@@ -2821,45 +2597,7 @@ impl Broken {
                     return Err(StoreError::discontinuous(stream, due, found));
                 }
             }
-            Bug::ImportInRowOrder => {
-                let mut seen: Vec<Cover> = Vec::new();
-                for (stream, page) in rows.iter().filter_map(page_row) {
-                    if let Some(parent) = fork_parent(page) {
-                        let parent = Cover {
-                            edition: Some(parent.to_string()),
-                            ..stream.clone()
-                        };
-                        if !seen.contains(&parent) {
-                            return Err(StoreError::edition_not_forked(parent));
-                        }
-                    }
-                    seen.push(stream.clone());
-                }
-            }
             Bug::ImportRecordsNeedTheirEdition => records_in_editions_held(&rows)?,
-            Bug::ImportUnforkedEdition => {
-                let forked: Vec<Cover> = (rows.iter().filter_map(page_row))
-                    .filter(|(_, p)| is_fork(p))
-                    .map(|(s, _)| s.clone())
-                    .collect();
-                rows.retain(|r| {
-                    page_row(r).is_none_or(|(s, _)| s.edition.is_none() || forked.contains(s))
-                });
-            }
-            Bug::ImportAfterEnd => {
-                let ends: Vec<(Cover, u64)> = (rows.iter().filter_map(page_row))
-                    .filter(|(_, p)| is_ended(p))
-                    .map(|(s, p)| (s.clone(), p.plain_sequence()))
-                    .collect();
-                rows.retain(|r| {
-                    page_row(r).is_none_or(|(s, p)| {
-                        angzarr_ports::tombstone::is(p)
-                            || !ends
-                                .iter()
-                                .any(|(e, at)| e == s && p.plain_sequence() > *at)
-                    })
-                });
-            }
             Bug::ImportKeepsLastDuplicate => rows = last_of_each_key(rows),
             Bug::ImportDropsSnapshotPastHead => {
                 let heads: Vec<(Cover, u64)> = (rows.iter().filter_map(page_row))
@@ -2919,17 +2657,6 @@ fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
         .filter(|(i, _)| keys[*i].is_none() || !keys[i + 1..].contains(&keys[*i]))
         .map(|(_, row)| row)
         .collect()
-}
-
-/// The parent edition a fork page names.
-fn fork_parent(page: &EventPage) -> Option<&str> {
-    use angzarr_ports::angzarr_proto::v1::{event_page, meta_event, MetaEvent};
-    match &page.body {
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(created)),
-        })) => created.parent.as_deref(),
-        _ => None,
-    }
 }
 
 impl Import for Broken {
@@ -3035,7 +2762,6 @@ fn the_order_checks_catch_each_part_judged_ahead_of_its_place() {
     catches!(
         a_write_wrong_in_two_ways_is_refused_alike_by_every_store,
         broken,
-        LengthJudgedFirst,
         PositionsJudgedFirst,
         StateJudgedFirst,
     );
@@ -3131,7 +2857,8 @@ fn the_stream_checks_catch_a_lost_edition_and_a_wrong_order() {
     catches!(
         a_stream_is_aggregate_edition_and_root,
         broken,
-        IgnoresTheEdition
+        IgnoresTheEdition,
+        AbsentReadsMain,
     );
     catches!(
         covers_orders_main_first_then_by_edition_and_root,
@@ -3438,11 +3165,6 @@ fn the_reactor_state_checks_catch_a_state_deleted_too_little_or_too_much() {
         PurgeTakesEveryStreamsStates,
         PurgeTakesPositions,
     );
-    catches!(
-        ending_an_edition_keeps_its_reactors_positions_and_states,
-        broken,
-        EndTakesReactorStates,
-    );
 }
 
 /// Why: a state carried to another store under no reactor, twice, over
@@ -3565,18 +3287,6 @@ fn the_purge_checks_catch_what_a_purge_leaves() {
         broken,
         PurgeIsANoOp
     );
-    #[cfg(feature = "purge")]
-    catches!(
-        an_edition_purge_continues_and_repeats_like_a_mains,
-        broken,
-        PurgeIsANoOp
-    );
-    #[cfg(feature = "purge")]
-    catches!(
-        a_purge_of_an_unforked_edition_stream_removes_nothing,
-        broken,
-        PurgeUnforkedTakesMain
-    );
 }
 
 /// Why: without the `purge` feature the port is visible and must refuse
@@ -3630,7 +3340,7 @@ fn the_purge_head_checks_catch_an_unguarded_purge() {
     );
     #[cfg(feature = "purge")]
     catches!(
-        a_purge_of_a_forked_stream_is_guarded_by_its_head_as_read,
+        a_purge_is_of_one_editions_stream,
         broken,
         PurgeGuardsByMain,
         PurgeIgnoresTheHead,
@@ -3669,55 +3379,14 @@ fn the_read_unit_checks_catch_a_live_unit() {
     );
 }
 
-#[test]
-fn the_fork_checks_catch_a_store_that_breaks_the_fork_rule() {
-    catches!(
-        an_unforked_edition_stream_reads_as_main,
-        broken,
-        UnforkedReadsEmpty,
-        SnapshotFallsThrough,
-    );
-    catches!(
-        an_edition_stream_takes_only_a_fork_as_its_first_own_event,
-        broken,
-        AcceptsUnforkedInput,
-        SecondForkAccepted,
-    );
-    catches!(
-        a_forked_stream_reads_main_below_its_fork_then_its_own,
-        broken,
-        ForkSeesMainsLater,
-        SnapshotFallsThrough,
-        UnforkedReadsEmpty,
-    );
-}
-
-#[test]
-fn the_fork_point_checks_catch_a_store_that_moves_or_refuses_a_stated_fork() {
-    catches!(
-        a_fork_below_mains_head_lands_at_its_stated_sequence,
-        broken,
-        ForkOnlyAtHead,
-        ForkMovedToHead,
-        ForkSeesMainsLater,
-    );
-    catches!(
-        a_fork_above_mains_head_is_a_conflict,
-        broken,
-        ForkAboveHeadAccepted,
-    );
-}
-
 /// Why: a store that ties a handler's records to its own editions stops
-/// every handler of another store's; one that takes such a record for a fork
-/// takes events into an edition nobody made.
+/// every handler of another store's.
 #[test]
 fn the_record_checks_catch_a_store_that_ties_them_to_its_editions() {
     catches!(
         a_position_needs_no_edition_the_store_holds,
         broken,
         RecordsNeedTheirEdition,
-        AcceptsUnforkedInput,
         WaitingDropped,
     );
     catches!(
@@ -3737,79 +3406,6 @@ fn the_record_checks_catch_a_store_that_ties_them_to_its_editions() {
         ImportRecordsNeedTheirEdition,
         ImportDropsWaiting,
         ImportDropsReactorStates,
-    );
-}
-
-#[test]
-fn the_fork_from_an_edition_checks_catch_a_store_that_forks_from_main_alone() {
-    catches!(
-        a_stream_forked_from_an_edition_reads_through_its_ancestors,
-        broken,
-        ForkIgnoresParent,
-        ForkSeesMainsLater,
-    );
-    catches!(
-        a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
-        broken,
-        ForkIgnoresParent,
-        AcceptsUnforkedInput,
-    );
-}
-
-#[test]
-fn the_edition_checks_catch_a_wrong_list_or_end() {
-    catches!(
-        list_editions_derives_each_edition_from_its_fork_events,
-        broken,
-        ListsOneForkPerEdition
-    );
-    catches!(
-        ending_an_edition_appends_an_edition_ended_to_each_forked_stream,
-        broken,
-        EndWritesNothing,
-    );
-    catches!(
-        ending_an_edition_again_ends_only_what_has_not_ended,
-        broken,
-        EndCountsEveryStream,
-    );
-    catches!(
-        ending_needs_an_edition_that_exists,
-        broken,
-        EndAcceptsUnknown
-    );
-    catches!(
-        an_ended_stream_takes_no_more_events,
-        broken,
-        EndedTakesEvents,
-        EndedRefusesMarks,
-    );
-    catches!(
-        a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
-        broken,
-        ForkSeesMainsLater,
-        EndWritesNothing,
-    );
-    #[cfg(feature = "purge")]
-    catches!(
-        an_ended_stream_is_purged_and_stays_ended,
-        broken,
-        EndedRefusesPurge,
-        EndedTakesEvents,
-    );
-}
-
-#[test]
-fn the_read_unit_edition_checks_catch_a_lax_unit_and_a_wrong_fall_through() {
-    catches!(
-        a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main,
-        broken_pair,
-        ReadUnitAnyEdition
-    );
-    catches!(
-        a_read_unit_reads_a_forked_stream_through_to_main,
-        broken,
-        ReadUnitNoFallThrough
     );
 }
 
@@ -3871,19 +3467,8 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         broken,
         HandsOverPositions
     );
-    catches!(
-        every_stream_an_ended_edition_wrote_is_handed_over,
-        broken,
-        HandsOverNothing,
-        HandsOverOneStream,
-    );
     #[cfg(feature = "purge")]
-    catches!(
-        a_purge_and_an_edition_ended_are_handed_over,
-        broken,
-        HandsOverNothing,
-        HandsOverOneStream,
-    );
+    catches!(a_purge_is_handed_over, broken, HandsOverNothing);
     catches!(
         a_stream_no_longer_parked_is_handed_over,
         broken,
@@ -4046,13 +3631,6 @@ fn an_honest_broken_store_passes_every_check() {
         head_is_the_next_sequence_and_the_last_recorded_at,
         a_stream_is_aggregate_edition_and_root,
         covers_orders_main_first_then_by_edition_and_root,
-        an_unforked_edition_stream_reads_as_main,
-        an_edition_stream_takes_only_a_fork_as_its_first_own_event,
-        a_forked_stream_reads_main_below_its_fork_then_its_own,
-        a_fork_below_mains_head_lands_at_its_stated_sequence,
-        a_fork_above_mains_head_is_a_conflict,
-        a_stream_forked_from_an_edition_reads_through_its_ancestors,
-        a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
         find_command_finds_a_commands_events_on_its_stream,
         find_command_finds_a_retried_facts_events_by_its_id,
         find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
@@ -4064,14 +3642,8 @@ fn an_honest_broken_store_passes_every_check() {
         positions_are_per_handler_and_per_stream,
         a_mark_lands_only_over_the_position_it_expects,
         a_writes_marks_are_its_owners_positions,
-        list_editions_derives_each_edition_from_its_fork_events,
-        ending_an_edition_appends_an_edition_ended_to_each_forked_stream,
-        ending_an_edition_again_ends_only_what_has_not_ended,
-        ending_needs_an_edition_that_exists,
-        an_ended_stream_takes_no_more_events,
         a_position_needs_no_edition_the_store_holds,
-        a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
-        a_read_unit_reads_a_forked_stream_through_to_main,
+        a_read_unit_reads_a_stream_by_its_whole_key,
         a_change_token_changes_when_its_own_store_commits,
         read_until_time_is_the_prefix_recorded_by_then,
         list_streams_is_every_aggregates_covers_in_order,
@@ -4105,20 +3677,16 @@ fn an_honest_broken_store_passes_every_check() {
         a_purge_at_a_stale_head_is_a_conflict_and_removes_nothing,
         a_purge_of_an_absent_stream_is_at_zero,
         a_purge_never_takes_the_positions_on_its_stream,
-        a_purge_of_a_forked_stream_is_guarded_by_its_head_as_read,
-        a_purge_of_an_unforked_edition_stream_removes_nothing,
-        an_edition_purge_continues_and_repeats_like_a_mains,
+        a_purge_is_of_one_editions_stream,
         a_second_purge_keeps_the_first_tombstone,
         a_handlers_record_outlives_a_purge_until_forgotten,
         a_purge_removes_the_dead_letters_about_its_stream,
-        an_ended_stream_is_purged_and_stays_ended,
     );
     passes!(broken_pair;
         export_is_one_moment_while_a_writer_writes,
         two_writers_racing_on_one_stream_land_one,
         a_read_unit_sees_the_store_as_it_began,
         a_read_unit_heads_and_snapshots_as_it_began,
-        a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main,
         a_change_token_changes_when_another_handle_commits,
     );
     #[cfg(feature = "purge")]
@@ -4154,7 +3722,6 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
         a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
-        a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
         an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
         an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
     );
@@ -4176,9 +3743,9 @@ fn the_one_handle_read_unit_checks_catch_a_live_unit() {
         ReadUnitSnapshotIsLive,
     );
     catches!(
-        a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main_through_one_handle,
+        a_read_unit_reads_a_stream_by_its_whole_key,
         broken,
-        ReadUnitAnyEdition
+        ReadUnitAbsentReadsMain,
     );
     #[cfg(feature = "purge")]
     catches!(
@@ -4229,7 +3796,6 @@ fn the_shared_handles_checks_catch_handles_that_share_nothing() {
         a_commit_through_another_handle_wakes_a_wait,
         a_read_unit_sees_the_store_as_it_began,
         a_read_unit_heads_and_snapshots_as_it_began,
-        a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main,
         export_is_one_moment_while_a_writer_writes,
     );
     #[cfg(feature = "purge")]
@@ -5046,11 +4612,6 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         ClaimUnchecked,
     );
     catches!(
-        a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
-        broken,
-        ReplayDropped,
-    );
-    catches!(
         an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
         broken,
         LandsTwice,
@@ -5178,7 +4739,7 @@ fn the_export_order_check_catches_streams_by_root_and_pages_reversed() {
 }
 
 #[test]
-fn the_edition_export_check_catches_mains_pages_under_the_fork() {
+fn the_edition_export_check_catches_mains_pages_under_an_editions() {
     catches!(
         export_of_an_edition_stream_holds_only_its_own_rows,
         broken,
@@ -5314,25 +4875,6 @@ fn the_tombstone_hole_check_catches_any_hole_above_it() {
 }
 
 #[test]
-fn the_parent_first_check_catches_forks_judged_in_row_order() {
-    catches!(
-        an_import_lands_a_child_edition_before_its_parent_in_row_order,
-        broken,
-        ImportInRowOrder,
-    );
-}
-
-#[test]
-fn the_edition_rules_check_catches_an_unforked_stream_or_events_after_an_end() {
-    catches!(
-        an_import_refuses_an_unforked_edition_stream_or_an_event_after_its_end,
-        broken,
-        ImportUnforkedEdition,
-        ImportAfterEnd,
-    );
-}
-
-#[test]
 fn the_imported_rows_checks_catch_rows_dropped() {
     catches!(
         an_imported_position_reads_back_and_a_handler_resumes_from_it,
@@ -5387,7 +4929,6 @@ fn section_checks(source: &str, name: &str) -> Vec<String> {
 const SUITE_HELPERS: &[&str] = &[
     "append",
     "put",
-    "fork",
     "put_snapshot",
     "put_outbox",
     "put_dead_letters",

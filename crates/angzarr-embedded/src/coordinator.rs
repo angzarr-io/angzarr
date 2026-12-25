@@ -14,8 +14,7 @@
 //!    compatible with the registered one,
 //!    [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable), and that
 //!    its state restores (the registry's check), below
-//!    the head, then the events after it), refuse an input to an edition
-//!    stream not forked there (the not-forked rule, decision 14.107),
+//!    the head, then the events after it),
 //!    **then** look the command id up (the store's `find_command`), and
 //!    [`admit`] the input (deduplication by the events found, a marked
 //!    `(root)` on its own stream). Events found are answered
@@ -52,7 +51,6 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::Deadline;
 
-use angzarr_coordinator_base::store;
 use angzarr_ports::Message;
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
@@ -115,25 +113,6 @@ pub(crate) struct History {
 }
 
 impl History {
-    /// Whether `stream`, as this history of it reads, is forked into its
-    /// edition (decisions 14.32 and 14.107), as the store's per-stream forks
-    /// say: main always is; an edition stream is once it holds its fork
-    /// ([`angzarr_ports::is_fork`]), read here, or a snapshot, which never
-    /// falls through to main. An edition stream never forked reads as
-    /// main's, with neither.
-    pub(crate) fn forked_in(&self, stream: &Cover) -> bool {
-        stream.edition.is_none()
-            || self.snapshot.is_some()
-            || self.pages.iter().any(angzarr_ports::is_fork)
-    }
-
-    /// Whether this history's stream has ended: its `EditionEnded` read
-    /// (decision 14.129). Nothing is written after it, so it is among the
-    /// pages past any snapshot.
-    pub(crate) fn ended(&self) -> bool {
-        self.pages.iter().any(angzarr_ports::is_ended)
-    }
-
     /// This history, its pages as `stream`'s aggregate's upcast port
     /// answers them (decision 14.39): what every reader of the stream is
     /// handed, a sidecar's answer awaited. A history upcast already is
@@ -255,8 +234,7 @@ pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure
     Failure::Kernel(KernelError::Router(error))
 }
 
-/// Step 3 over `port`: load the stream, refuse an input to an edition
-/// stream not forked there ([`not_forked`]), look the command up, and
+/// Step 3 over `port`: load the stream, look the command up, and
 /// [`admit`] it.
 pub(crate) async fn deduplicate<S: Store>(
     port: &mut StorePort<'_, S>,
@@ -266,12 +244,6 @@ pub(crate) async fn deduplicate<S: Store>(
     let loaded = read(port, registry, &command)
         .await
         .map_err(Failure::Kernel)?;
-    if !loaded.history.forked_in(command.cover()) {
-        return Err(not_forked(&command));
-    }
-    if loaded.history.ended() {
-        return Err(edition_refused(&command, AngzarrReason::EditionEnded));
-    }
     let recorded = port
         .find_command(command.cover(), command.command_id())
         .await
@@ -289,30 +261,6 @@ pub(crate) async fn deduplicate<S: Store>(
         }),
         Admitted::Dispatch => Ok(Deduplicated::Novel(Box::new(Novel { command, loaded }))),
     }
-}
-
-/// An input (a client's or a policy's, a command or a fact) to `command`'s
-/// stream, in an edition it is not forked into: the not-forked rule
-/// (decision 14.107; docs/design/edition-meta-events.md §2), refused before
-/// business code, FAILED_PRECONDITION `ANGZARR_REASON_EDITION_NOT_FORKED`,
-/// naming the stream and the edition, and nothing is written. The caller
-/// forks the stream; nothing propagates. It is the framework's key, never a
-/// typed refusal, so a policy's reaction so refused is dead-lettered and
-/// never reaches its HandleRefusal.
-fn not_forked(command: &Identified) -> Failure<Rejected> {
-    edition_refused(command, AngzarrReason::EditionNotForked)
-}
-
-/// An input to `command`'s stream refused for its edition under `reason`
-/// (FAILED_PRECONDITION), naming the stream and, apart, the edition: not forked
-/// ([`not_forked`]), or ended (`ANGZARR_REASON_EDITION_ENDED`, decision
-/// 14.129; the owner's ruling Q4, checked per stream), before business code
-/// either way, and nothing written.
-fn edition_refused(command: &Identified, reason: AngzarrReason) -> Failure<Rejected> {
-    Failure::Kernel(KernelError::Router(store::edition_refused(
-        reason,
-        command.cover(),
-    )))
 }
 
 /// What admission decided.
@@ -904,8 +852,8 @@ pub(crate) fn handle_request(
     now: Timestamp,
 ) -> Request {
     let identified = &command.command;
-    // Business code is handed the event arm only: a meta-event (an
-    // edition's EditionCreated) is the system layer's, never the router's.
+    // Business code is handed the event arm only: a meta-event
+    // is the system layer's, never the router's.
     // The head still counts it.
     let pages = (upcast.iter())
         .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))

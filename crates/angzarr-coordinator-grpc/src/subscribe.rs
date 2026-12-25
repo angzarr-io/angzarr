@@ -19,7 +19,7 @@ use std::time::Duration;
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
 use angzarr_ports::{CommitNotify, Follower, MaybeSend, MaybeSync, Time, Touched};
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, DistributedReason, SubscribeRequest,
@@ -92,8 +92,8 @@ type Sender = mpsc::Sender<Result<EventBook, Status>>;
 type Room<'a> = mpsc::Permit<'a, Result<EventBook, Status>>;
 
 /// A `StreamFrom`'s cover, validated as the reads engine validates a
-/// stream's (before any store call): an aggregate, a root of 16 bytes, an
-/// edition that is unset or named.
+/// stream's (before any store call): an aggregate, a root of 16 bytes, no
+/// edition.
 pub(crate) fn followed_cover(cover: Option<Cover>) -> Result<Cover, Invalid> {
     let cover = cover.unwrap_or_default();
     if cover.aggregate.is_empty() {
@@ -103,9 +103,7 @@ pub(crate) fn followed_cover(cover: Option<Cover>) -> Result<Cover, Invalid> {
         Some(root) if Uuid::try_from(root).is_ok() => {}
         _ => return Err(Invalid::BadRoot),
     }
-    if cover.edition.as_deref() == Some("") {
-        return Err(Invalid::EmptyEdition);
-    }
+    Invalid::known_edition(&cover)?;
     Ok(cover)
 }
 
@@ -117,75 +115,31 @@ pub(crate) fn followed_cover(cover: Option<Cover>) -> Result<Cover, Invalid> {
 pub(crate) const WINDOW: u64 = angzarr_reads::Limits::DEFAULT.max_pages as u64;
 
 /// What a subscription is sent the commits of: one stream, or every stream of
-/// one aggregate on its timelines.
+/// one aggregate.
 #[derive(Debug, PartialEq)]
 enum Target {
     Stream(Cover),
-    Aggregate {
-        aggregate: String,
-        timeline: Timeline,
-    },
-}
-
-/// The timelines an aggregate subscription reads (decision 14.142).
-#[derive(Debug, PartialEq)]
-enum Timeline {
-    /// Every edition, main and each named one, an edition forked after the
-    /// subscription opened included: each stream under its own cover.
-    Every,
-    /// One edition's (`None`: main's).
-    One(Option<String>),
-}
-
-impl Timeline {
-    /// Whether `cover`'s stream is on these timelines.
-    fn holds(&self, cover: &Cover) -> bool {
-        match self {
-            Timeline::Every => true,
-            Timeline::One(edition) => cover.edition == *edition,
-        }
-    }
+    Aggregate(String),
 }
 
 impl Target {
-    /// An `AggregateFrom`'s: its aggregate (required) on its timelines: every
-    /// edition with no `OneEdition`, else that one's (a name unset is main, a
-    /// set name non-empty).
+    /// An `AggregateFrom`'s: its aggregate (required), no edition named.
     fn aggregate(from: AggregateFrom) -> Result<Target, Invalid> {
         if from.aggregate.is_empty() {
             return Err(Invalid::NoAggregate);
         }
-        let timeline = match from.edition {
-            None => Timeline::Every,
-            Some(one) => Timeline::One(one.name),
-        };
-        if timeline == Timeline::One(Some(String::new())) {
-            return Err(Invalid::EmptyEdition);
-        }
-        Ok(Target::Aggregate {
-            aggregate: from.aggregate,
-            timeline,
-        })
+        Invalid::known_edition(&Cover {
+            edition: from.edition.and_then(|one| one.name),
+            ..Cover::default()
+        })?;
+        Ok(Target::Aggregate(from.aggregate))
     }
 
-    /// The stream a commit to `written` may be one to for this subscription:
-    /// `written` itself, on its timelines; and the one stream named in an
-    /// edition for a commit to its root in main, as which it reads until it is
-    /// forked there.
-    fn stream_of(&self, written: &Cover) -> Option<Cover> {
+    /// Whether a commit to `written` is one for this subscription.
+    fn holds(&self, written: &Cover) -> bool {
         match self {
-            Target::Stream(named) => {
-                let root = (&named.aggregate, &named.root) == (&written.aggregate, &written.root);
-                let read = written.edition.is_none() || written.edition == named.edition;
-                (root && read).then(|| named.clone())
-            }
-            Target::Aggregate {
-                aggregate,
-                timeline,
-            } => {
-                let on = *aggregate == written.aggregate && timeline.holds(written);
-                on.then(|| written.clone())
-            }
+            Target::Stream(named) => named == written,
+            Target::Aggregate(aggregate) => *aggregate == written.aggregate,
         }
     }
 
@@ -193,29 +147,13 @@ impl Target {
     fn named(&self) -> &[Cover] {
         match self {
             Target::Stream(named) => from_ref(named),
-            Target::Aggregate { .. } => &[],
-        }
-    }
-
-    /// The edition the subscription names, by the cover a refusal of it names.
-    fn edition(&self) -> Option<Cover> {
-        match self {
-            Target::Stream(named) => named.edition.is_some().then(|| named.clone()),
-            Target::Aggregate {
-                aggregate,
-                timeline: Timeline::One(Some(edition)),
-            } => Some(Cover {
-                aggregate: aggregate.clone(),
-                root: None,
-                edition: Some(edition.clone()),
-            }),
-            Target::Aggregate { .. } => None,
+            Target::Aggregate(_) => &[],
         }
     }
 }
 
 /// The read of `stream`'s events in `span`.
-fn read_of(stream: &Cover, span: &Range<u64>) -> Query {
+fn read_of(stream: &Cover, span: Range<u64>) -> Query {
     Query {
         cover: stream.clone(),
         select: Select::Range {
@@ -234,11 +172,6 @@ fn unreadable(stream: &Cover, head: u64) -> EventBook {
         next_sequence: Some(Sequence::at(head)),
         ..EventBook::default()
     }
-}
-
-/// Every page of `books`, in order.
-fn pages(books: &[EventBook]) -> impl Iterator<Item = &EventPage> {
-    books.iter().flat_map(|book| &book.pages)
 }
 
 /// How a subscription ends: its subscriber left, or it is told why.
@@ -330,17 +263,17 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     async fn follow(&self, target: &Target, mut commits: Follower) -> Ending {
         loop {
             for told in commits.next().await {
-                let Some(stream) = target.stream_of(&told.stream) else {
+                if !target.holds(&told.stream) {
                     continue;
-                };
-                if let Err(ending) = self.deliver(target, &stream, told).await {
+                }
+                if let Err(ending) = self.deliver(target, told).await {
                     return ending;
                 }
             }
         }
     }
 
-    /// The events `told` says were written to `stream`, a [`WINDOW`] read and
+    /// The events `told` says were written to its stream, a [`WINDOW`] read and
     /// sent at a time, the next read made only once the last is in the
     /// subscriber's buffer: one that takes nothing holds the subscription at one
     /// read.
@@ -349,11 +282,12 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     /// can wait long for room. So the caller is judged again before each is
     /// sent, once there is room for it. Of a stream it may not have then, it is
     /// sent no more.
-    async fn deliver(&self, target: &Target, stream: &Cover, told: Touched) -> Result<(), Ending> {
+    async fn deliver(&self, target: &Target, told: Touched) -> Result<(), Ending> {
+        let stream = &told.stream;
         let mut from = told.from;
         while from < told.head && self.may_have(target, stream)? {
             let to = from.saturating_add(WINDOW).min(told.head);
-            let books = match self.written(stream, &told.stream, from..to).await {
+            let books = match self.reads.events(&read_of(stream, from..to)).await {
                 Err(ReadError::Upcast(_)) => {
                     let untold = unreadable(stream, told.head);
                     return self.send(target, stream, untold).await.map(drop);
@@ -368,33 +302,6 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
             from = to;
         }
         Ok(())
-    }
-
-    /// The events of `stream` a commit to `told` wrote in `span`. Where the two
-    /// differ, `stream` is an edition's and `told` is main's of the same root:
-    /// they are one until `stream` is forked, and then have events of their own
-    /// at the same sequences, of which this commit wrote main's alone.
-    async fn written(
-        &self,
-        stream: &Cover,
-        told: &Cover,
-        span: Range<u64>,
-    ) -> Result<Vec<EventBook>, ReadError> {
-        let own = self.reads.events(&read_of(stream, &span)).await;
-        if stream == told {
-            return own;
-        }
-        let mains = self.reads.events(&read_of(told, &span)).await;
-        let one = match (&own, &mains) {
-            (Ok(own), Ok(mains)) => pages(own).eq(pages(mains)),
-            (Ok(_), Err(ReadError::Upcast(_))) | (Err(ReadError::Upcast(_)), Ok(_)) => false,
-            _ => return own.and(mains),
-        };
-        if one {
-            own
-        } else {
-            Ok(Vec::new())
-        }
     }
 
     /// `book`, of `stream`, sent if the caller may have it now; whether it may.
@@ -413,7 +320,7 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     /// not have it.
     fn may_have(&self, target: &Target, stream: &Cover) -> Result<bool, Ending> {
         match target {
-            Target::Aggregate { .. } => Ok(self.session.may_see(ReadOp::Subscribe, stream)),
+            Target::Aggregate(_) => Ok(self.session.may_see(ReadOp::Subscribe, stream)),
             Target::Stream(_) => {
                 let may = self.session.may_read(ReadOp::Subscribe, from_ref(stream));
                 may.map_err(|refused| Ending::told(&refused))
@@ -475,16 +382,6 @@ async fn serve<C: Sync, R: Follows, G: Gate>(
     if let Ending::Told(status) = ending {
         subscriber.end(status);
     }
-}
-
-/// The edition `asked` names is one some stream is forked into, or the
-/// call is NOT_FOUND (C-0831), as a read in it answers.
-async fn known_edition<R: Follows>(reads: &R, asked: Cover) -> Result<(), ReadError> {
-    let edition = asked.edition.as_deref().unwrap_or_default();
-    if reads.edition_known(edition).await? {
-        return Ok(());
-    }
-    Err(angzarr_ports::StoreError::unknown_edition(asked).into())
 }
 
 /// The served half of a subscription, on a task of its own handed to the
@@ -554,12 +451,7 @@ where
         // no refusal (nothing is audited).
         let may = session.may_read(ReadOp::Subscribe, target.named());
         let followed = if may.map_err(|refused| status_of(&refused))? {
-            let reads = self.coordinator.reads();
-            if let Some(asked) = target.edition() {
-                let known = known_edition(reads, asked).await;
-                known.map_err(|failure| status_of(&failure))?;
-            }
-            Some((target, reads.follow()))
+            Some((target, self.coordinator.reads().follow()))
         } else {
             None
         };

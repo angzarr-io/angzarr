@@ -9,7 +9,7 @@ use prost::{Message, Name};
 use prost_types::Timestamp;
 
 use super::aggregate::{Aggregate, State};
-use super::check::Malformed;
+use super::check::{known_edition, Malformed};
 use super::error::{unreadable, KernelError, PayloadError, ReplayError};
 use super::payload::{pack, type_name, Payload};
 use super::registry::Registry;
@@ -212,7 +212,7 @@ pub struct Stream<D: Aggregate> {
     base: D::State,
     events: Vec<Envelope<D::Event>>,
     /// The next event's sequence (the head): one past the last stored
-    /// event folded, a framework meta-event (an edition stream's fork)
+    /// event folded, a framework meta-event
     /// included, which holds a sequence and is no event.
     next: u64,
     state: D::State,
@@ -222,7 +222,7 @@ pub struct Stream<D: Aggregate> {
 
 impl<D: Aggregate> Stream<D> {
     /// An empty `D` stream: `root` in `edition` (`None`: main). Refuses a
-    /// root that is not 16 bytes and a set empty edition, as [`check`](super::check)
+    /// root that is not 16 bytes and a named edition, as [`check`](super::check)
     /// would.
     pub fn new(root: Uuid, edition: Option<String>) -> Result<Stream<D>, Malformed> {
         if !root.is_well_formed() {
@@ -230,14 +230,13 @@ impl<D: Aggregate> Stream<D> {
                 len: root.value.len(),
             });
         }
-        if edition.as_deref() == Some("") {
-            return Err(Malformed::EmptyEdition);
-        }
-        Ok(Stream::empty(Cover {
+        let cover = Cover {
             aggregate: D::NAME.to_string(),
             root: Some(root),
             edition,
-        }))
+        };
+        known_edition(&cover)?;
+        Ok(Stream::empty(cover))
     }
 
     fn empty(cover: Cover) -> Stream<D> {
@@ -281,7 +280,7 @@ impl<D: Aggregate> Stream<D> {
 
     /// Fold `pages`, as the aggregate's upcast port answered them, onto
     /// the end of the stream, each checked as [`Stream::replay`] says. A
-    /// framework meta-event (an edition stream's fork) holds its sequence
+    /// framework meta-event holds its sequence
     /// and is never folded: business code never sees one (decision 14.106).
     fn fold(&mut self, pages: &[EventPage], registry: &Registry) -> Result<(), KernelError> {
         Self::registered(registry)?;
@@ -537,7 +536,7 @@ impl<D: Aggregate> Stream<D> {
     }
 
     /// The number of stored pages, which is also the next event's sequence
-    /// (the head): the events, and an edition stream's fork.
+    /// (the head): the events, and any meta-event.
     pub fn len(&self) -> u64 {
         self.next
     }

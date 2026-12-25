@@ -19,9 +19,6 @@ pub trait Queries: Served + MaybeSend + MaybeSync {
         &'a self,
         aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>>;
-
-    /// Whether some stream is forked into edition `name`.
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>>;
 }
 
 /// A [`Reads`] engine and who may reach which aggregate through it.
@@ -58,12 +55,6 @@ impl<S: ReadPorts + MaybeSend + MaybeSync> Queries for ServedReads<S> {
         aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         Box::pin(async move { self.reads.list_streams(aggregate).await })
-    }
-
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        Box::pin(async move {
-            Ok(angzarr_ports::EditionKnown::edition_known(self.reads.store(), name).await?)
-        })
     }
 }
 

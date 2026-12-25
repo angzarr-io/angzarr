@@ -9,7 +9,7 @@ use angzarr_ports::faulty::Fault;
 use angzarr_ports::{Position, StoreError, Waiting};
 use angzarr_proto::v1::Cover;
 
-use super::fixture::{event, ledger, now, Broker, Does, World, UNREAD};
+use super::fixture::{ledger, now, Broker, Does, World, UNREAD};
 use super::Answer;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -269,24 +269,6 @@ fn a_carried_event_does_not_end_a_stream_told_of_further() {
     drop(gate);
     world.run();
     assert_eq!(world.ledger.books_of(1).concat(), [0, 1]);
-    assert_eq!(broker.unanswered(), []);
-}
-
-/// Why: an edition's stream reads its parent's events below its fork. A
-/// message that carries one of those must not have it handed as the edition's:
-/// at position 0 only the store says where the edition begins.
-#[test]
-fn an_event_carried_from_below_an_editions_fork_is_not_handed() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    world.disk.commit(1, 3);
-    let stream = super::tests::forked(world.disk.plain(), 1, 1);
-    world.disk.commit_to(&stream, 1);
-    let hub = world.start_fed(1);
-    let _attached = world.attach(&hub, &broker);
-    broker.send(&stream, 0, Some(event(0)));
-    world.run();
-    assert_eq!(world.ledger.books(), [(stream, vec![2])]);
     assert_eq!(broker.unanswered(), []);
 }
 

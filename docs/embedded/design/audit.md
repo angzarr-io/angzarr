@@ -145,8 +145,7 @@ Input ─check──▶ Checked ─identify──▶ Identified ─load, dedupli
 2. **Identify** (`Checked::identify`): the input's id, correlation,
    causation.
 3. **Load, then admit** (`deduplicate`): the snapshot and events are
-   loaded **first**, and an input to an edition stream not forked there is
-   refused (`ANGZARR_REASON_EDITION_NOT_FORKED`); then the command id is
+   loaded **first**; then the command id is
    looked up (`find_command`) and the kernel admits the input (decision
    14.42; the router admits nothing): deduplication by the events found
    (they are the answer).
@@ -208,7 +207,7 @@ only whether `cover.aggregate` is registered (here or remote).
 
 **Malformed**, in the order tried (the first that applies is the answer):
 no cover; an unregistered aggregate; no root; a root that is not 16 bytes; a
-set empty edition; no page; no provenance (a page with no provenance arm
+set edition, whatever its name (`malformed-unknown-edition`); no page; no provenance (a page with no provenance arm
 is INVALID_ARGUMENT); no payload; a set id or correlation that is not 16
 bytes; a produced input whose cause cannot derive an id (`BadCause`: no
 cause, no stream or sequence, an empty edition or component); a produced
@@ -523,8 +522,7 @@ root's.
 **Business dispatch is angzarr-router's**, implemented once for every
 runtime: handlers, the fold and typed refusals. The kernel keeps the check,
 identification, upcasting, admission, the conflict modes, the declared
-refusal check, snapshots, a policy's output checks, the store reads and writes, positions, resume and
-the edition-not-forked refusal.
+refusal check, snapshots, a policy's output checks, the store reads and writes, positions and resume.
 
 **An aggregate is a router table.** `Registry::register` builds angzarr-router's
 `AggregateDispatch` over `D::State`: it folds each event, upcast by the kernel
@@ -694,15 +692,13 @@ a refusal reaching a fact is INTERNAL
 handler's bug, a retryable failure at its retries, a race at its cap,
 ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and retries; a policy's
 fact that fails holds the policy's position at its trigger, whatever
-its failure setting, so it is sent again. Two exceptions: a policy's
+its failure setting, so it is sent again. One exception: a policy's
 fact its destination refuses as the policy's bad output (INVALID_ARGUMENT
 as malformed, or `ANGZARR_REASON_NO_FACT_HANDLER`, no type it takes) is
 the policy's bug, its trigger dead-lettered as rejected_events with the
 destination's reason and its position following its failure setting
 (decision 14.163; a relayed entry's outbox entry cleared), the fact itself
-in no letter (C-1068, C-1076); and a policy's fact refused
-because its stream's edition ended (`ANGZARR_REASON_EDITION_ENDED`) is
-skipped and the policy moves on.
+in no letter (C-1068, C-1076).
 
 **Business output is payloads only.** The kernel builds the pages: their
 sequences and their `EventMeta` (angzarr-router's `CommandContext::event_meta`,
@@ -741,8 +737,7 @@ required fields outside their `Option`s (`causation()`, the generated
 `v1::event_meta::Causation`; `command_id()`, its id on either arm;
 `fact()`, a fact's origin; `correlation_id()`, `recorded_at()`,
 `rules_version()`), its payload decoded. A stored page whose meta lacks
-one is `ReplayError::IncompleteMeta`. A page holding a meta-event (an
-edition's creation) is the stream's, never an aggregate event: it is counted
+one is `ReplayError::IncompleteMeta`. A page holding a meta-event is the stream's, never an aggregate event: it is counted
 in the stream's length and folded by no aggregate.
 
 ## Rules versions
@@ -832,7 +827,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   and the call fails, so `resume` sends it again (decision 14.120); a fact
   its destination refuses as the policy's bad output is the policy's bug,
   its trigger dead-lettered and its position following its failure
-  setting, and a fact refused because its edition ended is skipped. Any other bug (a malformed
+  setting. Any other bug (a malformed
   reaction) writes nothing more: the
   position stays where the last committed step put it, and `resume` runs
   the step again. A store failure at a step's target that a retry may
@@ -853,9 +848,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   policy. A policy that does not translate answers a
   bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and its trigger is
   dead-lettered, `rejected_events`, whose replay runs the whole step again.
-  The target recorded nothing. A reaction
-  the framework refuses (its edition stream not forked) is dead-lettered
-  and never translated.
+  The target recorded nothing.
 - **Resumed by position.** A policy's position on a source stream is the
   next sequence it has yet to handle, in angzarr-ports' `PositionStore`:
   its record of what it processed (`Processed`), which a purge never
@@ -894,8 +887,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   the step fails and the policy's position holds the trigger, so it is
   translated and sent again (decision 14.120), but for one its source
   refuses as the policy's bad output (an empty payload, no type it takes:
-  the policy's bug, its trigger dead-lettered, C-1076) and one refused
-  because its stream's edition ended, which is skipped.
+  the policy's bug, its trigger dead-lettered, C-1076).
 - <a id="a-policys-bug-and-its-position"></a>**An event handler's failure
   and its position** are a setting (decision 14.163), each handler's own:
   `Settings::on_handler_failure(OnHandlerFailure)` and
@@ -1025,7 +1017,7 @@ host gives the tasks a place to run (`Spawn`) and the time (`Time`).
   happens (`Report::Failed`).
 - **An event the store misses holds its stream** as a failure does: a sequence
   is never skipped. A purged stream is handed its tombstone, an event at the
-  next sequence; a fork page is never handed, though its sequence counts.
+  next sequence.
 - **A policy's or a reactor's event is a step through the outbox:**
   the kernel reacts, routes and stamps the outputs, writes them to the outbox
   with the position in one write, sends
@@ -1163,38 +1155,14 @@ stream never mixes two moments), `Watch` (a change token: equal tokens
 from one handle mean nothing was committed between), `ReadUntilTime`,
 `ListStreams`, `Processed` (one handler's record,
 its positions per stream, which a purge never touches: what a driver
-compares with the store's listing to find a stream gone), `Editions`,
+compares with the store's listing to find a stream gone),
 `DeadLetterStore` and the `Outbox`.
 
-**Editions** are per-stream forks, forked explicitly only (decisions 14.32,
-14.106 and 14.107). A stream is forked into an edition by a write whose
-first page is the framework's meta-event `EditionCreated`
-(`MetaEvent.created`, an empty message: the fork names nothing, and main
-has no concept of forks); an edition stream never forked reads as main's.
-The kernel reads the fork off the stream step 3 loads, and refuses every
-input to an unforked edition stream, a client's or a reaction's, before
-business code (`ANGZARR_REASON_EDITION_NOT_FORKED`, FAILED_PRECONDITION):
-a client is answered, a policy's command is dead-lettered and never
-translated, a policy's fact holds its position. The kernel never forks.
-An edition is ended, never removed (decision 14.129):
-`Kernel::end_edition(store, name, sampled)` appends one `EditionEnded`
-to every stream forked in it not yet ended, through the store's
-`Editions::end_edition`, stamped at the call's instant with its id as
-the correlation; it is idempotent per stream, answers how many streams
-it ended, retries a retryable store failure within the call under the
-kernel's backoff up to its retry cap (then answers it), and answers a
-missing name or an edition never forked at once. Main is never touched
-and no policy is called for the ending. The host's application ends one
-the same way (`App::end_edition`, `App::end_edition_in` for a keyed
-store). A later input to an ended
-stream, a client's or a reaction's, is refused before business code
-(FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`, naming the stream
-and the edition; C-1066), read off the `EditionEnded` step 3 loads, as
-the not-forked rule is: a client is answered, a policy's command is
-dead-lettered and never translated, and a policy's fact so refused is
-skipped and its position moves on. The store refuses a write to an ended
-stream too (`StoreError::EditionEnded`), for one that ends between the
-load and the write.
+**An edition's name** has its place in every address and store key, and no
+edition exists: an input, a read or a subscription that names one is refused
+as malformed, INVALID_ARGUMENT, before anything is read or recorded
+(rulings 258, 261 to 266). A store reads a stream by its whole key: what it
+holds under an edition's name is a stream of its own.
 
 On SQLite (angzarr-store-sqlite) a write is one `BEGIN IMMEDIATE`, begun
 and committed inside the call; the file is kept in WAL, so a reader waits
@@ -1209,10 +1177,7 @@ outbox sequence and no order across streams (owner ruling 2026-10-31). A
 write that appends no events (a policy's step) orders its entries on its
 trigger's stream, at the triggering event's sequence (owner ruling
 2026-10-31 on angzarr-ports' FLAG(O7)); one with neither events nor
-positions keeps them under no stream, at 0. An edition stream there is
-forked by its `EditionCreated` page as its first own event and reads main
-below the fork; the edition administration (the `Editions` port) is not
-implemented.
+positions keeps them under no stream, at 0.
 
 ## Snapshots
 
@@ -1334,7 +1299,7 @@ its stream, the mode, the expected sequence, the head and the pairs matched
 is logged under `angzarr_embedded::fact` at each failure, naming its
 stream, its type, its `fact_id` and the reason: a client's fact its sender
 retries (C-0492, C-0786), a policy's fact held and sent again (C-0977,
-C-1051), and one refused because its edition ended, skipped (C-1067). A
+C-1051). A
 store write refused for contention (`StoreError::Conflict` on an append,
 `StoreError::PositionMoved` on a reader's mark,
 `StoreError::ReactorStateMoved` on a reactor's state: another process or call
@@ -1438,7 +1403,6 @@ type itself:
 | what a command declares | `v1::CommandDescriptor { type_name, refuses, conflict: ConflictMode }`; an event's commuting types, `v1::EventDescriptor.commutes_with` |
 | a state's type | `v1::StateDescriptor { type_name }` |
 | an event, stored | `v1::EventPage { sequence, meta: EventMeta, body: event: Any \| meta_event: MetaEvent }` |
-| an edition's fork | `v1::MetaEvent { created: EditionCreated {} }`, the fork's first page |
 | an event's metadata | `v1::EventMeta { oneof causation { command: CommandCause, fact: FactCause }, correlation_id, recorded_at, rules_version }` |
 | every id | `v1::Uuid` (16 bytes); text through `ids` at the boundary |
 | derived ids | `ids::{compute_root, reaction_id, external_fact_id, external_fact_correlation}` |
@@ -1488,9 +1452,6 @@ impl Kernel {                                        // owned: cloned into a tas
         sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
     pub async fn record_any<S: Store>(&self, store: &S, book: ReferenceBook,
         sampled: &Sampled) -> Result<Handled, Failure<Infallible>>;
-    // end an edition through the store's Editions port, its retryable failures retried
-    pub async fn end_edition<E: Editions>(&self, store: &E, name: &str,
-        sampled: &Sampled) -> Result<u64, KernelError>;
     pub async fn resume<S: Store + Processed + ListStreams>(&self, store: &S, sampled: &Sampled)
         -> Result<Recorded, Failure<Infallible>>;
 }
@@ -1655,7 +1616,6 @@ is the reaction's own causation, for tracing.
 | Hash chaining | Not asked for. Kept possible: immutable pages, upcast on read, deterministic meta, no personal data. | A tamper-evidence requirement. |
 | Generated `State` impls | The generator is angzarr's backlog CR-1; until then a hand-written fixture stands in. | CR-1 landing. |
 | Snapshot frequency and retention configuration | The newest only, written after every step with events; the load and discard rules are specified. | Replay latency or write cost that matters. |
-| Edition administration RPCs (ForkStream, ListEditions) | They are the distributed transport's; an application forks and ends editions through its store. | An embedded transport that serves them. |
 | A `!Send` async store port | No browser store exists. | A wasm adapter over IndexedDB. |
 | Reading angzarr `EventBook`s into angzarr-embedded | angzarr-embedded writes books; nothing feeds it angzarr's. | An angzarr runtime delivering to angzarr-embedded. |
 
@@ -1720,16 +1680,12 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   otherwise, an expected sequence ahead of the head or a window past the
   cap is the mismatch; an undeclared refusal is INTERNAL
   `UNDECLARED_REFUSAL`.
-- **end_edition.test.rs**: `Kernel::end_edition` ends an edition through
-  the store and nothing else, ends an ended edition again writing
-  nothing, retries a retryable failure under the kernel's backoff, and
-  answers an empty or unknown edition at once.
 - **handle.test.rs**: the chain as committed steps. A reaction's events
   carry its derived id and its produced provenance as causation; **a refused
   reaction keeps the command's commit and is Translated, or dead-lettered**;
   **a policy's error is dead-lettered as `PolicyFailed`, by its code and
   args, and parks the stream at its trigger**; a chain deeper than its limit is
-  refused; an input to an edition never forked is refused before business
+  refused; an input that names an edition is refused before business
   code and writes nothing; a policy's target is in its source's edition;
   each step loads what the steps before it committed; **every policy on a
   source runs for each of its events, in registration order**; **a policy

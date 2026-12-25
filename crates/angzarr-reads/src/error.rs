@@ -6,6 +6,7 @@ use std::fmt;
 
 use angzarr_coordinator_base::{Code, CodedError, DiagnosticToWire, Refusal};
 use angzarr_ports::StoreError;
+use angzarr_proto::v1::Cover;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 /// A request this crate refuses, whatever the store holds.
@@ -15,8 +16,9 @@ pub enum Invalid {
     NoAggregate,
     /// The cover's root is not 16 bytes.
     BadRoot,
-    /// An edition is named and its name is empty.
-    EmptyEdition,
+    /// The cover names an edition: none is known, the empty name's included,
+    /// and the main timeline is the unset one.
+    UnknownEdition { edition: String },
     /// The request names no stream: the cover has no root.
     NoTarget,
     /// A unary read needs more than one book.
@@ -29,6 +31,18 @@ pub enum Invalid {
 }
 
 impl Invalid {
+    /// `cover` names no edition; else it is refused
+    /// ([`angzarr_coordinator_base::rules::unknown_edition`]), a read's as an
+    /// input's.
+    pub fn known_edition(cover: &Cover) -> Result<(), Invalid> {
+        match angzarr_coordinator_base::rules::unknown_edition(cover) {
+            Some(edition) => Err(Invalid::UnknownEdition {
+                edition: edition.to_string(),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// The status this refusal travels with.
     pub fn status(&self) -> Code {
         match self {
@@ -49,7 +63,7 @@ impl Diagnostic for Invalid {
         match self {
             Invalid::NoAggregate => code!("no-aggregate"),
             Invalid::BadRoot => code!("bad-root"),
-            Invalid::EmptyEdition => code!("empty-edition"),
+            Invalid::UnknownEdition { .. } => code!("unknown-edition"),
             Invalid::NoTarget => code!("no-target"),
             Invalid::TooLarge { .. } => code!("too-large"),
         }
@@ -57,9 +71,8 @@ impl Diagnostic for Invalid {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            Invalid::NoAggregate | Invalid::BadRoot | Invalid::EmptyEdition | Invalid::NoTarget => {
-                Vec::new()
-            }
+            Invalid::NoAggregate | Invalid::BadRoot | Invalid::NoTarget => Vec::new(),
+            Invalid::UnknownEdition { edition } => vec![("edition", edition.as_str().into())],
             Invalid::TooLarge {
                 books,
                 pages,
@@ -82,7 +95,7 @@ impl std::error::Error for Invalid {}
 pub enum ReadError {
     /// The request is refused.
     Invalid(Invalid),
-    /// The store failed, or names the edition unknown.
+    /// The store failed.
     Store(StoreError),
     /// The upcaster failed, as [`angzarr_coordinator_base::UpcastPages`]
     /// answers it.
@@ -154,7 +167,9 @@ pub(crate) fn samples() -> Vec<Invalid> {
     vec![
         Invalid::NoAggregate,
         Invalid::BadRoot,
-        Invalid::EmptyEdition,
+        Invalid::UnknownEdition {
+            edition: "what-if".to_string(),
+        },
         Invalid::NoTarget,
         Invalid::TooLarge {
             books: 3,

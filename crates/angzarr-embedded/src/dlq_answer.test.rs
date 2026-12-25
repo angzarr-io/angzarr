@@ -2,15 +2,14 @@
 //! letter as a StoredDeadLetter, a replay as a DeadLetterReplay.
 
 use angzarr_ports::{
-    DeadLetter, DeadLetterAt, KeptLetter, LetterId, Replay, ReplayOutcome, ReplayWarning, Uuid,
-    NO_ORIGIN,
+    DeadLetter, DeadLetterAt, KeptLetter, LetterId, Replay, ReplayOutcome, Uuid, NO_ORIGIN,
 };
 use angzarr_proto::v1::angzarr_dead_letter::{Payload, Why};
 use angzarr_proto::v1::{AngzarrDeadLetter, ComponentKind, Cover, Diagnostic, EventBook};
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::{
     dead_letter_replay, stored_dead_letter, DeadLetterEnvelope, DeadLetterReplay,
-    ReplayOutcome as WireOutcome, ReplayWarning as WireWarning, StoredDeadLetter,
+    ReplayOutcome as WireOutcome, StoredDeadLetter,
 };
 use prost::Message as _;
 use prost_types::Timestamp;
@@ -140,22 +139,14 @@ fn a_letter_about_no_stream_names_no_root() {
 /// letter's replays are: every recorded part of a replay reaches the
 /// operator, a transport's why in its own arm (the arm 14.106's amendment
 /// adds; without it a failed replay whose letter raised a transport's why
-/// again would answer no why at all), its warnings, preview and the letter
-/// holding it.
+/// again would answer no why at all).
 #[test]
 fn a_replay_answers_every_recorded_part_a_transport_why_in_its_arm() {
-    let preview = Any {
-        type_url: "type.googleapis.com/toy.Preview".to_string(),
-        value: vec![9].into(),
-    };
     let replay = Replay {
         replayed_at: at(30),
         outcome: ReplayOutcome::Pending,
         outcome_at: None,
         why: Some(Why::Transport(transport_why())),
-        warnings: vec![ReplayWarning::Resequenced],
-        preview: Some(preview.clone()),
-        held_by: Some(LetterId(5)),
     };
     let wire = DeadLetterReplay::of_replay(&replay);
     assert_eq!(wire.replayed_at, Some(at(30)));
@@ -165,15 +156,11 @@ fn a_replay_answers_every_recorded_part_a_transport_why_in_its_arm() {
         wire.why,
         Some(dead_letter_replay::Why::Transport(transport_why()))
     );
-    assert_eq!(wire.warnings, [WireWarning::Resequenced as i32]);
-    assert_eq!(wire.preview, Some(preview));
-    assert_eq!(wire.held_by, 5);
 }
 
 /// Why: each outcome keeps its own name across the wire (a replay answered
 /// APPLIED when it was DUPLICATE tells the operator the original never
-/// landed), a reason and a refusal keep their arms, and a replay held by
-/// nothing answers held_by 0.
+/// landed), and a reason and a refusal keep their arms.
 #[test]
 fn each_outcome_and_why_keeps_its_name() {
     let reason = Diagnostic {
@@ -188,8 +175,6 @@ fn each_outcome_and_why_keeps_its_name() {
     ] {
         let answered = DeadLetterReplay::of_replay(&Replay::decided(at(1), outcome));
         assert_eq!(answered.outcome, wire as i32, "{outcome:?}");
-        assert_eq!(answered.held_by, 0);
-        assert!(answered.warnings.is_empty());
     }
     let failed = Replay {
         why: Some(Why::Reason(reason.clone())),

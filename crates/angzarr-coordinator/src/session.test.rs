@@ -452,37 +452,6 @@ fn a_malformed_input_the_gate_refuses_is_permission_denied() {
     assert_eq!(sink.reasons(), ["not_owner"]);
 }
 
-/// `EndEdition` is an administration the allowlist must list. Allowed, it
-/// reaches the endpoint; refused, it is PERMISSION_DENIED with the
-/// operation (C-1085, decision 14.143), never told as an absent operation,
-/// the real reason audited, and the endpoint is never called.
-#[test]
-fn end_edition_is_the_admins_and_refused_permission_denied() {
-    let (coordinator, sink) = coordinator();
-    let admin = open(&coordinator, "tok-admin", Arrival::Loopback);
-    assert_eq!(block_on(admin.end_edition("what-if".to_string())), Ok(()));
-    assert_eq!(*coordinator.commands().ended.lock().unwrap(), ["what-if"]);
-    let both = open(&coordinator, "tok-both", Arrival::Loopback);
-    let refused = block_on(both.end_edition("what-if".to_string())).unwrap_err();
-    assert_eq!(
-        refused,
-        Failure::Coded(
-            PermissionDenied {
-                operation: "end_edition"
-            }
-            .coded()
-        )
-    );
-    assert_eq!(sink.reasons(), ["admin_not_allowed"]);
-    assert_eq!(coordinator.commands().ended.lock().unwrap().len(), 1);
-    // A revoked admin is told so.
-    coordinator.gate().revoke("tok-admin");
-    assert_eq!(
-        block_on(admin.end_edition("what-if".to_string())).unwrap_err(),
-        Failure::Coded(Unauthenticated.coded())
-    );
-}
-
 /// The gate comes before the endpoint's own `Unimplemented`: a refused
 /// request to an operation the endpoint lacks is PERMISSION_DENIED, so
 /// nothing can be learned of the endpoint's operations by a caller who may
@@ -617,7 +586,6 @@ fn a_trusted_gate_admits_what_reach_admits_to_a_client() {
         missing("table")
     );
     assert!(block_on(remote.record(fact("lobby", 4, 3))).is_ok());
-    assert_eq!(block_on(local.end_edition("e".to_string())), Ok(()));
 }
 
 /// A coordinator with no audit sink answers the same.

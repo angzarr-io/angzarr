@@ -2,9 +2,7 @@
 //! store keeps, over the whole set and not by row order.
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{
-    event_page, meta_event, EditionCreated, EditionEnded, EventPage, MetaEvent, Sequence,
-};
+use angzarr_proto::v1::{event_page, EventPage, Sequence};
 
 use super::*;
 
@@ -29,27 +27,6 @@ fn event(sequence: u64) -> EventPage {
         })),
         meta: None,
     }
-}
-
-fn meta(sequence: u64, kind: meta_event::Kind) -> EventPage {
-    EventPage {
-        sequence: Some(Sequence::at(sequence)),
-        body: Some(event_page::Body::MetaEvent(MetaEvent { kind: Some(kind) })),
-        meta: None,
-    }
-}
-
-fn fork(sequence: u64, parent: Option<&str>) -> EventPage {
-    meta(
-        sequence,
-        meta_event::Kind::Created(EditionCreated {
-            parent: parent.map(str::to_string),
-        }),
-    )
-}
-
-fn end(sequence: u64) -> EventPage {
-    meta(sequence, meta_event::Kind::Ended(EditionEnded {}))
 }
 
 fn rows(stream: &Cover, pages: Vec<EventPage>) -> Vec<ImportRow> {
@@ -109,9 +86,8 @@ fn a_hole_a_duplicate_or_a_late_start_is_discontinuous() {
     }
 }
 
-/// WHY: a purge leaves a stream that starts at its tombstone, and an
-/// ended edition stream with its fork, a hole, its end and its tombstone:
-/// what purges leave must land.
+/// WHY: a purge leaves a stream that starts at its tombstone, and one
+/// purged again with both and a hole between: what purges leave must land.
 #[test]
 fn a_purged_stream_lands_as_purges_leave_it() {
     let mut given = rows(
@@ -120,7 +96,7 @@ fn a_purged_stream_lands_as_purges_leave_it() {
     );
     given.extend(rows(
         &edition_cover("x"),
-        vec![fork(3, None), end(8), tombstone::page(9)],
+        vec![tombstone::page(3), tombstone::page(8), event(9)],
     ));
     let planned = plan(&given).unwrap();
     assert_eq!(planned.streams.len(), 2);
@@ -144,62 +120,6 @@ fn a_hole_above_the_latest_tombstone_or_an_event_below_it_is_refused() {
             "{pages:?}"
         );
     }
-}
-
-/// WHY: the edition rules hold on import as on a write.
-#[test]
-fn an_edition_stream_is_forked_once_and_ends_last() {
-    let unforked = rows(&edition_cover("x"), vec![event(0)]);
-    assert!(matches!(
-        plan(&unforked),
-        Err(StoreError::EditionNotForked { .. })
-    ));
-    let twice = rows(&edition_cover("x"), vec![fork(0, None), fork(1, None)]);
-    assert!(matches!(
-        plan(&twice),
-        Err(StoreError::EditionAlreadyForked { .. })
-    ));
-    let after_end = rows(&edition_cover("x"), vec![fork(0, None), end(1), event(2)]);
-    assert!(matches!(
-        plan(&after_end),
-        Err(StoreError::EditionEnded { .. })
-    ));
-    let on_main = rows(&main_cover(), vec![fork(0, None)]);
-    assert_eq!(plan(&on_main), Err(StoreError::EditionNameRequired));
-}
-
-/// WHY: a fork lands at or below its parent's head as imported, its
-/// parent an edition holding the stream; order across streams is the
-/// store's, so a child edition given before its parent lands after it.
-#[test]
-fn a_child_edition_lands_after_its_parent_whatever_the_rows_order() {
-    let mut given = rows(&edition_cover("b"), vec![fork(2, Some("a")), event(3)]);
-    given.extend(rows(&edition_cover("a"), vec![fork(1, None), event(2)]));
-    given.extend(rows(&main_cover(), vec![event(0), event(1)]));
-    let planned = plan(&given).unwrap();
-    let order: Vec<Option<&str>> = planned
-        .streams
-        .iter()
-        .map(|s| s.stream.edition.as_deref())
-        .collect();
-    assert_eq!(order, [None, Some("a"), Some("b")]);
-
-    let past_head = rows(&edition_cover("a"), vec![fork(1, None)]);
-    assert!(
-        matches!(plan(&past_head), Err(StoreError::Conflict { .. })),
-        "main is empty"
-    );
-    let orphan = rows(&edition_cover("b"), vec![fork(0, Some("a"))]);
-    assert_eq!(
-        plan(&orphan),
-        Err(StoreError::edition_not_forked(edition_cover("a")))
-    );
-    let mut cycle = rows(&edition_cover("a"), vec![fork(0, Some("b"))]);
-    cycle.extend(rows(&edition_cover("b"), vec![fork(0, Some("a"))]));
-    assert!(matches!(
-        plan(&cycle),
-        Err(StoreError::EditionNotForked { .. })
-    ));
 }
 
 /// WHY: a position is a handler's record, of a stream another store may
@@ -313,7 +233,7 @@ fn reactor_state(stream: Cover, reactor: &str, sequence: u64) -> ImportRow {
 
 /// WHY: a reactor's state is a row of its own by reactor and stream: each
 /// planned and counted, a second of one refused naming the reactor, and one
-/// on an edition no imported stream is forked in planned as a position
+/// on an edition no imported stream is of planned as a position
 /// there is. It is no snapshot of the stream, so its sequence is held to no
 /// head: a reactor keeps one on a stream whose events another store holds.
 #[test]

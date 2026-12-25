@@ -1,9 +1,9 @@
 //! The coordinators' read engine, transport-free. [`Reads`] answers the
 //! reads of the query service (GetEvents, GetEventBook, ListStreams) over
 //! the store's read ports alone ([`ReadPorts`]: `EventRead`, `ListStreams`,
-//! `EditionKnown`, with `ReadUntilTime` optional), in core's messages: a
-//! frontend maps its transport's request onto [`Query`] and [`Select`], and
-//! the answer onto its transport.
+//! with `ReadUntilTime` optional), in core's messages: a frontend maps its
+//! transport's request onto [`Query`] and [`Select`], and the answer onto its
+//! transport.
 //!
 //! **No command code.** This crate links angzarr-coordinator-base, ports,
 //! proto and diagnostic, and nothing above them: no pipeline, no edge, no
@@ -15,7 +15,7 @@
 //!   time.
 //! - Cover validation, before any store call: a malformed cover is
 //!   [`Invalid`], INVALID_ARGUMENT.
-//! - An unknown edition is NOT_FOUND (`EditionKnown`), asked before any read.
+//! - A cover that names an edition is refused so too: none is known.
 //! - [`Limits`]: GetEvents answers books of bounded size; GetEventBook is
 //!   one book, or RESOURCE_EXHAUSTED.
 //! - An optional [`UpcastPages`](angzarr_coordinator_base::UpcastPages): every

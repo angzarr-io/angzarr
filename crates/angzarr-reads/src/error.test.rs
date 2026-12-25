@@ -12,6 +12,12 @@ const TOO_LARGE: Invalid = Invalid::TooLarge {
     max_bytes: 9,
 };
 
+fn malformed_stream() -> StoreError {
+    StoreError::MalformedStream {
+        stream: Box::new(cover("player", 1)),
+    }
+}
+
 /// Every refusal of the request is INVALID_ARGUMENT but a unary read that
 /// needs more than one book, which is RESOURCE_EXHAUSTED.
 #[test]
@@ -20,7 +26,9 @@ fn each_refusal_has_its_status() {
     for invalid in [
         Invalid::NoAggregate,
         Invalid::BadRoot,
-        Invalid::EmptyEdition,
+        Invalid::UnknownEdition {
+            edition: String::new(),
+        },
         Invalid::NoTarget,
     ] {
         assert_eq!(invalid.status(), Code::InvalidArgument, "{invalid:?}");
@@ -40,13 +48,13 @@ fn an_invalid_request_is_coded_under_its_own_key_and_args() {
     assert!(coded.args.is_empty());
 }
 
-/// A store's failure and its unknown edition answer as the base answers
+/// A store's failure and its malformed stream answer as the base answers
 /// them; an upcaster's answers as it was given.
 #[test]
 fn a_stores_failure_and_an_upcasters_answer_as_the_base_answers_them() {
-    let unknown = ReadError::from(StoreError::unknown_edition(cover("player", 1))).coded();
-    assert_eq!(unknown.code, Code::NotFound);
-    assert_eq!(unknown.key, "angzarr-ports-store-unknown-edition");
+    let malformed = ReadError::from(malformed_stream()).coded();
+    assert_eq!(malformed.code, Code::InvalidArgument);
+    assert_eq!(malformed.key, "angzarr-ports-store-malformed-stream");
 
     let down = ReadError::from(unavailable()).coded();
     assert_eq!(down.code, Code::Unavailable);
@@ -78,8 +86,8 @@ fn a_read_error_is_the_diagnostic_of_what_it_holds() {
         "ANGZARR_REASON_UPCASTER_UNAVAILABLE aggregate=player"
     );
 
-    let store = ReadError::from(StoreError::unknown_edition(cover("player", 1)));
-    assert_eq!(store.code(), "angzarr-ports-store-unknown-edition");
+    let store = ReadError::from(malformed_stream());
+    assert_eq!(store.code(), "angzarr-ports-store-malformed-stream");
     assert!(!store.args().is_empty());
     assert_eq!(Invalid::NoTarget.to_string(), "angzarr-reads-no-target");
 }

@@ -5,11 +5,11 @@
 //! keeps its own rows (`angzarr_ports::KeptLetter`, `Replay`); these are
 //! how the admin hands them out.
 
-use angzarr_ports::{DeadLetterAt, KeptLetter, LetterId, Replay, ReplayOutcome, ReplayWarning};
+use angzarr_ports::{DeadLetterAt, KeptLetter, LetterId, Replay, ReplayOutcome};
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto_transport_distributed::v1::{
     dead_letter_replay, stored_dead_letter, DeadLetterEnvelope, DeadLetterReplay,
-    ReplayOutcome as WireOutcome, ReplayWarning as WireWarning, StoredDeadLetter,
+    ReplayOutcome as WireOutcome, StoredDeadLetter,
 };
 use prost::Message as _;
 
@@ -75,8 +75,7 @@ fn stream_root(kept: &KeptLetter) -> Option<angzarr_proto::v1::Uuid> {
 /// A replay as the admin answers it.
 pub(crate) trait DeadLetterReplayExt {
     /// `replay` as recorded: its instants, its outcome, its why (a
-    /// transport's own why kept in its arm), its warnings, its preview and
-    /// the letter holding it (`held_by`, 0 when none does).
+    /// transport's own why kept in its arm).
     fn of_replay(replay: &Replay) -> DeadLetterReplay;
 }
 
@@ -91,13 +90,7 @@ impl DeadLetterReplayExt for DeadLetterReplay {
                 Why::Reason(reason) => dead_letter_replay::Why::Reason(reason),
                 Why::Transport(transport) => dead_letter_replay::Why::Transport(transport),
             }),
-            warnings: (replay.warnings.iter())
-                .map(|warning| match warning {
-                    ReplayWarning::Resequenced => WireWarning::Resequenced as i32,
-                })
-                .collect(),
-            preview: replay.preview.clone(),
-            held_by: replay.held_by.map_or(0, wire_id),
+            ..DeadLetterReplay::default()
         }
     }
 }

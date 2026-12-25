@@ -16,8 +16,8 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
     Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park,
-    PositionKey, PositionStore, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, StoreError,
-    StreamRef, Suspension, Uuid, Waiting, Write, NO_ORIGIN,
+    PositionKey, PositionStore, Replay, ReplayOutcome, SnapshotStore, StoreError, StreamRef,
+    Suspension, Uuid, Waiting, Write, NO_ORIGIN,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -650,36 +650,24 @@ async fn replayed_source() -> MemoryStore {
             "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
             [("why".to_string(), "again".to_string())],
         ))),
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     let applied = Replay {
         replayed_at: at(200),
         outcome: ReplayOutcome::Applied,
         outcome_at: Some(at(201)),
         why: None,
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     let duplicate = Replay {
         replayed_at: at(300),
         outcome: ReplayOutcome::Duplicate,
         outcome_at: Some(at(301)),
         why: Some(Why::Transport(origin("transport"))),
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     let pending = Replay {
         replayed_at: at(400),
         outcome: ReplayOutcome::Pending,
         outcome_at: None,
         why: Some(Why::Refusal(origin("refusal"))),
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     for replay in [&failed, &applied, &duplicate, &pending] {
         assert!(store.record_replay(tasks, replay).await.unwrap());
@@ -741,13 +729,10 @@ async fn a_letters_id_and_replays_cross_with_the_store() {
 
 /// WHY: a parked stream stays parked across a store's move (decision
 /// 14.168: the park mark is the position store's state, which the halt is
-/// read from, decision 14.176), and a replay keeps what it warned the
-/// operator of, a projector's preview and the letter holding it: the file
-/// says the stream each letter parks and each replay's warnings by name,
-/// preview through the descriptors and hold by id, and the import keeps
-/// them as they were, the store exporting back to its bytes.
+/// read from, decision 14.176): the file says the stream each letter parks,
+/// and the import keeps it as it was, the store exporting back to its bytes.
 #[tokio::test]
-async fn a_park_mark_and_a_replays_warnings_preview_and_hold_cross_with_the_store() {
+async fn a_park_mark_crosses_with_the_store() {
     let source = MemoryStore::new();
     let parker = letter_on(stream(), 1, "projector");
     let parks = [Park {
@@ -769,18 +754,6 @@ async fn a_park_mark_and_a_replays_warnings_preview_and_hold_cross_with_the_stor
     )
     .await;
     let ids: Vec<LetterId> = kept(&source).await.iter().map(|k| k.id).collect();
-    let held = Replay {
-        warnings: vec![ReplayWarning::Resequenced],
-        held_by: Some(ids[0]),
-        ..Replay::decided(at(500), ReplayOutcome::Pending)
-    };
-    let previewed = Replay {
-        warnings: vec![ReplayWarning::Resequenced],
-        preview: Some(origin("preview")),
-        ..Replay::decided(at(600), ReplayOutcome::Applied)
-    };
-    assert!(source.record_replay(ids[1], &held).await.unwrap());
-    assert!(source.record_replay(ids[2], &previewed).await.unwrap());
     let original = exported(&source).await;
     let records = lines(&original);
     let letters: Vec<&Value> = (records.iter())
@@ -796,16 +769,6 @@ async fn a_park_mark_and_a_replays_warnings_preview_and_hold_cross_with_the_stor
         json!({"aggregate": "tasks", "root": {"value": "AQEBAQEBAQEBAQEBAQEBAQ=="}})
     );
     assert!(by_id(ids[1]).get("parks").is_none(), "parks none: absent");
-    assert_eq!(
-        by_id(ids[1])["replays"],
-        json!([{"replayedAt": "1970-01-01T00:08:20Z", "outcome": "REPLAY_OUTCOME_PENDING",
-            "warnings": ["REPLAY_WARNING_RESEQUENCED"], "heldBy": ids[0].0.to_string()}])
-    );
-    assert_eq!(
-        by_id(ids[2])["replays"][0]["preview"],
-        json!({"@type": "/io.angzarr.v1.FactOrigin", "description": "test",
-            "externalId": "preview"})
-    );
     let target = MemoryStore::new();
     import(&target, &pool(), original.as_slice()).await.unwrap();
     assert_eq!(kept(&target).await, kept(&source).await, "as they were");

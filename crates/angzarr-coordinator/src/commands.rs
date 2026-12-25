@@ -1,6 +1,5 @@
-//! The command half: what a frontend implements to take commands and facts
-//! (and to end an edition, the one administration that writes), and why a
-//! request was not served.
+//! The command half: what a frontend implements to take commands and facts,
+//! and why a request was not served.
 
 use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
@@ -64,14 +63,6 @@ pub trait Commands: MaybeSend + MaybeSync {
         let _ = (book, projectors);
         unimplemented("record_sync")
     }
-
-    /// `EndEdition`: every stream of edition `name` ended, all or none
-    /// (the store side is its `Editions::end_edition`, retried within the
-    /// call, edition-meta-events.md §4).
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Self::Failure>> {
-        let _ = name;
-        unimplemented("end_edition")
-    }
 }
 
 /// `operation` answered UNIMPLEMENTED, keyed.
@@ -83,8 +74,7 @@ fn unimplemented<'a, T: 'a, F: From<CodedError> + 'a>(
 
 /// A coordinator with no command half: what the edge is generic over where a
 /// frontend serves reads alone. Every input answers UNIMPLEMENTED,
-/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`, with the aggregate, and so does
-/// `EndEdition` (with no aggregate).
+/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`, with the aggregate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoCommands;
 
@@ -127,11 +117,6 @@ impl Commands for NoCommands {
     ) -> BoxFuture<'a, Result<Synced, CodedError>> {
         let _ = projectors;
         refuse(book.cover.as_ref())
-    }
-
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), CodedError>> {
-        let _ = name;
-        refuse(None)
     }
 }
 

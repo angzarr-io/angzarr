@@ -1,7 +1,7 @@
 //! What the rule asks for, and when: the refusals and their order are the
 //! contract suite's, over every store.
 
-use angzarr_proto::v1::{event_page, meta_event, EditionCreated, EventPage, MetaEvent, Sequence};
+use angzarr_proto::v1::{EventPage, Sequence};
 
 use super::*;
 use crate::store::OutboxEntry;
@@ -19,18 +19,6 @@ fn event(sequence: u64) -> EventPage {
     }
 }
 
-fn fork(sequence: u64, parent: Option<&str>) -> EventPage {
-    let created = EditionCreated {
-        parent: parent.map(str::to_string),
-    };
-    EventPage {
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(created)),
-        })),
-        ..event(sequence)
-    }
-}
-
 fn mark(stream: StreamRef<'_>) -> Mark<'_> {
     Mark {
         stream,
@@ -40,14 +28,10 @@ fn mark(stream: StreamRef<'_>) -> Mark<'_> {
     }
 }
 
-/// A store where every entry is pending, every stream forked and none
-/// ended, and every number is 0: what it learns as it is asked.
+/// A store where every entry is pending and every number is 0: what it learns as it is asked.
 fn learn(need: Need<'_>, facts: &mut Facts) {
     match need {
         Need::Pending(_) => facts.pending.push(true),
-        Need::Forked(stream) => facts.forked = Some(stream.root != uuid(9)),
-        Need::Ended(_) => facts.ended = Some(false),
-        Need::ParentForked(_) => facts.parent_forked = Some(true),
         Need::Length(_) => facts.length = Some(0),
         Need::Position(_) => facts.positions.push(0),
         Need::StateVersion(_) => facts.state_version = Some(0),
@@ -114,8 +98,6 @@ fn a_whole_step_asks_in_the_order_it_is_judged() {
         asked(&step),
         [
             Need::Pending(uuid(7)),
-            Need::Forked(own),
-            Need::Ended(own),
             Need::Length(own),
             Need::Position(&marks[0]),
             Need::Position(&marks[1]),
@@ -125,33 +107,9 @@ fn a_whole_step_asks_in_the_order_it_is_judged() {
     );
 }
 
-/// Why: a fork is judged by its parent's timeline, never by its own
-/// stream's, which reads as main's until the fork lands.
-#[test]
-fn a_fork_asks_for_its_parents_length() {
-    let stream = StreamRef::in_edition("order", "early", uuid(9));
-    let parent = StreamRef::in_edition("order", "late", uuid(9));
-    let main = StreamRef::main("order", uuid(9));
-    let (from_main, from_late) = ([fork(0, None)], [fork(0, Some("late"))]);
-    assert_eq!(
-        asked(&Write::append(OWNER, stream, 0, &from_main)),
-        [Need::Forked(stream), Need::Length(main)]
-    );
-    assert_eq!(
-        asked(&Write::append(OWNER, stream, 0, &from_late)),
-        [
-            Need::Forked(stream),
-            Need::ParentForked(parent),
-            Need::Length(parent)
-        ]
-    );
-}
-
 /// Why: what a write already shows wrong costs its store no read.
 #[test]
 fn what_the_write_shows_wrong_is_refused_with_nothing_asked() {
-    let main = StreamRef::main("order", uuid(1));
-    let edition = StreamRef::in_edition("order", "early", uuid(1));
     let refused = |write: Write<'_>| match lands(&write, &Facts::default()) {
         Err(Halt::Refused(refused)) => refused,
         other => panic!("not refused: {other:?}"),
@@ -170,15 +128,6 @@ fn what_the_write_shows_wrong_is_refused_with_nothing_asked() {
     assert_eq!(
         refused(write),
         StoreError::foreign_row(OWNER, "outbox", "ledger")
-    );
-    assert_eq!(
-        refused(Write::append(OWNER, main, 0, &[fork(0, None)])),
-        StoreError::EditionNameRequired
-    );
-    let twice = [event(0), fork(1, None)];
-    assert_eq!(
-        refused(Write::append(OWNER, edition, 0, &twice)),
-        StoreError::edition_already_forked(edition)
     );
 }
 

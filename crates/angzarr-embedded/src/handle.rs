@@ -56,8 +56,7 @@
 //!   destination rejects as the policy's own (malformed, or of a type no
 //!   handler takes) is the policy's bug, its trigger dead-lettered and the
 //!   position following the setting, and one its destination cannot
-//!   decode is dead-lettered so and moved past whatever it says; one refused
-//!   because its edition ended is skipped, and one its destination's own
+//!   decode is dead-lettered so and moved past whatever it says; one its destination's own
 //!   bug keeps from being recorded is retried to the cap, then parked as
 //!   rejected_fact at the destination, and the position moves on
 //!   (decision 14.147).
@@ -67,8 +66,7 @@
 //!   checked, addressed and stamped as React's but with ids derived from
 //!   the refused command's (decision 14.145), each a step of its own. A
 //!   policy that does not answer one answers a bug, and its trigger is
-//!   dead-lettered. A reaction the framework refuses
-//!   (not forked in its edition) is
+//!   dead-lettered. A reaction the framework refuses is
 //!   dead-lettered and never translated: its letter is its record, the
 //!   step is done and the chain goes on, as for a fact dead-lettered at its
 //!   destination.
@@ -109,7 +107,7 @@ use super::aggregate::Aggregate;
 use super::answer::{answer, lettered, recorded, unrefused, Answer, Handled, Recorded};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
-use super::check::{check, Arm, Checked, Identified, Input, Sampled};
+use super::check::{check, known_edition, Arm, Checked, Identified, Input, Sampled};
 use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated};
 use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
@@ -122,7 +120,7 @@ use super::policy::{
     addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, refusal_request,
     Order,
 };
-use super::registry::{PolicyEntry, ProjectorEntry, Registry};
+use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Handed, Rejected};
 use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
@@ -136,7 +134,7 @@ use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::{Backoff, Editions, Time};
+use angzarr_ports::{Backoff, Time};
 use angzarr_router::cpb::ProjectorService;
 use angzarr_router::Deadline;
 use coded_diagnostic::{Diagnostic as _, Report};
@@ -437,7 +435,7 @@ impl Kernel {
 
     /// Record one fact on the `D` stream it names, then every policy step
     /// it sets off, as [`Kernel::handle`] handles a command: always
-    /// accepted unless the stream's edition has ended, or the kernel, the
+    /// accepted unless the kernel, the
     /// store or the handler fails, which is the call's [`Failure`]. A fact
     /// is never dead-lettered (decision 14.120): its sender is answered,
     /// and retries; recorded again under the same fact id, it is a
@@ -476,7 +474,8 @@ impl Kernel {
     /// them (decision 14.39: a sidecar's answer awaited), a failure
     /// [`KernelError::Upcast`], and each checked as replay checks it; a stream with no
     /// events is `D`'s fresh state at head 0. A cover of another aggregate is
-    /// [`KernelError::WrongAggregate`]. What a caller decides from before it
+    /// [`KernelError::WrongAggregate`], and one that names an edition
+    /// [`KernelError::Malformed`]. What a caller decides from before it
     /// sends, as [`Kernel::handle_shaped`] does.
     pub async fn load<D, S>(
         &self,
@@ -493,6 +492,21 @@ impl Kernel {
                 expected: D::NAME,
             });
         }
+        known_edition(stream).map_err(KernelError::Malformed)?;
+        self.load_stored(store, stream).await
+    }
+
+    /// [`Kernel::load`] of a `D` stream as `store` lists it, whatever its
+    /// key's edition part.
+    pub(super) async fn load_stored<D, S>(
+        &self,
+        store: &S,
+        stream: &Cover,
+    ) -> Result<(Stream<D>, u64), KernelError>
+    where
+        D: Aggregate,
+        S: Store,
+    {
         let letters = CallLetters::new(self.settings.dead_letters(), None);
         let mut port = self.port(store, &letters);
         let registry = self.registry();
@@ -574,49 +588,6 @@ impl Kernel {
                 }
                 Err(failure) => return Err(failure),
             }
-        }
-    }
-
-    /// `EndEdition` (edition-meta-events.md §4; decision 14.129): one
-    /// `EditionEnded`, stamped at `sampled`'s instant under its id as the
-    /// correlation, on every stream forked in edition `name` not yet ended,
-    /// through the store's [`Editions::end_edition`]; how many it ended
-    /// now. Idempotent per stream, all or retry (the owner's ruling Q5): a
-    /// store failure a retry could change is retried within the call after
-    /// the kernel's backoff, up to its retry cap, then answered as the
-    /// store unavailable (UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE`,
-    /// a race lost its cause; C-1064), the caller calling again; one no
-    /// retry changes (no name, an edition never forked) is answered at
-    /// once. Main is never touched, nothing is removed, and no policy is
-    /// called for the ending.
-    pub async fn end_edition<E: Editions>(
-        &self,
-        store: &E,
-        name: &str,
-        sampled: &Sampled,
-    ) -> Result<u64, KernelError> {
-        let meta = angzarr_proto::v1::EventMeta {
-            causation: None,
-            correlation_id: Some(sampled.command_id.clone()),
-            recorded_at: Some(sampled.now),
-            rules_version: String::new(),
-        };
-        let mut retries = 0;
-        loop {
-            let error = match store.end_edition(name, &meta).await {
-                Ok(ended) => return Ok(ended),
-                Err(error) => error,
-            };
-            if error.recovery() != angzarr_ports::Recovery::Retry {
-                return Err(KernelError::Store(error));
-            }
-            if retries >= self.retryable().max_retries {
-                return Err(KernelError::Store(unended(error)));
-            }
-            self.time()
-                .backoff(&self.retryable().backoff, retries)
-                .await;
-            retries += 1;
         }
     }
 
@@ -973,25 +944,21 @@ impl Kernel {
     /// projector never has a right to) is dead-lettered at once. With
     /// retrying off, a retryable failure is returned and not
     /// dead-lettered, as a step's is.
-    ///
-    /// `resequenced` marks a replay's book below the projector's position
-    /// (decision 14.168, event-receivers.md §4.1): handed with
-    /// ProjectRequest.resequenced set, its answer's preview returned.
     async fn project_book(
         &self,
         name: &str,
         handler: &dyn ProjectorService,
-        (book, handed, resequenced): (&EventBook, &Handed, bool),
+        (book, handed): (&EventBook, &Handed),
         letters: &CallLetters<'_>,
-    ) -> Result<Option<angzarr_proto::Any>, Report> {
+    ) -> Result<(), Report> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
-            resequenced,
+            resequenced: false,
         };
         let mut retries = 0;
         loop {
             let (error, retryable) = match project_once(name, handler, &request, handed).await {
-                Ok(preview) => return Ok(preview),
+                Ok(()) => return Ok(()),
                 Err(failed) => failed,
             };
             let error = KernelError::Router(error);
@@ -1231,39 +1198,22 @@ struct Tries {
 /// [`guarded_dispatch`](super::sync::guarded_dispatch), so a panic is its
 /// [`ProjectorPanicked`](super::ProjectorPanicked) and its own ABORTED its
 /// bug ([`route::from_handler`]), only a retryable bug
-/// ([`Class::BugRetryable`]) may be run again. Its answer's preview, or
-/// the failure and whether it may be run again.
+/// ([`Class::BugRetryable`]) may be run again. The
+/// failure, and whether it may be run again.
 pub(crate) async fn project_once(
     name: &str,
     handler: &dyn ProjectorService,
     request: &cpb::ProjectRequest,
     handed: &Handed,
-) -> Result<Option<angzarr_proto::Any>, (angzarr_router::error::CodedError, bool)> {
+) -> Result<(), (angzarr_router::error::CodedError, bool)> {
     let at = (handed.clone(), Deadline::NONE);
     let dispatched = super::sync::guarded_dispatch(name, handler, request, at);
     let error = match dispatched.await {
-        Ok(answer) => return Ok(answer.preview),
+        Ok(_) => return Ok(()),
         Err(error) => error,
     };
     let retryable = class(error.code as i32) == Class::BugRetryable;
     Err((error, retryable))
-}
-
-/// `error`, the store's last retryable failure ending an edition, as
-/// EndEdition answers it at the retry cap: some stream could not be ended
-/// within the call, so the store unavailable, whatever the failure was
-/// (edition-meta-events.md §4 and §5: UNAVAILABLE
-/// `ANGZARR_REASON_STORE_UNAVAILABLE`, call again), a race lost (the
-/// store's conflict, a moved position) its `cause`.
-fn unended(error: StoreError) -> StoreError {
-    let unanswered = matches!(
-        error.first(),
-        StoreError::Unavailable { .. } | StoreError::Lost { .. } | StoreError::Damaged { .. }
-    );
-    if unanswered {
-        return error;
-    }
-    StoreError::transient(angzarr_ports::Cause::new(error.code(), error.args()))
 }
 
 /// Whether `failure` is a step given up at a cap, dead-lettered already:
@@ -1897,10 +1847,8 @@ impl<'k> Run<'k> {
     }
 
     /// Whether a reaction step's `failure` settles the step, so the chain goes
-    /// on: a fact refused because its edition ended, skipped (the owner's
-    /// ruling Q4); a fact parked at its destination for its bug
-    /// ([`Run::parked`]; decision 14.147); or a command the framework refused
-    /// (not forked in its edition), never a typed refusal and so never
+    /// on: a fact parked at its destination for its bug
+    /// ([`Run::parked`]; decision 14.147); or a command the framework refused, never a typed refusal and so never
     /// translated (decision 14.107), its letter written here unless its
     /// destination wrote one (`raised` the letters before the step). Any other
     /// failure of a fact holds its source (decision 14.120).
@@ -1911,7 +1859,7 @@ impl<'k> Run<'k> {
         raised: usize,
     ) -> bool {
         if delivered.arm() == Arm::Fact {
-            return edition_ended(failure) || Self::parked(failure, Caller::Kernel, delivered);
+            return Self::parked(failure, Caller::Kernel, delivered);
         }
         let Failure::Kernel(error @ KernelError::Router(coded)) = failure else {
             return false;
@@ -2425,8 +2373,7 @@ fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
 /// `ANGZARR_REASON_NOT_ITS_STREAM` among them, or [`Recovery::Invalid`] from
 /// the kernel), or of a type its destination takes in no handler
 /// (`ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`, `ANGZARR_REASON_NO_FACT_HANDLER`).
-/// The framework's own refusals under a caller-class status (an edition not
-/// forked) are not: their letter is the command's, and the step is done.
+/// The framework's own refusals under a caller-class status are not: their letter is the command's, and the step is done.
 fn senders_own(error: &KernelError) -> bool {
     use angzarr_proto::v1::AngzarrReason;
     let keys = [
@@ -2452,23 +2399,6 @@ fn unparsed_output(error: &KernelError) -> bool {
     matches!(error, KernelError::Router(coded) if coded.key == undecodable)
 }
 
-/// Whether `failure` is a refusal that skips a fact
-/// ([`angzarr_coordinator_base::rules::skips_fact`]): of an input to a stream whose
-/// edition has ended (FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`),
-/// the store's refusal of the write being that condition, under its key.
-fn edition_ended(failure: &Failure<Rejected>) -> bool {
-    let reason = match failure {
-        Failure::Kernel(KernelError::Store(error))
-            if matches!(error.first(), StoreError::EditionEnded { .. }) =>
-        {
-            angzarr_proto::v1::AngzarrReason::EditionEnded.as_str_name()
-        }
-        Failure::Kernel(KernelError::Router(coded)) => coded.key.as_str(),
-        _ => return false,
-    };
-    angzarr_coordinator_base::rules::skips_fact(reason)
-}
-
 // The steps of policies, through the outbox.
 #[path = "served.rs"]
 pub(crate) mod served;
@@ -2484,10 +2414,6 @@ pub(crate) mod dlq_admin;
 // What a step left owed in the outbox, relayed.
 #[path = "outbox.rs"]
 mod outbox;
-
-#[cfg(test)]
-#[path = "end_edition.test.rs"]
-mod end_edition_tests;
 
 /// `policy`'s React `outputs` for `event`, grouped under the page each
 /// names ([`by_cause`]), checked ([`addressed`]) and stamped

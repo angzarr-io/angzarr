@@ -273,8 +273,7 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
 
 /// Decision 14.168's event receiver scenarios (event_receiver.feature): built
 /// in angzarr-embedded (the park mark, release with an immediate catch-up, a
-/// park kept across a restart, a DUPLICATE second replay, a resequenced replay
-/// validated, warned, a projector's by its opt-in and held by a park) and held
+/// park kept across a restart, a DUPLICATE second replay) and held
 /// to it by angzarr-embedded's own tests (`dlq_admin.test.rs`, `halts.test.rs`,
 /// `event_handler.test.rs`), but their Background (an inventory aggregate
 /// refusing StockShort, an order policy, a fulfillment aggregate and an order
@@ -341,7 +340,7 @@ const PENDING_PUBLISH_OUTBOX: Tag = Tag {
 
 /// Purge as the spec has it: the stream erased but for one StreamClosed, the
 /// purge event told to every handler, its unsent messages dropped, one
-/// stream ended by EditionEnded, and what a purge reached read back. The
+/// stream ended, and what a purge reached read back. The
 /// purge here deletes a stream's events and leaves its tombstone at the
 /// head, where a later write goes on.
 const PENDING_PURGE: Tag = Tag {

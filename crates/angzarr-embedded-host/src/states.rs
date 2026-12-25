@@ -46,8 +46,8 @@ impl<R: Stores> App<R> {
         off_worker(self.may_block, call).await
     }
 
-    /// Every stream of `D` with events of its own in the store of `key`, in
-    /// every edition, folded: its head, and its state as the snapshot it
+    /// Every stream of `D` with events of its own in the store of `key`,
+    /// folded: its head, and its state as the snapshot it
     /// offers. What two builds compare after a store has crossed a schema.
     pub async fn fold_digest_in<D: Aggregate>(
         &self,

@@ -19,7 +19,6 @@ pub(crate) enum Events {
     CorrelationId,
     RecordedAt,
     Wire,
-    Parent,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -99,9 +98,6 @@ pub(crate) enum DeadLetterReplays {
     OutcomeAt,
     WhyKind,
     Why,
-    Warnings,
-    Preview,
-    HeldBy,
 }
 
 /// The park marks (migration 0016): a row per letter in a receiver's mark
@@ -207,16 +203,6 @@ pub(crate) enum SqlxMigrations {
     Success,
     Checksum,
     ExecutionTime,
-}
-
-/// The timeline a stream reads in its edition, a common table expression
-/// of the reads (`statements::chain`): each edition back to main, with the
-/// sequence its rows are read below.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Chain {
-    Table,
-    Edition,
-    Upto,
 }
 
 /// A table whose rows are keyed by stream.

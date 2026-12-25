@@ -7,8 +7,8 @@ use angzarr_proto::v1::event_meta::Causation;
 use super::*;
 use crate::pack;
 use crate::toys::{
-    account, at, command, command_id, correlation, cover, fact, instant, minted, origin, registry,
-    Edit, EditFact,
+    account, at, command, command_id, correlation, cover, cover_in, fact, instant, minted, origin,
+    registry, Edit, EditFact,
 };
 use crate::v1::{
     command_cause, fact_cause, ClientCause, CommandCause, EventMeta, FactCause, Sequence,
@@ -63,6 +63,12 @@ fn edit<B>(mut book: B, f: &dyn Fn(&mut B)) -> B {
     book
 }
 
+fn unknown_edition(edition: &str) -> Malformed {
+    Malformed::UnknownEdition {
+        edition: edition.to_string(),
+    }
+}
+
 /// Each case's input is refused, naming its first malformation.
 fn assert_refused(cases: Vec<(&str, Input, Malformed)>) {
     let registry = registry();
@@ -78,7 +84,8 @@ fn identified(input: impl Into<Input>, seconds: i64) -> Identified {
 }
 
 /// The cover: present, its aggregate known, its root 16 bytes, its edition
-/// unset or named.
+/// unset (C-2291: a name nobody knows, dropped or taken for main, would let a
+/// trial act as the real thing).
 #[test]
 fn a_malformed_cover_is_refused() {
     assert_refused(vec![
@@ -110,19 +117,22 @@ fn a_malformed_cover_is_refused() {
             Malformed::BadRoot { len: 15 },
         ),
         (
-            "a set empty edition: main is unset, never \"\"",
-            command(
-                Cover {
-                    edition: Some(String::new()),
-                    ..cover("account", 1)
-                },
-                deposit(1),
-            )
-            .into(),
-            Malformed::EmptyEdition,
+            "a command naming an edition: none is known",
+            command(cover_in("account", 1, "what-if"), deposit(1)).into(),
+            unknown_edition("what-if"),
         ),
         (
-            "no root and an empty edition: the first is the answer",
+            "a fact naming an edition: none is known",
+            fact(cover_in("account", 1, "what-if"), payment(1), "pi_1").into(),
+            unknown_edition("what-if"),
+        ),
+        (
+            "a set empty edition: main is unset, never \"\"",
+            command(cover_in("account", 1, ""), deposit(1)).into(),
+            unknown_edition(""),
+        ),
+        (
+            "no root and an edition: the first is the answer",
             command(
                 Cover {
                     root: None,

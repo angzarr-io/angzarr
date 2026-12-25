@@ -898,9 +898,6 @@ async fn the_nth_replay_record_fails_and_records_nothing() {
         outcome: ReplayOutcome::Applied,
         outcome_at: None,
         why: None,
-        warnings: Vec::new(),
-        preview: None,
-        held_by: None,
     };
     store.fail_replay_record(2);
     assert_eq!(

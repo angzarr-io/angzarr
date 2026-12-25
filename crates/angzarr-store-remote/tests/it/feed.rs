@@ -56,14 +56,6 @@ fn stream(root: u8) -> Cover {
     }
 }
 
-/// The same stream in edition `name`.
-fn in_edition(root: u8, name: &str) -> Cover {
-    Cover {
-        edition: Some(name.to_string()),
-        ..stream(root)
-    }
-}
-
 async fn head(store: &MemoryStore, stream: &Cover) -> u64 {
     let stream = StreamRef::try_from(stream).expect("a stream");
     let head = EventStore::head(store, stream).await;
@@ -286,13 +278,11 @@ impl Process {
     }
 }
 
-/// `stream` as the tests write it: its root, and its edition.
+/// `stream` as the tests write it: its root.
 fn name(stream: &Cover) -> String {
-    let root = stream.root.as_ref().map_or(0, |root| root.value[0]);
-    match &stream.edition {
-        Some(edition) => format!("{root} in {edition}"),
-        None => root.to_string(),
-    }
+    (stream.root.as_ref())
+        .map_or(0, |root| root.value[0])
+        .to_string()
 }
 
 /// What the handler was given, as a test writes it.
@@ -334,35 +324,18 @@ async fn what_was_missed_of_a_stream_is_read_at_its_next_event_and_no_other_stre
     runner.stop().await;
 }
 
-/// `own` knows edition `name`: a store takes a position on an edition's stream
-/// only once some stream of its own is forked in it (decision 14.107).
-async fn knows(own: &MemoryStore, name: &str) {
-    let other = in_edition(200, name);
-    let other = StreamRef::try_from(&other).expect("a stream");
-    contract::fork(own, other).await;
-}
-
 /// Why: a stream that began while the runner was away has no position of its,
-/// and its next event is not its first. It is handed from the first; an
-/// edition's, from its fork, for what is below is main's.
+/// and its next event is not its first. It is handed from the first.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_begun_while_away_is_handed_from_its_first_event_at_its_next() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
-    knows(&own, "what-if").await;
     commit(&events, &stream(1), 2).await;
     commit(&events, &stream(2), 2).await;
-    let forked = in_edition(1, "what-if");
-    write(&events, &forked, contract::created_page(2)).await;
-    commit(&events, &forked, 1).await;
 
     let (mut runner, _) = Process::attached(&daemon, &own).await;
     commit(&events, &stream(2), 1).await;
-    commit(&events, &forked, 1).await;
-    assert_eq!(
-        runner.given(5).await,
-        just([("2", vec![0, 1, 2]), ("1 in what-if", vec![3, 4])])
-    );
+    assert_eq!(runner.given(3).await, just([("2", vec![0, 1, 2])]));
     runner.stop().await;
 }
 
@@ -430,8 +403,7 @@ async fn a_held_root_carries_on_after_a_restart_with_no_new_event() {
 // ------------------------------------------------------------------- live
 
 /// Why: the promise every attachment makes. Events committed while the
-/// handler is attached reach it in each stream's order, once, an edition's
-/// own under its edition, a stream that begins meanwhile and a purge as they
+/// handler is attached reach it in each stream's order, once, a stream that begins meanwhile and a purge as they
 /// come.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_committed_is_handed_in_order_as_it_comes() {
@@ -440,23 +412,11 @@ async fn what_is_committed_is_handed_in_order_as_it_comes() {
     let (mut runner, _) = Process::attached(&daemon, &own).await;
     commit(&events, &stream(1), 1).await;
     assert_eq!(runner.given(1).await, just([("1", vec![0])]));
-    knows(&own, "what-if").await;
     commit(&events, &stream(1), 20).await;
     commit(&events, &stream(2), 2).await;
-    write(
-        &events,
-        &in_edition(1, "what-if"),
-        contract::created_page(21),
-    )
-    .await;
-    commit(&events, &in_edition(1, "what-if"), 2).await;
     assert_eq!(
-        runner.given(24).await,
-        just([
-            ("1", (1..21).collect()),
-            ("2", vec![0, 1]),
-            ("1 in what-if", vec![22, 23]),
-        ])
+        runner.given(22).await,
+        just([("1", (1..21).collect()), ("2", vec![0, 1]),])
     );
     purge(&events, &stream(2)).await;
     assert_eq!(runner.given(1).await, just([("2", vec![2])]));

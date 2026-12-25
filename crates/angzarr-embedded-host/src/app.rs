@@ -87,11 +87,11 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::CatchUpError;
-use angzarr_embedded::{Answer, HandledSync, Pending};
 use angzarr_embedded::{
-    EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, Sampled, Settings,
-    StateCache, StoreError, StreamRef,
+    known_edition, EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, Sampled,
+    Settings, StateCache, StoreError, StreamRef,
 };
+use angzarr_embedded::{Answer, HandledSync, Pending};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -435,35 +435,12 @@ impl<R: Stores> App<R> {
         )))
     }
 
-    /// `EndEdition` in the store of `key` (decision 14.129): one
-    /// `EditionEnded` on every stream forked in edition `name` not yet
-    /// ended, all or retry (the owner's ruling Q5), as
-    /// [`Kernel::end_edition`] ends them; how many it ended now. A failure
-    /// left after the kernel's retries is answered, and the caller calls
-    /// again: a stream already ended is never ended twice.
-    pub async fn end_edition_in(
-        &self,
-        key: &R::Key,
-        name: &str,
-        sampled: &Sampled,
-    ) -> Result<u64, KernelError>
-    where
-        R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
-    {
-        let open = self.open_in(key).await?;
-        let store = &**open.store.inner();
-        off_worker(
-            self.may_block,
-            open.kernel.end_edition(store, name, sampled),
-        )
-        .await
-    }
-
     /// Every event of the stream `cover` names in the store of `key`, in
     /// sequence order, upcast through its aggregate's rules as the kernel's every
     /// other reader's are (decision 14.39): the store holds the shapes it was
     /// written in, and no reader is handed one. A rule that fails is
-    /// [`KernelError::Upcast`], the stream named.
+    /// [`KernelError::Upcast`], the stream named; a cover that names an
+    /// edition is [`KernelError::Malformed`], and nothing is read.
     pub async fn events_in(
         &self,
         key: &R::Key,
@@ -482,6 +459,7 @@ impl<R: Stores> App<R> {
         cover: &Cover,
         from: u64,
     ) -> Result<Vec<EventPage>, KernelError> {
+        known_edition(cover).map_err(KernelError::Malformed)?;
         let stream = StreamRef::try_from(cover)?;
         let open = self.open_in(key).await?;
         let pages = open.store.inner().read(stream, from, None).await?.pages;
@@ -673,14 +651,6 @@ impl<R: Stores<Key = ()>> App<R> {
         R::Store: angzarr_embedded::Purge,
     {
         self.purge_in(&(), cover, expected, sampled).await
-    }
-
-    /// [`App::end_edition_in`] the one store.
-    pub async fn end_edition(&self, name: &str, sampled: &Sampled) -> Result<u64, KernelError>
-    where
-        R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
-    {
-        self.end_edition_in(&(), name, sampled).await
     }
 
     /// [`App::events_in`] the one store.

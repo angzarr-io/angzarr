@@ -59,31 +59,8 @@ fn each_outcome_name_decodes_to_its_outcome() {
     }
 }
 
-/// WHY: a replay's warning is spelled by the name angzarr-ports gives it
-/// (`ReplayWarning::name`), and its hold by the holding letter's id: a
-/// resequenced replay imported without its warning would hide from the
-/// operator that its event was handled out of order, and a held one
-/// without its hold would read as merely enqueued.
-#[test]
-fn a_replays_warning_preview_and_hold_decode_to_its_own() {
-    let pool = crate::descriptor_pool(&[]).unwrap();
-    let decoder = Decoder::new(&pool).unwrap();
-    let warning = angzarr_ports::ReplayWarning::Resequenced;
-    let replay: ReplayRecord = serde_json::from_value(json!({
-        "replayedAt": "1970-01-01T00:00:01Z",
-        "outcome": "REPLAY_OUTCOME_PENDING",
-        "warnings": [warning.name()],
-        "heldBy": "4",
-    }))
-    .unwrap();
-    let decoded = decoder.replay(&replay, 2).unwrap();
-    assert_eq!(decoded.warnings, vec![warning]);
-    assert_eq!(decoded.held_by, Some(LetterId(4)));
-    assert_eq!(decoded.preview, None);
-}
-
 /// WHY: what a replay came to is one thing, spelled by a name this build
-/// knows: a file saying two whys, or an outcome or a warning of no such
+/// knows: a file saying two whys, or an outcome of no such
 /// name, is refused by its line, never landed as one of them guessed.
 #[test]
 fn a_replay_with_two_whys_or_an_unknown_name_is_refused() {
@@ -93,7 +70,6 @@ fn a_replay_with_two_whys_or_an_unknown_name_is_refused() {
     for (key, value) in [
         ("refusal", refusal),
         ("outcome", json!("REPLAY_OUTCOME_GUESSED")),
-        ("warnings", json!(["REPLAY_WARNING_GUESSED"])),
     ] {
         let mut replay = json!({"replayedAt": "1970-01-01T00:00:01Z",
             "outcome": "REPLAY_OUTCOME_FAILED", "reason": {}});

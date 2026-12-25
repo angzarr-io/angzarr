@@ -3,8 +3,7 @@
 //! (`ReadUntilTime`, `Watch`, `ReadStore`) and a
 //! relay holds (`Outbox`), `dyn DynReadUntilTime`
 //! is `ReadUntilTime`, `EventRead` is the read half of `EventStore` (a
-//! handle with no `write` is one), and `EditionKnown` says whether an
-//! edition exists without a write.
+//! handle with no `write` is one).
 //!
 //! Run over `MemoryStore`. The `Arc` tests re-run the ports' own contract
 //! on `Arc<MemoryStore>`: a forwarding that answers anything else than its
@@ -18,13 +17,11 @@ compile_error!("run `just test` (every feature)");
 use std::sync::Arc;
 
 use angzarr_ports::angzarr_proto::v1::Cover;
-use angzarr_ports::contract::{
-    self, at, correlated, created_page, edition_stream, main_stream, page,
-};
+use angzarr_ports::contract::{self, at, correlated, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    DynReadUntilTime, EditionKnown, EventRead, EventStore, Head, ReadUntilTime, Slice, StoreError,
-    StreamRef, Watch, Write,
+    DynReadUntilTime, EventRead, EventStore, Head, ReadUntilTime, Slice, StoreError, StreamRef,
+    Write,
 };
 
 // ------------------------------------------------------------ Arc forwards
@@ -103,14 +100,6 @@ async fn arc_forwards_read_store() {
 /// A generic reader, which is all `dyn` must satisfy.
 async fn until<R: ReadUntilTime + ?Sized>(r: &R, s: StreamRef<'_>) -> Slice {
     r.read_until_time(s, &at(0)).await.unwrap()
-}
-
-async fn token<W: Watch + ?Sized>(w: &W) -> angzarr_ports::ChangeToken {
-    w.change_token().await.unwrap()
-}
-
-async fn known<E: EditionKnown + ?Sized>(e: &E, name: &str) -> bool {
-    e.edition_known(name).await.unwrap()
 }
 
 #[tokio::test]
@@ -245,67 +234,6 @@ async fn a_read_only_handle_implements_event_read_without_write() {
         "the default head is a read past the end"
     );
     assert_eq!(covers, [s.to_cover()]);
-}
-
-// ------------------------------------------------------------ EditionKnown
-
-async fn fork(store: &MemoryStore, edition: &'static str) {
-    let main = main_stream("account", 1);
-    if EventStore::head(store, main).await.unwrap().next_sequence == 0 {
-        contract::append(store, main, 0, &[page(0, 1)])
-            .await
-            .unwrap();
-    }
-    let e = edition_stream("account", 1, edition);
-    contract::append(store, e, 1, &[created_page(1)])
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn an_unknown_edition_is_reported_unknown_by_the_capability() {
-    let store = MemoryStore::new();
-    assert!(!known(&store, "what-if").await, "nothing forked");
-    fork(&store, "what-if").await;
-    assert!(known(&store, "what-if").await, "a fork of it exists");
-    assert!(!known(&store, "other").await, "another name stays unknown");
-    assert!(!known(&store, "").await, "main has no name to be known by");
-    angzarr_ports::Editions::end_edition(&store, "what-if", &contract::ended_meta())
-        .await
-        .unwrap();
-    assert!(known(&store, "what-if").await, "an ended edition is known");
-}
-
-/// The unknown answer is a read, not a write: nothing is committed by it.
-#[tokio::test]
-async fn asking_if_an_edition_is_known_writes_nothing() {
-    let store = MemoryStore::new();
-    let before = token(&store).await;
-    known(&store, "what-if").await;
-    assert_eq!(token(&store).await, before);
-}
-
-/// A read-only store: knows its editions, holds no `Editions` (no ending).
-struct Names(&'static [&'static str]);
-
-impl EditionKnown for Names {
-    async fn edition_known(&self, name: &str) -> Result<bool, StoreError> {
-        Ok(self.0.contains(&name))
-    }
-}
-
-#[tokio::test]
-async fn arc_forwards_edition_known() {
-    let store = MemoryStore::new();
-    fork(&store, "what-if").await;
-    let shared = Arc::new(store);
-    assert!(known(&shared, "what-if").await);
-    assert!(!known(&shared, "other").await);
-    // an Arc of a type that is only `EditionKnown`: the forwarding asks the
-    // target, it does not derive the answer from `Editions`
-    let names = Arc::new(Names(&["a"]));
-    assert!(known(&names, "a").await);
-    assert!(!known(&names, "b").await);
 }
 
 /// Why: a host shares its store as an `Arc`. One that answered a test write

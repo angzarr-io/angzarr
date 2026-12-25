@@ -1,44 +1,19 @@
-//! The edge's answer for a kernel failure: what a caller of EndEdition is
-//! told, keyed as the coordinators key it.
+//! The edge's answer for a kernel failure: what a caller is told, keyed as the coordinators key it.
 
 use angzarr_coordinator::angzarr_coordinator_base::{flat_args, Code, Refusal};
 use angzarr_embedded::angzarr_ports::{store_error_samples, Cause, StoreError};
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::{KernelError, Recovery};
 
-/// Why: an unknown edition is NOT_FOUND (C-1055), keyed as every
-/// coordinator keys the store's error, never the INVALID_ARGUMENT its
-/// recovery alone would give.
-#[test]
-fn an_unknown_edition_is_not_found_under_the_stores_key() {
-    let store = StoreError::EditionNotFound {
-        name: "never".to_string(),
-    };
-    let answered = super::coded(&KernelError::Store(store.clone()));
-    assert_eq!(answered, store.coded());
-    assert_eq!(answered.code, Code::NotFound);
-}
-
 /// Why: one store failure reaches a client by two ways, through the edge
 /// that reads the store itself and through the kernel, whose write the store
 /// refused. A client that keys on the answer must meet one key, one status
 /// and one set of args for one failure, whichever way it came, so every
-/// store error is answered alike by both; an error in an edition above all,
-/// whose stream is named apart from its edition.
+/// store error is answered alike by both.
 #[test]
 fn a_store_failure_is_answered_alike_by_the_kernel_and_by_the_edge() {
-    let in_edition = || Cover {
-        aggregate: "account".to_string(),
-        edition: Some("what-if".to_string()),
-        ..Default::default()
-    };
-    let mut errors = store_error_samples();
-    errors.extend([
-        StoreError::edition_not_forked(in_edition()),
-        StoreError::edition_ended(in_edition()),
-    ]);
     let mut apart = Vec::new();
-    for error in errors {
+    for error in store_error_samples() {
         let edge = error.coded();
         let kernel = KernelError::Store(error.clone());
         for by_kernel in [kernel.as_coded(), Some(super::coded(&kernel))] {

@@ -91,10 +91,6 @@ impl<R: Queries> Queries for Failing<R> {
         self.reads.streams(aggregate)
     }
 
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.reads.edition_known(name)
-    }
-
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         if self.failing.load(Ordering::SeqCst) {
             return failed();
@@ -149,10 +145,6 @@ impl<R: Queries> Queries for Recorded<R> {
         self.reads.streams(aggregate)
     }
 
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.reads.edition_known(name)
-    }
-
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         self.asked.read.lock().unwrap().push(query.cover.clone());
         self.reads.events(query)
@@ -186,10 +178,6 @@ impl<R: Queries> Queries for Signalled<R> {
         aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         self.reads.streams(aggregate)
-    }
-
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.reads.edition_known(name)
     }
 
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
@@ -285,7 +273,7 @@ impl Following {
 
     /// Stream `stream`'s head.
     async fn head(&self, stream: u8) -> u64 {
-        let head = angzarr_ports::EventStore::head(&*self.store, stream_in(stream, None)).await;
+        let head = angzarr_ports::EventStore::head(&*self.store, stored(stream)).await;
         head.expect("read").next_sequence
     }
 
@@ -293,7 +281,7 @@ impl Following {
     /// the gate.
     async fn append(&self, stream: u8) {
         let head = self.head(stream).await;
-        let stream = stream_in(stream, None);
+        let stream = stored(stream);
         let page = angzarr_ports::contract::page(head, 0xB0);
         angzarr_ports::contract::append(&*self.store, stream, head, &[page])
             .await
@@ -408,12 +396,11 @@ async fn each_subscription_is_served_on_a_task_handed_to_the_edges_spawner() {
 async fn a_subscription_is_sent_what_commits_once_it_is_open_and_nothing_older() {
     let (served, asked) = serve_recorded("sub-live-only").await;
     served.write(1, 3, "before").await;
-    fork_with_own(&served.store, 1, None, "what-if", 3, 1).await;
     asked.take();
     for (what, request) in [
         ("one stream", to(1)),
-        ("main's streams", aggregate(None)),
-        ("every edition's", every_edition()),
+        ("main's streams by name", on_timeline(None)),
+        ("every stream of the aggregate", every_stream()),
     ] {
         let mut books = served.subscribe(WRITER, request).await.unwrap();
         quiet(&mut books, what).await;
@@ -451,11 +438,11 @@ async fn writes_racing_the_opening_are_sent_from_one_on_in_order() {
 async fn a_commit_of_several_events_is_sent_whole() {
     let served = serve("sub-whole", pushed()).await;
     served.append(1).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     let pages: Vec<EventPage> = (1..4)
         .map(|sequence| angzarr_ports::contract::page(sequence, 1))
         .collect();
-    angzarr_ports::contract::append(&*served.store, stream_in(1, None), 1, &pages)
+    angzarr_ports::contract::append(&*served.store, stored(1), 1, &pages)
         .await
         .unwrap();
     assert_eq!(sequences(&mut books, 3).await, [1, 2, 3]);
@@ -474,16 +461,24 @@ async fn a_subscription_to_an_empty_stream_gets_its_first_page_when_it_commits()
 
 // --------------------------------------------------- an aggregate's streams
 
-/// A subscription to every stream of the counter's aggregate on `edition`.
-fn aggregate(edition: Option<&str>) -> SubscribeRequest {
+/// A subscription to every stream of the counter's aggregate.
+fn every_stream() -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
             aggregate: AGGREGATE.to_string(),
-            edition: Some(OneEdition {
-                name: edition.map(str::to_string),
-            }),
+            edition: None,
         })),
     }
+}
+
+/// As [`every_stream`], the timeline said: `edition`, or main (`None`).
+fn on_timeline(edition: Option<&str>) -> SubscribeRequest {
+    let mut request = every_stream();
+    if let Some(subscribe_request::Target::Aggregate(from)) = request.target.as_mut() {
+        let name = edition.map(str::to_string);
+        from.edition = Some(OneEdition { name });
+    }
+    request
 }
 
 /// The next `count` pages, keyed by their stream's root byte, each
@@ -516,10 +511,10 @@ async fn by_stream(books: &mut Streaming<EventBook>, count: usize) -> BTreeMap<u
 async fn an_aggregate_subscription_is_sent_every_stream_of_it_and_no_others() {
     let served = serve("sub-aggregate", pushed()).await;
     served.write(1, 3, "one").await;
-    let mut books = served.subscribe(WRITER, aggregate(None)).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     let elsewhere = angzarr_ports::StreamRef {
         aggregate: "elsewhere",
-        ..stream_in(1, None)
+        ..stored(1)
     };
     let page = angzarr_ports::contract::page(0, 1);
     angzarr_ports::contract::append(&*served.store, elsewhere, 0, &[page])
@@ -533,168 +528,10 @@ async fn an_aggregate_subscription_is_sent_every_stream_of_it_and_no_others() {
     );
 }
 
-/// Why (decision 14.142): a subscription to one edition is sent what commits
-/// in that edition alone: not main's, which its streams were forked from, nor
-/// what a deeper edition forked from it goes on to write.
-#[tokio::test]
-async fn an_aggregate_subscription_in_an_edition_is_sent_that_editions_commits_alone() {
-    let served = serve("sub-aggregate-edition", pushed()).await;
-    served.write(1, 2, "one").await;
-    fork_with_own(&served.store, 1, None, "what-if", 2, 1).await;
-    let mut books = served
-        .subscribe(WRITER, aggregate(Some("what-if")))
-        .await
-        .unwrap();
-    served.write(1, 1, "mains").await;
-    fork_with_own(&served.store, 1, Some("what-if"), "deeper", 4, 1).await;
-    let own = angzarr_ports::contract::page(4, 0xB0);
-    angzarr_ports::contract::append(&*served.store, stream_in(1, Some("what-if")), 4, &[own])
-        .await
-        .unwrap();
-    fork_with_own(&served.store, 2, None, "what-if", 0, 0).await;
-    let what_if = |root| (root, Some("what-if".to_string()));
-    assert_eq!(
-        by_timeline(&mut books, 2).await,
-        BTreeMap::from([(what_if(1), vec![4]), (what_if(2), vec![0])])
-    );
-    quiet(&mut books, "another edition's").await;
-}
-
-/// Stream `stream` of the counter in `edition` (`None`: main), as a
-/// store's reference.
-fn stream_in(stream: u8, edition: Option<&'static str>) -> angzarr_ports::StreamRef<'static> {
+/// Stream `stream` of the counter, as a store's reference.
+fn stored(stream: u8) -> angzarr_ports::StreamRef<'static> {
     let root = angzarr_proto::uuid::Uuid::try_from(&cover(stream).root.unwrap()).unwrap();
-    angzarr_ports::StreamRef {
-        aggregate: AGGREGATE,
-        root,
-        edition,
-    }
-}
-
-/// Fork stream `stream` into `edition` from `parent` (`None`: main) at
-/// `at`, then append `own` events of its own after the fork.
-async fn fork_with_own(
-    store: &MemoryStore,
-    stream: u8,
-    parent: Option<&str>,
-    edition: &'static str,
-    at: u64,
-    own: u64,
-) {
-    use angzarr_ports::contract;
-    let forked = stream_in(stream, Some(edition));
-    let fork = match parent {
-        Some(parent) => contract::created_from(at, parent),
-        None => contract::created_page(at),
-    };
-    let pages: Vec<EventPage> = std::iter::once(fork)
-        .chain((1..=own).map(|n| contract::page(at + n, 0xA0 + n as u8)))
-        .collect();
-    contract::append(store, forked, at, &pages)
-        .await
-        .expect("forked");
-}
-
-/// A subscription to every stream of the counter's aggregate in every
-/// edition: no `OneEdition`.
-fn every_edition() -> SubscribeRequest {
-    let mut request = aggregate(None);
-    if let Some(subscribe_request::Target::Aggregate(from)) = request.target.as_mut() {
-        from.edition = None;
-    }
-    request
-}
-
-/// The next `count` pages, keyed by their stream's root byte and the
-/// edition their book's cover names, each stream's in the order they
-/// came.
-async fn by_timeline(
-    books: &mut Streaming<EventBook>,
-    count: usize,
-) -> BTreeMap<(u8, Option<String>), Vec<u64>> {
-    let mut got: BTreeMap<(u8, Option<String>), Vec<u64>> = BTreeMap::new();
-    let mut seen = 0;
-    while seen < count {
-        let book = tokio::time::timeout(PATIENCE, books.message())
-            .await
-            .unwrap_or_else(|_| panic!("only {got:?} came in time"))
-            .expect("no error")
-            .expect("the stream is still open");
-        let cover = book.cover.expect("a cover");
-        let root = cover.root.as_ref().expect("a root").value[0];
-        let pages = got.entry((root, cover.edition)).or_default();
-        pages.extend(book.pages.iter().map(EventPage::plain_sequence));
-        seen += book.pages.len();
-    }
-    got
-}
-
-/// Why (decision 14.142): an aggregate subscription naming no edition covers
-/// every edition, one forked while it is open included: main's commits under
-/// main's cover, each edition's from its fork on under its own, and no page of
-/// main's sent again under an edition's.
-#[tokio::test]
-async fn an_aggregate_subscription_with_no_edition_is_sent_every_edition_one_forked_live_included()
-{
-    let served = serve("sub-every-edition", pushed()).await;
-    served.write(1, 3, "one").await;
-    fork_with_own(&served.store, 1, None, "what-if", 3, 1).await;
-
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
-    fork_with_own(&served.store, 1, None, "later", 3, 1).await;
-    served.write(1, 1, "one-more").await;
-    let own = angzarr_ports::contract::page(5, 0xB0);
-    angzarr_ports::contract::append(&*served.store, stream_in(1, Some("what-if")), 5, &[own])
-        .await
-        .unwrap();
-    assert_eq!(
-        by_timeline(&mut books, 4).await,
-        BTreeMap::from([
-            ((1, None), vec![3]),
-            ((1, Some("what-if".to_string())), vec![5]),
-            ((1, Some("later".to_string())), vec![3, 4]),
-        ])
-    );
-    quiet(&mut books, "a page sent twice").await;
-}
-
-/// Why: a stream not forked into an edition that exists reads there as
-/// main's, so a commit to main's stream is one to it, told of under main's
-/// cover. Matched by cover alone, the subscription would hear of nothing.
-/// Once it is forked, main's later events are not its own, though its own are
-/// at the same sequences.
-#[tokio::test]
-async fn a_stream_not_forked_into_its_edition_follows_mains() {
-    let served = serve("sub-unforked", pushed()).await;
-    served.write(2, 1, "elsewhere").await;
-    fork_with_own(&served.store, 2, None, "what-if", 1, 0).await;
-    served.write(1, 1, "before").await;
-    let in_edition = Cover {
-        edition: Some("what-if".to_string()),
-        ..cover(1)
-    };
-    let request = to_cover(Some(in_edition.clone()));
-    let mut books = served.subscribe(WRITER, request).await.unwrap();
-    served.write(1, 1, "mains").await;
-    assert_eq!(
-        by_timeline(&mut books, 1).await,
-        BTreeMap::from([((1, in_edition.edition.clone()), vec![1])]),
-        "under the cover it was asked for by"
-    );
-    fork_with_own(&served.store, 1, None, "what-if", 2, 1).await;
-    assert_eq!(sequences(&mut books, 2).await, [2, 3]);
-    served.write(1, 3, "mains-alone").await;
-    quiet(&mut books, "main's later events").await;
-}
-
-/// C-0831: an aggregate subscription naming an edition nothing is forked into
-/// is NOT_FOUND, as a read in it is: open, it would wait for ever.
-#[tokio::test]
-async fn an_aggregate_subscription_to_an_unknown_edition_is_refused() {
-    let served = serve("sub-aggregate-refused", pushed()).await;
-    served.write(1, 1, "one").await;
-    let refused = served.subscribe(WRITER, aggregate(Some("what-if"))).await;
-    assert_eq!(refused.unwrap_err().code(), Code::NotFound);
+    angzarr_ports::StreamRef::main(AGGREGATE, root)
 }
 
 // --------------------------------------------- what a commit costs
@@ -716,7 +553,7 @@ async fn one_commit_reads_only_the_streams_it_wrote() {
     for stream in 1..=3 {
         served.write(stream, 1, &format!("before-{stream}")).await;
     }
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.write(2, 1, "live").await;
     assert_eq!(
         by_stream(&mut books, 1).await,
@@ -762,7 +599,7 @@ async fn a_revoked_subscriber_is_cut_unauthenticated() {
 #[tokio::test]
 async fn nothing_committed_after_a_revocation_is_sent() {
     let served = serve("sub-revoked-then", pushed()).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.write(1, 1, "seen").await;
     assert_eq!(sequences(&mut books, 1).await, vec![0]);
     served.tokens.revoke("writer");
@@ -779,7 +616,7 @@ async fn a_revoked_subscriber_is_cut_though_nothing_is_committed() {
         ..pushed()
     };
     let served = serve("sub-revoked-quiet", follow).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.tokens.revoke("writer");
     assert_eq!(ended_with(&mut books).await.code(), Code::Unauthenticated);
 }
@@ -791,7 +628,7 @@ async fn a_revoked_subscriber_is_cut_though_nothing_is_committed() {
 #[tokio::test]
 async fn a_stream_taken_from_its_subscriber_is_sent_no_more() {
     let served = serve("sub-taken", pushed()).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.write(1, 1, "its-own").await;
     assert_eq!(
         by_stream(&mut books, 1).await,
@@ -875,10 +712,6 @@ impl<R: Queries> Queries for Doored<R> {
         self.reads.streams(aggregate)
     }
 
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.reads.edition_known(name)
-    }
-
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         Box::pin(async move {
             let (order, one_less) = (Ordering::SeqCst, |free: usize| free.checked_sub(1));
@@ -918,7 +751,7 @@ async fn serve_doored(name: &str, free: usize) -> (Following, Door) {
 #[tokio::test]
 async fn a_commit_whose_read_ends_after_a_revocation_is_not_sent() {
     let (served, door) = serve_doored("sub-door-revoked", 0).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.append(1).await;
     door.come.acquire().await.unwrap().forget();
     served.tokens.revoke("writer");
@@ -932,7 +765,7 @@ async fn a_commit_whose_read_ends_after_a_revocation_is_not_sent() {
 #[tokio::test]
 async fn a_stream_taken_before_its_read_is_not_sent() {
     let (served, door) = serve_doored("sub-door-taken", 0).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.append(1).await;
     door.come.acquire().await.unwrap().forget();
     served.tokens.take_away("writer", 1);
@@ -951,11 +784,11 @@ async fn a_stream_taken_before_its_read_is_not_sent() {
 #[tokio::test]
 async fn a_long_commit_to_a_stream_taken_away_is_sent_no_further() {
     let (served, door) = serve_doored("sub-door-long", 1).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     let pages: Vec<EventPage> = (0..5000)
         .map(|sequence| angzarr_ports::contract::page(sequence, 1))
         .collect();
-    angzarr_ports::contract::append(&*served.store, stream_in(1, None), 0, &pages)
+    angzarr_ports::contract::append(&*served.store, stored(1), 0, &pages)
         .await
         .unwrap();
     door.come.acquire().await.unwrap().forget();
@@ -996,7 +829,7 @@ async fn a_subscription_the_caller_may_not_have_is_permission_denied() {
     assert!(denied.iter().any(|d| d.contains("NotOwner")), "{denied:?}");
     // Its own stream it follows; an aggregate's, only those it owns.
     let mut owned = served.subscribe(SEVEN, to(7)).await.unwrap();
-    let mut its_own = served.subscribe(SEVEN, aggregate(None)).await.unwrap();
+    let mut its_own = served.subscribe(SEVEN, every_stream()).await.unwrap();
     commands(&served.channel)
         .record(bearing(counted(7, "owned"), SEVEN))
         .await
@@ -1018,7 +851,7 @@ async fn a_subscription_the_caller_may_not_have_is_permission_denied() {
 async fn an_aggregate_subscriptions_filter_is_not_audited_and_a_refusal_is() {
     let served = serve("sub-filter-audit", pushed()).await;
     served.write(1, 2, "not-seven's").await;
-    let mut its_own = served.subscribe(SEVEN, aggregate(None)).await.unwrap();
+    let mut its_own = served.subscribe(SEVEN, every_stream()).await.unwrap();
     commands(&served.channel)
         .record(bearing(counted(7, "owned"), SEVEN))
         .await
@@ -1048,8 +881,8 @@ async fn an_aggregate_subscriptions_filter_is_not_audited_and_a_refusal_is() {
 
 /// Why: what the spec refuses is refused at the call, keyed as the reads
 /// engine keys it: no target, a cover with no aggregate, no root or a root
-/// that is not 16 bytes, an empty edition name; an unknown edition is
-/// NOT_FOUND; a correlation subscription is not served.
+/// that is not 16 bytes, an edition, one stream's or an aggregate's (C-2291:
+/// none is known; open, the subscription would wait for ever); a correlation subscription is not served.
 #[tokio::test]
 async fn malformed_subscriptions_are_refused_at_the_call() {
     let served = serve("sub-refused", pushed()).await;
@@ -1089,32 +922,25 @@ async fn malformed_subscriptions_are_refused_at_the_call() {
     let status = refused(to_cover(Some(short_root))).await.unwrap_err();
     assert_eq!(reason(&status), "angzarr-reads-bad-root");
 
-    let empty_edition = Cover {
-        edition: Some(String::new()),
-        ..cover(1)
-    };
-    let status = refused(to_cover(Some(empty_edition))).await.unwrap_err();
-    assert_eq!(status.code(), Code::InvalidArgument);
-    assert_eq!(reason(&status), "angzarr-reads-empty-edition");
+    for edition in ["what-if", ""] {
+        let named = Cover {
+            edition: Some(edition.to_string()),
+            ..cover(1)
+        };
+        for request in [to_cover(Some(named)), on_timeline(Some(edition))] {
+            let status = refused(request).await.unwrap_err();
+            assert_eq!(status.code(), Code::InvalidArgument, "{edition:?}");
+            assert_eq!(reason(&status), "angzarr-reads-unknown-edition");
+        }
+    }
 
-    let unknown_edition = Cover {
-        edition: Some("nope".to_string()),
-        ..cover(1)
-    };
-    let status = refused(to_cover(Some(unknown_edition))).await.unwrap_err();
-    assert_eq!(status.code(), Code::NotFound);
-
-    let mut no_aggregate = every_edition();
+    let mut no_aggregate = every_stream();
     if let Some(subscribe_request::Target::Aggregate(from)) = no_aggregate.target.as_mut() {
         from.aggregate = String::new();
     }
     let status = refused(no_aggregate).await.unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(reason(&status), "angzarr-reads-no-aggregate");
-
-    let status = refused(aggregate(Some(""))).await.unwrap_err();
-    assert_eq!(status.code(), Code::InvalidArgument);
-    assert_eq!(reason(&status), "angzarr-reads-empty-edition");
 
     let correlation = SubscribeRequest {
         target: Some(subscribe_request::Target::Correlation(
@@ -1297,10 +1123,6 @@ impl<R: Queries> Queries for Untranslatable<R> {
         self.0.streams(aggregate)
     }
 
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.0.edition_known(name)
-    }
-
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         if query.cover == cover(1) {
             let failure = CodedError::new(WireCode::Internal, "application-no-upcaster", []);
@@ -1323,7 +1145,7 @@ impl<R: Follows> Follows for Untranslatable<R> {
 #[tokio::test]
 async fn an_event_that_cannot_be_upcast_is_told_of_without_it_and_the_rest_goes_on() {
     let served = serve_wrapped("sub-untranslatable", pushed(), Untranslatable).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.append(1).await;
     let next = tokio::time::timeout(PATIENCE, books.message()).await;
     let told = next.expect("in time").expect("no error").expect("open");
@@ -1347,32 +1169,11 @@ async fn an_event_that_cannot_be_upcast_is_told_of_without_it_and_the_rest_goes_
 #[tokio::test]
 async fn an_event_that_cannot_be_upcast_is_not_told_of_to_one_that_may_not_have_it() {
     let served = serve_wrapped("sub-untranslatable-taken", pushed(), Untranslatable).await;
-    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
     served.tokens.take_away("writer", 1);
     served.append(1).await;
     served.append(2).await;
     let next = tokio::time::timeout(PATIENCE, books.message()).await;
     let told = next.expect("in time").expect("no error").expect("open");
     assert_eq!(told.cover, Some(cover(2)), "the next it may have");
-}
-
-/// Why: main's later events are none of a stream forked into an edition, so
-/// one of them that cannot be upcast is not either: told of it, the edition's
-/// subscriber would hold a stream that has nothing wrong with it.
-#[tokio::test]
-async fn mains_event_that_cannot_be_upcast_is_not_told_of_to_a_forked_streams_subscriber() {
-    let served = serve_wrapped("sub-untranslatable-main", pushed(), Untranslatable).await;
-    served.append(1).await;
-    fork_with_own(&served.store, 1, None, "what-if", 1, 1).await;
-    let request = to_cover(Some(Cover {
-        edition: Some("what-if".to_string()),
-        ..cover(1)
-    }));
-    let mut books = served.subscribe(WRITER, request).await.unwrap();
-    served.append(1).await;
-    let own = angzarr_ports::contract::page(3, 0xB0);
-    angzarr_ports::contract::append(&*served.store, stream_in(1, Some("what-if")), 3, &[own])
-        .await
-        .unwrap();
-    assert_eq!(sequences(&mut books, 1).await, [3], "its own alone");
 }

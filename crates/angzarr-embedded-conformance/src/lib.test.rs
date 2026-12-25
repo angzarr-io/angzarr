@@ -44,8 +44,6 @@ mod dead_letters;
 mod deliveries;
 #[path = "steps/delivery_configurations.test.rs"]
 pub(crate) mod delivery_configurations;
-#[path = "steps/editions.test.rs"]
-pub(crate) mod editions;
 #[path = "steps/expecting.test.rs"]
 pub(crate) mod expecting;
 #[path = "steps/facts.test.rs"]
@@ -60,6 +58,8 @@ mod ingesters;
 pub(crate) mod messages;
 #[path = "steps/metrics.test.rs"]
 mod metrics;
+#[path = "steps/nothing_written.test.rs"]
+pub(crate) mod nothing_written;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
 #[path = "steps/policies.test.rs"]
@@ -139,7 +139,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         dead_letters::STEPS,
         deliveries::STEPS,
         delivery_configurations::STEPS,
-        editions::STEPS,
+        nothing_written::STEPS,
         expecting::STEPS,
         facts::STEPS,
         handler_failure::STEPS,

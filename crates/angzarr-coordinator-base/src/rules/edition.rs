@@ -1,14 +1,13 @@
-//! The edition-ended skip (the owner's ruling Q4): a fact refused because
-//! its edition has ended settles its step, skipped, and its chain goes on.
+//! The edition rule (ruling 417): no edition is known, so a message or a read
+//! that names one is refused, before anything is read or recorded.
 
-use angzarr_proto::v1::AngzarrReason;
+use angzarr_proto::v1::Cover;
 
-/// Whether a fact refused under the reason key `reason` settles its step,
-/// skipped: `ANGZARR_REASON_EDITION_ENDED`, its stream's edition has ended,
-/// so no retry can land it and holding its source would hold it forever.
-/// Any other refusal is the runtime's to settle or hold.
-pub fn skips_fact(reason: &str) -> bool {
-    reason == AngzarrReason::EditionEnded.as_str_name()
+/// The edition `cover` names, which nobody knows: whoever is handed `cover`
+/// refuses it, INVALID_ARGUMENT. `None` for main, the unset edition; the empty
+/// name is an unknown edition as any other.
+pub fn unknown_edition(cover: &Cover) -> Option<&str> {
+    cover.edition.as_deref()
 }
 
 #[cfg(test)]

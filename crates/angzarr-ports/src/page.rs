@@ -11,7 +11,7 @@
 //! ([`Message::opaque`]): a page never fails to be carried, and a handler
 //! meets the payload as it does today, decoding it, failing as it fails.
 
-use angzarr_proto::v1::{event_page, meta_event, EventMeta, EventPage, MetaEvent, Sequence};
+use angzarr_proto::v1::{event_page, EventMeta, EventPage, MetaEvent, Sequence};
 use angzarr_proto::Any;
 use prost::Name as _;
 
@@ -26,7 +26,7 @@ pub struct Page {
     pub meta: Option<EventMeta>,
     /// Its sequence.
     pub sequence: Option<Sequence>,
-    /// Its event, or the stream's own record (a fork's creation).
+    /// Its event, or the stream's own record.
     pub body: Option<PageBody>,
 }
 
@@ -35,7 +35,7 @@ pub struct Page {
 pub enum PageBody {
     /// An event, in memory.
     Event(Message),
-    /// The stream's own record: a fork's creation.
+    /// The stream's own record.
     MetaEvent(MetaEvent),
 }
 
@@ -119,16 +119,6 @@ impl Page {
     pub fn is_tombstone(&self) -> bool {
         self.event()
             .is_some_and(|event| event.type_url() == StreamClosed::type_url())
-    }
-
-    /// Whether it is a fork's creation ([`crate::is_fork`]).
-    pub fn is_fork(&self) -> bool {
-        matches!(
-            &self.body,
-            Some(PageBody::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(_)),
-            }))
-        )
     }
 }
 

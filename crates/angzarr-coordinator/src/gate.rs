@@ -34,7 +34,7 @@ impl<I> Principal<I> {
         &self.identity
     }
 
-    /// What this principal may send, read and administer.
+    /// What this principal may send and read.
     pub fn allowlist(&self) -> &Allowlist {
         &self.allowlist
     }

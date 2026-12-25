@@ -28,21 +28,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
-use angzarr_ports::angzarr_proto::v1::{
-    Cover, EditionSummary, EventMeta, EventPage, EventRef, Sequence, Snapshot,
-};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
 use angzarr_ports::import::ImportPlan;
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    edition_ended, is_ended, Append, ChangeToken, CommitNotify, CommitSignal, CommitWait,
-    DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow,
-    FeedParkMark, Follower, Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId,
-    ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position, PositionKey, PositionStore,
-    Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
-    RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Suspension, Touched,
-    Unlanded, Uuid, Waiting, Watch, WireStamp, Write, Written,
+    Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
+    DeadLetterStore, EventStore, Export, ExportRow, FeedParkMark, Follower, Head, Import,
+    ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
+    OutboxEntry, ParkMark, Position, PositionKey, PositionStore, Processed, ReactorState,
+    ReadStore, ReadUnit, ReadUntilTime, Replay, RuntimeStore, Slice, SnapshotStore, StateWrite,
+    StoreError, StreamRef, Suspension, Touched, Unlanded, Uuid, Waiting, Watch, WireStamp, Write,
+    Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -746,26 +744,7 @@ const SQLITE_NOTADB: i32 = 26;
 
 // ------------------------------------------------------------ the ports
 //
-// Every port and capability. Editions are per-stream forks: an edition
-// stream's first own event is its fork (an `EditionCreated` meta-event,
-// `is_fork`), it reads its parent's timeline below its fork (main, or an
-// edition read the same way; decision 14.142), then its own; a write of
-// anything else to an unforked one is refused. An edition exists while a
-// fork of it remains (no table names one): `Editions` lists them from the
-// fork rows and removes an edition stream's rows, and the opt-in
-// `EditionKnown` is derived from the listing.
-
-/// Whether `page` is a purge's tombstone.
-#[cfg(feature = "purge")]
-fn closes(page: &EventPage) -> bool {
-    tombstone::is(page)
-}
-
-/// Whether `page` is a purge's tombstone: never, with no purge.
-#[cfg(not(feature = "purge"))]
-fn closes(_page: &EventPage) -> bool {
-    false
-}
+// Every port and capability.
 
 /// Statements run on one connection, each counted.
 struct Exec<'a, C> {
@@ -826,31 +805,16 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(pages)
     }
 
-    /// The stream's head as read in its edition: one past its last page,
+    /// The stream's head: one past its last page,
     /// and that page's instant.
     async fn head(&mut self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
         Ok(head_after(self.last(stream).await?.as_ref()))
     }
 
-    /// The stream's last page as read in its edition, if any.
+    /// The stream's last page, if any.
     async fn last(&mut self, stream: StreamRef<'_>) -> Result<Option<EventPage>, StoreError> {
         let mut last = self.pages(stream, statements::last(stream)).await?;
         Ok(last.pop())
-    }
-
-    /// Whether `stream`, an edition's, has ended (decision 14.129): its
-    /// own last page is its `EditionEnded`, or a purge's tombstone right
-    /// after it (a purge keeps the end; decision 14.144). Main never ends.
-    async fn ended(&mut self, stream: StreamRef<'_>) -> Result<bool, StoreError> {
-        if stream.edition.is_none() {
-            return Ok(false);
-        }
-        let last = self.pages(stream, statements::own_last_two(stream)).await?;
-        Ok(match last.as_slice() {
-            [end, ..] if is_ended(end) => true,
-            [closed, end] => closes(closed) && is_ended(end),
-            _ => false,
-        })
     }
 
     /// The pages `from <= sequence < to`, with the stream's head. A read to
@@ -957,25 +921,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         rows.first().map_or(Ok(0), state_version)
     }
 
-    /// The first sequence of `stream`'s own rows in its edition: none while
-    /// it has no row of its own there.
-    async fn own_first(&mut self, stream: StreamRef<'_>) -> Result<Option<i64>, StoreError> {
-        let rows = self.rows(statements::own_first(stream)).await?;
-        Ok(rows
-            .first()
-            .map(|row| row.try_get(0))
-            .transpose()
-            .map_err(unavailable)?
-            .flatten())
-    }
-
-    /// Whether a fork of edition `name` remains: some stream holds a row
-    /// of it.
-    async fn edition_exists(&mut self, name: &str) -> Result<bool, StoreError> {
-        let found = self.rows(statements::edition_exists(name)).await?;
-        Ok(!found.is_empty())
-    }
-
     /// The fact of `owner`'s write the admission rule needs next, added to
     /// `facts`. A claimed entry is asked after by clearing it, and a
     /// position by moving it, each one statement: the write's refusal
@@ -991,9 +936,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 let cleared = self.execute(statements::clear(id, owner)).await?;
                 facts.pending.push(cleared > 0);
             }
-            Need::Forked(stream) => facts.forked = Some(self.forked(stream).await?),
-            Need::Ended(stream) => facts.ended = Some(self.ended(stream).await?),
-            Need::ParentForked(stream) => facts.parent_forked = Some(self.forked(stream).await?),
             Need::Length(stream) => {
                 facts.length = Some(self.head(stream).await?.next_sequence);
             }
@@ -1007,11 +949,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             }
         }
         Ok(())
-    }
-
-    /// Whether `stream` holds a row of its own in its edition.
-    async fn forked(&mut self, stream: StreamRef<'_>) -> Result<bool, StoreError> {
-        Ok(self.own_first(stream).await?.is_some())
     }
 
     /// `write`'s rows, claims and events judged
@@ -1207,22 +1144,15 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(Unlanded::Recorded)
     }
 
-    /// The place the letter of id `id`'s next replay takes: its latest's,
-    /// removed, while that is pending (a held replay decided), else after
-    /// it.
+    /// The place the letter of id `id`'s next replay takes: one past its
+    /// latest's.
     async fn replay_place(&mut self, id: LetterId) -> Result<u64, StoreError> {
         let latest = self.rows(statements::latest_replay(id)).await?;
         let Some(row) = latest.first() else {
             return Ok(0);
         };
         let n: i64 = row.try_get(0).map_err(unavailable)?;
-        let outcome: String = row.try_get(1).map_err(unavailable)?;
-        let n = n.unsigned_abs();
-        if outcome != ReplayOutcome::Pending.name() {
-            return Ok(n + 1);
-        }
-        self.execute(statements::remove_replay(id, n)).await?;
-        Ok(n)
+        Ok(n.unsigned_abs() + 1)
     }
 
     /// Keep `letter`, unless a letter is kept under its key (keep-first).
@@ -1347,19 +1277,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             let outcome_at: Option<Vec<u8>> = row.try_get(4).map_err(unavailable)?;
             let why_kind: Option<String> = row.try_get(5).map_err(unavailable)?;
             let why: Option<Vec<u8>> = row.try_get(6).map_err(unavailable)?;
-            let extras = rows::StoredReplayExtras {
-                warnings: row.try_get(7).map_err(unavailable)?,
-                preview: row.try_get(8).map_err(unavailable)?,
-                held_by: row.try_get(9).map_err(unavailable)?,
-            };
-            let replay = rows::replay(
-                &cover,
-                &replayed_at,
-                &outcome,
-                outcome_at,
-                (why_kind, why),
-                extras,
-            )?;
+            let replay = rows::replay(&cover, &replayed_at, &outcome, outcome_at, (why_kind, why))?;
             replays.entry(id).or_default().push(replay);
         }
         Ok(replays)
@@ -1369,34 +1287,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn letters_of(&mut self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
         self.dead_letters(stream, statements::dead_letters_of(stream))
             .await
-    }
-
-    /// `EndEdition` in the caller's transaction: an `EditionEnded` stamped
-    /// `meta` at the head of each stream forked in edition `name` not yet
-    /// ended, each touched. How many it ended.
-    async fn end_edition(&mut self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        let streams = self.rows(statements::edition_streams(name)).await?;
-        if streams.is_empty() {
-            return Err(StoreError::EditionNotFound {
-                name: name.to_string(),
-            });
-        }
-        let mut ended = 0;
-        for row in streams {
-            let aggregate: String = row.try_get(0).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            let stream = StreamRef::in_edition(&aggregate, name, rows::stream_root(&root)?);
-            let last = self.last(stream).await?;
-            if last.as_ref().is_some_and(is_ended) {
-                continue;
-            }
-            let head = head_after(last.as_ref()).next_sequence;
-            self.insert(stream, head, &[edition_ended(head, meta)])
-                .await?;
-            self.touch(stream, head..head + 1);
-            ended += 1;
-        }
-        Ok(ended)
     }
 }
 
@@ -1664,45 +1554,28 @@ impl angzarr_ports::Purge for SqliteStore {
                     return Err(StoreError::conflict(stream, expected, actual));
                 }
                 let cover = stream.to_cover();
-                // The stream is kept, main's or an edition's: the events after its
-                // last tombstone are deleted (an edition's fork stays, it is what
-                // makes the edition, and so does an ended stream's end, its last
-                // page, which keeps it ended: decision 14.144) and a tombstone
-                // follows them, if there were any, at the head as the stream reads. The tombstone is inserted
-                // first, where the stream runs on (migration 0010's trigger takes a
-                // row nowhere else), then the events below it are deleted: a stream
-                // is dense from 0 or from its latest tombstone, so it holds events
-                // after `from` exactly when its head is past `from`.
-                let own = match stream.edition {
-                    None => Some(-1),
-                    Some(_) => ex.own_first(stream).await?,
-                };
-                let deleted = match own {
-                    None => 0,
-                    Some(fork) => {
-                        let mut from = u64::try_from(fork + 1).unwrap_or(0);
-                        let candidates = ex
-                            .pages(stream, statements::tombstone_candidates(stream))
-                            .await?;
-                        if let Some(last) = candidates.iter().find(|page| tombstone::is(page)) {
-                            from = from.max(last.plain_sequence() + 1);
-                        }
-                        let end = match &last {
-                            Some(page) if is_ended(page) => actual - 1,
-                            _ => actual,
-                        };
-                        if end <= from {
-                            0
-                        } else {
-                            let closed = [tombstone::page(actual)];
-                            ex.execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
-                                .await?;
-                            ex.execute(statements::delete_events_between::<SqliteDialect>(
-                                &cover, from, end,
-                            ))
-                            .await?
-                        }
-                    }
+                // The stream is kept: the events after its last tombstone are
+                // deleted and a tombstone follows them, if there were any, at the
+                // head. The tombstone is inserted first, where the stream runs on
+                // (migration 0010's trigger takes a row nowhere else), then the
+                // events below it are deleted: a stream is dense from 0 or from its
+                // latest tombstone, so it holds events after `from` exactly when
+                // its head is past `from`.
+                let candidates = ex
+                    .pages(stream, statements::tombstone_candidates(stream))
+                    .await?;
+                let from = (candidates.iter().find(|page| tombstone::is(page)))
+                    .map_or(0, |last| last.plain_sequence() + 1);
+                let deleted = if actual <= from {
+                    0
+                } else {
+                    let closed = [tombstone::page(actual)];
+                    ex.execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
+                        .await?;
+                    ex.execute(statements::delete_events_between::<SqliteDialect>(
+                        &cover, from, actual,
+                    ))
+                    .await?
                 };
                 ex.execute(statements::delete_snapshots_of::<Snapshots>(stream))
                     .await?;
@@ -1965,53 +1838,6 @@ impl RuntimeStore for SqliteStore {
     }
 }
 
-impl Editions for SqliteStore {
-    /// One read: every edition stream's first row, its fork, grouped by
-    /// edition (`events_of_editions` holds just those rows).
-    async fn list_editions(&self) -> Result<Vec<EditionSummary>, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::list_editions())
-            .await?;
-        let mut editions: Vec<EditionSummary> = Vec::new();
-        for row in rows {
-            let name: String = row.try_get(0).map_err(unavailable)?;
-            let aggregate: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let fork: i64 = row.try_get(3).map_err(unavailable)?;
-            let fork = EventRef {
-                stream: Some(rows::cover::<SqliteDialect>(
-                    &aggregate,
-                    name.clone(),
-                    &root,
-                )?),
-                sequence: Some(Sequence::at(fork.unsigned_abs())),
-            };
-            match editions.last_mut() {
-                Some(last) if last.name == name => last.forks.push(fork),
-                _ => editions.push(EditionSummary {
-                    name,
-                    forks: vec![fork],
-                }),
-            }
-        }
-        Ok(editions)
-    }
-
-    /// One `BEGIN IMMEDIATE` transaction, as a write's: every stream of the
-    /// edition ends together, or none does. Main is never touched.
-    async fn end_edition(&self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        if name.is_empty() {
-            return Err(StoreError::EditionNameRequired);
-        }
-        self.conn
-            .written(async |ex| ex.end_edition(name, meta).await)
-            .await
-    }
-}
-
 /// `(id, origin, message, edition, trigger)` rows as outbox entries.
 fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> {
     let mut entries = Vec::new();
@@ -2106,19 +1932,6 @@ impl Drop for SqliteRead<'_> {
     }
 }
 
-impl SqliteRead<'_> {
-    /// `stream`, refused if its edition does not exist (no fork of it
-    /// anywhere, as of the unit's moment): `UnknownEdition`.
-    async fn known(&mut self, stream: StreamRef<'_>) -> Result<(), StoreError> {
-        match stream.edition {
-            Some(name) if !self.ex.edition_exists(name).await? => {
-                Err(StoreError::unknown_edition(stream))
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
 impl ReadUnit for SqliteRead<'_> {
     async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.ex.covers(aggregate).await
@@ -2130,7 +1943,6 @@ impl ReadUnit for SqliteRead<'_> {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        self.known(stream).await?;
         self.ex.read(stream, from, to).await
     }
 
@@ -2138,7 +1950,6 @@ impl ReadUnit for SqliteRead<'_> {
         &mut self,
         stream: StreamRef<'_>,
     ) -> Result<Option<Snapshot>, StoreError> {
-        self.known(stream).await?;
         self.ex.read_snapshot(stream).await
     }
 }
@@ -2491,10 +2302,6 @@ impl Export for SqliteStore {
 #[cfg(test)]
 #[path = "sqlite.test.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "editions.test.rs"]
-mod editions_tests;
 
 #[cfg(test)]
 #[path = "reads_engine.test.rs"]

@@ -169,7 +169,7 @@ pub(crate) fn samples() -> Vec<ExportError> {
         place: "3".to_string(),
     };
     vec![
-        ExportError::Store(StoreError::EditionNameRequired),
+        ExportError::Store(StoreError::PurgeNotEnabled),
         ExportError::LedgerNotTheBuilds {
             applied: "1,2".to_string(),
             build: "1,2,3".to_string(),

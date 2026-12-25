@@ -94,7 +94,6 @@ fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
 fn every() -> Vec<(StoreError, &'static str, Recovery)> {
     [
         stream_errors(),
-        edition_errors(),
         migration_errors(),
         purge_errors(),
         runtime_errors(),
@@ -208,44 +207,6 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             StoreError::dead_letter_unreadable(stream(), io()),
             code!("store-dead-letter-unreadable"),
             Bug,
-        ),
-    ]
-}
-
-/// The errors of editions: their names and forks.
-fn edition_errors() -> Vec<(StoreError, &'static str, Recovery)> {
-    use Recovery::*;
-    let name = || "what-if".to_string();
-    vec![
-        (
-            StoreError::unknown_edition(stream()),
-            code!("store-unknown-edition"),
-            Invalid,
-        ),
-        (
-            StoreError::EditionNameRequired,
-            code!("edition-name-required"),
-            Invalid,
-        ),
-        (
-            StoreError::EditionNotFound { name: name() },
-            code!("edition-not-found"),
-            Invalid,
-        ),
-        (
-            StoreError::edition_not_forked(stream_in("what-if")),
-            code!("store-edition-not-forked"),
-            Invalid,
-        ),
-        (
-            StoreError::edition_already_forked(stream_in("what-if")),
-            code!("store-edition-already-forked"),
-            Invalid,
-        ),
-        (
-            StoreError::edition_ended(stream_in("what-if")),
-            code!("store-edition-ended"),
-            Invalid,
         ),
     ]
 }
@@ -420,7 +381,6 @@ fn args_carry_the_data_by_name() {
             ("cause", Arg::Cause(io()))
         ]
     );
-    assert_eq!(StoreError::EditionNameRequired.args(), vec![]);
     assert_eq!(StoreError::PurgeNotEnabled.args(), vec![]);
     assert_eq!(
         StoreError::NewerThanBuild {
@@ -491,8 +451,8 @@ fn the_display_is_the_code_then_its_args() {
         )
     );
     assert_eq!(
-        StoreError::EditionNameRequired.to_string(),
-        code!("edition-name-required")
+        StoreError::PurgeNotEnabled.to_string(),
+        code!("store-purge-not-enabled")
     );
 }
 
@@ -561,10 +521,10 @@ fn a_value_that_would_not_parse_back_is_quoted() {
     );
 }
 
-/// The editions' refusals carry their streams, as args and so in the
-/// display.
+/// Why: a refusal of an edition's stream that named the root alone would
+/// read as main's.
 #[test]
-fn the_new_refusals_name_their_streams() {
+fn a_refusal_names_its_streams_edition() {
     let root = |n: u8| format!("{n:02x}").repeat(4);
     let text = |n: u8| {
         let r = root(n);
@@ -579,14 +539,9 @@ fn the_new_refusals_name_their_streams() {
     };
     let s = format!("account/{}", text(7));
     let e = format!("{s}@what-if");
-    for refusal in [
-        StoreError::edition_not_forked(stream_in("what-if")),
-        StoreError::edition_already_forked(stream_in("what-if")),
-        StoreError::edition_ended(stream_in("what-if")),
-    ] {
-        assert_eq!(refusal.args(), vec![("stream", Arg::Str(e.clone()))]);
-        assert!(refusal.to_string().contains(&e), "{refusal}");
-    }
+    let refusal = StoreError::malformed_stream(stream_in("what-if"));
+    assert_eq!(refusal.args(), vec![("stream", Arg::Str(e.clone()))]);
+    assert!(refusal.to_string().contains(&e), "{refusal}");
 }
 
 /// The streams are boxed (owner ruling, 2026-10-28) so the error stays
@@ -613,10 +568,9 @@ fn the_stream_is_read_without_the_box() {
         Some(&stream())
     );
     assert_eq!(
-        StoreError::edition_already_forked(other()).stream(),
+        StoreError::malformed_stream(other()).stream(),
         Some(&other())
     );
-    assert_eq!(StoreError::EditionNameRequired.stream(), None);
     assert_eq!(StoreError::PurgeNotEnabled.stream(), None);
 }
 

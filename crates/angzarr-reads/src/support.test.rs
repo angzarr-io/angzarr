@@ -24,8 +24,8 @@ use angzarr_coordinator_base::{CodedError, UpcastPages};
 use angzarr_ports::contract;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    BoxFuture, Cause, EditionKnown, EventRead, EventStore, ListStreams, ReadUntilTime, Slice,
-    StoreError, StreamRef,
+    BoxFuture, Cause, EventRead, EventStore, ListStreams, ReadUntilTime, Slice, StoreError,
+    StreamRef,
 };
 use angzarr_proto::v1::{event_page::Body, AngzarrReason, Cover, EventBook, EventPage, Uuid};
 use angzarr_proto::Any;
@@ -77,7 +77,6 @@ type Meanwhile = Box<dyn FnOnce(&MemoryStore) + Send>;
 pub struct Shared {
     pub store: MemoryStore,
     calls: AtomicUsize,
-    editions_asked: Mutex<Vec<String>>,
     failing: Mutex<Option<StoreError>>,
     after_read: Mutex<Option<Meanwhile>>,
 }
@@ -99,7 +98,6 @@ impl Handle {
         Handle(Arc::new(Shared {
             store: MemoryStore::new(),
             calls: AtomicUsize::new(0),
-            editions_asked: Mutex::new(Vec::new()),
             failing: Mutex::new(None),
             after_read: Mutex::new(None),
         }))
@@ -107,14 +105,9 @@ impl Handle {
 }
 
 impl Shared {
-    /// Store calls so far, edition questions apart.
+    /// Store calls so far.
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
-    }
-
-    /// The editions asked about, in order.
-    pub fn editions_asked(&self) -> Vec<String> {
-        self.editions_asked.lock().unwrap().clone()
     }
 
     /// The next stream read fails with `error`.
@@ -167,13 +160,6 @@ impl ListStreams for Handle {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.call();
         ListStreams::list_streams(&self.store, aggregate).await
-    }
-}
-
-impl EditionKnown for Handle {
-    async fn edition_known(&self, name: &str) -> Result<bool, StoreError> {
-        self.editions_asked.lock().unwrap().push(name.to_string());
-        EditionKnown::edition_known(&self.store, name).await
     }
 }
 

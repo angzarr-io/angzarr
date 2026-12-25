@@ -51,8 +51,7 @@ file-system.workspace = true
 os.workspace = true
 
 # The conformance suite, run on this store under tokio; and the coordinators'
-# read engine (angzarr-reads), run over it (`reads_engine.test.rs`): a store
-# without `EditionKnown` cannot serve it. A dev-dependency only: nothing of
+# read engine (angzarr-reads), run over it (`reads_engine.test.rs`). A dev-dependency only: nothing of
 # the engine is linked by the store.
 [dev-dependencies]
 angzarr-ports = { path = "../angzarr-ports", features = ["contract"] }

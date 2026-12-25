@@ -1,7 +1,4 @@
-//! `EditionAdminService` through the gate: `EndEdition` (an administration
-//! the principal's allowlist must list, else PERMISSION_DENIED) to the
-//! command half's `end_edition`; `ForkStream`, `EndStream`, `DeleteStream` and
-//! `ListEditions` are UNIMPLEMENTED with a typed status.
+//! `EditionAdminService`: every RPC is UNIMPLEMENTED with a typed status.
 
 use angzarr_coordinator::{Commands, Gate, Served};
 use angzarr_proto::v1::{DeleteStreamRequest, EventRef};
@@ -12,8 +9,8 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use tonic::{Request, Response, Status};
 
-use crate::edge::{unimplemented, Presented};
-use crate::{status_of, Edge};
+use crate::edge::unimplemented;
+use crate::Edge;
 
 #[tonic::async_trait]
 impl<C, R, G> EditionAdminService for Edge<C, R, G>
@@ -50,19 +47,10 @@ where
         Err(unimplemented("list_editions"))
     }
 
-    /// OK only when every stream of the edition has ended; UNAVAILABLE and
-    /// the caller calls again otherwise (the command half's to retry inside
-    /// the call, edition-meta-events.md §4).
     async fn end_edition(
         &self,
-        request: Request<EndEditionRequest>,
+        _request: Request<EndEditionRequest>,
     ) -> Result<Response<()>, Status> {
-        let presented = Presented::of(&request)?;
-        let session = self.session(&presented).await?;
-        session
-            .end_edition(request.into_inner().name)
-            .await
-            .map_err(|failure| status_of(&failure))?;
-        Ok(Response::new(()))
+        Err(unimplemented("end_edition"))
     }
 }

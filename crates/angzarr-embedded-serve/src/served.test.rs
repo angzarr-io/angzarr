@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::angzarr_coordinator_base::{Answer, Code};
 use angzarr_coordinator::{Commands, Exposure, Reach, Served};
-use angzarr_embedded::angzarr_ports::{is_ended, EventStore as _, StreamRef, Write};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorService};
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -14,11 +13,10 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
+    command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover,
-    DeliveryOutcome, EditionCreated, EventBook, EventDescriptor, EventPage, FactDescriptor,
-    FactOrigin, FactPage, MetaEvent, ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor,
-    Uuid,
+    DeliveryOutcome, EventBook, EventDescriptor, EventPage, FactDescriptor, FactOrigin, FactPage,
+    ProjectorDescriptor, ReferenceBook, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, KernelError, Registry, StepError};
 use angzarr_embedded_host::{App, TokioSpawn};
@@ -366,75 +364,6 @@ fn a_downstream_failure_is_its_own_code_under_its_recovery() {
         answered.key,
         angzarr_embedded::coded_diagnostic::Diagnostic::code(&failure)
     );
-}
-
-/// Stream `root` of the table forked into `edition`.
-fn fork(store: &MemoryStore, root: u8, edition: &'static str) -> StreamRef<'static> {
-    use angzarr_embedded::testing::Ready as _;
-    let forked = StreamRef {
-        aggregate: AGGREGATE,
-        root: angzarr_embedded::angzarr_ports::Uuid::from_bytes([root; 16]),
-        edition: Some(edition),
-    };
-    let created = EventPage {
-        sequence: Some(Sequence::at(0)),
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
-        })),
-        meta: None,
-    };
-    store
-        .write(Write::append(AGGREGATE, forked, 0, &[created]))
-        .ready()
-        .expect("forked");
-    forked
-}
-
-/// The `EditionEnded` pages of `stream`.
-fn ended(store: &MemoryStore, stream: StreamRef<'_>) -> Vec<EventPage> {
-    use angzarr_embedded::angzarr_ports::EventRead;
-    use angzarr_embedded::testing::Ready as _;
-    let read = EventRead::read(store, stream, 0, None)
-        .ready()
-        .expect("read");
-    read.pages.into_iter().filter(is_ended).collect()
-}
-
-/// Why: EndEdition through the edge is the App's (decision 14.129): every
-/// forked stream of the edition ended once, stamped with a sample taken
-/// for that call; again, none, and no failure. An unknown edition is
-/// NOT_FOUND (C-1055) and an empty name the caller's to fix.
-#[tokio::test(flavor = "multi_thread")]
-async fn end_edition_is_the_apps_sampled_afresh_each_call() {
-    let store = MemoryStore::new();
-    let (one, two) = (fork(&store, 1, "what-if"), fork(&store, 2, "what-if"));
-    let other = fork(&store, 3, "elsewhere");
-    let (served, samples) = served(table_app(store.clone()).await);
-
-    served
-        .end_edition("what-if".to_string())
-        .await
-        .expect("ended");
-    for stream in [one, two] {
-        let pages = ended(&store, stream);
-        assert_eq!(pages.len(), 1, "{stream:?}");
-        let meta = pages[0].meta.clone().unwrap_or_default();
-        assert_eq!(meta.recorded_at.map(|t| t.seconds), Some(1_700_000_001));
-        assert_eq!(meta.correlation_id, Some(Samples::command_id(1)));
-    }
-    assert!(ended(&store, other).is_empty(), "another edition untouched");
-    served
-        .end_edition("what-if".to_string())
-        .await
-        .expect("again");
-    assert_eq!(ended(&store, one).len(), 1, "never ended twice");
-
-    let unknown = served.end_edition("never".to_string()).await;
-    assert_eq!(unknown.map_err(|c| c.code), Err(Code::NotFound));
-    let empty = served.end_edition(String::new()).await;
-    assert_eq!(empty.map_err(|c| c.code), Err(Code::InvalidArgument));
-    let taken = samples.lock().unwrap().next_sample();
-    assert_eq!(taken.now.seconds, 1_700_000_005, "one sample per call");
 }
 
 /// The projectors `projections` name, in order.

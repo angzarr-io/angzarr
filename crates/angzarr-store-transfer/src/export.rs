@@ -318,7 +318,7 @@ impl<'p> Writer<'p> {
     }
 
     /// A letter's replay: its times as proto3 JSON `Timestamp`s, its
-    /// outcome and warnings by name, its why and preview through the pool.
+    /// outcome by name, its why through the pool.
     fn replay(&self, replay: &Replay, at: &dyn Fn() -> RowAt) -> Result<ReplayRecord, ExportError> {
         let time = |t: &prost_types::Timestamp| self.json(&self.timestamp, &t.encode_to_vec(), at);
         let mut record = ReplayRecord {
@@ -328,13 +328,6 @@ impl<'p> Writer<'p> {
             reason: None,
             refusal: None,
             transport: None,
-            warnings: (replay.warnings.iter())
-                .map(|warning| warning.name().to_string())
-                .collect(),
-            preview: (replay.preview.as_ref())
-                .map(|any| self.json(&self.any, &any.encode_to_vec(), at))
-                .transpose()?,
-            held_by: replay.held_by.map(|id| Count(id.0)),
         };
         match &replay.why {
             Some(Why::Reason(reason)) => {

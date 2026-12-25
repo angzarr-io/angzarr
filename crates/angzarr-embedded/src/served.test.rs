@@ -225,69 +225,6 @@ async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
     assert_eq!(ledger_records(&store), [0, 1], "no record for it");
 }
 
-/// An edition's fork page is never a policy's trigger, but its sequence
-/// counts: the policy's position moves past it.
-#[tokio::test]
-async fn a_policy_passes_an_editions_fork_page() {
-    let store = MemoryStore::new();
-    let edition = crate::toys::cover_in("account", 1, "what-if");
-    crate::toys::fork(&store, &edition);
-    let booked = Arc::new(crate::toys::serving(crate::toys::Bookkeeping));
-    let kernel = Kernel::new(Settings::new(booked));
-    assert!(handed(&store, &kernel).await.is_empty());
-    assert_eq!(position(&store, "bookkeeping", &edition), 1);
-}
-
-/// A policy and a projector over an edition start at its fork (decision
-/// 14.107): the read of what they are behind on
-/// reads the edition stream through main's events below the fork, which are
-/// main's, settled on main; handed to the edition's handlers as the
-/// edition's own, a policy would re-send them inside the edition and a
-/// projector would project them twice.
-#[tokio::test]
-async fn a_served_policy_and_projector_start_at_an_editions_fork() {
-    let store = MemoryStore::new();
-    let registry = Arc::new(registry());
-    opened(&store, &registry, 1, 10);
-    let edition = crate::toys::cover_in("account", 1, "what-if");
-    crate::toys::fork(&store, &edition);
-    let fork = slice(&store, &edition).next_sequence - 1;
-    let ledger = crate::policy::cover_in("ledger", &edition, &crate::toys::ledger_root());
-    crate::toys::fork(&store, &ledger);
-    crate::toys::handle::<Account>(
-        &store,
-        &registry,
-        command(edition.clone(), AccountCmd::Deposit(5).to_any()).id(9),
-        &at(30),
-    )
-    .unwrap();
-    let mut booked = crate::toys::serving(crate::toys::Bookkeeping);
-    let seen = Seen::default();
-    (booked.handler_projector(&["account"], seen.clone())).unwrap();
-    let kernel = kernel(&Arc::new(booked));
-    handed(&store, &kernel).await;
-    let handed = seen.of(&edition);
-    assert!(!handed.is_empty(), "the edition's own deposit is projected");
-    assert!(
-        handed.iter().all(|sequence| *sequence > fork),
-        "nothing below the fork at {fork}: {handed:?}"
-    );
-    let recorded: Vec<u64> = pages(&store, &ledger)
-        .iter()
-        .filter_map(crate::angzarr_router::page_event)
-        .map(|event| {
-            <crate::toys::ledger::Recorded as crate::Payload>::from_any(event)
-                .unwrap()
-                .source_sequence
-        })
-        .collect();
-    assert_eq!(
-        recorded,
-        [fork + 1],
-        "only the edition's own deposit is booked there"
-    );
-}
-
 /// A served policy's outputs go through the outbox: written with its
 /// position, then relayed. One whose relay failed stays pending, the
 /// position past its trigger all the same, and is relayed first at the
@@ -1135,14 +1072,14 @@ fn assert_covered(
 /// step's next or past: that instance did the step. Guards the failure
 /// modes of such a covered write: the step failing (and the handler holding a
 /// stream another instance settled), or its outputs relayed a second time.
-/// Here: a served policy's framework meta-event (an edition's fork page),
+/// Here: a served policy's framework meta-event,
 /// whose position moves past it alone.
 #[tokio::test]
 async fn a_served_policys_meta_event_mark_another_instance_covered_is_done() {
     let (store, registry) = past_by_another("bookkeeping", 1);
     let kernel = kernel(&registry);
     let bookkeeping = crate::toys::serving(crate::toys::Bookkeeping);
-    let page = crate::toys::fork_page(1);
+    let page = crate::toys::meta_event_page(1);
     let at = (&cover("account", 1), 1);
     let served = (kernel.react_served(
         &store,
@@ -1233,14 +1170,17 @@ impl crate::toys::Named for Watching {
     }
 }
 
-/// A served policy handed a framework meta-event (an edition's fork) or a
+/// A served policy handed a framework meta-event or a
 /// tombstone never reacts to it: its position moves past it alone, one
 /// past the page. A policy handed one as a trigger would answer what is no
 /// business event (a tombstone carries an event: only its being one keeps
 /// it from the policy).
 #[tokio::test]
 async fn a_served_policy_moves_past_a_meta_event_or_tombstone_alone() {
-    let pages = [crate::toys::fork_page(1), angzarr_ports::tombstone::page(1)];
+    let pages = [
+        crate::toys::meta_event_page(1),
+        angzarr_ports::tombstone::page(1),
+    ];
     for page in pages {
         let (store, registry) = held_at("watching", 1);
         let kernel = kernel(&registry);
@@ -1782,33 +1722,40 @@ fn stored_letters(store: &MemoryStore) -> Vec<String> {
 /// goes to the store durably (dead_letter.rs, owner ruling Q5), as an
 /// inline step's does. Its outbox entry is cleared as done, so the letter
 /// is the only record of it: one the store does not keep is lost. Here a
-/// command to a stream not forked in the trigger's edition, refused by the
-/// framework.
+/// command its destination answers with a business status and no typed
+/// refusal.
 #[tokio::test]
-async fn a_relayed_command_the_framework_refuses_is_dead_lettered_in_the_store() {
+async fn a_relayed_command_refused_with_no_typed_refusal_is_dead_lettered_in_the_store() {
     let store = MemoryStore::new();
-    let registry = Arc::new(registry());
-    opened(&store, &registry, 1, 5);
-    let edition = crate::toys::cover_in("account", 1, "what-if");
-    crate::toys::fork(&store, &edition);
-    let deposit = command(edition.clone(), AccountCmd::Deposit(4).to_any()).id(3);
-    crate::toys::handle::<Account>(&store, &registry, deposit, &at(23)).unwrap();
-    let booked = Arc::new(crate::toys::serving(crate::toys::Bookkeeping));
+    let mut booked = crate::toys::failing_ledger(untyped_refusal);
+    booked.declared_policy(crate::toys::Bookkeeping).unwrap();
+    let booked = Arc::new(booked);
+    opened(&store, &Arc::new(registry()), 1, 5);
     let kernel = kernel(&booked);
     handed(&store, &kernel).await;
     let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
     assert!(pending.is_empty(), "the refused entry cleared: {pending:?}");
     assert_eq!(
         stored_letters(&store),
-        ["ANGZARR_REASON_EDITION_NOT_FORKED"],
-        "the refused command, for the edition's own deposit (the events \
-         below its fork are main's: decision 14.107), dead-lettered in the store"
+        ["TOY_REFUSED", "TOY_REFUSED"],
+        "each trigger's refused command, dead-lettered in the store"
     );
     assert_eq!(
-        position(&store, "bookkeeping", &edition),
-        4,
+        position(&store, "bookkeeping", &cover("account", 1)),
+        2,
         "every step done"
     );
+}
+
+/// A business status with no typed refusal, `TOY_REFUSED`.
+fn untyped_refusal() -> angzarr_router::error::HandlerError {
+    CodedError {
+        errors: Vec::new(),
+        key: "TOY_REFUSED".to_string(),
+        args: Default::default(),
+        code: angzarr_router::error::Code::FailedPrecondition,
+    }
+    .into()
 }
 
 /// A relayed command whose handler faults is cleared as given up: its

@@ -7,13 +7,6 @@
 //! There is no store-wide position (decision 14.35): ordering is per
 //! stream, and a migrated database keeps no trace of the released
 //! adapter's commit position.
-//!
-//! **Editions are per-stream forks**: an edition stream is forked by its
-//! fork event as its first own event, at or below main's head, and reads
-//! main below the fork; any other first write to it is refused
-//! `EditionNotForked`. The `Editions` port (listing, ending by
-//! enumeration) and `EditionKnown` are the store's too, and the suite's
-//! edition sections run on it.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -21,8 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
 use angzarr_ports::contract::{
-    append, at, command, correlated, created_page, edition_stream, entry, main_stream, page,
-    put_outbox, put_snapshot, snapshot,
+    append, at, command, correlated, edition_stream, entry, main_stream, page, put_outbox,
+    put_snapshot, snapshot,
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
@@ -93,7 +86,7 @@ async fn pair(path: &Path) -> (SqliteStore, SqliteStore) {
     (a, b)
 }
 
-/// The base section, edition rules included.
+/// The base section.
 mod base {
     use super::*;
     angzarr_ports::store_contract!(
@@ -144,34 +137,6 @@ mod purge_not_enabled {
     );
 }
 
-mod editions {
-    use super::*;
-    angzarr_ports::store_contract!(
-        editions,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod editions_on_a_file {
-    use super::*;
-    angzarr_ports::store_contract!(
-        editions,
-        #[tokio::test],
-        open(&database()).await.unwrap()
-    );
-}
-
-#[cfg(feature = "purge")]
-mod editions_purge {
-    use super::*;
-    angzarr_ports::store_contract!(
-        editions_purge,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
 mod shared_handles_read {
     use super::*;
     angzarr_ports::store_contract!(shared_handles_read, #[tokio::test], pair(&database()).await);
@@ -204,15 +169,6 @@ mod shared_handles_read_purge {
         shared_handles_read_purge,
         #[tokio::test],
         pair(&database()).await
-    );
-}
-
-mod read_forks {
-    use super::*;
-    angzarr_ports::store_contract!(
-        read_forks,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
     );
 }
 
@@ -412,11 +368,6 @@ mod shared_handles_notify {
 mod follow {
     use super::*;
     angzarr_ports::store_contract!(follow, #[tokio::test], open_in_memory().await.unwrap());
-}
-
-mod follow_editions {
-    use super::*;
-    angzarr_ports::store_contract!(follow_editions, #[tokio::test], open_in_memory().await.unwrap());
 }
 
 #[cfg(feature = "purge")]
@@ -1125,44 +1076,7 @@ async fn two_handles_writing_one_stream_at_once_land_one_and_refuse_the_other() 
     drop((a, b));
 }
 
-// ------------------------------------------------------------- editions
-
-/// A write to an edition stream that no fork event forked is outside
-/// input to an unforked stream, refused `EditionNotForked`, and nothing is
-/// written, in the edition or in main.
-#[tokio::test]
-async fn a_write_to_an_edition_stream_is_refused_not_forked() {
-    let store = open_in_memory().await.unwrap();
-    let main = stream(1);
-    let what_if = edition_stream("tasks", 1, "what-if");
-    assert_eq!(
-        append(&store, what_if, 0, &[page(0, 1)]).await,
-        Err(StoreError::EditionNotForked {
-            stream: Box::new(what_if.to_cover())
-        })
-    );
-    assert_eq!(store.read(main, 0, None).await, Ok(Slice::default()));
-    assert_eq!(store.covers("tasks").await, Ok(vec![]));
-}
-
-/// An unforked edition stream reads as main's: its events, its head.
-#[tokio::test]
-async fn an_edition_stream_reads_as_main() {
-    let store = open_in_memory().await.unwrap();
-    let main = stream(1);
-    let what_if = edition_stream("tasks", 1, "what-if");
-    append(&store, main, 0, &[page(0, 1), page(1, 2)])
-        .await
-        .unwrap();
-    let read = store.read(what_if, 0, None).await.unwrap();
-    assert_eq!(read.pages, [page(0, 1), page(1, 2)]);
-    assert_eq!(read.next_sequence, 2);
-    assert_eq!(
-        store.covers("tasks").await,
-        Ok(covers(&[main])),
-        "not listed: it has no event of its own"
-    );
-}
+// ------------------------------------------------------------- plans
 
 /// How SQLite plans `read`, a read of one stream, a row per step of the
 /// plan, on a migrated database.
@@ -2680,24 +2594,6 @@ mod read_on_file {
         on_file(writable, checks::a_read_unit_sees_the_store_as_it_began).await;
     }
 
-    #[tokio::test]
-    async fn a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main() {
-        on_file(
-            writable,
-            checks::a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main,
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn a_read_only_stores_read_unit_refuses_an_unknown_edition() {
-        on_file(
-            read_only_store,
-            checks::a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main,
-        )
-        .await;
-    }
-
     #[cfg(feature = "purge")]
     #[tokio::test]
     async fn a_read_unit_keeps_a_stream_purged_after_it_began() {
@@ -2991,53 +2887,7 @@ fn every_change_token_is_a_send_future() {
     }));
 }
 
-// ------------------------------------------------- forks and round trips
-
-/// A fork lands at its fork sequence, its own page's sequence, main's head
-/// or below it; past main's head it is a conflict. Once forked, a
-/// second fork is refused; main is never forked into; an empty write
-/// to an unforked edition stream checks main's head and writes nothing.
-#[tokio::test]
-async fn a_fork_lands_at_or_below_mains_head_once() {
-    use angzarr_ports::contract::created_page;
-    let store = open_in_memory().await.unwrap();
-    let main = stream(1);
-    append(&store, main, 0, &[page(0, 1), page(1, 2)])
-        .await
-        .unwrap();
-    let late = edition_stream("tasks", 1, "late");
-    assert_eq!(
-        append(&store, late, 3, &[created_page(3)]).await,
-        Err(StoreError::conflict(late, 3, 2)),
-        "past main's head"
-    );
-    assert_eq!(append(&store, late, 2, &[]).await, Ok(2), "an empty write");
-    assert_eq!(
-        append(&store, late, 1, &[]).await,
-        Err(StoreError::conflict(late, 1, 2))
-    );
-    let early = edition_stream("tasks", 1, "early");
-    assert_eq!(
-        append(&store, early, 1, &[created_page(1)]).await,
-        Ok(2),
-        "below main's head"
-    );
-    assert_eq!(
-        pages(&store, early).await,
-        [page(0, 1), created_page(1)],
-        "main below the fork, then its own"
-    );
-    assert_eq!(
-        append(&store, early, 2, &[created_page(2)]).await,
-        Err(StoreError::edition_already_forked(early))
-    );
-    assert_eq!(
-        append(&store, main, 2, &[created_page(2)]).await,
-        Err(StoreError::EditionNameRequired)
-    );
-    assert_eq!(append(&store, early, 2, &[page(2, 3)]).await, Ok(3));
-    assert_eq!(pages(&store, main).await, [page(0, 1), page(1, 2)]);
-}
+// ------------------------------------------------- round trips
 
 /// Every statement a handle sends is counted, `BEGIN` and `COMMIT`
 /// included: a write of one event to a stream is four (`BEGIN`, its head,
@@ -3057,15 +2907,11 @@ async fn a_handle_counts_the_statements_it_sends() {
 /// more in judging it is paid on each. What a step costs is what it holds:
 /// `BEGIN` and `COMMIT`; one a claim, which clears it; two for its events,
 /// as above; one a mark, which moves it; two for a state, its version and
-/// itself. A fork asks also whether the stream is forked already, and a
-/// forked stream's events that and whether it has ended. A mark on an
-/// edition's stream costs what one on main's does, forked here or not.
+/// itself.
 #[tokio::test]
 async fn a_step_is_judged_by_the_statements_that_land_it() {
     let store = open_in_memory().await.unwrap();
     let (trigger, own) = (stream(1), stream(2));
-    let early = edition_stream("tasks", 1, "early");
-    let unforked = edition_stream("tasks", 3, "early");
     append(&store, trigger, 0, &[page(0, 1)]).await.unwrap();
     let sent = [entry(1, "wallet", 1)];
     put_outbox(&store, &sent).await;
@@ -3095,24 +2941,6 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
         ..Write::append("wallet", own, 0, &first)
     };
     assert_eq!(cost(step).await, 8, "a whole step");
-    let fork = [created_page(1)];
-    let forking = Write::append("wallet", early, 1, &fork);
-    assert_eq!(
-        cost(forking).await,
-        5,
-        "a fork: whether it is one, and main's"
-    );
-    let later = [page(2, 1)];
-    let marks = [mark_of(early, 0)];
-    let write = Write {
-        marks: &marks,
-        ..Write::append("wallet", early, 2, &later)
-    };
-    assert_eq!(cost(write).await, 7, "in an edition, its own stream marked");
-    let marks = [mark_of(early, 1)];
-    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "forked");
-    let marks = [mark_of(unforked, 0)];
-    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "unforked");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head

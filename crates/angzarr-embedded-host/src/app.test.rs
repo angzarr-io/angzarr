@@ -382,48 +382,24 @@ async fn an_app_without_a_spawner_is_refused_when_built() {
     assert_eq!(stores.closes(), 1, "its stores closed again");
 }
 
-/// The application ends an edition as the kernel does (decision 14.129):
-/// every stream forked in it gets its `EditionEnded`, and main is never
-/// written, so an embedder ends one without reaching behind the kernel to
-/// the store.
+/// A read of a stream that names an edition is refused as an input to it is
+/// (C-2291): no edition is known, and an empty answer would say there is one
+/// with nothing in it.
 #[tokio::test(flavor = "multi_thread")]
-async fn ending_an_edition_ends_its_forked_streams_and_leaves_main() {
-    use angzarr_embedded::angzarr_ports::{StreamRef, Write};
+async fn a_read_that_names_an_edition_is_refused() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
-    let forked = Cover {
-        edition: Some("what-if".to_string()),
+    let edition = "what-if".to_string();
+    let stream = Cover {
+        edition: Some(edition.clone()),
         ..player()
     };
-    let fork = EventPage {
-        sequence: Some(angzarr_embedded::v1::Sequence::at(1)),
-        body: Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
-            angzarr_embedded::v1::MetaEvent {
-                kind: Some(angzarr_embedded::v1::meta_event::Kind::Created(
-                    angzarr_embedded::v1::EditionCreated { parent: None },
-                )),
-            },
-        )),
-        meta: None,
-    };
-    let stream = StreamRef::try_from(&forked).unwrap();
-    let store = app.stores().store(&()).await.unwrap();
-    let write = Write::append("player", stream, 1, std::slice::from_ref(&fork));
-    store.write(write).await.unwrap();
-
-    assert_eq!(app.end_edition("what-if", &sampled(2)).await.unwrap(), 1);
-    let last = app.events(&forked).await.unwrap().pop().unwrap();
-    assert!(matches!(
-        last.body,
-        Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
-            angzarr_embedded::v1::MetaEvent {
-                kind: Some(angzarr_embedded::v1::meta_event::Kind::Ended(_))
-            }
-        ))
-    ));
-    assert_eq!(app.events(&player()).await.unwrap().len(), 1, "main");
+    let unknown = angzarr_embedded::Malformed::UnknownEdition { edition };
+    assert_eq!(
+        app.events(&stream).await,
+        Err(KernelError::Malformed(unknown))
+    );
     app.shutdown(std::time::Duration::ZERO).await;
 }
 

@@ -39,10 +39,8 @@ use super::error::KernelError;
 
 /// The request handing a projector `pages` read from `cover`'s stream,
 /// `next_sequence` long, each upcast through its aggregate's upcast port: the
-/// event arm, and an edition's `EditionEnded` in its meta-event arm (how an
-/// event handler learns the edition is over, decision 14.129). A fork page
-/// is the system layer's and is never handed, though its sequence counts.
-/// Refused with the upcast's error.
+/// event arm. A meta-event is the system layer's and is never handed,
+/// though its sequence counts. Refused with the upcast's error.
 pub(super) async fn project_request(
     catalog: &Catalog,
     cover: &Cover,
@@ -57,9 +55,7 @@ pub(super) async fn project_request(
     })?;
     let pages = pages
         .into_iter()
-        .filter(|page| {
-            matches!(page.body, Some(event_page::Body::Event(_))) || angzarr_ports::is_ended(page)
-        })
+        .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
         .collect();
     let book = EventBook {
         cover: Some(cover.clone()),

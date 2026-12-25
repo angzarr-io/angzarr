@@ -357,7 +357,9 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     );
     assert_eq!(
         Stream::<Account>::new(root(1), Some(String::new())).err(),
-        Some(Malformed::EmptyEdition)
+        Some(Malformed::UnknownEdition {
+            edition: String::new()
+        })
     );
     let deposit = || command(cover("account", 1), AccountCmd::Deposit(4).to_any()).id(9);
     let applied = a
@@ -658,7 +660,7 @@ fn the_routers_codes_say_how_to_recover() {
         // 14.95) but recovers as its status says.
         (
             Recovery::Business,
-            KernelError::Router(crate::spec_coded(AngzarrReason::EditionNotForked, [])),
+            KernelError::Router(crate::spec_coded(AngzarrReason::StreamEnded, [])),
         ),
     ]);
 }
@@ -863,13 +865,6 @@ fn a_store_error_keeps_its_angzarr_ports_code_and_args() {
     assert!(matches!(&args[0].1, Arg::Str(s) if *s == format!("account/{}", root(1))));
     assert!(matches!(args[1].1, Arg::Uint(1)));
     assert!(matches!(args[2].1, Arg::Uint(2)));
-
-    let inner = StoreError::EditionNotForked {
-        stream: Box::new(crate::toys::cover_in("account", 1, "what-if")),
-    };
-    let not_forked = KernelError::Store(inner.clone());
-    assert_eq!(not_forked.code(), inner.code());
-    assert_eq!(not_forked.args().len(), 1);
 
     // The adapter's cause carries its own args (the driver's numeric code,
     // never its text: decision 14.37), nested under the cause's code.

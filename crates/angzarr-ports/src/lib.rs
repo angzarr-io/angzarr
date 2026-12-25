@@ -5,16 +5,6 @@
 //! The tests under `tests/` pin every trait and method, and record each
 //! design choice as RULED or OPEN (`tests/it/contract.rs`).
 //!
-//! **Editions are per-stream forks (14.32), each forked explicitly**
-//! (decision 14.107), the fork a framework meta-event: an `EditionCreated`
-//! in a page's `meta_event` arm, which a store recognises by that arm
-//! ([`is_fork`]). Every store reads an edition stream as main below its own
-//! fork, then its own events, and refuses any other first input to an
-//! unforked one. An edition ENDS, never deleted (decision 14.129): an
-//! `EditionEnded` ([`is_ended`]) is appended to each of its streams, after
-//! which a stream takes no more events. [`Editions`] adds the
-//! administration. Main is never written by any of it.
-//!
 //! # The ports
 //!
 //! | Port | What it keeps | |
@@ -24,8 +14,6 @@
 //! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
 //! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length and its snapshot when one is due, with the step's marks, reactor's state, outbox entries and dead letters; there is no unit of work | base |
 //! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream's history, its snapshot and every reactor's state on it, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
-//! | [`Editions`] | per-stream forks' administration: `ListEditions` and `EndEdition` | opt-in |
-//! | [`EditionKnown`] | does a fork of an edition exist: the one question a reader of editions asks, with no write; every [`Editions`] store has it | opt-in |
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
 //! | [`Watch`] | a cheap "anything committed?" | opt-in |
@@ -51,7 +39,7 @@
 //!   and [`DynRuntimeStore`].
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator or a
 //!   host sharing one store holds through one (the base ports,
-//!   [`ListStreams`], [`Processed`], [`ReadUntilTime`], [`Watch`], [`EditionKnown`], [`CommitNotify`],
+//!   [`ListStreams`], [`Processed`], [`ReadUntilTime`], [`Watch`], [`CommitNotify`],
 //!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`], [`Outbox`]),
 //!   and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
@@ -59,11 +47,8 @@
 //! # Features
 //!
 //! - `memory`: [`memory::MemoryStore`], a real backend in memory, held to
-//!   every section of the suite, editions included: for tests, games, and
-//!   anything that needs no durability, and the reference backend for
-//!   what-if and AI experimentation (fork a stream into an edition, run
-//!   steps there, read both timelines, end the edition, and main is
-//!   unchanged).
+//!   every section of the suite: for tests, games, and anything that needs
+//!   no durability.
 //! - `contract`: the conformance suite, [`contract`] and
 //!   [`store_contract!`]. A store whose handles share nothing runs its
 //!   `base` section and leaves the shared-handles capability out
@@ -156,12 +141,12 @@ pub use runtime_store::{RuntimeStore, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{
-    edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, FeedPark,
-    FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Park, ParkMark, Position, PositionStore, Processed, ReactorState, ReadStore,
-    ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, StateWrite,
-    Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
+    Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventRead,
+    EventStore, Export, ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter,
+    LetterId, ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore,
+    Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
+    SnapshotStore, StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
+    UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};

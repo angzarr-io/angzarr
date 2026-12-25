@@ -44,57 +44,18 @@
 //!   later write continues after the tombstone, and readers fold it as an
 //!   ordinary event. A repeat purge removes the events after the last
 //!   tombstone and adds a tombstone only if it removed any; old tombstones
-//!   stay. An edition stream is tombstoned alike, on the edition, and keeps
-//!   its fork (the edition's own history is closed; main's events below the
-//!   fork are main's and stay). The positions on the stream stay and stay true. This supersedes
+//!   stay. The positions on the stream stay and stay true. This supersedes
 //!   14.68 (a purge deleted the stream whole; a driver found it gone by its
 //!   listing and forgot it).
-//! - **RULED(11, B, C, E1) Editions are per-stream forks (14.32), each
-//!   fork a framework META-EVENT**: an `EditionCreated` in the page's
-//!   `meta_event` arm (14.106), which a store recognises by that arm
-//!   (`is_fork`), never by a type URL: an unforked edition stream reads as
-//!   main's; its first own event is its fork (else `EditionNotForked`;
-//!   14.107: every stream is forked explicitly, nothing propagates); a
-//!   forked stream reads main below ITS OWN fork sequence, then its own;
-//!   main is never written
-//!   (`an_unforked_edition_stream_reads_as_main`,
-//!   `an_edition_stream_takes_only_a_fork_as_its_first_own_event`,
-//!   `a_forked_stream_reads_main_below_its_fork_then_its_own`). A fork is
-//!   an ordinary write (E1).
-//! - **RULED(14.36, 14.86) A fork is where it says:** its own page's
-//!   sequence; one at or below main's head lands there, never moved to the
-//!   head; one above main's head is a conflict
-//!   (`a_fork_below_mains_head_lands_at_its_stated_sequence`,
-//!   `a_fork_above_mains_head_is_a_conflict`).
-//! - **RULED(14.142) A fork names its parent:** main, or an edition that
-//!   holds the stream; the forked stream reads its parent's timeline below
-//!   its fork, walked back to main
-//!   (`a_stream_forked_from_an_edition_reads_through_its_ancestors`), and
-//!   a parent edition with no fork of it is refused `EditionNotForked`
-//!   (`a_fork_from_an_edition_needs_the_parent_to_hold_the_stream`).
-//! - **RULED(14.129) Editions end, never deleted:** `EndEdition` lists an
-//!   edition's forked streams by their forks and appends one
-//!   `EditionEnded` meta-event (`is_ended`) to each not yet ended
-//!   (`Editions::end_edition`); nothing is removed, and ending again is a
-//!   no-op per stream
-//!   (`ending_an_edition_appends_an_edition_ended_to_each_forked_stream`,
-//!   `ending_an_edition_again_ends_only_what_has_not_ended`). An ended
-//!   stream takes no more events (`an_ended_stream_takes_no_more_events`);
-//!   in the purge build it is purged as any stream is, keeping its fork
-//!   and its end, so it stays ended (decision 14.144,
-//!   `an_ended_stream_is_purged_and_stays_ended`). Only a fork makes an
-//!   edition; a handler's records (its positions, marks and a reactor's
-//!   state) only refer to streams, so they are kept on one of an edition the
-//!   store holds nothing of, and make none
-//!   (`a_position_needs_no_edition_the_store_holds`,
+//! - **A handler's records only refer to streams** (its positions, marks
+//!   and a reactor's state), so they are kept on one the store holds nothing
+//!   of (`a_position_needs_no_edition_the_store_holds`,
 //!   `a_reactors_state_needs_no_edition_the_store_holds`).
 //! - **RULED(12) One trait set,** `Send` except on `wasm32`
 //!   (`MaybeSend`/`MaybeSync`); native non-`Send` backends unsupported
 //!   (tests/it/send.rs, tests/it/wasm.rs).
 //! - **RULED(13) `MemoryStore` ships** behind `memory`, a real backend held
-//!   to the whole suite, editions included: the owner's reference backend
-//!   for what-if and AI experimentation
-//!   (`a_what_if_edition_runs_beside_main_and_leaves_main_untouched`).
+//!   to the whole suite.
 //! - **RULED(14) Errors** are this crate's, `angzarr-ports-*`
 //!   (tests/it/error.rs), every stream boxed behind constructors and
 //!   `StoreError::stream()`; at most 64 bytes (`the_error_stays_small`).
@@ -108,8 +69,7 @@
 //!   outbox, each an opt-in trait with its own section.
 //! - **RULED(17)** `find_command`, `Uuid` by value.
 //! - **RULED(D) Read units** carry `covers`, `read`, `head` and
-//!   `read_snapshot`, at the unit's moment, reading editions as the store
-//!   does; an unknown edition is refused.
+//!   `read_snapshot`, at the unit's moment.
 //! - **RULED(E) `read_until_time`** answers a `Slice`.
 //! - **RULED(G) `ListStreams`** is opt-in, required of any backend serving
 //!   angzarr's `QueryService`.
@@ -272,22 +232,6 @@ mod purge_not_enabled {
     angzarr_ports::store_contract!(purge_not_enabled, #[tokio::test], MemoryStore::new());
 }
 
-mod editions {
-    use super::*;
-    angzarr_ports::store_contract!(editions, #[tokio::test], MemoryStore::new());
-}
-
-#[cfg(feature = "purge")]
-mod editions_purge {
-    use super::*;
-    angzarr_ports::store_contract!(editions_purge, #[tokio::test], MemoryStore::new());
-}
-
-mod read_forks {
-    use super::*;
-    angzarr_ports::store_contract!(read_forks, #[tokio::test], MemoryStore::new());
-}
-
 mod watch {
     use super::*;
     angzarr_ports::store_contract!(watch, #[tokio::test], MemoryStore::new());
@@ -306,11 +250,6 @@ mod shared_handles_notify {
 mod follow {
     use super::*;
     angzarr_ports::store_contract!(follow, #[tokio::test], MemoryStore::new());
-}
-
-mod follow_editions {
-    use super::*;
-    angzarr_ports::store_contract!(follow_editions, #[tokio::test], MemoryStore::new());
 }
 
 #[cfg(feature = "purge")]

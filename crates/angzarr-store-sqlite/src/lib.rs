@@ -32,10 +32,6 @@
 //! events: migrations 0013 and 0020),
 //! [`Export`](angzarr_ports::Export) (every row as stored, in one read
 //! transaction: for carrying a store across a proto generation),
-//! [`Editions`](angzarr_ports::Editions) (listing from the fork rows and
-//! ending an edition, an `EditionEnded` appended to each of its streams;
-//! with it
-//! [`EditionKnown`](angzarr_ports::EditionKnown), derived from the listing),
 //! [`Migrations`](angzarr_ports::Migrations) (through sqlx's migrator; an
 //! open runs what is pending, or refuses the store, as the host's
 //! [`connect::Settings`]'s `migrate` says) and
@@ -73,23 +69,8 @@
 //! SQLite moved between pages, deleted or not, until a `VACUUM`; and a
 //! rollback journal the host has SQLite keep (`journal_mode` `PERSIST`).
 //!
-//! Editions are per-stream forks: an edition stream's first own event is its
-//! fork (an `EditionCreated` meta-event, at its parent's head or below it;
-//! the parent is main or an edition holding the stream, decision 14.142),
-//! and it reads its parent's timeline below that, walked back to main, then
-//! its own; an edition stream with none
-//! of its own reads as main's, and anything else written to it first is
-//! refused (`StoreError::EditionNotForked`). An edition exists once a
-//! stream is forked in it: no table names one,
-//! [`Editions`](angzarr_ports::Editions) lists them from the streams' first
-//! rows (a partial index holds just the edition streams' rows) and ends one
-//! by appending an `EditionEnded` to each of its streams not yet ended
-//! (decision 14.129: editions end, never deleted). An ended stream takes no
-//! more events (`StoreError::EditionEnded`); its positions still move. A
-//! read unit refuses a stream of an edition that does not exist
-//! (`StoreError::UnknownEdition`). A handler's position and a reactor's state
-//! only refer to a stream, which another store may hold, and are held to no
-//! edition of this one's.
+//! A handler's position and a reactor's state only refer to a stream, which
+//! another store may hold, and are held to no event of this one's.
 //!
 //! Every page, snapshot and reactor's state row records the wire package that wrote it
 //! (`wire`, decision 14.113) and the store a stamp of the oldest and newest
@@ -102,7 +83,7 @@
 //!
 //! The store's statements are built with sea-query from the schema's
 //! identifiers (`schema`, `statements`); the reads of a stream share one
-//! condition, the stream as read in its edition. Stored rows decode in
+//! condition, its key. Stored rows decode in
 //! `rows`. Pages are stored as written and never decoded except to read
 //! them back (and, once, to fill the columns migration 0003 added:
 //! `migrations/sqlite/`).

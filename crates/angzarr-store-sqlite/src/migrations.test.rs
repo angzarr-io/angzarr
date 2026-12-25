@@ -463,9 +463,6 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
         outcome: ReplayOutcome::Applied,
         outcome_at: None,
         why: None,
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     assert_eq!(store.record_replay(LetterId(2), &replay).await, Ok(true));
     let after = dead_letter(s, DeadLetterAt::Sequence(3), "summary", 3);
@@ -803,20 +800,20 @@ async fn a_stream_held_before_parks_were_recorded_is_left_unfinished() {
 /// and three suspensions for the ledger: `order` 1, `order` 9, of which the
 /// store holds nothing, and every stream of `payment`.
 async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
-    use angzarr_ports::contract::{created_page, page};
+    use angzarr_ports::contract::page;
     use angzarr_ports::StreamRef;
     use prost::Message;
     let main = root("order", 1);
-    let forked = StreamRef::in_edition("order", "what-if", main.root);
+    let what_if = StreamRef::in_edition("order", "what-if", main.root);
     let afar = StreamRef::in_edition("order", "afar", main.root);
-    for (stream, n, event) in [(main, 0, page(0, 1)), (forked, 1, created_page(1))] {
+    for (stream, n, event) in [(main, 0, page(0, 1)), (what_if, 1, page(1, 1))] {
         let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
                    VALUES (?, ?, ?, ?, ?, 1)";
         put_row(conn, sql, stream, n, event.encode_to_vec()).await;
     }
     let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
                VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
-    for (stream, next) in [(forked, 2), (afar, 4)] {
+    for (stream, next) in [(what_if, 2), (afar, 4)] {
         put_row(conn, sql, stream, next, LEDGER.into()).await;
     }
     for (aggregate, root) in [
@@ -921,4 +918,51 @@ async fn an_upgrade_reads_the_edition_streams_once_whatever_is_suspended() {
 fn pinned(name: &str) -> &'static str {
     let found = PINNED.iter().find(|(pinned, _)| *pinned == name);
     found.map(|(_, checksum)| *checksum).unwrap()
+}
+
+/// Why: a database from before the edition tables (at 0007), holding an
+/// edition's stream and outbox entries pending from its step, opens migrated:
+/// the stream is listed, and its entries stay pending.
+#[tokio::test]
+async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_streams() {
+    use angzarr_ports::contract::{command, edition_stream, entry_in, page};
+    use angzarr_ports::{EventStore, Outbox};
+    use prost::Message;
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 7).await;
+    let root = vec![1u8; 16];
+    sqlx::query(
+        "INSERT INTO events (domain, edition, root, sequence, command_id, page) \
+         VALUES ('tasks', 'x', ?, 0, NULL, ?)",
+    )
+    .bind(&root)
+    .bind(page(0, 1).encode_to_vec())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let message = entry_in(1, "a", 1, "x").message.encode_to_vec();
+    for (n, edition, stream_edition) in [(1, Some("x"), "x"), (2, Some("x"), ""), (3, None, "x")] {
+        sqlx::query(
+            "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, message, edition) \
+             VALUES (?, 'tasks', ?, ?, 0, 0, 'a', ?, ?)",
+        )
+        .bind(command(n).as_bytes().to_vec())
+        .bind(stream_edition)
+        .bind(&root)
+        .bind(&message)
+        .bind(edition)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    let listed = [edition_stream("tasks", 1, "x").to_cover()];
+    assert_eq!(store.covers("tasks").await.unwrap(), listed);
+    assert_eq!(
+        store.pending(10).await.map(|left| left.len()),
+        Ok(3),
+        "every entry still pending"
+    );
 }

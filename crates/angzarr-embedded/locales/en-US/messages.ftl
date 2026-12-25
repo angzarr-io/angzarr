@@ -16,7 +16,7 @@ malformed-bad-root = the root is { $len ->
         [one] one byte
        *[other] { $len } bytes
     }, not a UUID's 16
-malformed-empty-edition = the edition is set but empty: the main timeline is the unset edition
+malformed-unknown-edition = the edition "{ $edition }" is unknown: leave the edition field unset for the main timeline
 malformed-no-page = the book has no page
 malformed-no-provenance = the page has no provenance: a command is a client's or produced, a fact external or produced
 malformed-no-payload = the command or fact has no payload
@@ -78,7 +78,7 @@ writer-wedged = a write to the store { $store } has held its write lock past the
 
 ## The dead-letter admin (handle::dlq_admin).
 
-dead-letter-not-replayable = dead letter { $id } holding { $payload } is ahead of its handler, which would be handed it again: replay it once its handler has reached it, or delete it
+dead-letter-not-replayable = dead letter { $id } holding { $payload } is not what its handler is owed next, and a replay is always in order: replay it when its handler stands at it, or delete it
 
 ## An ingester's own position in its feed (ingester.rs; decision 14.173).
 

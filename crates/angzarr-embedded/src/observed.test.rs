@@ -553,7 +553,7 @@ async fn a_wait_armed_on_the_observed_store_is_resolved_by_its_next_commit() {
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
     let event = crate::v1::EventPage {
         body: Some(crate::v1::event_page::Body::Event(crate::Any::default())),
-        ..crate::toys::fork_page(0)
+        ..crate::toys::meta_event_page(0)
     };
     let pages = std::slice::from_ref(&event);
     let write = Write::append("order", stream, 0, pages);

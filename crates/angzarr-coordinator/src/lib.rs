@@ -9,7 +9,7 @@
 //!   an unknown one: the log's, never the caller's).
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
 //!   to take commands through `Handle` and `HandleSync`,
-//!   facts through `Record` and `RecordSync`, and `EndEdition`), [`Synced`],
+//!   facts through `Record` and `RecordSync`), [`Synced`],
 //!   [`NoCommands`].
 //! - With the `reads` feature: [`Queries`] (the read half a [`Session`] reads
 //!   through), [`ServedReads`] (the reads engine as one, `angzarr_reads`)
@@ -17,7 +17,7 @@
 //! - The gate, in every build: [`Gate`] (what the application implements:
 //!   `identify`, `owns`, an optional `stamp`, a defaulted `still_valid`),
 //!   [`Credential`], [`Principal`] with its closed [`Allowlist`] (bodies,
-//!   [`ReadOp`]s, [`AdminOp`]s), [`Denied`], [`AuditSink`] and [`Trusted`];
+//!   [`ReadOp`]s), [`Denied`], [`AuditSink`] and [`Trusted`];
 //!   and [`Coordinator`], the commands, the reads and the gate composed,
 //!   whose [`Session`] runs every request in one order: identify, operation
 //!   allowed, reach, owns every stream named, stamp, a provenance arm,
@@ -48,7 +48,7 @@ mod commands;
 #[cfg(feature = "reads")]
 mod reads;
 
-pub use allowlist::{AdminOp, Allowlist, BodyKind, ReadOp};
+pub use allowlist::{Allowlist, BodyKind, ReadOp};
 pub use coordinator::{Coordinator, Session};
 pub use credential::{constant_time_eq, Credential, Scheme};
 pub use denied::Denied;

@@ -46,12 +46,6 @@ fn trusted_identifies_nobody_and_owns_everything() {
             principal.allowlist().permits_read(crate::ReadOp::Subscribe),
             Ok(())
         );
-        assert_eq!(
-            principal
-                .allowlist()
-                .permits_admin(crate::AdminOp::EndEdition),
-            Ok(())
-        );
     }
     assert!(Trusted.owns(&(), &cover("any", 3)));
     assert!(Trusted.owns(&(), &Cover::default()));

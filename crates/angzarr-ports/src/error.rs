@@ -124,31 +124,6 @@ pub enum StoreError {
     /// back: bytes that do not decode as an `AngzarrDeadLetter`, or a place
     /// that is neither a sequence nor a command id.
     DeadLetterUnreadable { stream: Box<Cover>, reason: Cause },
-    /// A read unit was given a stream in an edition that does not exist (no
-    /// fork event of it anywhere; 14.32: NOT_FOUND). Nothing was read.
-    UnknownEdition { stream: Box<Cover> },
-    /// A write to an edition stream with no fork in that edition, other
-    /// than its fork: every stream of an edition is forked explicitly, by
-    /// ForkStream, and nothing propagates (decision 14.107: the not-forked
-    /// rule, FAILED_PRECONDITION `ANGZARR_REASON_EDITION_NOT_FORKED` at the
-    /// coordinator). Nothing was written.
-    EditionNotForked { stream: Box<Cover> },
-    /// A fork of a stream already forked in its edition (14.32:
-    /// ALREADY_EXISTS), or of main, which is never forked into. Nothing
-    /// was written.
-    EditionAlreadyForked { stream: Box<Cover> },
-    /// A write of events to an edition stream whose `EditionEnded` is
-    /// written: an ended stream's last event is its `EditionEnded` (decision
-    /// 14.129; FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED` at the
-    /// coordinator). Nothing was written.
-    EditionEnded { stream: Box<Cover> },
-    /// An edition operation with no edition: main is unnamed, and is
-    /// neither forked into nor ended (INVALID_ARGUMENT).
-    EditionNameRequired,
-    /// The edition does not exist: no stream is forked in it (NOT_FOUND).
-    /// Ending it is refused so: only a fork makes an edition (decision
-    /// 14.107).
-    EditionNotFound { name: String },
     /// A store a newer build migrated: its ledger's highest version,
     /// `applied`, is beyond the build's highest, `build` (a
     /// [`MigrationStatus::Newer`](crate::MigrationStatus::Newer) in its
@@ -393,24 +368,6 @@ impl StoreError {
         }
     }
 
-    pub fn unknown_edition(stream: impl Into<Cover>) -> StoreError {
-        StoreError::UnknownEdition {
-            stream: Box::new(stream.into()),
-        }
-    }
-
-    pub fn edition_not_forked(stream: impl Into<Cover>) -> StoreError {
-        StoreError::EditionNotForked {
-            stream: Box::new(stream.into()),
-        }
-    }
-
-    pub fn edition_already_forked(stream: impl Into<Cover>) -> StoreError {
-        StoreError::EditionAlreadyForked {
-            stream: Box::new(stream.into()),
-        }
-    }
-
     /// A second `kind` row (`snapshot`, `position`, `dead-letter`) of one
     /// key on `stream`, `place` naming it within the stream.
     pub fn import_duplicate_row(stream: impl Into<Cover>, kind: &str, place: &str) -> StoreError {
@@ -418,12 +375,6 @@ impl StoreError {
             stream: Box::new(stream.into()),
             kind: kind.to_string(),
             place: place.to_string(),
-        }
-    }
-
-    pub fn edition_ended(stream: impl Into<Cover>) -> StoreError {
-        StoreError::EditionEnded {
-            stream: Box::new(stream.into()),
         }
     }
 
@@ -437,10 +388,6 @@ impl StoreError {
             | StoreError::MalformedStream { stream }
             | StoreError::Unreadable { stream, .. }
             | StoreError::DeadLetterUnreadable { stream, .. }
-            | StoreError::UnknownEdition { stream }
-            | StoreError::EditionNotForked { stream }
-            | StoreError::EditionAlreadyForked { stream }
-            | StoreError::EditionEnded { stream }
             | StoreError::ImportDuplicateRow { stream, .. }
             | StoreError::ImportSnapshotPastHead { stream, .. } => Some(stream),
             StoreError::Unavailable { .. }
@@ -450,8 +397,6 @@ impl StoreError {
             | StoreError::BackupUncreatable { .. }
             | StoreError::ForeignRow { .. }
             | StoreError::NotPending { .. }
-            | StoreError::EditionNameRequired
-            | StoreError::EditionNotFound { .. }
             | StoreError::NewerThanBuild { .. }
             | StoreError::MigrationFailed { .. }
             | StoreError::MigrationChanged { .. }
@@ -599,12 +544,6 @@ impl StoreError {
             StoreError::BackupUncreatable { .. } => code!("store-backup-uncreatable"),
             StoreError::Unreadable { .. } => code!("store-unreadable"),
             StoreError::DeadLetterUnreadable { .. } => code!("store-dead-letter-unreadable"),
-            StoreError::UnknownEdition { .. } => code!("store-unknown-edition"),
-            StoreError::EditionNameRequired => code!("edition-name-required"),
-            StoreError::EditionNotFound { .. } => code!("edition-not-found"),
-            StoreError::EditionNotForked { .. } => code!("store-edition-not-forked"),
-            StoreError::EditionAlreadyForked { .. } => code!("store-edition-already-forked"),
-            StoreError::EditionEnded { .. } => code!("store-edition-ended"),
             StoreError::NewerThanBuild { .. } => code!("store-newer-than-build"),
             StoreError::MigrationFailed { .. } => code!("store-migration-failed"),
             StoreError::MigrationChanged { .. } => code!("store-migration-changed"),
@@ -646,7 +585,7 @@ impl StoreError {
                 ("expected", Arg::Uint(*expected)),
                 ("found", Arg::Uint(*found)),
             ],
-            StoreError::MalformedStream { stream } | StoreError::UnknownEdition { stream } => {
+            StoreError::MalformedStream { stream } => {
                 vec![("stream", stream_arg(stream))]
             }
             StoreError::Unavailable { .. }
@@ -667,13 +606,6 @@ impl StoreError {
                 ("stream", stream_arg(stream)),
                 ("cause", Arg::Cause(reason.clone())),
             ],
-            StoreError::EditionNameRequired => Vec::new(),
-            StoreError::EditionNotFound { name } => vec![("name", Arg::Str(name.clone()))],
-            StoreError::EditionNotForked { stream }
-            | StoreError::EditionAlreadyForked { stream }
-            | StoreError::EditionEnded { stream } => {
-                vec![("stream", stream_arg(stream))]
-            }
             StoreError::NewerThanBuild { .. }
             | StoreError::MigrationChanged { .. }
             | StoreError::MigrationFailed { .. }
@@ -862,12 +794,6 @@ impl StoreError {
             | StoreError::Unreadable { .. }
             | StoreError::DeadLetterUnreadable { .. } => Recovery::Bug,
             StoreError::MalformedStream { .. }
-            | StoreError::UnknownEdition { .. }
-            | StoreError::EditionNameRequired
-            | StoreError::EditionNotFound { .. } => Recovery::Invalid,
-            StoreError::EditionNotForked { .. }
-            | StoreError::EditionAlreadyForked { .. }
-            | StoreError::EditionEnded { .. }
             | StoreError::ImportDuplicateRow { .. }
             | StoreError::ImportSnapshotPastHead { .. }
             | StoreError::ImportUnkeptRow { .. }
@@ -983,14 +909,6 @@ pub fn store_error_samples() -> Vec<StoreError> {
         },
         StoreError::unreadable(stream(), 4, io()),
         StoreError::dead_letter_unreadable(stream(), io()),
-        StoreError::unknown_edition(stream()),
-        StoreError::EditionNameRequired,
-        StoreError::EditionNotFound {
-            name: "what-if".to_string(),
-        },
-        StoreError::edition_not_forked(stream()),
-        StoreError::edition_already_forked(stream()),
-        StoreError::edition_ended(stream()),
         StoreError::NewerThanBuild {
             applied: 6,
             build: 5,
