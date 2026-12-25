@@ -51,10 +51,8 @@
 //!   checked, addressed and stamped as React's but with ids derived from
 //!   the refused command's (decision 14.145), each a step of its own. A
 //!   policy that does not answer one answers a bug, and its trigger is
-//!   dead-lettered. A reaction the framework refuses is
-//!   dead-lettered and never translated: its letter is its record, the
-//!   step is done and the chain goes on, as for a fact dead-lettered at its
-//!   destination.
+//!   dead-lettered. Any other failure of its target is no answer, whatever
+//!   its status, and is never translated: the event is not handled.
 //! - **Projectors run on what each step wrote**, each the
 //!   projector port ([`Registry::described_projector`]; a generated one,
 //!   [`Registry::projector`]; one in another process): its failures, by
@@ -878,6 +876,17 @@ fn target_moved(failure: &Failure<Rejected>) -> Option<TargetMoved> {
     })
 }
 
+/// Whether `failure` says that its target's stream ended or was deleted:
+/// nothing is recorded there any more.
+fn is_over(failure: &Failure<Rejected>) -> bool {
+    use angzarr_proto::v1::AngzarrReason::{StreamEnded, StreamPurged};
+    let over = [StreamEnded, StreamPurged].map(|reason| reason.as_str_name());
+    matches!(
+        failure,
+        Failure::Kernel(KernelError::Router(coded)) if over.contains(&coded.key.as_str())
+    )
+}
+
 /// A step's failure, as the chain carries it: a rejection as its report.
 fn step_error(failure: Failure<Rejected>) -> StepError {
     match failure {
@@ -1415,35 +1424,6 @@ impl<'k> Run<'k> {
         )
     }
 
-    /// Whether a sent command's `failure` settles it: the framework refused
-    /// it, never a typed refusal and so never
-    /// translated (decision 14.107), its letter written here unless its
-    /// destination wrote one (`raised` the letters before the step). No
-    /// failure of a fact does (decision 14.120).
-    fn settled_by_letter(
-        &self,
-        delivered: &Identified,
-        failure: &Failure<Rejected>,
-        raised: usize,
-    ) -> bool {
-        let Failure::Kernel(error @ KernelError::Router(coded)) = failure else {
-            return false;
-        };
-        let refused = delivered.arm() == Arm::Command
-            && !route::is_handler_fault(coded)
-            && class(coded.code as i32) == Class::BusinessFatal
-            && !senders_own(error);
-        if refused && self.letters.count() == raised {
-            dead_letter::write_command(
-                self.letters,
-                self.kernel.registry().catalog(),
-                delivered,
-                error,
-            );
-        }
-        refused
-    }
-
     /// Hold `position` at the trigger once an event handler's own failure is
     /// dead-lettered: the letters raised placed at the trigger, the handler's parking the
     /// stream in the same write (its park mark, decision 14.168), which also
@@ -1468,9 +1448,9 @@ impl<'k> Run<'k> {
     }
 
     /// `checked`, an output `sender` sent for its trigger, as a step of its
-    /// own: answered, when its target took it (or had it already) or it is
-    /// settled by its dead letter ([`Run::settled_by_letter`]); else what
-    /// came of it ([`Unsent`]).
+    /// own: answered, when its target took it (or had it already) or is over
+    /// ([`is_over`]), which nothing mends and an operator is told of; else what
+    /// came of it ([`Unsent`]). A status is no answer (ruling 366).
     async fn sent<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -1478,11 +1458,14 @@ impl<'k> Run<'k> {
         checked: Checked,
     ) -> Result<(), Unsent> {
         let delivered = checked.identify(self.sampled);
-        let raised = self.letters.count();
         let Err(failure) = self.step(port, delivered.clone()).await else {
             return Ok(());
         };
-        if self.settled_by_letter(&delivered, &failure, raised) {
+        if is_over(&failure) {
+            // A fact not recorded is logged by its step.
+            if delivered.arm() == Arm::Command {
+                log::command_not_taken(&delivered, &failure);
+            }
             return Ok(());
         }
         // An output its destination rejects as the sender's own, or cannot

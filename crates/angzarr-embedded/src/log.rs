@@ -13,6 +13,12 @@
 //!   `fact_id` and the reason: a client's fact its sender retries, and a
 //!   policy's fact held and sent again.
 //!
+//! - an event handler's command to a stream that ended or was deleted
+//!   (BUS-ORDER-003): nobody will take it, and its event is handled all the
+//!   same, so it is told at error under [`COMMAND`], naming the stream, the
+//!   command's type, its id and the reason. A fact to such a stream is only
+//!   logged, under [`FACT`].
+//!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
 //!   sidecar, its aggregate and the reason; the sidecar counts as
@@ -91,6 +97,8 @@ use super::payload::type_name;
 pub const CONFLICT: &str = "angzarr_embedded::conflict";
 /// The target of a fact not recorded.
 pub const FACT: &str = "angzarr_embedded::fact";
+/// The target of an event handler's command that nobody took.
+pub const COMMAND: &str = "angzarr_embedded::command";
 /// The target of an upcaster sidecar's description refused.
 pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 /// The target of a store write refused for contention.
@@ -123,6 +131,10 @@ pub const PAIRS: &str = "pairs";
 pub const SEQUENCE: &str = "sequence";
 /// The field naming a fact's full type name.
 pub const FACT_TYPE: &str = "fact_type";
+/// The field naming a command's full type name.
+pub const COMMAND_TYPE: &str = "command_type";
+/// The field naming a command's id.
+pub const COMMAND_ID: &str = "command_id";
 /// The field naming a fact's id.
 pub const FACT_ID: &str = "fact_id";
 /// The field naming a child's output stream: `stdout` or `stderr`.
@@ -214,6 +226,19 @@ pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
         fact_id = %fact.command_id(),
         reason = %failure.code(),
         "a fact not recorded",
+    );
+}
+
+/// An event handler's `command` that nobody will take: its target, for
+/// `failure`, is over.
+pub(crate) fn command_not_taken(command: &Identified, failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: COMMAND,
+        stream = %cover_text(command.cover()),
+        command_type = %type_name(&command.payload().type_url),
+        command_id = %command.command_id(),
+        reason = %failure.code(),
+        "a command to a stream that is over",
     );
 }
 

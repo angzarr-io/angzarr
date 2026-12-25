@@ -18,7 +18,7 @@ use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
 use crate::angzarr_router::cpb::{self, CommandHandlerService, PolicyService};
-use crate::angzarr_router::error::{AngzarrReason, CodedError, RetryableStatus};
+use crate::angzarr_router::error::{AngzarrReason, Code, CodedError, RetryableStatus};
 use crate::angzarr_router::policy::{caused_by, command, fact};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
@@ -63,6 +63,8 @@ enum Does {
     Away,
     /// It never answers.
     Hangs,
+    /// It fails with this status and key: no refusal its command lists.
+    Fails(Code, &'static str),
 }
 
 /// A message as it reached its aggregate's business code.
@@ -121,6 +123,12 @@ impl Desk {
                 [],
             )),
             Does::Hangs => std::future::pending().await,
+            Does::Fails(status, key) => Err(CodedError {
+                errors: Vec::new(),
+                key: key.to_string(),
+                args: Default::default(),
+                code: status,
+            }),
         }
     }
 }
@@ -193,6 +201,8 @@ fn aggregate(aggregate: &str) -> ComponentDescriptor {
 
 /// What a policy makes of an event, by its value and its stream.
 type Reacts = Box<dyn Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync>;
+/// A message of a value, to a stream of an aggregate.
+type Message = fn(&str, u128, u64) -> cpb::Output;
 /// What it makes of a command that came back.
 type Refused = Box<dyn Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync>;
 
@@ -641,6 +651,72 @@ async fn a_message_that_keeps_failing_holds_its_event_and_no_other_message() {
     assert_eq!(reached.len(), 4);
     assert!(reached.iter().all(|one| one.id == reached[0].id));
     assert_eq!(world.stands(1), at_rest(1));
+}
+
+// ------------------------------------------------- what a target can answer
+
+/// Why (C-0981, ruling 366): a target has answered a command once it took it
+/// or refused it with a refusal the command lists. A status that says no more
+/// than that something is wrong at the target, however it reads, is no such
+/// answer: were it taken for one, the event would count as handled and the
+/// command would be lost.
+#[tokio::test(start_paused = true)]
+async fn a_status_is_no_answer_to_a_command_and_its_event_is_not_handled() {
+    let failures = [
+        (Code::FailedPrecondition, "ACCOUNT_CLOSED"),
+        (Code::PermissionDenied, "CREDENTIAL_EXPIRED"),
+        (Code::NotFound, "NO_SUCH_THING"),
+        (Code::Internal, "LEDGER_MISMATCH"),
+    ];
+    for (status, key) in failures {
+        let rule = Rule::new((POLICY, "order"), |value, _| vec![does("stock", 7, value)]);
+        let rule = rule.refused(|_| panic!("a failure is no refusal"));
+        let world = World::of([rule]);
+        let stock = cover("stock", 7);
+        world.desk.answers(&stock, [Does::Fails(status, key); 2]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held, "{key}");
+        assert_eq!(world.stands(1).next, 0, "{key}");
+        assert_eq!(world.recorded("stock", 7), [], "{key}");
+        world.desk.answers(&stock, []);
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 7), [10], "{key}");
+    }
+}
+
+/// Why (C-1487, ruling 366): nothing can be recorded in a stream that ended or
+/// was deleted, now or later. Were that a failure, the sender's own stream
+/// would wait for ever for a target that is gone. An operator is told of a
+/// command that nobody took; a fact is only logged.
+#[tokio::test(start_paused = true)]
+async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
+    let over = [AngzarrReason::StreamEnded, AngzarrReason::StreamPurged];
+    let messages: [(&str, Message); 2] = [(crate::log::COMMAND, does), (crate::log::FACT, notes)];
+    for (reason, (target, message)) in over.iter().flat_map(|one| messages.map(|m| (one, m))) {
+        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+            10 => vec![message("stock", 7, value)],
+            _ => Vec::new(),
+        });
+        let rule = rule.refused(|_| panic!("it is not told"));
+        let world = World::of([rule]);
+        let key = reason.as_str_name();
+        let ended = Does::Fails(Code::FailedPrecondition, key);
+        world.desk.answers(&cover("stock", 7), [ended; 9]);
+        let live = world.started().await;
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        world.records("order", 1, 10).await;
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.asked(POLICY), [10, 11], "{key}");
+        assert_eq!(world.stands(1), at_rest(2), "{key}");
+        assert_eq!(world.desk.reached(&cover("stock", 7)).len(), 1, "{key}");
+        let told = logged.of(target);
+        assert_eq!(told.len(), 1, "{key} at {target}");
+        let reasons = told.iter().map(|line| line.field(crate::log::REASON));
+        assert_eq!(reasons.collect::<Vec<_>>(), [Some(key)]);
+    }
 }
 
 // --------------------------------------------------------- a moved target

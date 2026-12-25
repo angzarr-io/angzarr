@@ -997,43 +997,6 @@ fn stored_letters(store: &MemoryStore) -> Vec<String> {
     codes
 }
 
-/// A served policy's message has no caller left: a letter it raises
-/// goes to the store durably (dead_letter.rs, owner ruling Q5),
-/// the only record of it: one the store does not keep is lost. Here a
-/// command its destination answers with a business status and no typed
-/// refusal.
-#[tokio::test]
-async fn a_sent_command_refused_with_no_typed_refusal_is_dead_lettered_in_the_store() {
-    let store = MemoryStore::new();
-    let mut booked = crate::toys::failing_ledger(untyped_refusal);
-    booked.declared_policy(crate::toys::Bookkeeping).unwrap();
-    let booked = Arc::new(booked);
-    opened(&store, &Arc::new(registry()), 1, 5);
-    let kernel = kernel(&booked);
-    handed(&store, &kernel).await;
-    assert_eq!(
-        stored_letters(&store),
-        ["TOY_REFUSED", "TOY_REFUSED"],
-        "each trigger's refused command, dead-lettered in the store"
-    );
-    assert_eq!(
-        position(&store, "bookkeeping", &cover("account", 1)),
-        2,
-        "every step done"
-    );
-}
-
-/// A business status with no typed refusal, `TOY_REFUSED`.
-fn untyped_refusal() -> angzarr_router::error::HandlerError {
-    CodedError {
-        errors: Vec::new(),
-        key: "TOY_REFUSED".to_string(),
-        args: Default::default(),
-        code: angzarr_router::error::Code::FailedPrecondition,
-    }
-    .into()
-}
-
 /// A policy of the account's events answering each of account 1's with a
 /// fact to account 2 of a type the account's router takes in no fact
 /// handler: the policy's bad output (C-1068, C-1076).

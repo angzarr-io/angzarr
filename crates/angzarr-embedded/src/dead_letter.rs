@@ -393,8 +393,6 @@ struct Held {
     raised: Vec<AngzarrDeadLetter>,
     /// Placed: the call's.
     placed: Vec<DeadLetter>,
-    /// Every letter raised in the call, placed or not.
-    count: usize,
 }
 
 impl<'k> CallLetters<'k> {
@@ -428,12 +426,6 @@ impl<'k> CallLetters<'k> {
         placed
     }
 
-    /// How many letters the call has raised so far, placed or not: a step
-    /// raised one when the count has grown past what it read before.
-    pub(crate) fn count(&self) -> usize {
-        self.held().count
-    }
-
     /// Every letter placed so far, taken: what the call answers.
     pub(crate) fn take(&self) -> Vec<DeadLetter> {
         std::mem::take(&mut self.held().placed)
@@ -452,7 +444,6 @@ impl DeadLetterLog for CallLetters<'_> {
         };
         let mut held = self.held();
         held.raised.push(letter.clone());
-        held.count += 1;
         drop(held);
         self.log.letter(&letter);
     }
