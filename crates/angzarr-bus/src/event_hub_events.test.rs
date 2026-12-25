@@ -390,8 +390,7 @@ fn a_suspension_set_meanwhile_holds_at_the_next_event() {
         assert_eq!(world.ledger.books_of(1), [[5]]);
 
         world.ledger.pause(1, false);
-        let released = hub.tell(&key(1), 8);
-        assert_eq!(world.finish(released), Turned::To { next: 8 });
+        assert_eq!(world.called(&hub, 1, 8), Turned::To { next: 8 });
         assert_eq!(world.ledger.books_of(1).concat(), [5, 6, 7]);
     }
 }

@@ -14,11 +14,12 @@ use angzarr_proto::CodedError;
 use futures_channel::oneshot;
 use tokio::task::JoinHandle;
 
-use super::fixture::{event, failure, key, Broker, Disk, Does, Ledger, World};
+use super::fixture::{event, failure, key, tell, Broker, Disk, Does, Ledger, World};
 use super::{positions_of, start, Book, Events, Handled, Handler, Hub, Parts, StreamKey, Turned};
 use crate::component::fixture::{some, COMPONENT};
 use crate::component::local_pool::locked;
 use crate::component::threads::Tokio;
+use crate::component::Deadline;
 
 const ROOTS: u8 = 9;
 const COMMITS: u32 = 1000;
@@ -92,7 +93,7 @@ impl Run {
         match choices.below(14) {
             0..=2 => ledger.next_on(root, Does::Away("target-away")),
             3 | 4 => ledger.next_on(root, Does::GivesUp("bad-event")),
-            5..=7 => drop(hub.tell(&key(root), self.disk.head(root))),
+            5..=7 => tell(hub, root, self.disk.head(root)),
             8 => self.broker.send_again(),
             _ => tokio::task::yield_now().await,
         }
@@ -125,7 +126,7 @@ impl Run {
         for root in 1..=ROOTS {
             let (position, head) = (disk.position(root), disk.head(root));
             match disk.letter(root) {
-                Some(_) => drop(hub.tell(&key(root), 1)),
+                Some(_) => tell(hub, root, 1),
                 None => assert_eq!(position, head, "{root}: owed, and nobody knows"),
             }
         }
@@ -259,7 +260,7 @@ fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
         };
         let hub = start(COMPONENT, parts, &Tokio, Arc::new(Tokio));
         // The turn on 5, read from the store, which says that 7 is there.
-        let ended = hub.tell(&key(1), 6);
+        let ended = tokio::spawn(hub.call(&key(1), 6, Deadline::NONE));
         while world.ledger.books_of(1).is_empty() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -267,7 +268,8 @@ fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
         told.wrote(&[Touched::wrote(key(1).cover().clone(), &[event(7)])]);
         is_there.recv_timeout(HANGS).expect("it takes 7 in");
         open.send(()).expect("5 is tried");
-        assert_eq!(ended.await, Turned::Stopped(failure("bad-event")));
+        let ended = ended.await.expect("it runs").expect("by the handler");
+        assert_eq!(ended.turned, Turned::Stopped(failure("bad-event")));
         go.send(()).expect("it waits");
         hub.quiet().await;
         assert_eq!(world.ledger.books_of(1), [[5]], "one round of tries");

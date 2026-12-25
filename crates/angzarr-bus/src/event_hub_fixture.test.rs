@@ -31,7 +31,7 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, EventStore, FailedEvent,
     Follower, Letter, LetterFailure, Mark, Opaque, PositionKey, PositionStore, Slice, StoreError,
-    StreamRef, Uuid, Why, Write, Written,
+    StreamRef, Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
@@ -40,10 +40,11 @@ use futures_channel::oneshot;
 
 use super::{
     positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
-    StreamKey,
+    StreamKey, Turned,
 };
 use crate::component::fixture::{some, ManualTime, COMPONENT};
 use crate::component::local_pool::{locked, LocalPool, Watched};
+use crate::component::Deadline;
 
 pub(crate) use crate::component::fixture::ledger;
 
@@ -53,6 +54,13 @@ pub(crate) fn now<T>(ready: impl Future<Output = T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("the store in memory never waits"),
     }
+}
+
+/// `hub` told that `root` has events up to `head`, by one who brings none and
+/// waits for nothing.
+pub(crate) fn tell<H: Handler>(hub: &Hub<H>, root: u8, head: u64) {
+    let told = hub.running.notices().tell(Touched::at(ledger(root), head));
+    told.expect("it runs");
 }
 
 /// The ledger of `root`, as the hub names it.
@@ -948,6 +956,12 @@ impl World {
     pub(crate) fn pass(&mut self, span: Duration) {
         self.time.pass(span);
         self.run();
+    }
+
+    /// The handler called for the events of `root` below `head`: how that ended.
+    pub(crate) fn called(&mut self, hub: &Hub<Ledger>, root: u8, head: u64) -> Turned {
+        let called = self.finish(hub.call(&key(root), head, Deadline::NONE));
+        called.expect("by the handler").turned
     }
 
     /// `future` run to its end on the pool.

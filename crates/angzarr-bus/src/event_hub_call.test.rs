@@ -12,7 +12,7 @@ use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
 use futures_channel::oneshot;
 
-use super::fixture::{event, failure, key, ledger, Broker, Does, Ledger, World, UNREAD};
+use super::fixture::{event, failure, key, ledger, tell, Broker, Does, Ledger, World, UNREAD};
 use super::{Called, Hub, StreamKey, Turned};
 use crate::component::local_pool::Watched;
 use crate::component::Deadline;
@@ -93,7 +93,7 @@ fn a_call_does_not_queue_behind_the_streams_that_wait() {
     for root in 1..=101 {
         world.disk.commit(root, 1);
         // Told of one by one, for they wait in the order they are told of.
-        drop(hub.tell(&key(root), 1));
+        tell(&hub, root, 1);
         world.run();
     }
     let called = call(&world, &hub, 102, 0);
@@ -170,21 +170,19 @@ fn a_call_about_a_stream_the_handler_does_not_read_is_answered_at_once() {
 
 // ------------------------------------- what else its stream was told of
 
-/// A call for the first event of the ledger of root 1, waiting beside `told`,
-/// which tells of the second: the first is handed meanwhile, so the call finds
-/// it done and takes the turn that `told` was waiting for.
-fn a_call_finds_its_event_handled<T>(
-    start: impl FnOnce(&World) -> Hub<Ledger>,
-    told: impl FnOnce(&World, &Hub<Ledger>) -> T,
-) -> (World, Hub<Ledger>, T) {
+/// Why (MANAGE-BACKFILL-001): a call for less than its stream was told of says
+/// nothing of the rest. Its event is handled meanwhile, so it takes the turn that the
+/// next one was waiting for. Forgotten with the call, an event that was committed and
+/// told of would wait for the stream's next one, with no letter and no alert.
+#[test]
+fn a_call_leaves_the_event_a_commit_told_of_owed() {
     let mut world = World::new();
-    let hub = start(&world);
+    let hub = world.start(1);
     let open = world.ledger.waits_on(1);
-    world.disk.commit(1, 1);
-    drop(hub.tell(&key(1), 1));
-    world.run();
-    let told = told(&world, &hub);
-    world.run();
+    for _ in 0..2 {
+        world.disk.commit(1, 1);
+        world.run();
+    }
     let called = call(&world, &hub, 1, 1);
     world.run();
     drop(open);
@@ -194,33 +192,7 @@ fn a_call_finds_its_event_handled<T>(
         answer: None,
     };
     assert_eq!(answer(&called), nothing_more, "it asked for no more");
-    (world, hub, told)
-}
-
-/// Why (MANAGE-BACKFILL-001): a call for less than its stream was told of says
-/// nothing of the rest. Forgotten with the call, an event that was committed and
-/// told of would wait for the stream's next one, with no letter and no alert.
-#[test]
-fn a_call_leaves_the_event_a_commit_told_of_owed() {
-    let (world, _hub, ()) =
-        a_call_finds_its_event_handled(|world| world.start(1), |world, _| world.disk.commit(1, 1));
     assert_eq!(world.ledger.books_of(1), [vec![0], vec![1]]);
-}
-
-/// Why: the same, of an event that an operator's backfill waits for: his call
-/// would never end.
-#[test]
-fn a_call_leaves_the_event_a_backfill_waits_for_owed() {
-    let (world, _hub, told) = a_call_finds_its_event_handled(
-        // Its commits tell it nothing: the backfill alone does.
-        |world| world.start_fed(1),
-        |world, hub| {
-            world.disk.commit(1, 1);
-            world.pool.spawn_watched(hub.tell(&key(1), 2))
-        },
-    );
-    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1]]);
-    assert_eq!(told.take(), Some(Turned::To { next: 2 }));
 }
 
 /// Why: the store can lag behind the feed that told of an event. A call that
@@ -416,7 +388,7 @@ fn an_event_given_up_has_one_round_whoever_asked_for_it() {
     let heard = at_once(&mut first).expect("it is answered");
     assert_eq!(heard.expect("by the handler").turned, stopped());
 
-    // By the notice, a call and a person's catch-up coming during its turn.
+    // By the notice, a call coming during its turn.
     let mut world = World::new();
     let hub = world.start(1);
     let (open, gate) = futures_channel::oneshot::channel();
@@ -424,13 +396,11 @@ fn an_event_given_up_has_one_round_whoever_asked_for_it() {
     world.disk.commit(1, 1);
     world.run();
     let during = call(&world, &hub, 1, 1);
-    let told = world.pool.spawn_watched(hub.tell(&key(1), 1));
     world.run();
     open.send(()).expect("it waits");
     world.run();
     one_round(&world);
     assert_eq!(answer(&during).turned, stopped());
-    assert_eq!(told.take(), Some(stopped()));
 }
 
 /// What `future` answers now, if it does.
@@ -450,7 +420,6 @@ fn at_once<T>(future: &mut BoxFuture<'_, T>) -> Option<T> {
 /// for a dead letter that is gone. Who asked for the later one hears of it.
 #[test]
 fn a_later_events_failure_is_not_told_to_who_asked_for_less() {
-    let went = || Some(Turned::To { next: 1 });
     let mut world = World::one_a_call();
     let hub = world.start(1);
     world.disk.commit(1, 1);
@@ -461,13 +430,11 @@ fn a_later_events_failure_is_not_told_to_who_asked_for_less() {
     world.run();
     let mine = call(&world, &hub, 1, 1);
     let theirs = call(&world, &hub, 1, 2);
-    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
     world.run();
     open.send(()).expect("it waits");
     world.run();
     assert_eq!(answer(&mine).turned, Turned::To { next: 1 });
     assert_eq!(answer(&theirs).turned, stopped());
-    assert_eq!(told.map(|told| told.take()), [went(), Some(stopped())]);
 
     // The same where what the later one needs is away, and in a suspension.
     let mut world = World::one_a_call();
@@ -479,18 +446,12 @@ fn a_later_events_failure_is_not_told_to_who_asked_for_less() {
     }
     world.disk.commit(1, 1);
     world.run();
-    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
-    world.pass(Duration::from_secs(1));
-    let busy = Some(Turned::Away(failure("busy")));
-    assert_eq!(told.map(|told| told.take()), [went(), busy]);
+    assert_eq!(world.called(&hub, 1, 1), Turned::To { next: 1 });
+    assert_eq!(world.called(&hub, 1, 2), Turned::Away(failure("busy")));
 
     world.ledger.pause(1, true);
-    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
-    world.pass(Duration::from_secs(2));
-    assert_eq!(told.map(|told| told.take()), [went(), Some(Turned::Paused)]);
-    let mine = call(&world, &hub, 1, 1);
-    world.run();
-    assert_eq!(answer(&mine).turned, Turned::To { next: 1 });
+    assert_eq!(world.called(&hub, 1, 1), Turned::To { next: 1 });
+    assert_eq!(world.called(&hub, 1, 2), Turned::Paused);
 }
 
 /// How a turn ends that gives the event up.
@@ -555,34 +516,26 @@ fn who_asked_during_the_tries_is_answered_by_them_however_late_he_is_heard() {
     let called = at_once(&mut called).expect("answered");
     assert_eq!(called.expect("by the step").turned, stopped());
     assert_eq!(world.ledger.books_of(1), [[5]], "one round");
-
-    let (mut world, hub, open) = trying(Does::WaitsAndGivesUp);
-    world.ledger.next_on(1, Does::GivesUp("bad-event"));
-    let told = world.pool.spawn_watched(hub.tell(&key(1), 6));
-    open.send(()).expect("it waits");
-    world.run();
-    assert_eq!(told.take(), Some(stopped()));
-    assert_eq!(world.ledger.books_of(1), [[5]], "one round");
 }
 
 /// Why (C-1158): an event recorded once the letter's write has begun is the
-/// stream's next, and has the failed one tried again. Who told of it and waits
-/// hears what came of his event, as a caller does; told of the failure, he would
+/// stream's next, and has the failed one tried again. Who asks for it hears what
+/// came of his event; told of the failure, he would
 /// have an event taken for failed that is being handled. One who names a head past
 /// the stream's hears of the next turn's failure: no other comes.
 #[test]
-fn who_tells_of_an_event_after_the_failure_hears_of_that_event() {
+fn who_asks_for_an_event_after_the_failure_hears_of_that_event() {
     for (head, heard) in [(8, Turned::To { next: 8 }), (u64::MAX, stopped())] {
         let (mut world, hub, open) = trying(Does::GivesUpInTheWrite);
         if head == u64::MAX {
             world.ledger.next_on(1, Does::GivesUp("bad-event"));
         }
         world.disk.commit(1, 1);
-        let told = world.pool.spawn_watched(hub.tell(&key(1), head));
+        let called = call(&world, &hub, 1, head);
         world.run();
         open.send(()).expect("it waits");
         world.run();
-        assert_eq!(told.take(), Some(heard));
+        assert_eq!(answer(&called).turned, heard);
         assert_eq!(world.ledger.books_of(1)[..2], [[5], [5]]);
     }
 }
@@ -756,11 +709,11 @@ fn a_backfill_bounds_nobody_else() {
         let hub = world.start_fed(1);
         let shut = world.ledger.waits_on(2);
         world.disk.commit(2, 1);
-        drop(hub.tell(&key(2), 1));
+        tell(&hub, 2, 1);
         world.run();
         world.disk.commit(1, 3);
         if before {
-            drop(hub.tell(&key(1), 1));
+            tell(&hub, 1, 1);
         }
         let open = world.ledger.waits_on(1);
         let asked = world.pool.spawn_watched(hub.backfill(&key(1), 0));
@@ -768,7 +721,7 @@ fn a_backfill_bounds_nobody_else() {
         drop(shut);
         world.run();
         if !before {
-            drop(hub.tell(&key(1), 1));
+            tell(&hub, 1, 1);
         }
         world.run();
         drop(open);

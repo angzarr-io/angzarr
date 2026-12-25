@@ -881,10 +881,6 @@ impl Runs for Past {
         unreachable!("it is asked alone")
     }
 
-    fn tell(&self, _: &StreamKey, _: u64) -> BoxFuture<'static, Turned> {
-        unreachable!("it is asked alone")
-    }
-
     fn quiet(&self) -> BoxFuture<'static, u64> {
         unreachable!("it is asked alone")
     }

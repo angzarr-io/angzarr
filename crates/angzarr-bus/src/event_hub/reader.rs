@@ -71,21 +71,17 @@ struct Turn<'a> {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let (heard, answered) = {
+        let answered = {
             let mut mail = locked(self.mail);
             let Some(ended) = &self.ended else {
                 mail.dropped(self.stream);
                 return;
             };
-            (mail.heard(self.stream, ended), mail.end(self.stream, ended))
+            mail.end(self.stream, ended)
         };
         let answer = self.ended.as_ref().map_or(Answer::Done, Ended::answer);
         // Outside the lock: a task is woken by each.
         (answered.into_iter()).for_each(|ticket| ticket.give(answer));
-        for (caller, turned) in heard {
-            // Refused only when the caller has left.
-            let _ = caller.send(turned);
-        }
     }
 }
 
@@ -157,8 +153,7 @@ impl Ended {
         }
     }
 
-    /// How it is told to whoever asked for the events below `head`, by a call
-    /// or not: where the handler is past them they are handled, and what met it
+    /// How it is told to whoever asked for the events below `head`: where the handler is past them they are handled, and what met it
     /// at a later one is not theirs.
     pub(super) fn turned(&self, head: u64) -> Turned {
         let (at, met) = match self.clone() {

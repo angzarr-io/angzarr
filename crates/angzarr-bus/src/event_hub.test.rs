@@ -8,8 +8,9 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{StoreError, StreamRef};
 use angzarr_proto::v1::Cover;
 
-use super::fixture::{append_to, event, failure, key, ledger, now, Does, World, UNREAD};
+use super::fixture::{append_to, event, key, ledger, now, tell, Does, World, UNREAD};
 use super::{StreamKey, Turned, MISSING};
+use crate::component::Deadline;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -451,7 +452,7 @@ fn a_head_told_of_past_the_stream_hides_no_later_event() {
     (world.ledger).next_on(1, Does::GivesUpInTheWrite(gate, "bad-event"));
     world.disk.commit(1, 1);
     let hub = world.start(1);
-    drop(hub.tell(&key(1), u64::MAX));
+    tell(&hub, 1, u64::MAX);
     world.run();
     world.disk.commit(1, 1);
     world.run();
@@ -493,8 +494,7 @@ fn a_stream_met_while_suspended_is_handled_after_the_release() {
     assert_eq!(world.disk.faulty.attempts(), 0);
 
     world.ledger.pause(1, false);
-    let told = hub.tell(&key(1), 2);
-    assert_eq!(world.finish(told), Turned::To { next: 2 });
+    assert_eq!(world.called(&hub, 1, 2), Turned::To { next: 2 });
     assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
 }
 
@@ -540,8 +540,7 @@ fn a_stream_reset_to_its_start_is_handed_again_whole() {
     world.disk.commit(1, 3);
     world.run();
     world.disk.put(1, 0);
-    let told = hub.tell(&key(1), 3);
-    assert_eq!(world.finish(told), Turned::To { next: 3 });
+    assert_eq!(world.called(&hub, 1, 3), Turned::To { next: 3 });
     assert_eq!(world.ledger.books_of(1), [events(0, 3), events(0, 3)]);
 }
 
@@ -566,27 +565,27 @@ fn a_reset_under_a_running_step_is_not_undone_by_it() {
     assert_eq!(world.disk.position(1), 4);
 }
 
-// ------------------------------------------------------ told of by the host
+// ------------------------------------------------------ asked for by the host
 
 /// Why: a person asks for one stream to be caught up, or a host for a read
 /// model to be, and has to hear when it is: when every event below the head
 /// it named is handled, however many turns that takes.
 #[test]
-fn a_stream_told_of_by_the_host_answers_once_it_is_handled() {
+fn a_call_is_answered_once_all_its_events_are_handled() {
     let mut world = World::new();
     world.disk.commit(1, 200);
     let hub = world.start(1);
     let gate = world.ledger.waits_on(1);
-    let told = world.pool.spawn_watched(hub.tell(&key(1), 200));
+    let called = (world.pool).spawn_watched(hub.call(&key(1), 200, Deadline::NONE));
     world.run();
-    assert_eq!(told.take(), None);
+    assert!(called.take().is_none());
     drop(gate);
     world.run();
-    assert_eq!(told.take(), Some(Turned::To { next: 200 }));
+    let called = called.take().expect("answered").expect("by the handler");
+    assert_eq!(called.turned, Turned::To { next: 200 });
     assert_eq!(world.ledger.books_of(1).concat(), events(0, 200));
 
-    let again = hub.tell(&key(1), 200);
-    assert_eq!(world.finish(again), Turned::To { next: 200 });
+    assert_eq!(world.called(&hub, 1, 200), Turned::To { next: 200 });
     assert_eq!(world.ledger.books_of(1).concat().len(), 200);
 }
 
@@ -604,7 +603,7 @@ fn a_call_that_stops_short_leaves_the_rest_of_the_notice_owed() {
     world.run();
     let called = world
         .pool
-        .spawn_watched(hub.call(&key(1), 1, crate::component::Deadline::NONE));
+        .spawn_watched(hub.call(&key(1), 1, Deadline::NONE));
     world.run();
     drop(open);
     world.run();
@@ -623,73 +622,15 @@ fn a_running_step_does_not_answer_for_a_later_event() {
     world.disk.commit(1, 1);
     world.run();
     world.disk.commit(1, 1);
-    let told = world.pool.spawn_watched(hub.tell(&key(1), 2));
+    let called = (world.pool).spawn_watched(hub.call(&key(1), 2, Deadline::NONE));
     drop(first);
     world.run();
     assert_eq!(world.disk.position(1), 1);
-    assert_eq!(told.take(), None);
+    assert!(called.take().is_none());
     drop(second);
     world.run();
-    assert_eq!(told.take(), Some(Turned::To { next: 2 }));
-}
-
-/// Why: a caller that waits for a stream that fails would wait for as long as
-/// the target is away, or for the stream's next event. It is told why. A held
-/// stream's own retries go on.
-#[test]
-fn a_stream_that_fails_tells_whoever_told_of_it() {
-    let mut world = World::new();
-    world.disk.commit(1, 1);
-    let hub = world.start(1);
-    for _ in 0..2 {
-        world.ledger.next_on(1, Does::Away("target-away"));
-    }
-    world.ledger.next_on(1, Does::GivesUp("bad-event"));
-    let why = Turned::Away(failure("target-away"));
-    let first = hub.tell(&key(1), 1);
-    assert_eq!(world.finish(first), why);
-
-    let during = world.pool.spawn_watched(hub.tell(&key(1), 1));
-    world.run();
-    assert_eq!(during.take(), None, "held: its next attempt says");
-    world.pass(SECOND);
-    assert_eq!(during.take(), Some(why));
-    let last = world.pool.spawn_watched(hub.tell(&key(1), 1));
-    world.pass(2 * SECOND);
-    assert_eq!(last.take(), Some(Turned::Stopped(failure("bad-event"))));
-    let mended = hub.tell(&key(1), 1);
-    assert_eq!(world.finish(mended), Turned::To { next: 1 });
-}
-
-/// Why: three streams nothing will be handled on: one a person stopped, one
-/// the handler does not read, one the stop came before. Each caller hears it,
-/// and none waits for ever.
-#[test]
-fn a_stream_that_gets_no_turn_tells_whoever_told_of_it() {
-    let mut world = World::new();
-    let hub = world.start(1);
-    world.disk.commit(1, 1);
-    world.ledger.pause(1, true);
-    let paused = hub.tell(&key(1), 1);
-    assert_eq!(world.finish(paused), Turned::Paused);
-
-    let unread = Cover {
-        aggregate: UNREAD.to_string(),
-        ..ledger(1)
-    };
-    let unread = StreamKey::try_from(&unread).expect("a stream");
-    let unread = hub.tell(&unread, 1);
-    assert_eq!(world.finish(unread), Turned::Unread);
-
-    let gate = world.ledger.waits_on(2);
-    world.disk.commit(2, 1);
-    world.run();
-    let late = world.pool.spawn_watched(hub.tell(&key(3), 1));
-    let stopping = world.pool.spawn_watched(hub.stop());
-    drop(gate);
-    world.run();
-    assert_eq!(stopping.take(), Some(()));
-    assert_eq!(late.take(), Some(Turned::HubStopped));
+    let called = called.take().expect("answered").expect("by the handler");
+    assert_eq!(called.turned, Turned::To { next: 2 });
 }
 
 // -------------------------------------------------------------- the stop

@@ -14,6 +14,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_bus::component::Deadline;
 use angzarr_bus::event_hub::{
     positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
     StreamKey, Turned,
@@ -558,7 +559,8 @@ async fn an_event_the_daemon_cannot_translate_holds_its_stream_alone() {
     assert_eq!(runner.given(1).await, just([("2", vec![0])]));
     assert!(!attachment.is_finished(), "still attached");
     let held = StreamKey::try_from(&stream(1)).expect("a stream");
-    let turned = soon(runner.hub.tell(&held, 1)).await;
+    let called = soon(runner.hub.call(&held, 1, Deadline::NONE)).await;
+    let turned = called.expect("by the handler").turned;
     assert!(matches!(turned, Turned::Away(_)), "{turned:?}");
     runner.stop().await;
 }

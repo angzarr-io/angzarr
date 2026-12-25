@@ -289,6 +289,12 @@ pub(crate) fn key() -> StreamKey {
     StreamKey::try_from(&account()).expect("a stream")
 }
 
+/// How the turns ended of a call for the account's events below `head`.
+async fn called(hub: &Hub<EventHandler<MemoryStore>>, head: u64) -> Turned {
+    let called = hub.call(&key(), head, Deadline::NONE).await;
+    called.expect("by the handler").turned
+}
+
 // ------------------------------------------------------------- a failure
 
 /// Why (C-1158, C-1165, C-1170; the owner's ruling 44): whatever a handler
@@ -312,7 +318,7 @@ async fn a_failed_event_keeps_its_stream_and_its_letter_until_it_is_handled() {
         ] {
             let hub = world.hub(name);
             world.commit(1).await;
-            let turned = hub.tell(&key(), 1).await;
+            let turned = called(&hub, 1).await;
             assert!(matches!(turned, Turned::Stopped(_)), "{name}: {turned:?}");
             assert_eq!(world.position(name), 0, "{name}");
             let letters = world.letters();
@@ -323,7 +329,7 @@ async fn a_failed_event_keeps_its_stream_and_its_letter_until_it_is_handled() {
             );
 
             world.commit(2).await;
-            assert_eq!(hub.tell(&key(), 2).await, Turned::To { next: 2 });
+            assert_eq!(called(&hub, 2).await, Turned::To { next: 2 });
             assert_eq!(world.letters(), [], "{name}: handled");
         }
     }
@@ -340,7 +346,7 @@ async fn a_blip_shorter_than_the_quick_tries_leaves_nothing() {
     let told = Heard::default();
     let hub = world.telling_hub(PROJECTOR, &told);
     world.commit(1).await;
-    assert_eq!(hub.tell(&key(), 1).await, Turned::To { next: 1 });
+    assert_eq!(called(&hub, 1).await, Turned::To { next: 1 });
     assert_eq!(view.handed(), [0, 0, 0]);
     assert_eq!(world.letters(), []);
     let tried = (account(), Outcome::Tried);
@@ -357,7 +363,7 @@ async fn no_step_begins_while_the_store_takes_no_writes() {
     world.unwritable.set(RuntimeCondition::Unwritable, None);
     let hub = world.hub(PROJECTOR);
     world.commit(1).await;
-    let mut told = std::pin::pin!(hub.tell(&key(), 1));
+    let mut told = std::pin::pin!(called(&hub, 1));
     let early = tokio::time::timeout(Duration::from_secs(3600), told.as_mut());
     assert!(early.await.is_err(), "it waits");
     assert!(view.handed().is_empty());
@@ -421,7 +427,7 @@ async fn each_failed_try_and_each_letter_is_told_of_once() {
         let told = Heard::default();
         let hub = world.telling_hub(name, &told);
         world.commit(1).await;
-        assert!(matches!(hub.tell(&key(), 1).await, Turned::Stopped(_)));
+        assert!(matches!(called(&hub, 1).await, Turned::Stopped(_)));
         hub.quiet().await;
         assert_eq!(
             *told.lock().unwrap(),

@@ -9,7 +9,7 @@
 //!   wrote;
 //! - **a [`Feed`]** the host attached ([`Hub::attach`]): a broker, or another
 //!   process's events, with the event if the message carried it;
-//! - **the host itself** ([`Hub::tell`], [`Hub::call`]), with none.
+//! - **the host itself** ([`Hub::call`]), with none.
 //!
 //! Nothing is looked for at a start: a stream is taken up when it is told of,
 //! from the handler's position on it, and is owed to the highest head that
@@ -116,12 +116,10 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Page, Spawn, StoreError,
-    Time, Touched, UnixTime,
+    Time, UnixTime,
 };
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
-
-use futures_channel::oneshot;
 
 use crate::component::{self, Cancellation, Deadline, Limits, Running};
 use crate::{RetryPolicy, StopHandle};
@@ -203,7 +201,8 @@ pub enum Handled<A = ()> {
     Stopped(CodedError),
 }
 
-/// How the turns ended of a stream the host told of ([`Hub::tell`]).
+/// How the turns ended of a stream the host asked for ([`Hub::call`],
+/// [`Hub::backfill`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Turned {
     /// The events below the head it was told of are handled: the handler's
@@ -379,36 +378,6 @@ impl Drop for LetGo {
 }
 
 impl<H: Handler> Hub<H> {
-    /// Tell the handler of `stream`, whose head is `head`, whoever else did,
-    /// and answer how its turns ended: once every event below `head` is
-    /// handled, or at the first turn that fails or finds the handler paused
-    /// before one of them. An event told of once the letter of one before it is
-    /// being written is not of that turn, and is answered by the next. What the
-    /// store has past `head` is owed as well, and is handled after the answer.
-    ///
-    /// The stream is told of now, and is handled whether or not the future is
-    /// kept. One that is held keeps its delay, and is answered at the end of
-    /// its next attempt. The future waits for as long as the turns take, and
-    /// for ever where every instance is lost ([`Hub::lost`]): how long to wait
-    /// is the caller's.
-    pub fn tell(
-        &self,
-        stream: &StreamKey,
-        head: u64,
-    ) -> impl Future<Output = Turned> + MaybeSend + 'static {
-        let (caller, turned) = oneshot::channel();
-        if self.handler.wants(stream.cover()) {
-            reader::locked(&self.mail).called(stream, head, caller);
-            let stream = stream.cover().clone();
-            // Given back once the component has ended: the caller hears of it
-            // when the hub stops.
-            let _ = self.running.notices().tell(Touched::at(stream, head));
-        } else {
-            let _ = caller.send(Turned::Unread);
-        }
-        async move { turned.await.unwrap_or(Turned::HubStopped) }
-    }
-
     /// Hand the handler the events of `stream` below `head`, from its position
     /// on, and wait for its answer: the synchronous call. It shares the
     /// stream's one entry with whatever else tells of it, so an event is

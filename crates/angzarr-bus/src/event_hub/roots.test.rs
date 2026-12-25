@@ -248,20 +248,6 @@ fn events_past_the_byte_limit_are_not_kept() {
     assert_eq!(roots.waiting(&key(2), 0), (Some(0), false));
 }
 
-/// Why: a caller that stops waiting must not be kept for as long as its stream
-/// is held, one more at each call.
-#[test]
-fn a_caller_that_left_is_forgotten_at_the_next_call() {
-    let mut roots: Roots<char> = Roots::new();
-    let (first, gone) = futures_channel::oneshot::channel();
-    roots.called(&key(1), 1, first);
-    drop(gone);
-    let (second, _waits) = futures_channel::oneshot::channel();
-    roots.called(&key(1), 1, second);
-    let callers = &roots.roots[&key(1)].callers;
-    assert_eq!(callers.len(), 1);
-}
-
 /// Why: a stream that is handled is told of again only when it is written, which
 /// may be never. What its handler was given is over with the turn that gave it:
 /// kept, the events of streams at rest would take the room of all that come.
@@ -296,21 +282,6 @@ fn an_event_told_of_late_below_what_was_let_go_goes_with_it() {
     roots.end(&key(1), &Ended::Stopped { let_go, error });
     assert!(!roots.stopped(&key(1), &ended));
     assert_eq!(roots.holds(), (0, 0));
-}
-
-/// Why: one that told during a turn is brought another by its own notice. Where
-/// the first is dropped, the next is that one, and there is none after it: were
-/// its failure not told, a caller who named a head past the stream's would wait
-/// for ever.
-#[test]
-fn who_told_during_a_dropped_turn_hears_how_the_next_ends() {
-    let mut roots: Roots<char> = Roots::new();
-    roots.begin(&key(1));
-    let (caller, _turned) = futures_channel::oneshot::channel();
-    roots.called(&key(1), u64::MAX, caller);
-    roots.dropped(&key(1));
-    roots.begin(&key(1));
-    assert_eq!(roots.heard(&key(1), &stopped()).len(), 1);
 }
 
 /// Why: a notice can come after the one of the delete that took its event. Kept, the

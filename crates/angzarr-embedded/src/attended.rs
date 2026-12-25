@@ -18,6 +18,7 @@ use angzarr_ports::{
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 
+use crate::angzarr_router::Deadline;
 use crate::v1::{CommandBook, Cover, ReferenceBook};
 use crate::{
     Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
@@ -369,7 +370,7 @@ impl Handlers {
             if self.holds.has(name, stream) {
                 continue;
             }
-            let mut turned = runs.tell(&key, head);
+            let mut turned = runs.call(&key, head, Deadline::NONE);
             let mut held = pin!(self.holds.on(name, stream));
             std::future::poll_fn(|cx| match turned.as_mut().poll(cx) {
                 Poll::Ready(_) => Poll::Ready(()),

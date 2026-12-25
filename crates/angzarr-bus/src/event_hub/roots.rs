@@ -21,9 +21,6 @@
 //! A message that does not say its head ([`Notice::head`](super::Notice::head))
 //! stands for all its stream has: it is answered by a turn that began after it
 //! came and reached the end of the store.
-//!
-//! A caller that told of a stream itself ([`Hub::tell`](super::Hub::tell))
-//! waits here too, and hears how each turn ended.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -31,10 +28,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use angzarr_ports::{Page, Touched};
-use futures_channel::oneshot;
 
 use super::reader::Ended;
-use super::{StreamKey, Turned};
+use super::StreamKey;
 use crate::component::Cancellation;
 
 /// The bytes of events ([`Page::size`]) kept for a handler, of all its streams
@@ -46,10 +42,6 @@ const KEPT: usize = 1 << 20;
 /// one that does.
 const UNNUMBERED: u64 = u64::MAX;
 
-/// One that told of a stream and waits to hear how its turns ended. Dropped,
-/// it hears that the hub stopped.
-pub(super) type Caller = oneshot::Sender<Turned>;
-
 /// One stream.
 struct Root<T> {
     /// Each message not answered, by the head it told of: the ticket of its
@@ -57,9 +49,6 @@ struct Root<T> {
     tickets: BTreeMap<u64, T>,
     /// Those that first came while an instance has the stream.
     since: BTreeMap<u64, T>,
-    /// Each caller waiting to hear of the events below a head, and whether it came
-    /// while an instance has the stream: its own notice brings another turn.
-    callers: Vec<(u64, Caller, bool)>,
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<Page>>,
@@ -77,9 +66,9 @@ struct Root<T> {
 }
 
 impl<T> Root<T> {
-    /// Whether a message or a caller waits.
+    /// Whether a message waits.
     fn awaited(&self) -> bool {
-        !self.tickets.is_empty() || !self.since.is_empty() || !self.callers.is_empty()
+        !self.tickets.is_empty() || !self.since.is_empty()
     }
 }
 
@@ -192,21 +181,10 @@ impl<T> Roots<T> {
         tickets.insert(head, ticket);
     }
 
-    /// `caller` waits to hear of the events of `stream` below `head`.
-    pub(super) fn called(&mut self, stream: &StreamKey, head: u64, caller: Caller) {
-        let root = self.root(stream);
-        root.callers.retain(|(_, caller, _)| !caller.is_canceled());
-        root.callers.push((head, caller, root.running));
-    }
-
     /// An instance has `stream` from now on.
     pub(super) fn begin(&mut self, stream: &StreamKey) {
         let root = self.root(stream);
         root.running = true;
-        // Its own notice brings those that wait now this turn, and no other.
-        root.callers
-            .iter_mut()
-            .for_each(|(.., since)| *since = false);
         let since = std::mem::take(&mut root.since);
         root.tickets.extend(since);
     }
@@ -260,32 +238,9 @@ impl<T> Roots<T> {
         self.settle(stream);
     }
 
-    /// The callers of `stream` that a turn which ended so answers, and what
-    /// with. One whose events are not all handled waits for the next, and so does
-    /// one that told, during the turn, of more than was let go with a failure.
-    pub(super) fn heard(&mut self, stream: &StreamKey, how: &Ended) -> Vec<(Caller, Turned)> {
-        let let_go = match how {
-            Ended::Stopped { let_go, .. } => let_go.end,
-            Ended::At { .. } | Ended::Paused { .. } | Ended::Away { .. } => u64::MAX,
-        };
-        let root = self.root(stream);
-        let mut heard = Vec::new();
-        for (head, caller, since) in std::mem::take(&mut root.callers) {
-            match how.turned(head) {
-                Turned::To { next } if next < head => root.callers.push((head, caller, false)),
-                Turned::Stopped(_) if since && head > let_go => {
-                    root.callers.push((head, caller, false));
-                }
-                turned => heard.push((caller, turned)),
-            }
-        }
-        self.settle(stream);
-        heard
-    }
-
     /// A turn of `stream` stopped and let go of `let_go`, and nobody is told of
     /// those events again: any that came since go too, or they would stay for as
-    /// long as the letter does. Whether a message or a caller waits for a turn.
+    /// long as the letter does. Whether a message waits for a turn.
     pub(super) fn stopped(&mut self, stream: &StreamKey, let_go: &Range<u64>) -> bool {
         self.passed(stream, let_go.end);
         self.settle(stream);
@@ -308,7 +263,6 @@ impl<T> Roots<T> {
         root.or_insert_with(|| Root {
             tickets: BTreeMap::new(),
             since: BTreeMap::new(),
-            callers: Vec::new(),
             pages: BTreeMap::new(),
             told: 0,
             before: 0,
