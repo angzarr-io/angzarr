@@ -90,6 +90,8 @@ async fn main() {
     );
     let placed = app.handle(place, &sampled(1)).await;
     placed.expect("the order is placed");
+    // No order crosses streams: the projector is done with this one first.
+    app.quiet().await;
     let take = CommandBook::command(
         cover("payments", order(1)),
         pack(&TakePayment { cents: 30 }.to_wire()),

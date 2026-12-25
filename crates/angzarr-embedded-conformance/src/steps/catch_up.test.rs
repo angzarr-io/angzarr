@@ -6,8 +6,7 @@
 //!
 //! An event that arrives (decision 14.166) is one the kernel commits, the
 //! scenario's handlers running: each reads the stream from its position on.
-//! A start is [`Coordinator::resume`]. The operator's catch-up is the
-//! kernel's in-process call (`Kernel::catch_up`), as a host makes it.
+//! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
 use std::sync::Arc;
 
