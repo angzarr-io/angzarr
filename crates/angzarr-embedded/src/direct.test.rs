@@ -1254,6 +1254,54 @@ async fn each_move_of_a_reactors_target_has_a_key_of_its_own_and_keeps_it() {
     assert_ne!(keys[2], keys[3], "one command, moved twice");
 }
 
+/// Why (ruling 441): what follows a move is recorded, and the event is handed
+/// again all the same, because the fact beside it failed or a crash cut it off.
+/// The target is then found further on, by the reactor's own command. The
+/// command that comes back is the same, and so is the question: under a key
+/// that says where the target was found, the reactor would not know it, and
+/// would run its act outside a second time.
+#[tokio::test(start_paused = true)]
+async fn a_reactor_told_of_a_move_again_is_asked_under_the_key_it_knows() {
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    for (cut, crashes) in [(Does::Away, false), (Does::Hangs, true)] {
+        let moving = Moving::new();
+        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+            10 => vec![hold(0)],
+            _ => Vec::new(),
+        });
+        let (moves, asked) = (moving.moves(2), Shared::<u32>::default());
+        let rule = rule.reactor().refused(move |refused| {
+            let mut asked = asked.lock().unwrap();
+            *asked += 1;
+            // The stock moves on once more while the event is handled again.
+            if *asked == 2 {
+                moves();
+            }
+            vec![hold(told(refused).1), notes("stock", 8, 99)]
+        });
+        let keys = Arc::clone(&rule.keys);
+        let world = moving.holds(World::of([rule]));
+        world.records("stock", 7, 1).await;
+        world.desk.answers(&cover("stock", 8), [cut]);
+        let mut live = world.started().await;
+        world.records("order", 1, 10).await;
+        let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
+        assert_eq!(world.recorded("stock", 7), [1, 10], "{cut:?}: answered");
+        assert_eq!(world.recorded("stock", 8), [], "{cut:?}: the fact is not");
+        if crashes {
+            live.crash().await;
+            live = world.started().await;
+        }
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 7), [1, 10, 2], "{cut:?}");
+        assert_eq!(world.recorded("stock", 8), [99], "{cut:?}");
+        let keys = keys.lock().unwrap();
+        assert_eq!(keys.len(), 2, "{cut:?}: found at 1, then at 2");
+        assert_eq!(keys[0], keys[1], "{cut:?}: one command, one question");
+    }
+}
+
 /// Why (rulings 248 and 440): in one round a policy answers with a fact first,
 /// in the next with a command in that place, to the same stream. Were an id
 /// made of the place in the answer, the command would be dropped as a repeat

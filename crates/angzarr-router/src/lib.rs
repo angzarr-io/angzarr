@@ -137,7 +137,7 @@ pub fn unwritten(event: &Any) -> Option<error::CodedError> {
 /// Refused if any of `covers` names an edition ([`pb::Cover::unknown_edition`]):
 /// INVALID_ARGUMENT, `angzarr-router-unknown-edition`, before any business code,
 /// which would take a trial for the real thing.
-pub(crate) fn known_edition<'a>(
+pub fn known_edition<'a>(
     covers: impl IntoIterator<Item = Option<&'a pb::Cover>>,
 ) -> Result<(), error::CodedError> {
     let mut covers = covers.into_iter().flatten();

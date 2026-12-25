@@ -334,22 +334,25 @@ pub fn callback_output_id(
 
 /// The stable key of the command `command`'s coming back, for the reactor named
 /// `component` (`ReactorRefusal.key`): [`callback_output_id`]'s name with no
-/// output, and, where its target had moved, the sequence it was `found_at`
-/// (decimal) after `moved`: each move of one command is another question. Two
-/// netstrings or four, the third `moved` where a [`trigger_key`]'s is
-/// a number: it never equals the id of anything the reactor sends, nor the key
-/// of an event.
+/// output, and, where its target had moved, the sequence the command `expected`
+/// (decimal) after `moved` (ruling 441). That number is part of the command:
+/// the same however often the event is handed, and another each time the
+/// command is sent again, which is another question. Where the target was found
+/// is not: what follows the move is recorded there, so after a crash the same
+/// command is found further on. Two netstrings or four, the third `moved` where
+/// a [`trigger_key`]'s is a number: it never equals the id of anything the
+/// reactor sends, nor the key of an event.
 ///
 /// Refuses what [`callback_output_id`] refuses.
 pub fn callback_key(
     command: &v1::Uuid,
-    found_at: Option<u64>,
+    expected: Option<u64>,
     component: &str,
 ) -> Result<v1::Uuid, UuidError> {
     let mut name = callback_name(command, component)?;
-    if let Some(at) = found_at {
+    if let Some(expected) = expected {
         netstring(&mut name, MOVED);
-        netstring(&mut name, at.to_string().as_bytes());
+        netstring(&mut name, expected.to_string().as_bytes());
     }
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
