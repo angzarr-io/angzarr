@@ -398,8 +398,7 @@ form), the dual-client harness in angzarr-embedded-serve:
 | `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
 | `component.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `instances` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
 | `local_pool.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract |
-| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite of `ProjectorCoordinatorService` through `Local` and through the generated gRPC client over loopback, against one implementation: answers, errors (code, key and args), a panic and the caller's deadline, passed or told to the service, are equal |
-| angzarr-embedded-serve `dual_client.test.rs::command_service_suite_passes_over_the_local_and_the_grpc_client` | the same of `CommandHandlerCoordinatorService`, a refusal among its answers |
+| angzarr-embedded-serve `dual_client.test.rs::command_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite of `CommandHandlerCoordinatorService` through `Local` and through the generated gRPC client over loopback, against one implementation: answers, a refusal among them, errors (code, key and args), a panic and the caller's deadline, passed or told to the service, are equal |
 
 The shared fixture is angzarr-bus's `component_fixture.test.rs`: `Gated` (a
 `Step` whose requests wait on gates the test opens, recording started,
