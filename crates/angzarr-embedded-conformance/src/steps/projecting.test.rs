@@ -17,7 +17,7 @@ use crate::tests::world::Coordinator;
 #[derive(Clone)]
 pub(crate) struct Projecting {
     pub(crate) name: String,
-    source: String,
+    sources: Vec<String>,
     /// The events it projected, by stream and bare type name, in order.
     pub(crate) projected: Arc<Mutex<Vec<(Cover, String)>>>,
     /// The events it was handed, by stream and bare type name, in order.
@@ -28,18 +28,28 @@ pub(crate) struct Projecting {
     pub(crate) every: Arc<Mutex<Option<CodedError>>>,
     /// The streams it fails on, whatever they hold, each with its failure.
     pub(crate) stuck: Arc<Mutex<Vec<(Cover, CodedError)>>>,
+    /// The type of event it breaks on, on whatever stream, and how.
+    pub(crate) broken: Arc<Mutex<Option<(String, Broken)>>>,
+}
+
+/// How a projector breaks on an event.
+#[derive(Clone)]
+pub(crate) enum Broken {
+    Fails(CodedError),
+    Crashes,
 }
 
 impl Projecting {
-    fn new(name: &str, source: &str) -> Projecting {
+    fn new(name: &str, sources: &[&str]) -> Projecting {
         Projecting {
             name: name.to_string(),
-            source: source.to_string(),
+            sources: sources.iter().map(|source| source.to_string()).collect(),
             projected: Arc::default(),
             handed: Arc::default(),
             fails_on: Arc::default(),
             every: Arc::default(),
             stuck: Arc::default(),
+            broken: Arc::default(),
         }
     }
 
@@ -52,6 +62,12 @@ impl Projecting {
         }
         if let Some(every) = self.every.lock().unwrap().clone() {
             return Some(every);
+        }
+        let broken = self.broken.lock().unwrap().clone();
+        match broken.filter(|(event, _)| event_names(book).contains(event)) {
+            Some((_, Broken::Fails(why))) => return Some(why),
+            Some((event, Broken::Crashes)) => panic!("{} crashes on {event}", self.name),
+            None => {}
         }
         if let Some((at, event)) = &*self.fails_on.lock().unwrap() {
             if *at == stream && event_names(book).contains(event) {
@@ -79,7 +95,7 @@ impl Projecting {
             name: self.name.clone(),
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-                input_aggregates: vec![self.source.clone()],
+                input_aggregates: self.sources.clone(),
                 state: None,
             })),
         };
@@ -130,9 +146,20 @@ impl ProjectorService for Projecting {
 /// The projector `name` of `source`: registered in the
 /// kernel's registry.
 pub(crate) fn run_inline<'w>(w: &'w mut Coordinator, name: &str, source: &str) -> &'w Projecting {
-    w.aggregate(source);
+    run_inline_of(w, name, &[source])
+}
+
+/// [`run_inline`] of each of `sources`.
+pub(crate) fn run_inline_of<'w>(
+    w: &'w mut Coordinator,
+    name: &str,
+    sources: &[&str],
+) -> &'w Projecting {
+    for source in sources {
+        w.aggregate(source);
+    }
     if !w.projecting.iter().any(|p| p.name == name) {
-        w.projecting.push(Projecting::new(name, source));
+        w.projecting.push(Projecting::new(name, sources));
     }
     inline_named(w, name).expect("just added")
 }

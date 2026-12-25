@@ -528,7 +528,7 @@ fn fails_at(w: &mut Coordinator, name: String, sequence: u64, order: String) {
 }
 
 /// The catch-up, as the operator asks it.
-async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
+pub(crate) async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
     w.caught.inline = true;
     w.begin();
     let registry = Arc::new(w.registry());
@@ -645,7 +645,7 @@ fn handed_nothing_of(w: &mut Coordinator, name: String, order: String) {
     );
 }
 
-fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
+pub(crate) fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
     let caught = w.caught.caught.as_ref().expect("a catch-up");
     caught.as_ref().expect("the catch-up is answered")
 }

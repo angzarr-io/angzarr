@@ -436,7 +436,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2110", PENDING_OBJECTS_IN_PROCESS),
     ("C-2111", PENDING_OBJECTS_IN_PROCESS),
     // catch_up.feature
-    ("C-2277", UNBOUND_SUSPENSION),
     ("C-0994", UNBOUND),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
@@ -474,7 +473,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // dead_letter_queue.feature
     ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
     ("C-2250", PENDING_DLQ_MEASURES),
-    ("C-1903", UNBOUND_SUSPENSION),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
     ("C-1265#3", UNBOUND),
@@ -525,6 +523,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1485#3", PARKED),
     ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1538", PENDING_HOLDS),
+    ("C-1717#5", PARKED),
+    ("C-1717#6", PARKED),
     ("C-1166#1", UNBOUND),
     ("C-1166#2", UNBOUND),
     ("C-1166#3", UNBOUND),
@@ -539,10 +539,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1506", PENDING_PUBLISH_OUTBOX),
     ("C-1547", PENDING_HOLDS),
     ("C-1725", PENDING_HOLDS),
-    ("C-1716", PENDING_HOLDS),
-    ("C-1723", PENDING_HOLDS),
-    ("C-1717", PENDING_HOLDS),
-    ("C-1718", PENDING_HOLDS),
     // handler_sources.feature
     ("C-1452", UNBOUND),
     ("C-1727", UNBOUND),
@@ -553,9 +549,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1179", UNBOUND_SUSPENSION),
     ("C-1180", UNBOUND_SUSPENSION),
     ("C-1183", UNBOUND_SUSPENSION),
-    ("C-1905", UNBOUND_SUSPENSION),
-    ("C-1906", UNBOUND_SUSPENSION),
-    ("C-2287", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
     ("C-2282", UNBOUND_SUSPENSION),
     // ingester_delivery.feature
@@ -563,7 +556,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // per_call_delivery.feature
     ("C-1317#2", UNBOUND),
     ("C-1317#3", UNBOUND),
-    ("C-0772#2", UNBOUND),
     ("C-1464", PENDING_ANSWER_TO_DELETED),
     ("C-1466", PENDING_ENTRIES),
     ("C-1053", PENDING_END),
@@ -627,7 +619,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138#4", UNBOUND_READINESS_ADMIN),
     ("C-1138#5", UNBOUND_READINESS_ADMIN),
     ("C-1138#6", UNBOUND_READINESS_ADMIN),
-    ("C-2290", UNBOUND_SUSPENSION),
+    ("C-2290", UNBOUND_READINESS_ADMIN),
     ("C-1184", UNBOUND_SUSPENSION),
     ("C-1501", UNBOUND_SUSPENSION),
     ("C-1523", PENDING_HOLDS),

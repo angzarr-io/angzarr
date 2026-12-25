@@ -37,7 +37,7 @@ pub(crate) struct Dlq {
     /// The store that keeps the letters cannot be reached.
     away: bool,
     /// The letters as the operator put one back.
-    before: Vec<Letter>,
+    pub(crate) before: Vec<Letter>,
     /// How many alerts there were then.
     alerted: usize,
     /// The pages of the last listing, or why it was refused.
@@ -59,7 +59,7 @@ impl Dlq {
 
     /// The store's id of the letter that a scenario numbers `n`: `n`, if it
     /// numbers none so.
-    fn id(&self, n: i64) -> i64 {
+    pub(crate) fn id(&self, n: i64) -> i64 {
         self.numbers.get(&n).copied().unwrap_or(n)
     }
 
@@ -73,10 +73,15 @@ impl Dlq {
             .collect()
     }
 
+    /// What was told of each letter put back.
+    pub(crate) fn told(&self) -> &[ReplayedDeadLetter] {
+        let told = self.told.as_ref().expect("put back");
+        told.as_ref().expect("answered")
+    }
+
     /// What was told of the letter that a scenario numbers `n`.
     fn told_of(&self, n: i64) -> &Outcome {
-        let told = self.told.as_ref().expect("put back");
-        let mut told = told.as_ref().expect("answered").iter();
+        let mut told = self.told().iter();
         let one = told.find(|one| one.id == self.id(n));
         let one = one.unwrap_or_else(|| panic!("{n}: {:?}", self.told));
         one.outcome.as_ref().expect("an outcome")
@@ -97,7 +102,7 @@ fn id_of(letter: &Letter) -> i64 {
 }
 
 /// The letter that a scenario numbers `n`, as the store has it.
-fn letter(w: &Coordinator, n: i64) -> Letter {
+pub(crate) fn letter(w: &Coordinator, n: i64) -> Letter {
     let id = w.dlq.id(n);
     let mut letters = w.letters().into_iter();
     letters.find(|one| id_of(one) == id).expect("it is kept")

@@ -92,6 +92,8 @@ mod script;
 mod streams;
 #[path = "steps/subscriptions.test.rs"]
 pub(crate) mod subscriptions;
+#[path = "steps/suspension.test.rs"]
+pub(crate) mod suspension;
 #[path = "steps/sync_modes.test.rs"]
 pub(crate) mod sync_modes;
 #[path = "steps/upcasting.test.rs"]
@@ -168,6 +170,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         script::STEPS,
         streams::STEPS,
         subscriptions::STEPS,
+        suspension::STEPS,
         sync_modes::STEPS,
         upcasting::STEPS,
         versions::STEPS,

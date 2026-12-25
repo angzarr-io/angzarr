@@ -16,6 +16,7 @@ use crate::tests::deletes::is_gone;
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
 use crate::tests::processed::{handed, Projected};
+use crate::tests::suspension::{is_suspended, resumes, suspended};
 use crate::tests::world::{cause_of, root, sref, Coordinator};
 
 /// The command an order's delete is answered with, and the correlation it is
@@ -121,13 +122,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-0772
     given(
-        r#"^a projector "(\w+)" of aggregate "order", its position kept in the order's store, that has processed order "([\w-]+)" to sequence (\d+) and is (not running|cut off from it, its business process away)$"#,
+        r#"^a projector "(\w+)" of aggregate "order", its position kept in the order's store, that has processed order "([\w-]+)" to sequence (\d+) and is (not running|suspended by angzarr|cut off from it, its business process away)$"#,
         |w, c| {
             let order = w.cover("order", c.text(1));
             w.speak_of(c.text(1));
             projects(w, c.text(0), &order, c.arg::<u64>(2) + 1);
             match c.text(3) {
                 "not running" => w.caught.inline = false,
+                "suspended by angzarr" => suspended(w, c.text(0)),
                 _ => *w.projectors[c.text(0)].down.lock().unwrap() = Some(away()),
             }
             done()
@@ -146,7 +148,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move {
                 let projected = &w.projectors[c.text(0)];
                 *projected.down.lock().unwrap() = None;
-                projected.books.lock().unwrap().clear();
+                let books = projected.books.lock().unwrap().split_off(0);
+                if is_suspended(w, c.text(0)) {
+                    assert_eq!(books, [], "handed nothing until then");
+                    resumes(w, c.text(0)).await;
+                }
                 catches_up_behind(w, c.text(0)).await;
                 let told = [("StreamDeleted".to_string(), c.arg(1))];
                 assert_eq!(events(w, c.text(0)), told);

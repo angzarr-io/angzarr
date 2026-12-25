@@ -193,6 +193,10 @@ pub(crate) struct Coordinator {
     pub(crate) written: Vec<Cover>,
     /// What the last request to delete a stream was answered.
     pub(crate) deleted: Option<Result<DeleteStreamResponse, CodedError>>,
+    /// What the last request to resume a handler was answered.
+    pub(crate) resumed: Option<Result<(), CodedError>>,
+    /// The handlers whose suspension was reported to the host, in order.
+    pub(crate) suspended: Arc<Mutex<Vec<String>>>,
     /// expecting.test.rs's reactor.
     pub(crate) desk: Option<crate::tests::expecting::Desk>,
 }
@@ -432,6 +436,8 @@ impl Coordinator {
     fn empty() -> Coordinator {
         let failed = std::sync::Arc::<Mutex<Vec<_>>>::default();
         let told = failed.clone();
+        let suspended = Arc::<Mutex<Vec<String>>>::default();
+        let alerted = suspended.clone();
         Coordinator {
             store: MemoryStore::new(),
             aggregates: BTreeMap::new(),
@@ -447,13 +453,14 @@ impl Coordinator {
             row: BTreeMap::new(),
             failed: failed.clone(),
             told: Arc::new(move |report| {
-                let angzarr_embedded::angzarr_bus::Report::Failed(one) = report else {
-                    return;
-                };
-                let one = angzarr_embedded::angzarr_bus::Failed::clone(one);
-                told.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(one);
+                use crate::tests::policy::locked;
+                use angzarr_embedded::angzarr_bus::{Failed, Report};
+                match report {
+                    Report::Failed(one) => locked(&told).push(Failed::clone(one)),
+                    Report::Suspended { subscription } => {
+                        locked(&alerted).push(subscription.to_string());
+                    }
+                }
             }),
             policies: Vec::new(),
             trigger: None,
@@ -485,6 +492,8 @@ impl Coordinator {
             said: Default::default(),
             written: Vec::new(),
             deleted: None,
+            resumed: None,
+            suspended: suspended.clone(),
             desk: None,
         }
     }
