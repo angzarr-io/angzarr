@@ -781,7 +781,7 @@ impl<S: Store> StorePort<'_, S> {
 #[derive(Default)]
 struct Typed<'s> {
     codec: Option<&'s dyn Codec>,
-    held: HashMap<(StreamKey, (u64, u32), String), Message>,
+    held: HashMap<(StreamKey, u64, String), Message>,
 }
 
 /// A stream, as a key: its aggregate, edition and root.
@@ -797,24 +797,20 @@ fn stream_key(stream: &Cover) -> StreamKey {
 }
 
 impl Typed<'_> {
-    /// `message`, the payload of `stream`'s event (or part) at `at`.
+    /// `message`, the payload of `stream`'s event at `at`.
     fn keep(&mut self, stream: &Cover, at: &Sequence, message: Message) {
         let key = (
             stream_key(stream),
-            (at.sequence, at.sub),
+            at.sequence,
             message.type_url().to_string(),
         );
         self.held.insert(key, message);
     }
 
-    /// The payload `any` of `stream`'s event (or part) at `at`, typed: as
+    /// The payload `any` of `stream`'s event at `at`, typed: as
     /// held, or decoded through the codec and held from then on.
     fn read(&mut self, stream: &Cover, at: &Sequence, any: &Any) -> Option<Message> {
-        let key = (
-            stream_key(stream),
-            (at.sequence, at.sub),
-            any.type_url.clone(),
-        );
+        let key = (stream_key(stream), at.sequence, any.type_url.clone());
         if let Some(message) = self.held.get(&key) {
             return Some(message.clone());
         }

@@ -8,7 +8,7 @@
 //! (C-0051, C-0710). An output is a Cover naming the destination stream's
 //! root (decision 14.179), the payload in the arm of its kind, a command or a
 //! fact (decision 14.91), and its cause: the router names the handed event that caused it, by its
-//! sequence (and part), so batching keeps derived ids and the refusal path
+//! sequence, so batching keeps derived ids and the refusal path
 //! working. Everything else (its Cover's aggregate and edition, its identity, correlation and
 //! provenance) is the coordinator's, which also checks every output
 //! (decision 14.42). The router passes the outputs through as business code

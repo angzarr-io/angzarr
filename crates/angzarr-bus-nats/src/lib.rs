@@ -366,7 +366,7 @@ fn is_gone(error: &stream::ConsumerError) -> bool {
 impl Publish for NatsTransport {
     type Error = NatsError;
 
-    /// Each page (a stored event, never an upcast part) to its stream's
+    /// Each page (a stored event) to its stream's
     /// subject, its payload the page encoded through the codec and its
     /// message id the subject and plain sequence. Each is sent once the server
     /// has stored the one before it: sent together, a refused one would be

@@ -22,9 +22,8 @@ type Books =
 type Heads =
     Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<StreamHead, Status>> + Send>>;
 
-/// A wire position as the stored event's plain sequence: the reads engine
-/// selects whole stored events (a split's parts travel together), and an
-/// unset one is 0, the stream's start.
+/// A wire position as the stored event's plain sequence; an unset one
+/// is 0, the stream's start.
 fn plain(at: Option<Sequence>) -> u64 {
     at.map_or(0, |at| at.sequence)
 }

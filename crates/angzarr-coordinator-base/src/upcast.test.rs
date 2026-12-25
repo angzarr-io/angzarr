@@ -27,18 +27,9 @@ fn page(sequence: u64, name: &str) -> EventPage {
 }
 
 fn upcasted(sequence: u64, name: &str) -> Upcasted {
-    part(sequence, 0, None, name)
-}
-
-/// Part `sub` of the split of `sequence`, carrying `count` (part 0's).
-fn part(sequence: u64, sub: u32, count: Option<u32>, name: &str) -> Upcasted {
     Upcasted {
-        key: Some(upcasted::Key::Sequence(Sequence {
-            sequence,
-            sub,
-            sub_count: count,
-        })),
-        payload: Some(any(name, 100 + sequence as u8 + sub as u8)),
+        key: Some(upcasted::Key::Sequence(Sequence::at(sequence))),
+        payload: Some(any(name, 100 + sequence as u8)),
     }
 }
 
@@ -51,7 +42,7 @@ fn unsequenced(name: &str) -> Upcasted {
 }
 
 /// The rules these tests' upcaster is described by: each old type `X1` to
-/// `X2`, and `Placed1` split.
+/// `X2`, `B1` to one of two.
 fn routes() -> Routes {
     let rule = |from: &str, to: &[&str]| UpcastRule {
         from_type: format!("test.{from}"),
@@ -62,7 +53,6 @@ fn routes() -> Routes {
         rule("B1", &["B2", "B3"]),
         rule("C1", &["C2"]),
         rule("Cmd1", &["Cmd2"]),
-        rule("Placed1", &["OrderPlaced", "PaymentRequested"]),
     ])
 }
 
@@ -113,7 +103,7 @@ fn input_through(port: &Scripted, payload: &Any) -> Result<Any, UpcastError> {
 }
 
 /// What an answer is held to: the types no rule takes, reached from the
-/// type sent, through every part of a split; a type no rule takes has no
+/// type sent, through every type a rule may produce; a type no rule takes has no
 /// chain, and is never sent.
 #[test]
 fn a_types_chain_ends_in_the_types_no_rule_takes() {
@@ -169,68 +159,8 @@ fn upcast_pages_round_trips_keyed_pages() {
     );
 }
 
-/// C-1003: an upcaster may split one stored event into parts. They come
-/// back in the stored event's place, consecutive and in part order whatever
-/// order they were answered in, each (sequence, part) its own identity, part
-/// 0 carrying the part count, every part keeping the stored event's meta.
-#[test]
-fn a_split_is_its_parts_in_place_part_zero_carrying_the_count() {
-    let pages = vec![page(0, "A1"), page(1, "Placed1"), page(2, "C1")];
-    let port = Scripted::answering(Ok(vec![
-        upcasted(2, "C2"),
-        part(1, 1, None, "PaymentRequested"),
-        upcasted(0, "A2"),
-        part(1, 0, Some(2), "OrderPlaced"),
-    ]));
-    let upcast = through(&port, &pages).expect("upcast");
-    let identities: Vec<_> = upcast.iter().map(|page| page.sequence).collect();
-    assert_eq!(
-        identities,
-        [
-            Some(Sequence::at(0)),
-            Some(Sequence {
-                sequence: 1,
-                sub: 0,
-                sub_count: Some(2),
-            }),
-            Some(Sequence {
-                sequence: 1,
-                sub: 1,
-                sub_count: None,
-            }),
-            Some(Sequence::at(2)),
-        ]
-    );
-    assert_eq!(upcast[1].body, Some(Body::Event(any("OrderPlaced", 101))));
-    assert_eq!(
-        upcast[2].body,
-        Some(Body::Event(any("PaymentRequested", 102)))
-    );
-    assert_eq!(
-        upcast[1].meta, pages[1].meta,
-        "part 0 keeps the stored meta"
-    );
-    assert_eq!(
-        upcast[2].meta, pages[1].meta,
-        "part 1 keeps the stored meta"
-    );
-}
-
-/// C-1004: an event no rule splits is part 0 with no part count, so it costs
-/// nothing on the wire.
-#[test]
-fn an_unsplit_event_is_part_zero_with_no_count() {
-    let pages = vec![page(1, "A1")];
-    let port = Scripted::answering(Ok(vec![upcasted(1, "A2")]));
-    let upcast = through(&port, &pages).expect("upcast");
-    assert_eq!(upcast.len(), 1);
-    assert_eq!(upcast[0].sequence, Some(Sequence::at(1)));
-    assert_eq!(upcast[0].meta, pages[0].meta);
-}
-
-/// An answer that is not exactly the requested events, one each (whole or
-/// split into parts 0..count), is the upcaster's rule bug (upcasting.md section 5,
-/// section 6), never a page silently left in its old shape or a stray
+/// An answer that is not exactly the requested events, one each,
+/// is the upcaster's rule bug (C-1003; upcasting.md section 5, section 6), never a page silently left in its old shape or a stray
 /// payload taken. Each case names the stream position it is about.
 #[test]
 fn an_answer_that_is_not_exactly_the_requested_events_is_a_rule_bug() {
@@ -246,47 +176,6 @@ fn an_answer_that_is_not_exactly_the_requested_events_is_a_rule_bug() {
             vec![upcasted(5, "A2"), upcasted(6, "B2"), upcasted(6, "B3")],
             Some(6),
             RuleProblem::Repeated,
-        ),
-        (
-            vec![
-                upcasted(5, "A2"),
-                part(6, 0, Some(2), "B2"),
-                part(6, 2, None, "B3"),
-            ],
-            Some(6),
-            RuleProblem::PartsNotContiguous,
-        ),
-        (
-            vec![
-                upcasted(5, "A2"),
-                part(6, 0, Some(3), "B2"),
-                part(6, 1, None, "B3"),
-            ],
-            Some(6),
-            RuleProblem::CountMismatch,
-        ),
-        (
-            vec![
-                upcasted(5, "A2"),
-                part(6, 0, None, "B2"),
-                part(6, 1, None, "B3"),
-            ],
-            Some(6),
-            RuleProblem::CountMismatch,
-        ),
-        (
-            vec![upcasted(5, "A2"), part(6, 0, Some(1), "B2")],
-            Some(6),
-            RuleProblem::CountMismatch,
-        ),
-        (
-            vec![
-                upcasted(5, "A2"),
-                part(6, 0, Some(2), "B2"),
-                part(6, 1, Some(2), "B3"),
-            ],
-            Some(6),
-            RuleProblem::CountMismatch,
         ),
         (
             vec![upcasted(5, "A2"), upcasted(6, "B2"), unsequenced("Lone")],
@@ -473,10 +362,10 @@ fn an_upcast_error_has_its_code_and_args() {
     );
     let at = UpcastError::Keys {
         at: Some(6),
-        problem: RuleProblem::CountMismatch,
+        problem: RuleProblem::Repeated,
     };
     assert_eq!(
         at.to_string(),
-        "angzarr-coordinator-base-upcast-keys at=6 problem=count-mismatch"
+        "angzarr-coordinator-base-upcast-keys at=6 problem=repeated"
     );
 }

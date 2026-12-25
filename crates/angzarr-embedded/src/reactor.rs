@@ -9,8 +9,7 @@
 //! policy and transient outbox (`Kernel::react_served`), its outputs
 //! checked, addressed and stamped as a policy's and written to the outbox
 //! with the position past the trigger in one write. Nothing is written
-//! before the effect. The step is handed one stored event at a time (every
-//! part of a split one), so a verdict and an effect are each one
+//! before the effect. The step is handed one stored event at a time, so a verdict and an effect are each one
 //! trigger's; what is below holds for a book of several. What differs is [`Reacting`], what the step calls in place of
 //! a policy's React and HandleRefusal:
 //!
@@ -91,7 +90,9 @@ impl cpb::ReactorService for Delivers {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
         let events = match &req.cause {
-            Some(Cause::Trigger(trigger)) => trigger.trigger.as_ref().map_or(0, count),
+            Some(Cause::Trigger(trigger)) => {
+                trigger.trigger.as_ref().map_or(0, |book| book.pages.len())
+            }
             Some(Cause::Refusal(_)) | None => 1,
         };
         Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
@@ -100,23 +101,6 @@ impl cpb::ReactorService for Delivers {
             state: None,
         })))
     }
-}
-
-/// The stored events `book` holds, in its order, each whole: its one page,
-/// or every part of it when an upcast split it.
-fn stored_events(book: &EventBook) -> impl Iterator<Item = &[EventPage]> {
-    (book.pages).chunk_by(|a, b| a.plain_sequence() == b.plain_sequence())
-}
-
-/// How many pages the first `events` stored events of `book` are.
-fn pages_in(book: &EventBook, events: usize) -> usize {
-    let whole = stored_events(book).take(events);
-    whole.map(<[EventPage]>::len).sum()
-}
-
-/// How many stored events `book` holds.
-fn count(book: &EventBook) -> usize {
-    stored_events(book).count()
 }
 
 /// What a verdict decided on a book, or on a refusal as a book of one: how
@@ -201,7 +185,7 @@ impl Reacting {
                 let cause = output.cause.as_ref();
                 let caused = page_of(book, cause)
                     .ok_or_else(|| cause_not_in_book(&self.name, book, cause))?;
-                if caused >= pages_in(book, skipped) {
+                if caused >= skipped {
                     return Err(verdict_invalid(&self.name, &verdicts));
                 }
             }
@@ -248,7 +232,7 @@ impl Reacting {
         let judged = self.judged(cause, (&book, events)).await?;
         let mut outputs = judged.outputs;
         if judged.skipped < events {
-            book.pages.drain(..pages_in(&book, judged.skipped));
+            book.pages.drain(..judged.skipped);
             keys.drain(..judged.skipped);
             let trigger = cpb::ReactorTrigger {
                 keys,
@@ -292,20 +276,19 @@ impl Reacting {
 }
 
 /// The stable key of each stored event of `book` for reactor `name`, in its
-/// order (reactors.md §2): the reaction-id name of the event, its first part's
+/// order (reactors.md §2): the reaction-id name of the event, its
 /// stream and sequence, with no index netstring ([`ids::trigger_key`]): the
 /// same for every delivery of it, however it is grouped, and never an output's
 /// id. An event no id can be derived of has the empty key.
 fn trigger_keys(book: &EventBook, name: &str) -> Vec<angzarr_proto::v1::Uuid> {
-    let key = |event: &[EventPage]| {
-        let first = event.first().and_then(|page| page.sequence);
+    let key = |page: &EventPage| {
         let event = EventRef {
             stream: book.cover.clone(),
-            sequence: first.map(|at| angzarr_proto::v1::Sequence::at(at.sequence)),
+            sequence: page.sequence,
         };
         ids::trigger_key(&event, name).unwrap_or_default()
     };
-    stored_events(book).map(key).collect()
+    book.pages.iter().map(key).collect()
 }
 
 /// The refusal's stable key for reactor `name` (reactors.md §5): the

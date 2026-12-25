@@ -119,7 +119,6 @@ pub(crate) struct Disk {
     fuse: Arc<Fuse>,
     reads: Mutex<Vec<(Cover, u64)>>,
     lost: Mutex<Option<(Cover, u64)>>,
-    split: Mutex<Option<(Cover, u64)>>,
     blind: AtomicU32,
 }
 
@@ -132,12 +131,6 @@ impl Disk {
     /// The event at `sequence` of `stream` is gone, and no purge took it.
     pub(crate) fn lose(&self, stream: &Cover, sequence: u64) {
         *locked(&self.lost) = Some((stream.clone(), sequence));
-    }
-
-    /// The event at `sequence` of `stream` is read as two, as an upcaster
-    /// before the store splits one (upcasting.md, section 7).
-    pub(crate) fn split(&self, stream: &Cover, sequence: u64) {
-        *locked(&self.split) = Some((stream.clone(), sequence));
     }
 
     /// The hub's next `times` reads of a position fail.
@@ -182,20 +175,6 @@ impl Disk {
         let stream = StreamRef::try_from(&stream).expect("a stream");
         now(self.plain().drain_dead_letters(stream)).expect("deleted");
     }
-}
-
-/// Part `sub` of the two `page` is split in.
-pub(crate) fn part(page: &EventPage, sub: u32) -> EventPage {
-    let mut part = page.clone();
-    part.sequence = Some(Sequence {
-        sequence: page.plain_sequence(),
-        sub,
-        sub_count: (sub == 0).then_some(2),
-    });
-    if let Some(event_page::Body::Event(any)) = &mut part.body {
-        any.value = vec![sub as u8].into();
-    }
-    part
 }
 
 /// `count` more events on `stream` of `store`, in one commit.
@@ -243,15 +222,6 @@ impl EventStore for Disk {
         if let Some((of, sequence)) = &*locked(&self.lost) {
             if *of == stream.to_cover() {
                 (read.pages).retain(|page| page.plain_sequence() != *sequence);
-            }
-        }
-        if let Some((of, sequence)) = &*locked(&self.split) {
-            let parts = |page: EventPage| match page.plain_sequence() == *sequence {
-                true => vec![part(&page, 0), part(&page, 1)],
-                false => vec![page],
-            };
-            if *of == stream.to_cover() {
-                read.pages = read.pages.into_iter().flat_map(parts).collect();
             }
         }
         Ok(read)

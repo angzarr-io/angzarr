@@ -379,8 +379,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
 
     async fn reacted(&self, policy: &PolicyEntry, book: &Book) -> Handled<Answered> {
         let next = book.next();
-        // One event a call: its parts, if a daemon split it, were stored as
-        // one and are read as one.
+        // One event a call.
         let Some(page) = book.pages.first() else {
             return self.passed(book, None).await;
         };
@@ -577,17 +576,17 @@ fn typed(page: &Page) -> Option<&Message> {
     page.event().filter(|event| event.as_opaque().is_none())
 }
 
-/// What of `book` (`page`, upcast) a projector is handed in memory: each
-/// part of the page whose payload is still the type it was carried as.
+/// What of `book` (`page`, upcast) a projector is handed in memory: the
+/// page's payload where it is still the type it was carried as.
 fn handed(book: &EventBook, page: &Page) -> Handed {
     let mut handed = Handed::default();
     let Some(event) = typed(page) else {
         return handed;
     };
-    for part in &book.pages {
-        let at = part.sequence.unwrap_or_default();
+    for upcast in &book.pages {
+        let at = upcast.sequence.unwrap_or_default();
         let same =
-            angzarr_router::page_event(part).is_some_and(|any| any.type_url == event.type_url());
+            angzarr_router::page_event(upcast).is_some_and(|any| any.type_url == event.type_url());
         if same && at.sequence == page.plain_sequence() {
             handed.push(&at, event.clone());
         }

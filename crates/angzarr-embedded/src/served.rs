@@ -216,8 +216,7 @@ impl Kernel {
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now, as the book
-    /// a policy is handed: the event, or its split's parts (decision
-    /// 14.123).
+    /// a policy is handed.
     async fn upcast_trigger(
         &self,
         source: &Cover,

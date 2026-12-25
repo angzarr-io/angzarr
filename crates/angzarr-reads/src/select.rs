@@ -39,9 +39,8 @@ impl Select {
         }
     }
 
-    /// Whether the selection keeps `page`, by the plain sequence of the
-    /// stored event it is: every part of a split, or none
-    /// (upcasting.md, section 7).
+    /// Whether the selection keeps `page`, by its plain sequence
+    /// or its time.
     pub fn keeps(&self, page: &EventPage) -> bool {
         match self {
             Select::All => true,

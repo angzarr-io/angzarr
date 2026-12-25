@@ -29,11 +29,7 @@ fn produced() -> pb::Produced {
     pb::Produced {
         causation: Some(pb::EventRef {
             stream: Some(cover()),
-            sequence: Some(pb::Sequence {
-                sequence: 3,
-                sub: 1,
-                sub_count: None,
-            }),
+            sequence: Some(pb::Sequence::at(3)),
         }),
         component: "order-fulfillment".to_string(),
         depth: 2,
@@ -232,7 +228,7 @@ fn a_clients_command_is_recorded_as_a_client_cause_without_its_handling() {
 }
 
 // The causation chain lives in the store (decision 14.127): a produced
-// command's cause, its EventRef (with its part), component and depth, is
+// command's cause, its EventRef, component and depth, is
 // copied onto its events.
 #[test]
 fn a_produced_commands_cause_is_copied_onto_its_events() {

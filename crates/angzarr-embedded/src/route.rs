@@ -265,26 +265,24 @@ pub(crate) async fn catching<F: Future>(dispatch: impl FnOnce() -> F) -> (F::Out
 }
 
 /// The typed payloads of the events a dispatch to an event handler hands
-/// it ([`handing`]): each by its sequence (an upcast split's part by its
-/// part too) and type URL, the event a handler in this process reads
+/// it ([`handing`]): each by its sequence and type URL, the event a handler in this process reads
 /// without a decode ([`handed`]). A dispatch is of one stream, so they
 /// name one event; a page whose payload is not held in memory (bytes no
 /// codec read) is not among them.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Handed(Vec<((u64, u32), Message)>);
+pub(crate) struct Handed(Vec<(u64, Message)>);
 
 impl Handed {
-    /// `message`, the payload of the event (or part) at `at`.
+    /// `message`, the payload of the event at `at`.
     pub(crate) fn push(&mut self, at: &Sequence, message: Message) {
-        self.0.push(((at.sequence, at.sub), message));
+        self.0.push((at.sequence, message));
     }
 
-    /// The payload of the event (or part) at `at` whose type URL is
+    /// The payload of the event at `at` whose type URL is
     /// `type_url`.
     fn of(&self, at: &Sequence, type_url: &str) -> Option<&Message> {
-        let at = (at.sequence, at.sub);
         (self.0.iter())
-            .find(|(held, message)| *held == at && message.type_url() == type_url)
+            .find(|(held, message)| *held == at.sequence && message.type_url() == type_url)
             .map(|(_, message)| message)
     }
 }
@@ -325,7 +323,7 @@ impl<F: Future> Future for Handing<F> {
     }
 }
 
-/// The typed payload of the event (or part) at `at` of type `type_url`, as the
+/// The typed payload of the event at `at` of type `type_url`, as the
 /// dispatch being polled hands it ([`handing`]): `None` outside one, and
 /// for an event it hands no payload of.
 pub(crate) fn handed(at: &Sequence, type_url: &str) -> Option<Message> {

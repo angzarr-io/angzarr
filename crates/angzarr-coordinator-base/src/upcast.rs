@@ -7,16 +7,15 @@
 //! for one command's or fact's payload. Both send only the payloads a rule
 //! of its description takes ([`Routes`], decision 14.155), and hold the
 //! answer to the contract (upcasting.md sections 5 to 8): every
-//! requested event answered once, whole or split into parts `0..count` with
-//! the count on part 0 alone, nothing else answered, each of a type the
-//! rules produce from the type sent. Anything else is the upcaster's rule
-//! bug.
+//! requested event answered with exactly one, nothing else answered, each
+//! of a type the rules produce from the type sent. Anything else is the
+//! upcaster's rule bug.
 //!
 //! [`UpcastPages`] is what a reader outside the coordinator (the read engine)
 //! holds: whoever holds the upcasters and their descriptions answers it.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use angzarr_ports::tombstone;
@@ -31,12 +30,31 @@ use coded_diagnostic::{code, Arg, Diagnostic, Report};
 use crate::{class, Class, CodedError};
 
 /// How an upcaster's answer breaks the contract (upcasting.md, sections 5
-/// and 6): angzarr-proto's, which splices for every runtime.
-pub use angzarr_proto::split::RuleProblem;
+/// and 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleProblem {
+    /// A requested event (or the lone payload) has no answer.
+    Unanswered,
+    /// An answer for something not requested.
+    Unrequested,
+    /// The same event answered twice.
+    Repeated,
+}
+
+impl RuleProblem {
+    /// As an arg.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuleProblem::Unanswered => "unanswered",
+            RuleProblem::Unrequested => "unrequested",
+            RuleProblem::Repeated => "repeated",
+        }
+    }
+}
 
 /// Stored pages in the shapes their aggregate declares now: the pages of an
-/// `aggregate` stream in, each upcast as [`upcast_pages`] upcasts it, a
-/// split's parts in its place. Object-safe.
+/// `aggregate` stream in, each upcast as [`upcast_pages`] upcasts it.
+/// Object-safe.
 pub trait UpcastPages: MaybeSend + MaybeSync {
     /// `pages` of an `aggregate` stream, upcast; an upcaster that cannot be
     /// reached is `ANGZARR_REASON_UPCASTER_UNAVAILABLE`.
@@ -201,7 +219,7 @@ pub async fn upcast_input(
         return Ok(payload.clone());
     }
     let input = upcast_request::Input::LonePayload(payload.clone());
-    let answer = ask(upcaster, aggregate, from, input).await?.0;
+    let answer = ask(upcaster, aggregate, from, input).await?;
     let payload = lone(answer.pages)?;
     produced(routes, from, &payload)?;
     Ok(payload)
@@ -211,9 +229,9 @@ pub async fn upcast_input(
 /// `upcaster` (decision 14.39): only the pages whose type a rule of `routes`
 /// takes are sent, as one request (decision 14.155), the answer keyed by
 /// sequence, never by position (C-0819; decision 14.96), held to the types
-/// the rules produce, and spliced in their places; every other page is
-/// kept, moved when owned, lent back when lent. No page to send, no
-/// request, and `pages` back as they came.
+/// the rules produce, each payload put in the page of its sequence, which
+/// keeps its sequence and its `EventMeta`; every other page is kept. No page
+/// to send, no request, and `pages` back as they came.
 pub async fn upcast_pages<'p>(
     upcaster: &dyn UpcasterService,
     routes: &Routes,
@@ -229,38 +247,32 @@ pub async fn upcast_pages<'p>(
     };
     let from = from.to_string();
     let input = upcast_request::Input::Pages(SentPages { events });
-    let (answer, input) = ask(upcaster, aggregate, &from, input).await?;
-    let sent = match input {
-        Some(upcast_request::Input::Pages(sent)) => sent.events,
-        _ => Vec::new(),
-    };
-    let upcast = spliced(routes, &sent, answer)?;
-    let kept: Vec<Cow<'_, EventPage>> = match pages {
-        Cow::Borrowed(lent) => lent.iter().map(Cow::Borrowed).collect(),
-        Cow::Owned(owned) => owned.into_iter().map(Cow::Owned).collect(),
-    };
-    Ok(Cow::Owned(in_place(
-        kept,
-        |page| routed(routes, page).is_some(),
-        upcast,
-    )))
+    let answer = ask(upcaster, aggregate, &from, input).await?;
+    let mut answered = answered(routes, &pages, answer)?;
+    let mut pages = pages.into_owned();
+    for page in &mut pages {
+        if let Some(payload) = answered.remove(&page.plain_sequence()) {
+            page.body = Some(event_page::Body::Event(payload));
+        }
+    }
+    Ok(Cow::Owned(pages))
 }
 
-/// `upcaster`'s answer to `input`, whose first payload is of type `from`,
-/// and `input` back. Its error is retried where its status is retryable,
-/// else the failure of the rule it ran.
+/// `upcaster`'s answer to `input`, whose first payload is of type `from`.
+/// Its error is retried where its status is retryable, else the failure of
+/// the rule it ran.
 async fn ask(
     upcaster: &dyn UpcasterService,
     aggregate: &str,
     from: &str,
     input: upcast_request::Input,
-) -> Result<(UpcastResponse, Option<upcast_request::Input>), UpcastError> {
+) -> Result<UpcastResponse, UpcastError> {
     let request = UpcastRequest {
         aggregate: aggregate.to_string(),
         input: Some(input),
     };
     match upcaster.upcast(&request, Deadline::NONE).await {
-        Ok(answer) => Ok((answer, request.input)),
+        Ok(answer) => Ok(answer),
         Err(error) => Err(match class(error.code as i32) {
             Class::BugRetryable => UpcastError::Unavailable {
                 cause: report(error),
@@ -336,63 +348,39 @@ fn keys(at: Option<u64>, problem: RuleProblem) -> UpcastError {
     UpcastError::Keys { at, problem }
 }
 
-/// `answer` put in the place of `events`, the pages sent, through
-/// angzarr-proto's [`splice`](angzarr_proto::split::splice): each page keeps
-/// its sequence and its `EventMeta`, its event replaced by the payload its
-/// sequence is answered with, or by its split's parts, (n, 0) carrying the
-/// count, consecutive and in part order (decision 14.123). An answer whose
-/// keys are not exactly the sent pages' (each once, a split whole) is the
-/// rule's bug (C-0821), as is a payload of a type its page's chain does not
-/// end in.
-fn spliced(
+/// The payload `answer` gives for each of `pages` that was sent, by its
+/// sequence. An answer whose keys are not exactly the sent pages', each
+/// once, is the rule's bug (C-0821, C-1003), as is a payload of a type its
+/// page's chain does not end in.
+fn answered(
     routes: &Routes,
-    events: &[EventPage],
+    pages: &[EventPage],
     answer: UpcastResponse,
-) -> Result<Vec<EventPage>, UpcastError> {
-    let sent_type = |at: u64| {
-        (events.iter())
-            .find(|page| page.plain_sequence() == at)
-            .and_then(|page| routed(routes, page))
-    };
-    let keyed = (answer.pages.into_iter())
-        .map(|answer| match (answer.key, answer.payload) {
-            (Some(upcasted::Key::Sequence(at)), Some(payload)) => {
-                if let Some(from) = sent_type(at.sequence) {
-                    produced(routes, from, &payload)?;
-                }
-                Ok((at, payload))
-            }
-            (Some(upcasted::Key::Sequence(at)), None) => {
-                Err(keys(Some(at.sequence), RuleProblem::Unanswered))
-            }
-            _ => Err(keys(None, RuleProblem::Unrequested)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    angzarr_proto::split::splice(events, keyed)
-        .map_err(|unspliced| keys(Some(unspliced.at.sequence), unspliced.problem))
-}
-
-/// `pages` in order, each page `was_sent` replaced by `upcast`'s pages of
-/// its sequence (its parts, in order), every other page kept: moved when
-/// owned, copied only when borrowed.
-fn in_place<'p>(
-    pages: impl IntoIterator<Item = Cow<'p, EventPage>>,
-    was_sent: impl Fn(&EventPage) -> bool,
-    upcast: Vec<EventPage>,
-) -> Vec<EventPage> {
-    let mut parts = upcast.into_iter().peekable();
-    let mut out = Vec::new();
-    for page in pages {
-        if !was_sent(&page) {
-            out.push(page.into_owned());
-            continue;
-        }
-        let at = page.plain_sequence();
-        while let Some(part) = parts.next_if(|part| part.plain_sequence() == at) {
-            out.push(part);
-        }
+) -> Result<BTreeMap<u64, Any>, UpcastError> {
+    let mut owed: BTreeMap<u64, &str> = (pages.iter())
+        .filter_map(|page| Some((page.plain_sequence(), routed(routes, page)?)))
+        .collect();
+    let mut answered = BTreeMap::new();
+    for entry in answer.pages {
+        let Some(upcasted::Key::Sequence(at)) = entry.key else {
+            return Err(keys(None, RuleProblem::Unrequested));
+        };
+        let at = at.sequence;
+        let payload = (entry.payload).ok_or(keys(Some(at), RuleProblem::Unanswered))?;
+        let from = owed.remove(&at).ok_or_else(|| {
+            let problem = match answered.contains_key(&at) {
+                true => RuleProblem::Repeated,
+                false => RuleProblem::Unrequested,
+            };
+            keys(Some(at), problem)
+        })?;
+        produced(routes, from, &payload)?;
+        answered.insert(at, payload);
     }
-    out
+    match owed.first_key_value() {
+        Some((at, _)) => Err(keys(Some(*at), RuleProblem::Unanswered)),
+        None => Ok(answered),
+    }
 }
 
 #[cfg(test)]

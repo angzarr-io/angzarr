@@ -1594,10 +1594,9 @@ impl<'k> Run<'k> {
         Ok(Origin::Wrote)
     }
 
-    /// `page` of `source` as its aggregate's upcaster has it now: the
-    /// event, or its split's parts (decision 14.123); as stored when the
-    /// aggregate has no upcaster.
-    async fn parts(
+    /// `page` of `source` as its aggregate's upcaster has it now; as
+    /// stored when the aggregate has no upcaster.
+    async fn upcast(
         &self,
         source: &Cover,
         page: &EventPage,
@@ -1746,8 +1745,7 @@ impl<'k> Run<'k> {
         Err((error, moves))
     }
 
-    /// `policy`'s answer to `event` (one stored event: its one page, or a
-    /// split's parts): its outputs, addressed and checked
+    /// `policy`'s answer to `event` (one stored event): its outputs, addressed and checked
     /// ([`addressed`]) and each stamped under the page its cause names
     /// ([`by_cause`]), its trigger. Its own failure, and a malformed answer
     /// (decision 14.141 among them, and an output the kernel would refuse
