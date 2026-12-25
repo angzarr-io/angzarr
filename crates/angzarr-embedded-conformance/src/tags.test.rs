@@ -263,11 +263,35 @@ const PENDING_PUBLISH_OUTBOX: Tag = Tag {
     why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
 };
 
-/// A stream ended, and a stream deleted: its event told to every handler, its
-/// dead letters gone, and what a delete reached read back.
+/// A stream ended, and a stream deleted, by a request that its mark names and
+/// that refuses every later message, and what a delete reached read back.
 const PENDING_PURGE: Tag = Tag {
     name: "pending_purge",
-    why: "pieces H4 and D1: a stream is neither ended nor deleted for its handlers, by a person or by an answer; a purge removes its events and leaves a tombstone at the head of a stream that may be written again",
+    why: "pieces H4 and D1: no request ends or deletes a stream, a person's or an answer's; a purge, the application's own call, tells the stream's handlers, but its mark names no request, no cause and no correlation, and the stream may be written again after it",
+};
+
+/// The listing of an aggregate's streams without its deleted ones.
+const PENDING_DELETED_UNLISTED: Tag = Tag {
+    name: "pending_deleted_unlisted",
+    why: "pieces H4 and D1: a deleted stream is listed, for it holds the mark that it was deleted",
+};
+
+/// One log line for each arrival of a client's message.
+const PENDING_ARRIVAL_LOG: Tag = Tag {
+    name: "pending_arrival_log",
+    why: "not built: a message that fails is logged, one that is accepted, repeated or refused is not, and a malformed one is answered before anything is logged",
+};
+
+/// A snapshot that cannot be saved, left out of the command's write.
+const PENDING_SNAPSHOT_LEFT_OUT: Tag = Tag {
+    name: "pending_snapshot_left_out",
+    why: "not built: a snapshot is in the one write of its command's events, so one that the store refuses refuses the command",
+};
+
+/// A stream read from a time.
+const PENDING_FROM_TIME: Tag = Tag {
+    name: "pending_from_time",
+    why: "not built: a query from a time is answered UNIMPLEMENTED",
 };
 
 /// A client's message that nothing identifies, refused; and a fact's id made
@@ -297,7 +321,7 @@ const PENDING_ENTRIES: Tag = Tag {
 /// result or an error of its own.
 const PENDING_SYNC_HANDLERS: Tag = Tag {
     name: "pending_sync_handlers",
-    why: "not built: a synchronous call names projectors alone and runs its whole chain first, and a projector that fails fails the call, not its own result",
+    why: "not built: a synchronous call names projectors alone; a projector that fails fails the call, not its own result, and one that ordinary delivery told of the event first is said to have handled it already, without what it answered",
 };
 
 /// What the spec parks (`@parked`): nothing is built for it until it is needed.
@@ -474,12 +498,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0518", UNBOUND),
     ("C-2280", PENDING_PURGE),
     ("C-2281", PENDING_PURGE),
-    ("C-1600", UNBOUND),
+    ("C-1600", PENDING_ARRIVAL_LOG),
     ("C-2260#1", PENDING_MESSAGE_IDS),
-    ("C-2260#2", UNBOUND),
+    ("C-2260#2", PENDING_ARRIVAL_LOG),
     // handler_failure.feature
     ("C-2123", UNBOUND),
-    ("C-1456", UNBOUND),
+    ("C-1456", PENDING_REACTOR_STATE),
     ("C-1159#1", PENDING_DLQ_ADMIN),
     ("C-1160", PENDING_DLQ_ADMIN),
     ("C-1519", PENDING_REMOTE_FEED),
@@ -525,7 +549,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
-    ("C-1317", PENDING_PURGE),
+    ("C-1317#2", UNBOUND),
+    ("C-1317#3", UNBOUND),
     ("C-1728", PENDING_PURGE),
     ("C-0772", PENDING_PURGE),
     ("C-1464", PENDING_PURGE),
@@ -621,7 +646,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0524#2", PENDING_SAME_VERSION),
     ("C-0524#3", PENDING_SAME_VERSION),
     ("C-0524#4", PENDING_SAME_VERSION),
-    ("C-1435", UNBOUND),
+    ("C-1435", PENDING_SNAPSHOT_LEFT_OUT),
     ("C-1603", UNBOUND),
     // runtime_health.feature
     ("C-1185", UNBOUND_RUNTIME_HEALTH),
@@ -694,7 +719,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0824", UNBOUND_SUBSCRIPTION),
     ("C-0825", UNBOUND_SUBSCRIPTION),
     ("C-2120", UNBOUND),
-    ("C-1220", PENDING_PURGE),
+    ("C-1220", PENDING_DELETED_UNLISTED),
     // sync_modes.feature
     ("C-0985#2", UNBOUND),
     ("C-0985#5", UNBOUND),
@@ -716,7 +741,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2257", PENDING_PURGE),
     ("C-1550", PENDING_PURGE),
     // temporal_query.feature
-    ("C-2121", UNBOUND),
+    ("C-2121#1", UNBOUND),
+    ("C-2121#2", UNBOUND),
+    ("C-2121#3", UNBOUND),
+    ("C-2121#4", UNBOUND),
+    ("C-2121#5", UNBOUND),
+    ("C-2121#6", PENDING_FROM_TIME),
+    ("C-2121#7", UNBOUND),
+    ("C-2121#8", UNBOUND),
     ("C-2254", UNBOUND),
     ("C-2273", UNBOUND),
     ("C-0402", NO_QUERY_SNAPSHOT),
