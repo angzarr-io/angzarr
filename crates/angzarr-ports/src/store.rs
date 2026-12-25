@@ -23,8 +23,8 @@ use std::sync::Arc;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::angzarr_dead_letter;
 use angzarr_proto::v1::{
-    event_page, meta_event, AngzarrDeadLetter, Cover, EditionEnded, EditionSummary, EventBook,
-    EventMeta, EventPage, EventRef, MetaEvent, Sequence, Snapshot,
+    event_page, meta_event, AngzarrDeadLetter, Cover, EditionEnded, EditionSummary, EventMeta,
+    EventPage, EventRef, MetaEvent, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 use prost_types::Timestamp;
@@ -954,20 +954,6 @@ pub trait ReadUntilTime: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend;
 }
 
-/// Opt-in: everything one correlation wrote.
-pub trait ReadByCorrelation: MaybeSend + MaybeSync {
-    /// One book per stream holding pages of `correlation_id`, those pages
-    /// only, in [`StreamRef`] order; limited to `aggregate` when given. The
-    /// timeline is `edition` (`None`: main), read as [`EventStore::read`]
-    /// reads it.
-    fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend;
-}
-
 /// Opt-in: every stream, or one aggregate's, each with its head. REQUIRED
 /// of any backend serving `EventQueryService.ListStreams`, which lists every
 /// stream across all aggregates, or with its aggregate filter one
@@ -1677,17 +1663,6 @@ impl<T: Processed + ?Sized> Processed for Arc<T> {
 }
 
 // ============================================ shared handles: Arc<T> (opt-in)
-
-impl<T: ReadByCorrelation + ?Sized> ReadByCorrelation for Arc<T> {
-    fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend {
-        (**self).read_by_correlation(aggregate, edition, correlation_id)
-    }
-}
 
 impl<T: ReadUntilTime + ?Sized> ReadUntilTime for Arc<T> {
     fn read_until_time(

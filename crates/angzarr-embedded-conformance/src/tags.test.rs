@@ -38,13 +38,13 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// No correlation read is served. angzarr-coordinator-grpc's edge answers
+/// Nothing reads or follows a correlation (ruling 352): it stays on each
+/// event and in the log. angzarr-coordinator-grpc's edge answers
 /// GetCorrelatedEvents and a Subscribe naming a correlation
-/// (`CorrelationFrom`) UNIMPLEMENTED, malformed or not: neither the query
-/// nor the subscription of a correlation's streams exists to drive.
+/// (`CorrelationFrom`) UNIMPLEMENTED, malformed or not.
 const NO_CORRELATION_READS: Tag = Tag {
     name: "unsupported_correlation_reads",
-    why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
+    why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are dropped (ruling 352) and answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
 };
 
 /// The DLQ admin in process: angzarr-embedded answers its calls as the

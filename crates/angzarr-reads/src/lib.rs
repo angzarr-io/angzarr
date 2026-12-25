@@ -1,7 +1,6 @@
 //! The coordinators' read engine, transport-free. [`Reads`] answers the
-//! four reads of the query service (GetEvents, GetEventBook,
-//! GetCorrelatedEvents, ListStreams) over the store's read ports alone
-//! ([`ReadPorts`]: `EventRead`, `ReadByCorrelation`, `ListStreams`,
+//! reads of the query service (GetEvents, GetEventBook, ListStreams) over
+//! the store's read ports alone ([`ReadPorts`]: `EventRead`, `ListStreams`,
 //! `EditionKnown`, with `ReadUntilTime` optional), in core's messages: a
 //! frontend maps its transport's request onto [`Query`] and [`Select`], and
 //! the answer onto its transport.
@@ -13,9 +12,9 @@
 //! store handle that can only read serves every read.
 //!
 //! - [`Select`]: all, a range, a set of sequences, as of a sequence or a
-//!   time, and an optional correlation.
-//! - Cover validation, before any store call: a malformed cover or
-//!   correlation is [`Invalid`], INVALID_ARGUMENT.
+//!   time.
+//! - Cover validation, before any store call: a malformed cover is
+//!   [`Invalid`], INVALID_ARGUMENT.
 //! - An unknown edition is NOT_FOUND (`EditionKnown`), asked before any read.
 //! - [`Limits`]: GetEvents answers books of bounded size; GetEventBook is
 //!   one book, or RESOURCE_EXHAUSTED.

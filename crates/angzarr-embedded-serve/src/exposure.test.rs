@@ -89,19 +89,17 @@ enum Call {
     Record,
     RecordSync,
     GetEvents,
-    GetEventsByCorrelation,
     ListStreams,
     SubscribeStream,
     SubscribeAggregate,
 }
 
-const CALLS: [Call; 9] = [
+const CALLS: [Call; 8] = [
     Call::Handle,
     Call::HandleSync,
     Call::Record,
     Call::RecordSync,
     Call::GetEvents,
-    Call::GetEventsByCorrelation,
     Call::ListStreams,
     Call::SubscribeStream,
     Call::SubscribeAggregate,
@@ -345,18 +343,6 @@ impl Subject {
             Call::GetEvents => {
                 let query = Query {
                     cover: Some(stream),
-                    ..Query::default()
-                };
-                let answered = edge.get_events(arrived(query, arrival)).await?;
-                answered.into_inner().collect().await
-            }
-            Call::GetEventsByCorrelation => {
-                let query = Query {
-                    cover: Some(Cover {
-                        root: None,
-                        ..stream
-                    }),
-                    correlation_id: Some(Uuid::from_bytes([1; 16])),
                     ..Query::default()
                 };
                 let answered = edge.get_events(arrived(query, arrival)).await?;

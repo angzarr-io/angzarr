@@ -24,8 +24,8 @@ use angzarr_coordinator_base::{CodedError, UpcastPages};
 use angzarr_ports::contract;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    BoxFuture, Cause, EditionKnown, EventRead, EventStore, ListStreams, ReadByCorrelation,
-    ReadUntilTime, Slice, StoreError, StreamRef,
+    BoxFuture, Cause, EditionKnown, EventRead, EventStore, ListStreams, ReadUntilTime, Slice,
+    StoreError, StreamRef,
 };
 use angzarr_proto::v1::{event_page::Body, AngzarrReason, Cover, EventBook, EventPage, Uuid};
 use angzarr_proto::Any;
@@ -50,15 +50,14 @@ pub fn cover_in(aggregate: &str, n: u8, edition: &str) -> Cover {
     }
 }
 
-/// The wire Uuid of 16 bytes of `n` (stream `n`'s root, correlation `n`'s id).
+/// The wire Uuid of 16 bytes of `n` (stream `n`'s root).
 pub fn uuid(n: u8) -> Uuid {
     Uuid {
         value: vec![n; 16].into(),
     }
 }
 
-/// `pages` pages (sequences 0 on, recorded at second `sequence`, correlation
-/// 0xC0) written to `stream`.
+/// `pages` pages (sequences 0 on, recorded at second `sequence`) written to `stream`.
 pub async fn seed(store: &MemoryStore, stream: StreamRef<'_>, pages: u64) {
     let pages: Vec<EventPage> = (0..pages).map(|s| contract::page(s, 1)).collect();
     contract::append(store, stream, 0, &pages).await.unwrap();
@@ -161,19 +160,6 @@ impl EventRead for Handle {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.call();
         EventStore::covers(&self.store, aggregate).await
-    }
-}
-
-impl ReadByCorrelation for Handle {
-    async fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: angzarr_proto::uuid::Uuid,
-    ) -> Result<Vec<EventBook>, StoreError> {
-        self.call();
-        ReadByCorrelation::read_by_correlation(&self.store, aggregate, edition, correlation_id)
-            .await
     }
 }
 

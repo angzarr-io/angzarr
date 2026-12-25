@@ -1,6 +1,6 @@
 //! The shared handles and the read-side capabilities (coordinator slice C1):
 //! `Arc<T>` forwards the opt-in ports a reader holds
-//! (`ReadByCorrelation`, `ReadUntilTime`, `Watch`, `ReadStore`) and a
+//! (`ReadUntilTime`, `Watch`, `ReadStore`) and a
 //! relay holds (`Outbox`), `dyn DynReadUntilTime`
 //! is `ReadUntilTime`, `EventRead` is the read half of `EventStore` (a
 //! handle with no `write` is one), and `EditionKnown` says whether an
@@ -28,11 +28,6 @@ use angzarr_ports::{
 };
 
 // ------------------------------------------------------------ Arc forwards
-
-#[tokio::test]
-async fn arc_forwards_read_by_correlation() {
-    contract::read_by_correlation_gives_one_book_per_stream(Arc::new(MemoryStore::new())).await;
-}
 
 #[tokio::test]
 async fn arc_forwards_read_until_time() {

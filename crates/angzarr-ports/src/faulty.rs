@@ -37,7 +37,6 @@
 //! It has no other: not
 //! [`Editions`](crate::Editions) (nor so
 //! [`EditionKnown`](crate::EditionKnown)),
-//! [`ReadByCorrelation`](crate::ReadByCorrelation),
 //! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
 //! [`Import`](crate::Import), [`Migrations`](crate::Migrations) or
 //! [`Backup`](crate::Backup).

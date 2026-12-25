@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
 use angzarr_ports::contract::{
     append, at, command, correlated, created_page, edition_stream, entry, main_stream, page,
     put_outbox, put_snapshot, snapshot,
@@ -29,8 +29,8 @@ use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Arg, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations, Outbox,
-    PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, StateWrite, StoreError, StreamRef, Watch, Write,
+    PositionKey, PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
+    StateWrite, StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -234,15 +234,6 @@ mod until_time {
     use super::*;
     angzarr_ports::store_contract!(
         until_time,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod correlation {
-    use super::*;
-    angzarr_ports::store_contract!(
-        correlation,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -1188,8 +1179,7 @@ async fn plan_of(path: &Path, read: &impl sea_query_sqlx::SqlxBinder) -> Vec<Str
 }
 
 /// A read of one stream finds the stream's rows by its key, whatever its
-/// edition: the whole key (aggregate, edition, root) or an index on what it
-/// asks for, never a search of the whole aggregate, whose cost grows with
+/// edition: the whole key (aggregate, edition, root), never a search of the whole aggregate, whose cost grows with
 /// every other stream of it (a resume, which reads each stream, would
 /// then grow with the square of their number).
 #[tokio::test]
@@ -1207,10 +1197,6 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
         ),
         ("of_command", crate::statements::of_command(what_if, id)),
         (
-            "of_correlation",
-            crate::statements::of_correlation(what_if, id),
-        ),
-        (
             "until",
             crate::statements::until(what_if, &Default::default()),
         ),
@@ -1225,8 +1211,7 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
         for step in on_events {
             assert!(
                 step.starts_with("SEARCH events USING ")
-                    && (step.contains("domain=? AND edition=? AND root=?")
-                        || step.contains("correlation_id=?")),
+                    && step.contains("domain=? AND edition=? AND root=?"),
                 "{name} reads more than its stream: {step} (plan {plan:?})"
             );
         }
@@ -1911,31 +1896,16 @@ fn the_released_migrations_are_unchanged() {
 
 /// A database the released adapter made opens migrated, its events served
 /// by every port as if this adapter had written them: the pages back as
-/// written, found by correlation and by time (the backfilled columns), no
+/// written, found by time (the backfilled column), no
 /// handler positioned, the outbox empty, the stream continuing at its own
 /// next sequence; and the released commit position gone, table and column.
 #[tokio::test]
-async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_by_correlation_and_time(
-) {
+async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_by_time() {
     let path = database();
     let written = released_database(&path).await;
     let s = stream(1);
     let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, s).await, written, "the pages as written");
-    let books = store
-        .read_by_correlation(Some("tasks"), None, command(0xC1))
-        .await
-        .unwrap();
-    assert_eq!(
-        books,
-        [EventBook {
-            cover: Some(s.to_cover()),
-            pages: written.clone(),
-            snapshot: None,
-            next_sequence: Some(Sequence::at(2)),
-        }],
-        "by correlation"
-    );
     let until = store.read_until_time(s, &at(0)).await.unwrap();
     assert_eq!(until.pages, written[..1], "by time: the prefix");
     assert_eq!(until.next_sequence, 2);
@@ -1959,13 +1929,6 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
     assert_no_store_wide_position(&schema(&path).await);
     // Reopened, nothing is migrated or filled again, and all of it holds.
     let store = open(&path).await.unwrap();
-    assert_eq!(
-        store
-            .read_by_correlation(Some("tasks"), None, command(0xC1))
-            .await
-            .map(|books| books.len()),
-        Ok(1)
-    );
     assert_eq!(
         pages(&store, s).await,
         [written.as_slice(), &[next]].concat(),

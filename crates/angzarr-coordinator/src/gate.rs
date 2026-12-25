@@ -60,8 +60,8 @@ pub trait Gate: MaybeSend + MaybeSync {
     ) -> BoxFuture<'a, Result<Principal<Self::Identity>, Unauthenticated>>;
 
     /// Whether `identity` owns the stream `cover` names. Asked for every
-    /// stream a request names; for the list, correlation and subscribe reads it
-    /// is a filter, and a stream not owned is dropped, never errored.
+    /// stream a request names; for the list and subscribe reads it is a
+    /// filter, and a stream not owned is dropped, never errored.
     fn owns(&self, identity: &Self::Identity, cover: &Cover) -> bool;
 
     /// The platform's stamp of the sender onto a command, from the

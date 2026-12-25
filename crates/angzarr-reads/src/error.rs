@@ -13,16 +13,12 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 pub enum Invalid {
     /// The cover names no aggregate.
     NoAggregate,
-    /// The cover's root is unset or not 16 bytes.
+    /// The cover's root is not 16 bytes.
     BadRoot,
     /// An edition is named and its name is empty.
     EmptyEdition,
-    /// A correlation id is unset where one is required, or not 16 bytes.
-    BadCorrelation,
-    /// A query of an aggregate names neither a root nor a correlation.
+    /// The request names no stream: the cover has no root.
     NoTarget,
-    /// A unary read was asked for one book and `streams` streams answer.
-    ManyStreams { streams: u64 },
     /// A unary read needs more than one book.
     TooLarge {
         books: u64,
@@ -54,21 +50,16 @@ impl Diagnostic for Invalid {
             Invalid::NoAggregate => code!("no-aggregate"),
             Invalid::BadRoot => code!("bad-root"),
             Invalid::EmptyEdition => code!("empty-edition"),
-            Invalid::BadCorrelation => code!("bad-correlation"),
             Invalid::NoTarget => code!("no-target"),
-            Invalid::ManyStreams { .. } => code!("many-streams"),
             Invalid::TooLarge { .. } => code!("too-large"),
         }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            Invalid::NoAggregate
-            | Invalid::BadRoot
-            | Invalid::EmptyEdition
-            | Invalid::BadCorrelation
-            | Invalid::NoTarget => Vec::new(),
-            Invalid::ManyStreams { streams } => vec![("streams", Arg::Uint(*streams))],
+            Invalid::NoAggregate | Invalid::BadRoot | Invalid::EmptyEdition | Invalid::NoTarget => {
+                Vec::new()
+            }
             Invalid::TooLarge {
                 books,
                 pages,
@@ -164,9 +155,7 @@ pub(crate) fn samples() -> Vec<Invalid> {
         Invalid::NoAggregate,
         Invalid::BadRoot,
         Invalid::EmptyEdition,
-        Invalid::BadCorrelation,
         Invalid::NoTarget,
-        Invalid::ManyStreams { streams: 2 },
         Invalid::TooLarge {
             books: 3,
             pages: 2500,

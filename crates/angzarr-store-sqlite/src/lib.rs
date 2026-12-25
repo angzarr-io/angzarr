@@ -21,7 +21,6 @@
 //! shared by every store over the same connections; a commit over other
 //! connections is seen by `Watch` alone),
 //! [`ReadUntilTime`](angzarr_ports::ReadUntilTime),
-//! [`ReadByCorrelation`](angzarr_ports::ReadByCorrelation),
 //! [`ListStreams`](angzarr_ports::ListStreams),
 //! [`Processed`](angzarr_ports::Processed) (the positions a purge never
 //! touches),

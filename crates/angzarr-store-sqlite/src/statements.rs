@@ -311,16 +311,6 @@ pub(crate) fn of_command(stream: StreamRef<'_>, command_id: Uuid) -> SelectState
     )
 }
 
-/// Rows `(sequence, page, wire)` of the correlation `correlation_id`.
-pub(crate) fn of_correlation(stream: StreamRef<'_>, correlation_id: Uuid) -> SelectStatement {
-    let correlated =
-        Cond::all().add(Expr::col(Events::CorrelationId).eq(correlation_id.as_bytes().to_vec()));
-    in_edition(
-        stream,
-        timeline(stream, correlated).order_by(Events::Sequence, Order::Asc),
-    )
-}
-
 /// Rows `(sequence, page, wire)` recorded at or before `until`.
 pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement {
     let before = Cond::all().add(Expr::col(Events::RecordedAt).lte(instant_column(until)));
@@ -464,28 +454,6 @@ pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -
         .order_by((listed.clone(), Events::Edition), Order::Asc)
         .order_by((listed, Events::Root), Order::Asc)
         .limit(1)
-        .to_owned()
-}
-
-/// Rows `(domain, root)` with a row of correlation `correlation_id` in any
-/// edition, of `aggregate` when there is one: the candidates a correlation
-/// read reads each through its timeline ([`of_correlation`]). Any edition,
-/// since a stream read in an edition reads its ancestors' rows below its
-/// fork (decision 14.142): a correlated row in a parent edition is the
-/// edition's too, and the timeline's read drops what is not.
-pub(crate) fn correlated_streams(correlation_id: Uuid, aggregate: Option<&str>) -> SelectStatement {
-    let aggregate = aggregate.map(str::to_string);
-    Query::select()
-        .distinct()
-        .columns([Events::Domain, Events::Root])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::CorrelationId).eq(correlation_id.as_bytes().to_vec()))
-        .cond_where(
-            Cond::any()
-                .add(Expr::val(aggregate.clone()).is_null())
-                .add(Expr::col(Events::Domain).eq(aggregate)),
-        )
-        .order_by_columns(ascending([Events::Domain, Events::Root]))
         .to_owned()
 }
 

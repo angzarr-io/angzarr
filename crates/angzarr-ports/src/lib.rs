@@ -30,7 +30,7 @@
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
 //! | [`Watch`] | a cheap "anything committed?" | opt-in |
 //! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]), and the streams each commit wrote ([`Follower`], [`Touched`]); [`Watch`] is its fallback for other processes | opt-in |
-//! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
+//! | [`ReadUntilTime`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
 //! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`EventStore::runtime_store`] | opt-in |
@@ -51,8 +51,7 @@
 //!   and [`DynRuntimeStore`].
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator or a
 //!   host sharing one store holds through one (the base ports,
-//!   [`ListStreams`], [`Processed`], [`ReadByCorrelation`],
-//!   [`ReadUntilTime`], [`Watch`], [`EditionKnown`], [`CommitNotify`],
+//!   [`ListStreams`], [`Processed`], [`ReadUntilTime`], [`Watch`], [`EditionKnown`], [`CommitNotify`],
 //!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`], [`Outbox`]),
 //!   and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
@@ -160,10 +159,9 @@ pub use store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
     DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, FeedPark,
     FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Park, ParkMark, Position, PositionStore, Processed, ReactorState,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning,
-    SnapshotStore, StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
-    UNNAMED_STORE,
+    OutboxEntry, Park, ParkMark, Position, PositionStore, Processed, ReactorState, ReadStore,
+    ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, StateWrite,
+    Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};

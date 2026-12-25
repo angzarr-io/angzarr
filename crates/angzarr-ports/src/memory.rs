@@ -37,9 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{
-    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
-};
+use angzarr_proto::v1::{Cover, EditionSummary, EventMeta, EventPage, EventRef, Snapshot};
 use prost::Message;
 use prost_types::Timestamp;
 
@@ -53,8 +51,8 @@ use crate::store::{
     edition_ended, is_ended, parent_of, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
     DeadLetterStore, Editions, EventStore, Export, ExportRow, FeedParkMark, Import, ImportRow,
     Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, SnapshotStore, Waiting, Watch, Write, Written,
+    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
+    SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -1347,46 +1345,6 @@ impl ReadUntilTime for MemoryStore {
             last_recorded_at: last_recorded_at(&view),
             pages: view.iter().take_while(|p| by(p)).cloned().collect(),
         })
-    }
-}
-
-impl ReadByCorrelation for MemoryStore {
-    async fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> Result<Vec<EventBook>, StoreError> {
-        let state = self.lock();
-        let data = &state.data;
-        let of = |p: &EventPage| {
-            p.meta
-                .as_ref()
-                .and_then(|m| m.correlation_id.as_ref())
-                .is_some_and(|c| Uuid::try_from(c).ok() == Some(correlation_id))
-        };
-        // The timeline's streams: main's, or in an edition every stream as
-        // it reads there (its own rows over its ancestors', or main's version).
-        let streams: BTreeSet<Key> = data
-            .streams
-            .iter()
-            .filter(|(k, own)| !own.is_empty() && aggregate.is_none_or(|d| k.0 == d))
-            .filter(|(k, _)| k.1.is_none() || k.1.as_deref() == edition)
-            .map(|(k, _)| (k.0.clone(), edition.map(str::to_string), k.2))
-            .collect();
-        Ok(streams
-            .into_iter()
-            .filter_map(|k| {
-                let view = data.view(&k);
-                let mine: Vec<EventPage> = view.iter().filter(|p| of(p)).cloned().collect();
-                (!mine.is_empty()).then(|| EventBook {
-                    cover: Some(cover(&k)),
-                    pages: mine,
-                    next_sequence: Some(Sequence::at(view.len() as u64)),
-                    ..EventBook::default()
-                })
-            })
-            .collect())
     }
 }
 

@@ -49,9 +49,7 @@ impl Queries for Shelf {
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         self.ask("events");
         let mut covers = Shelf::covers();
-        if query.cover.root.is_some() {
-            covers.retain(|cover| *cover == query.cover);
-        }
+        covers.retain(|cover| *cover == query.cover);
         Box::pin(async move { Ok(covers.into_iter().map(held).collect()) })
     }
 
@@ -102,18 +100,12 @@ fn reader(
     coordinator.open_as(arrival, Principal::new(agent, allowlist))
 }
 
-/// Every event of `cover`'s stream, or, naming no root, of every stream.
+/// Every event of `cover`'s stream.
 fn all_of(cover: Cover) -> Query {
     Query {
         cover,
         select: Select::All,
-        correlation: None,
     }
-}
-
-/// A read that names no stream.
-fn of_no_stream() -> Query {
-    all_of(Cover::default())
 }
 
 /// Whether `session` may follow `stream`, asked as a subscription is: the
@@ -124,12 +116,11 @@ fn follow(session: &Reading<'_>, stream: Cover) -> Result<bool, CodedError> {
 }
 
 /// What each reading call of `session` answers of `table`'s stream `root`:
-/// a read by root, a read naming none, a listing, and a subscription.
-fn every_read(session: &Reading<'_>, root: u8) -> [Result<(), CodedError>; 4] {
+/// a read, a listing, and a subscription.
+fn every_read(session: &Reading<'_>, root: u8) -> [Result<(), CodedError>; 3] {
     let stream = cover("table", root);
     [
         block_on(session.events(&all_of(stream.clone()))).map(drop),
-        block_on(session.events(&of_no_stream())).map(drop),
         block_on(session.streams(None)).map(drop),
         follow(session, stream).map(drop),
     ]
@@ -143,20 +134,17 @@ fn every_read(session: &Reading<'_>, root: u8) -> [Result<(), CodedError>; 4] {
 fn a_revoked_caller_reads_nothing_and_is_audited() {
     let (coordinator, sink) = coordinator();
     let session = reader(&coordinator, Arrival::Loopback, true);
-    assert_eq!(every_read(&session, 1), [Ok(()), Ok(()), Ok(()), Ok(())]);
+    assert_eq!(every_read(&session, 1), [Ok(()), Ok(()), Ok(())]);
     assert_eq!(*sink.unauthenticated.lock().unwrap(), []);
     coordinator.reads().asked.lock().unwrap().clear();
 
     coordinator.gate().revoke("tok-both");
     let refused = || Err(Unauthenticated.coded());
-    assert_eq!(
-        every_read(&session, 1),
-        [refused(), refused(), refused(), refused()]
-    );
+    assert_eq!(every_read(&session, 1), [refused(), refused(), refused()]);
     assert_eq!(coordinator.reads().asked.lock().unwrap().len(), 0);
     assert_eq!(
         *sink.unauthenticated.lock().unwrap(),
-        [Arrival::Loopback; 4]
+        [Arrival::Loopback; 3]
     );
 }
 
@@ -177,11 +165,11 @@ fn a_caller_not_allowed_a_read_is_denied_by_operation() {
         [ReadOp::Events, ReadOp::ListStreams, ReadOp::Subscribe].map(denied);
     assert_eq!(
         every_read(&unallowed, 1),
-        [events.clone(), events.clone(), list, follow.clone()]
+        [events.clone(), list, follow.clone()]
     );
     // Root 3 is another's: refused where the read names it.
     let stranger = reader(&coordinator, Arrival::Loopback, true);
-    assert_eq!(every_read(&stranger, 3), [events, Ok(()), Ok(()), follow]);
+    assert_eq!(every_read(&stranger, 3), [events, Ok(()), follow]);
 }
 
 /// Why: that an aggregate is hidden from an arrival is the log's to know.
@@ -215,18 +203,14 @@ fn a_hidden_stream_is_answered_as_an_absent_one() {
     assert_eq!(follow(&session, seen), Ok(true));
 }
 
-/// Why: a read naming no stream is a filter: the caller is answered only
+/// Why: a listing is a filter: the caller is answered only
 /// the streams it owns within its arrival's reach, and those left out were
 /// never asked for, so nothing of them is audited.
 #[test]
-fn a_read_naming_no_stream_answers_only_what_its_caller_may_see() {
+fn a_listing_answers_only_what_its_caller_may_see() {
     let (coordinator, sink) = coordinator();
     let session = reader(&coordinator, Arrival::Ip, true);
     let mine = [cover("lobby", 1), cover("lobby", 2)];
-    assert_eq!(
-        block_on(session.events(&of_no_stream())),
-        Ok(mine.clone().map(held).to_vec())
-    );
     assert_eq!(
         block_on(session.streams(None)),
         Ok(mine.map(|cover| (cover, 4)).to_vec())
