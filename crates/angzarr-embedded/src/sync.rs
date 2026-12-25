@@ -22,11 +22,13 @@
 //!   failed before it, else the first (owner's ruling "store wins
 //!   everywhere", 2026-12-12). The caller resends with the same command id;
 //!   the resend is a DUPLICATE, and waits for the named projectors again.
-//! - A call never answers around a projector that is not running or is kept
-//!   from the stream: it fails the call the same way, its cause the projector
-//!   stopped ([`Waited::stopped`]; `angzarr-embedded-handler-stopped`;
-//!   decision 14.163). One that gave an event of the stream up is tried on it
-//!   at once, and its failure there is the call's.
+//! - One suspended on the stream is waited for by nobody: at once, its result
+//!   is its own failure, coded as the call's would be, and the call answers with
+//!   it beside the others' ([`super::suspension`]).
+//! - A call never answers around a projector that is not running: it fails the
+//!   call the same way, its cause the projector stopped ([`Waited::stopped`];
+//!   `angzarr-embedded-handler-stopped`). One that gave an event of the stream
+//!   up is tried on it at once, and its failure there is the call's.
 //! - The wait is bounded by the kernel's deadline
 //!   ([`Settings::sync_within`]), timed on the kernel's
 //!   [`Time`](angzarr_ports::Time): a named projector still at work when it
@@ -50,6 +52,7 @@ use angzarr_router::Deadline;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::answer::Handled;
+use super::attempts::reason;
 use super::error::KernelError;
 use super::event_handlers::Runs;
 use super::handle::{keep_failure, Weighed};
@@ -167,6 +170,12 @@ fn failed_at(name: &str, book: &EventBook, cause: Report) -> KernelError {
     }
 }
 
+/// Why the projector `name` was handed nothing of `book` ([`Stopped`]).
+fn handed_nothing(name: &str, book: &EventBook) -> Report {
+    let stream = book.cover.clone().unwrap_or_default();
+    Report::of(&Stopped::of(name, &stream))
+}
+
 impl<'w> Waited<'w> {
     pub(crate) fn new(names: Vec<String>, deadline: Option<Duration>, wait: &'w dyn Time) -> Self {
         Waited {
@@ -228,7 +237,8 @@ impl<'w> Waited<'w> {
             (Turned::Away(error) | Turned::Stopped(error), _) => {
                 self.keep_coded(name, book, error);
             }
-            (Turned::Paused | Turned::Unread | Turned::HubStopped, _) => {
+            (Turned::Paused, _) => self.suspended(name, book),
+            (Turned::Unread | Turned::HubStopped, _) => {
                 self.stopped(name, book);
             }
         }
@@ -284,14 +294,19 @@ impl<'w> Waited<'w> {
         Report::of(self.keep(failed_at(name, book, cause), true))
     }
 
+    /// The named projector `name` is suspended, so is handed nothing of
+    /// `book`: that is its own failure, and its result.
+    fn suspended(&mut self, name: &str, book: &EventBook) {
+        let error = failed_at(name, book, handed_nothing(name, book));
+        (self.answered).insert(name.to_string(), Outcome::Failed(reason(&error)));
+    }
+
     /// The call failed at the named projector `name`, handed nothing of
-    /// `book`'s stream: it is not running, or something keeps it from the
-    /// stream (decision 14.163). Its cause names the projector and
-    /// the stream ([`Stopped`]). The call's failure,
-    /// as answered to every named projector after ([`Self::keep`]).
+    /// `book`'s stream: it is not running. Its cause names the projector and
+    /// the stream ([`Stopped`]). The call's failure, as answered to every named
+    /// projector after ([`Self::keep`]).
     pub(crate) fn stopped(&mut self, name: &str, book: &EventBook) -> Report {
-        let stream = book.cover.clone().unwrap_or_default();
-        let cause = Report::of(&Stopped::of(name, &stream));
+        let cause = handed_nothing(name, book);
         Report::of(self.keep(failed_at(name, book, cause), false))
     }
 

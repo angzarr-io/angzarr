@@ -14,8 +14,12 @@ use angzarr_bus::{Outcome, Report};
 use angzarr_ports::{tombstone, BoxFuture, RuntimeStore, Suspension};
 use tokio::sync::Barrier;
 
+use angzarr_store_sqlite::SqliteStore;
+
+use crate::angzarr_router::aggregate::AggregateDispatch;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
+use crate::angzarr_router::policy::{self, PolicyDispatch};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{
     away, bug, Books, Scripted, Tasks, World, POLICY, PROJECTOR, RETRY,
@@ -24,10 +28,12 @@ use crate::toys::account::cmd;
 use crate::toys::prelude::*;
 use crate::toys::{
     accepted, at, command, cover, failing_ledger, ledger, letters, registry, Account, Edit as _,
-    Ledger, Named, Scope,
+    Ledger, Named, Scope, RECORD,
 };
-use crate::v1::{Cover, EventPage};
-use crate::{Aggregate, EventHandlers, KernelError, Letter, OnTasks, Registry, StoreError};
+use crate::v1::{diagnostic_arg, handler_result, Cover, DeliveryOutcome, EventPage, HandlerAnswer};
+use crate::{
+    Aggregate, EventHandlers, Letter, OnTasks, Payload as _, Registry, StoreError, Upcaster,
+};
 
 /// How the projector takes an event of a stream: an error, or a panic.
 type Takes = Arc<dyn Fn(&Cover, &EventPage) -> Result<(), CodedError> + Send + Sync>;
@@ -115,6 +121,27 @@ impl cpb::ProjectorService for Summary {
 impl Named for Summary {
     fn name(&self) -> &str {
         PROJECTOR
+    }
+}
+
+const AUDIT: &str = "audit";
+
+/// [`Summary`] as another projector.
+struct Audit(Summary);
+
+impl cpb::ProjectorService for Audit {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        within: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        self.0.project(request, within)
+    }
+}
+
+impl Named for Audit {
+    fn name(&self) -> &str {
+        AUDIT
     }
 }
 
@@ -386,6 +413,100 @@ async fn a_target_that_fails_for_good_suspends_the_policy_that_sends_to_it() {
     assert_eq!(books.handed().len(), before, "handed nothing");
 }
 
+/// Why (C-1723): of the two messages one event led to, a wait mends only the
+/// one whose target is away. The event stays failed by the other, so its stream
+/// counts whichever was sent last; were both to pass, it would not.
+#[tokio::test(start_paused = true)]
+async fn one_target_that_fails_for_good_is_enough_beside_one_that_is_away() {
+    /// The ledger answers a record of this many cents that it has a bug, and
+    /// any other that it is away.
+    const BUG: i64 = 7;
+    for (cents, counts) in [([BUG, 1], true), ([1, BUG], true), ([1, 1], false)] {
+        let mut registry = Registry::new();
+        crate::toys::register::<Account>(&mut registry, Upcaster::new("account-up", "account"))
+            .unwrap();
+        let upcaster = Upcaster::new("ledger-up", "ledger");
+        let answers = |table: AggregateDispatch<_>| {
+            table.on_command(RECORD, |record, _, _| {
+                match ledger::Record::from_any(record).expect("a record").cents {
+                    BUG => Err(bug().into()),
+                    _ => Err(away().into()),
+                }
+            })
+        };
+        (registry.register::<Ledger>(crate::toys::generated::<Ledger>(), upcaster, answers))
+            .unwrap();
+        let policy = PolicyDispatch::new(POLICY).sending([RECORD]).on_event(
+            "account",
+            "toy.account.v1.Opened",
+            move |_, _| {
+                let to = |(n, cents)| {
+                    let record = ledger::Record {
+                        source_sequence: 0,
+                        cents,
+                    };
+                    policy::command(cover("ledger", n).root, crate::pack(&record))
+                };
+                Ok([(1, cents[0]), (2, cents[1])].map(to).into())
+            },
+        );
+        registry.dispatch_policy(policy).unwrap();
+        let shop = Shop::open(registry, Some(1));
+        shop.world.open(1).await;
+        shop.quiet().await;
+        let letters = shop.letters();
+        assert_eq!(letters.len(), 1, "{cents:?}");
+        assert_eq!(letters[0].failures, 2, "{cents:?}: each was sent");
+        assert_eq!(shop.is_suspended(POLICY).await, counts, "{cents:?}");
+    }
+}
+
+/// Why (C-1716): what outlives a restart is in the store's file, not in the
+/// process: the handlers of a runtime on a database opened again are as
+/// suspended as those that stopped.
+#[tokio::test]
+async fn a_handler_suspended_over_a_file_is_so_once_the_file_is_opened_again() {
+    let path = test_dir::TestFile::new(
+        concat!(env!("CARGO_PKG_NAME"), "-suspended-on-sqlite"),
+        "state.db",
+    );
+    let summary = Summary::broken();
+    let world = World::new(with(registry(), &summary), |settings| {
+        settings.suspend_after(NonZeroU32::new(3).unwrap())
+    });
+    let accounts = [1..=3, 4..=4];
+    for (opened, accounts) in accounts.into_iter().enumerate() {
+        let open = angzarr_store_sqlite::connect::to_write(&path, &Default::default()).await;
+        let store = Arc::new(SqliteStore::over(open.expect("open")));
+        let kernel = world.kernel.clone().remember_in(Arc::default());
+        let alerts = Alerts::default();
+        let on = OnTasks {
+            spawn: &Tasks,
+            retry: RETRY,
+            conditions: &world.unwritable,
+            told: alerts.telling(),
+        };
+        let handlers = EventHandlers::start(&kernel, &store, &on);
+        for n in accounts {
+            let book = command(cover("account", n), crate::pack(&cmd::Open {})).id(1);
+            let handled = kernel.handle::<Account, _>(&*store, book, &at(1)).await;
+            accepted(handled.expect("handled"));
+            handlers.quiet().await;
+        }
+        let kept = store.suspensions(PROJECTOR).await.unwrap();
+        let kept: Vec<_> = kept.into_iter().map(|held| held.suspension).collect();
+        assert_eq!(kept, [Suspension::of_handler(PROJECTOR)]);
+        let (handed, told) = match opened {
+            0 => ((1..=3).flat_map(|n| of_account(n, [0])).collect(), 1),
+            _ => (Vec::new(), 0),
+        };
+        assert_eq!(summary.handed(), handed);
+        assert_eq!(alerts.suspended().len(), told);
+        handlers.shutdown(Duration::ZERO).await;
+        store.close().await.unwrap();
+    }
+}
+
 /// Two accounts at which a projector suspended at three stopped for good.
 async fn one_before_the_limit(summary: &Summary) -> Shop {
     let shop = Shop::of(summary, 3);
@@ -441,7 +562,9 @@ async fn a_stopped_stream_counts_on_though_its_next_try_meets_an_outage() {
     let broken = std::mem::replace(&mut summary.0.lock().unwrap().takes, takes);
     shop.world.deposit(1, 1).await;
     shop.quiet().await;
-    assert_eq!(shop.letters()[0].failures, 2, "tried again, and away");
+    let letters = shop.letters();
+    let first = letters.iter().find(|one| one.stream == cover("account", 1));
+    assert_eq!(first.unwrap().failures, 2, "tried again, and away");
     assert!(!shop.is_suspended(PROJECTOR).await, "2 of 3");
     summary.0.lock().unwrap().takes = broken;
     shop.world.open(3).await;
@@ -490,27 +613,80 @@ async fn a_failure_on_a_streams_delete_does_not_count() {
 
 // ------------------------------------------------------- while suspended
 
-/// Why (C-1458, BUS-STUCK-004): a caller that names a suspended projector is
-/// waiting for a person. It hears so at once, never at its deadline, and its
-/// command stands.
+/// Why (C-1458, BUS-CALL-002): a caller that names a suspended projector would
+/// wait for a person. It hears so at once, never at its deadline, as that
+/// projector's own failure: its command stands, and what the other it names
+/// made of the events is not kept from it.
 #[tokio::test(start_paused = true)]
-async fn a_caller_that_names_a_suspended_projector_is_told_at_once() {
-    let summary = Summary::broken();
-    let shop = Shop::suspended(&summary, 2).await;
+async fn a_caller_is_told_at_once_of_a_suspended_projector_beside_the_others_results() {
+    let (summary, audit) = (Summary::broken(), Summary::taking(|_, _| Ok(())));
+    let mut registry = registry();
+    // Registered first, it is asked first: while a call waits for one projector
+    // the commit's own notice may hand another the event, whose answer is then
+    // not kept (C-1531, not built).
+    (registry.handler_projector(&["account"], Audit(audit.clone()))).unwrap();
+    let shop = Shop::open(with(registry, &summary), Some(1));
+    shop.world.open(1).await;
+    shop.quiet().await;
+    assert!(shop.is_suspended(PROJECTOR).await);
+    summary.repaired();
     let began = tokio::time::Instant::now();
-    let names = [PROJECTOR.to_string()];
+    let names = [PROJECTOR, AUDIT].map(str::to_string);
     let book = command(cover("account", 9), crate::pack(&cmd::Open {})).id(1);
     let (store, when) = (&*shop.world.store, at(1));
     let answered = (shop.world.kernel).handle_sync(store, book, &names, &when);
-    let refused = answered.await.expect_err("not projected");
-    let crate::Failure::Kernel(KernelError::SyncProjectionFailed { projector, .. }) = &refused
-    else {
-        panic!("{refused:?}");
-    };
-    assert_eq!(projector, PROJECTOR);
+    let answered = answered.await.expect("handled").accepted();
+    let answered = answered.expect("accepted");
     assert_eq!(tokio::time::Instant::now(), began, "at once");
+    assert_eq!(answered.handled.delivery(), DeliveryOutcome::Applied);
     assert_eq!(pages(store, &cover("account", 9)).len(), 1, "recorded");
-    assert_eq!(summary.handed(), []);
+    let [ours, others] = &answered.results[..] else {
+        panic!("one of each: {:?}", answered.results);
+    };
+    assert_eq!((&*ours.handler, &*others.handler), (PROJECTOR, AUDIT));
+    let Some(handler_result::Outcome::Failed(why)) = &ours.outcome else {
+        panic!("its own failure: {ours:?}");
+    };
+    assert_eq!(why.code, "ANGZARR_REASON_SYNC_HANDLER_FAILED");
+    let named = (why.typed_args.iter()).find(|arg| arg.name == "handler");
+    let value = named.and_then(|arg| arg.value.clone());
+    let text = diagnostic_arg::Value::Text(PROJECTOR.to_string());
+    assert_eq!(value, Some(text));
+    let done = handler_result::Outcome::Answered(HandlerAnswer::default());
+    assert_eq!(others.outcome, Some(done));
+    assert_eq!(summary.handed(), [], "handed none of them");
+    assert_eq!(
+        audit.handed().last(),
+        of_account(9, [0]).last(),
+        "the other"
+    );
+}
+
+/// Why (C-1178, C-1716): an operator's suspension of one stream holds beside
+/// angzarr's of the whole handler, and outlives its resume: that stream goes on
+/// once its own is lifted, in order, and no other waits for it.
+#[tokio::test(start_paused = true)]
+async fn a_streams_own_suspension_holds_it_after_the_whole_handlers_resume() {
+    let summary = Summary::broken();
+    let shop = Shop::suspended(&summary, 2).await;
+    let stream = cover("account", 1);
+    let own = Suspension::of_stream(sref(&stream), PROJECTOR);
+    let suspended = angzarr_ports::Suspended {
+        suspension: own.clone(),
+        since: crate::toys::instant(1),
+    };
+    let (kernel, store) = (&shop.world.kernel, &*shop.world.store);
+    store.suspend(&suspended).await.unwrap();
+    assert_eq!(shop.resume().await, Ok(()));
+    for n in [1, 2] {
+        shop.world.deposit(n, 1).await;
+    }
+    shop.quiet().await;
+    assert_eq!(summary.handed(), of_account(2, [0, 1]), "the other alone");
+    assert_eq!(kernel.resume(store, &own).await, Ok(()));
+    shop.world.deposit(1, 2).await;
+    shop.quiet().await;
+    assert_eq!(summary.handed(), of_account(1, [0, 1, 2]));
 }
 
 /// Why (C-1905): that a corrected release runs, that events come, that a

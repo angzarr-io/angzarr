@@ -897,7 +897,8 @@ runs three ways:
   the call's answer whatever failed before it, else the first (owner's ruling
   "store wins everywhere", 2026-12-12). The decision stands: the call is
   answered `ANGZARR_REASON_SYNC_HANDLER_FAILED` (sync_modes.feature,
-  C-0677); no mode waits for reactions.
+  C-0677); no mode waits for reactions. One that is suspended on the stream
+  fails no call: that is its own result, beside the others' (C-1458).
 - **Caught up**, when an operator asks (`Kernel::catch_up`): one stream, or
   every stream it is behind on, each from where the projector is on it. The
   running handler is asked for a turn of the stream, so what a commit hands
