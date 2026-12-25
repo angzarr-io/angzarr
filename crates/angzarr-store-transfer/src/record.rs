@@ -82,7 +82,8 @@ pub struct ReactorStateRecord {
 
 /// A dead letter: its stream, its store-assigned id, the handler that failed
 /// and its kind (a `ComponentKind` by name), the event it failed on
-/// (`EventPage`), how many tries failed, and why the first and the latest did.
+/// (`EventPage`), how many tries failed, why the first and the latest did, and
+/// whether it counts towards suspending its whole handler.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeadLetterRecord {
@@ -94,6 +95,7 @@ pub struct DeadLetterRecord {
     pub failures: u32,
     pub first: FailureRecord,
     pub latest: FailureRecord,
+    pub counts: bool,
 }
 
 /// When a try failed (`Timestamp`) and why.
@@ -114,7 +116,8 @@ pub enum WhyRecord {
 
 /// A suspension: its aggregate, its stream's root (a `UUID` in proto3 JSON)
 /// and edition (absent for main) unless it holds every stream of the
-/// aggregate, and its component.
+/// aggregate, its component, and since when it is in place (`Timestamp`). A
+/// whole handler's names no aggregate: it is empty.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SuspensionRecord {
@@ -124,6 +127,7 @@ pub struct SuspensionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edition: Option<String>,
     pub component: String,
+    pub since: Value,
 }
 
 /// The last line: how many records lie between the header and it, and

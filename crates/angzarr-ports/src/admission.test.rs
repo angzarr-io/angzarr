@@ -50,6 +50,7 @@ fn failed<'a>(
         tries: std::num::NonZeroU32::MIN,
         first: why,
         latest: why,
+        counts: None,
     }
 }
 

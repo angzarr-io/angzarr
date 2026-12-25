@@ -47,7 +47,6 @@
 //! | `export_every_kind` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `import` | [`Import`] | a store |
 //! | `import_watch` | [`Import`], [`Watch`] | a store |
-//! | `import_keeps_no_runtime_state` | [`Import`], a store keeping no [`RuntimeStore`](crate::RuntimeStore) | a store |
 //! | `export_import` | [`Import`], [`Export`], [`DeadLetterStore`] | a store |
 //! | `migrations` | [`Migrations`] | an opened store |
 //! | `backup` | [`Migrations`], [`Backup`] | a [`BackupFixture`] |
@@ -115,7 +114,7 @@ use prost_types::Timestamp;
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::{CommitNotify, Follower, Touched};
-use crate::runtime_store::Suspension;
+use crate::runtime_store::Suspended;
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
@@ -416,6 +415,8 @@ pub struct Fails {
     pub tries: u32,
     pub first: LetterFailure,
     pub latest: LetterFailure,
+    /// [`FailedEvent::counts`].
+    pub counts: Option<NonZeroU32>,
 }
 
 /// A failure on the event at `position` of `stream`, tried `tries` times: for
@@ -428,10 +429,19 @@ pub fn fails(stream: StreamRef<'static>, position: u64, tries: u32, n: u8) -> Fa
         tries,
         first: cause(n),
         latest: cause(n + 1),
+        counts: None,
     }
 }
 
 impl Fails {
+    /// It, counting towards suspending its handler at `limit` streams.
+    pub fn counting(self, limit: u32) -> Fails {
+        Fails {
+            counts: Some(NonZeroU32::new(limit).expect("a limit")),
+            ..self
+        }
+    }
+
     /// It, as a write says it.
     pub fn failed(&self) -> FailedEvent<'_> {
         FailedEvent {
@@ -442,6 +452,7 @@ impl Fails {
             tries: NonZeroU32::new(self.tries).expect("tried"),
             first: &self.first,
             latest: &self.latest,
+            counts: self.counts,
         }
     }
 
@@ -456,6 +467,7 @@ impl Fails {
             failures: self.tries,
             first: self.first.clone(),
             latest: self.latest.clone(),
+            counts: self.counts.is_some(),
         }
     }
 }
@@ -465,12 +477,12 @@ pub async fn put_failure<S: EventStore>(
     store: &S,
     handler: &str,
     fails: &Fails,
-) -> Result<(), StoreError> {
+) -> Result<Written, StoreError> {
     let write = Write {
         failure: Some(fails.failed()),
         ..Write::by(handler)
     };
-    store.write(write).await.map(drop)
+    store.write(write).await
 }
 
 /// Every letter the store keeps.
@@ -548,7 +560,8 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
     assert_eq!(
         store.write(with_position).await,
         Ok(Written {
-            next_sequence: Some(0)
+            next_sequence: Some(0),
+            suspended: false,
         }),
         "an empty append beside a position"
     );
@@ -842,7 +855,8 @@ pub async fn a_write_lands_its_events_and_positions_together<S: Store>(store: S)
             })
             .await,
         Ok(Written {
-            next_sequence: Some(2)
+            next_sequence: Some(2),
+            suspended: false,
         })
     );
     assert_eq!(
@@ -896,7 +910,8 @@ pub async fn a_position_only_write_is_a_step_with_no_stream<S: Store>(store: S) 
     assert_eq!(
         store.write(Write::marks("order-wallet", &positions)).await,
         Ok(Written {
-            next_sequence: None
+            next_sequence: None,
+            suspended: false,
         })
     );
     assert_eq!(next_of(&store, k1).await, Ok(3));
@@ -3907,7 +3922,7 @@ enum Exported {
     Position(Cover, String, u64),
     ReactorState(Cover, String, Snapshot),
     DeadLetter(Box<Letter>),
-    Suspension(Suspension),
+    Suspension(Suspended),
 }
 
 /// An exported row's stored snapshot, which must decode.
@@ -3953,7 +3968,7 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 assert_eq!(event, letter.event, "a letter is exported with its event");
                 Exported::DeadLetter(letter)
             }
-            ExportRow::Suspension(suspension) => Exported::Suspension(suspension),
+            ExportRow::Suspension(suspended) => Exported::Suspension(suspended),
         })
         .collect()
 }
@@ -3984,7 +3999,7 @@ where
     let s = main_stream("account", 1);
     let pages = [page(0, 1), page(1, 2)];
     let positions = [mark(key("h", s), 0, 2)];
-    let failure = fails(s, 2, 3, 4);
+    let failure = fails(s, 2, 3, 4).counting(9);
     store
         .write(Write {
             marks: &positions,
@@ -4301,31 +4316,6 @@ where
     refused_over(&store, "a dead letter").await;
 }
 
-/// Decision 14.165: a suspension is operational state an import must not
-/// lose. A store that keeps none (its [`EventStore::runtime_store`] none)
-/// refuses an import holding one, and lands nothing of it. A store that
-/// keeps it runs `runtime_store_contract!`'s `import` arm instead.
-pub async fn an_import_holding_a_suspension_into_a_store_keeping_none_is_refused<S>(store: S)
-where
-    S: Store + Import,
-{
-    assert!(
-        store.runtime_store().is_none(),
-        "this section is a store's that keeps no runtime state"
-    );
-    let s = main_stream("order", 1);
-    let mut rows = page_rows(s, &[page(0, 1)]);
-    rows.push(ImportRow::Suspension(Suspension::of_stream(s, "summary")));
-    assert_eq!(
-        store.import(&rows).await,
-        Err(StoreError::ImportUnkeptRow {
-            kind: "suspension".to_string()
-        }),
-        "a suspension it cannot keep is refused"
-    );
-    assert_eq!(pages_read(&store, s).await, [], "nothing of it landed");
-}
-
 /// I1f: an import is one file into an empty store: a second snapshot of
 /// a stream, position or letter of a handler on it is a bad
 /// file, refused naming the row, and nothing lands.
@@ -4627,7 +4617,7 @@ where
     S: Store + Import + Export + DeadLetterStore,
 {
     let (s, other) = (main_stream("order", 1), main_stream("order", 2));
-    let first = fails(s, 0, 3, 1).letter("summary", 5);
+    let first = fails(s, 0, 3, 1).counting(9).letter("summary", 5);
     let second = fails(other, 0, 1, 5).letter("summary", 9);
     let rows = [&second, &first].map(|letter| ImportRow::DeadLetter(Box::new(letter.clone())));
     let landed = imported(&store, &rows, "two letters").await;
@@ -4987,11 +4977,6 @@ macro_rules! store_contract {
             an_imported_position_reads_back_and_a_handler_resumes_from_it,
             an_imported_snapshot_reads_back,
             an_imported_reactor_state_reads_back,
-        );
-    };
-    (import_keeps_no_runtime_state, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            an_import_holding_a_suspension_into_a_store_keeping_none_is_refused,
         );
     };
     (import_watch, $(#[$t:meta])+, $f:expr) => {

@@ -175,7 +175,7 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// applied it records this checksum and refuses a build whose file differs
 /// (`angzarr-ports-store-migration-changed`). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 23] = [
+const PINNED: [(&str, &str); 24] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -266,6 +266,10 @@ const PINNED: [(&str, &str); 23] = [
     (
         "0023_failed_events.sql",
         "53084aed689e133b139b513323788423b68230e39df366b0ff9c44a28974f198792aab61d3d67497bd5fee89efeb0ad2",
+    ),
+    (
+        "0024_suspended_handlers.sql",
+        "92abbeb6ab14599f0bf360fc80f14b1ab22e7f5fd0f9b8ef56486bd585f879545f71cdf2c6af9c53e1656ba6770bfae0",
     ),
 ];
 
@@ -535,7 +539,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history_and_no_let
         let store = crate::test_database::open(&path).await.unwrap();
         let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
         let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
-        assert_eq!(levels, (1..=23).collect::<Vec<_>>(), "from {level}");
+        assert_eq!(levels, (1..=24).collect::<Vec<_>>(), "from {level}");
         let stream = root("order", 1);
         let events = store.read(stream, 0, None).await.unwrap();
         assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
@@ -658,11 +662,11 @@ async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
 /// row as main's would hand a handler, with nobody asking, what an operator
 /// stopped it on: so the root is suspended in main and in each edition the
 /// store knows of it, by its events or by a position. A whole aggregate's
-/// is one, as before. Lifting one then hands over its own stream, the
-/// others staying as they were.
+/// is one, as before. Each is in place since the epoch, no store having kept
+/// since when, and lifting one leaves the others as they were.
 #[tokio::test]
 async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
-    use angzarr_ports::{CommitNotify, RuntimeStore, StreamRef, Suspension, Touched};
+    use angzarr_ports::{RuntimeStore, StreamRef, Suspended, Suspension};
     use sqlx::Connection;
     for level in 13..=19 {
         let path = database();
@@ -679,24 +683,52 @@ async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
             of(edition("afar")),
             of(edition("what-if")),
             Suspension::of_aggregate("payment", LEDGER),
-        ];
+        ]
+        .map(|suspension| Suspended {
+            suspension,
+            since: Default::default(),
+        });
         assert_eq!(store.suspensions(LEDGER).await.unwrap(), want, "{level}");
         assert_eq!(store.suspensions(WALLET).await.unwrap(), []);
-        let mut follower = store.follow();
-        for (stream, head) in [(edition("what-if"), 2), (main, 1)] {
+        for stream in [edition("what-if"), main] {
             assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(true));
             store.resume_suspension(&of(stream)).await.unwrap();
             assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(false));
-            let stream = stream.to_cover();
-            assert_eq!(
-                follower.next().await,
-                [Touched::at(stream, head)],
-                "{level}"
-            );
         }
         let left = store.is_suspended(LEDGER, edition("afar")).await;
         assert_eq!(left, Ok(true), "from {level}");
     }
+}
+
+/// Why (ruling 429): a letter kept before a letter said whether it counts may
+/// be of a target that was away. Counted, an upgrade would bring a handler to
+/// its limit by letters nobody judged; so none counts until its event fails
+/// again.
+#[tokio::test]
+async fn an_upgraded_stores_letters_count_only_once_they_fail_again() {
+    use angzarr_ports::contract::{every_letter, fails, put_failure};
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 23).await;
+    let failure = fails(root("order", 1), 0, 1, 1).counting(2);
+    for n in [1u8, 2] {
+        let sql = "INSERT INTO dead_letters (handler, handler_kind, domain, edition, root, event, \
+                   failures, first_at, first_why_kind, first_why, latest_at, latest_why_kind, \
+                   latest_why) \
+                   VALUES (?, 0, 'order', '', ?, x'', 1, x'', 'reason', x'', x'', 'reason', x'')";
+        let row = sqlx::query(sql).bind(LEDGER).bind(vec![n; 16]);
+        row.execute(&mut conn).await.unwrap();
+    }
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    let counting = async || {
+        let letters = every_letter(&store).await;
+        letters.iter().map(|l| l.counts).collect::<Vec<_>>()
+    };
+    assert_eq!(counting().await, [false, false]);
+    let written = put_failure(&store, LEDGER, &failure).await.unwrap();
+    assert!(!written.suspended, "1 of 2");
+    assert_eq!(counting().await, [true, false]);
 }
 
 /// Why: an upgrade holds the write lock, so its cost is the time no command

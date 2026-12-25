@@ -10,7 +10,7 @@ use angzarr_ports::angzarr_proto::v1::{
     ComponentKind, Cover, Diagnostic, EventPage, Snapshot, Uuid,
 };
 use angzarr_ports::{
-    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, StreamRef,
+    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, StreamRef, Suspended,
     Suspension, Why,
 };
 use prost::{Message, Name};
@@ -310,7 +310,10 @@ impl<'p> Decoder<'p> {
                 state: self.message(&self.snapshot, &r.state, line)?,
             },
             Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(self.letter(d, line)?)),
-            Record::Suspension(s) => ImportRow::Suspension(self.suspension(s, line)?),
+            Record::Suspension(s) => ImportRow::Suspension(Suspended {
+                suspension: self.suspension(s, line)?,
+                since: self.message(&self.timestamp, &s.since, line)?,
+            }),
             Record::Header(_) | Record::End(_) => return Ok(None),
         }))
     }
@@ -327,6 +330,7 @@ impl<'p> Decoder<'p> {
             failures: d.failures,
             first: self.failure(&d.first, line)?,
             latest: self.failure(&d.latest, line)?,
+            counts: d.counts,
         })
     }
 
@@ -340,8 +344,8 @@ impl<'p> Decoder<'p> {
         })
     }
 
-    /// A suspension of a whole aggregate where the record names neither a
-    /// root nor an edition, else of the stream it names, which must be one.
+    /// A suspension of a whole aggregate, or of the whole handler where that is
+    /// empty, where the record names neither a root nor an edition, else of the stream it names, which must be one.
     fn suspension(&self, s: &SuspensionRecord, line: u64) -> Result<Suspension, ImportError> {
         if s.root.is_none() && s.edition.is_none() {
             Ok(Suspension::of_aggregate(&s.aggregate, &s.component))

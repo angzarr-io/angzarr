@@ -54,8 +54,8 @@ pub(crate) enum Positions {
     Next,
 }
 
-/// Dead letters (migration 0023): one of a handler and a stream at most, `id`
-/// the store's row number.
+/// Dead letters (migrations 0023 and 0024): one of a handler and a stream at
+/// most, `id` the store's row number.
 #[derive(Iden, Clone, Copy, PartialEq)]
 pub(crate) enum DeadLetters {
     Table,
@@ -73,12 +73,13 @@ pub(crate) enum DeadLetters {
     LatestAt,
     LatestWhyKind,
     LatestWhy,
+    Counts,
 }
 
-/// The runtime's operational state (migrations 0013 and 0020): a row per
-/// record, its kind first. A suspension's row:
-/// edition `''` for main, and `x''` for the whole aggregate, its edition
-/// `''`.
+/// The runtime's operational state (migrations 0013, 0020 and 0024): a row
+/// per record, its kind first. A suspension's row: edition `''` for main, root
+/// `x''` and edition `''` for the whole aggregate, and domain `''` too for the
+/// whole handler.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum RuntimeState {
     Table,
@@ -87,6 +88,7 @@ pub(crate) enum RuntimeState {
     Edition,
     Root,
     Component,
+    Since,
 }
 
 /// The store's identity (migration 0017), one row.

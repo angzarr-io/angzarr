@@ -247,6 +247,7 @@ impl<S: Store + 'static> EventHandler<S> {
             tries: tried.tries,
             first: &tried.first,
             latest: &tried.latest,
+            counts: None,
         };
         let write = Write {
             failure: Some(failure),

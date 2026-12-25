@@ -25,10 +25,10 @@
 //! [`Processed`](angzarr_ports::Processed) (the positions a purge never
 //! touches),
 //! [`DeadLetterStore`](angzarr_ports::DeadLetterStore) (dead letters,
-//! durable, written in the step's write: migration 0023),
+//! durable, written in the step's write: migrations 0023 and 0024),
 //! [`RuntimeStore`](angzarr_ports::RuntimeStore) (the runtime's
 //! operational state, its suspensions, in table `runtime_state`, never as
-//! events: migrations 0013 and 0020),
+//! events: migrations 0013, 0020 and 0024),
 //! [`Export`](angzarr_ports::Export) (every row as stored, in one read
 //! transaction: for carrying a store across a proto generation),
 //! [`Migrations`](angzarr_ports::Migrations) (through sqlx's migrator; an

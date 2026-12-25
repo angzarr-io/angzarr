@@ -131,7 +131,7 @@ pub use migrate::{
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
 pub use page::{Opaque, Page, PageBody};
-pub use runtime_store::{RuntimeStore, SuspendedStream, Suspension};
+pub use runtime_store::{RuntimeStore, Suspended, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{

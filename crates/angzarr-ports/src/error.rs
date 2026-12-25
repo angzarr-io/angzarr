@@ -193,9 +193,6 @@ pub enum StoreError {
     SuspensionNotFound {
         suspension: Box<crate::runtime_store::Suspension>,
     },
-    /// An import holding a `kind` row (a `suspension`) into a store that
-    /// keeps no such state: it would be lost. Nothing was written.
-    ImportUnkeptRow { kind: String },
     /// A failure, then each that followed in its wake, in the order they
     /// happened: a transaction's failure, then its `ROLLBACK`'s. Every one
     /// is kept, none answered in another's place. The first is the cause,
@@ -384,7 +381,6 @@ impl StoreError {
             | StoreError::WireUnknownVersion { .. }
             | StoreError::PurgeNotEnabled
             | StoreError::SuspensionNotFound { .. }
-            | StoreError::ImportUnkeptRow { .. }
             | StoreError::Cascade { .. } => None,
             StoreError::WireUnrecognised { stream, .. } => Some(stream),
         }
@@ -534,7 +530,6 @@ impl StoreError {
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
             StoreError::PurgeNotEnabled => code!("store-purge-not-enabled"),
             StoreError::SuspensionNotFound { .. } => code!("store-suspension-not-found"),
-            StoreError::ImportUnkeptRow { .. } => code!("store-import-unkept-row"),
             StoreError::Cascade { .. } => code!("store-cascade"),
         }
     }
@@ -585,9 +580,9 @@ impl StoreError {
             | StoreError::MigrationIrreversible { .. } => self.migration_args(),
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
             StoreError::ImportTargetNotEmpty | StoreError::PurgeNotEnabled => Vec::new(),
-            StoreError::ImportDuplicateRow { .. }
-            | StoreError::ImportSnapshotPastHead { .. }
-            | StoreError::ImportUnkeptRow { .. } => self.import_args(),
+            StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
+                self.import_args()
+            }
             StoreError::SuspensionNotFound { .. } => self.runtime_args(),
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
@@ -728,7 +723,6 @@ impl StoreError {
                 ("sequence", Arg::Uint(*sequence)),
                 ("head", Arg::Uint(*head)),
             ],
-            StoreError::ImportUnkeptRow { kind } => vec![("kind", Arg::Str(kind.clone()))],
             _ => Vec::new(),
         }
     }
@@ -752,7 +746,6 @@ impl StoreError {
             StoreError::MalformedStream { .. }
             | StoreError::ImportDuplicateRow { .. }
             | StoreError::ImportSnapshotPastHead { .. }
-            | StoreError::ImportUnkeptRow { .. }
             | StoreError::SuspensionNotFound { .. } => Recovery::Invalid,
             StoreError::NewerThanBuild { .. }
             | StoreError::BackupExists { .. }
@@ -898,9 +891,6 @@ pub fn store_error_samples() -> Vec<StoreError> {
             "order-summary",
         )
         .not_found(),
-        StoreError::ImportUnkeptRow {
-            kind: "suspension".to_string(),
-        },
         StoreError::conflict(stream(), 1, 2).then(StoreError::transient(io())),
     ]
 }

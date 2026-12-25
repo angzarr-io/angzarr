@@ -569,6 +569,7 @@ impl Noted {
             tries: NonZeroU32::MIN,
             first: &failed,
             latest: &failed,
+            counts: None,
         };
         let marks = [book.mark(position)];
         let write = Write {

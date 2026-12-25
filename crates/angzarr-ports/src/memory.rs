@@ -1,7 +1,5 @@
-//! A real backend in memory: every port and every opt-in capability but
-//! the runtime's operational state ([`crate::RuntimeStore`], which it
-//! neither keeps nor offers, and refuses to import), held to the
-//! conformance suite (ruling 13). Not a test toy: tests, games and
+//! A real backend in memory: every port and every opt-in capability, held to
+//! the conformance suite (ruling 13). Not a test toy: tests, games and
 //! anything else that needs no durability use it as their store. It keeps
 //! nothing past the process.
 //!
@@ -11,8 +9,8 @@
 //!
 //! - **A write** is checked whole, then lands under the lock at once: its
 //!   stream's pages against the expected length and its snapshot, its
-//!   positions, its reactor's state and the event it failed on, all or
-//!   none.
+//!   positions, its reactor's state, the event it failed on and the
+//!   suspension that failure is one too many for, all or none.
 //! - **Push** ([`CommitNotify`]): every commit of anything, through any
 //!   clone, notifies the clones' one [`CommitSignal`] once it has landed.
 //! - **Read units** read one moment: the store's data is copy-on-write
@@ -25,6 +23,7 @@
 //!   the dedup lookup is an index of each stream's commands.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use angzarr_proto::uuid::Uuid;
@@ -37,6 +36,7 @@ use crate::admission::{self, Facts, Halt, Landing, Need};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
+use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
     ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore, ReadUnit,
@@ -193,6 +193,8 @@ struct Data {
     /// Each handler's dead letter on each stream, keyed as its position there
     /// is.
     dead_letters: Arc<BTreeMap<PositionPlace, Letter>>,
+    /// Each suspension in place, and since when.
+    suspensions: Arc<BTreeMap<Suspension, Timestamp>>,
     /// The last letter id given: the next letter kept takes the one after,
     /// so no id is ever given twice, a removed letter's included.
     last_letter: u64,
@@ -208,8 +210,8 @@ impl Data {
     /// `write`'s marks, its owner's state and its failure, where its owner
     /// keeps them: a position moved takes the letter with it, one forgotten
     /// the state too; the state then lands one version past the one there (1
-    /// where none is).
-    fn land_step(&mut self, write: &Write<'_>) {
+    /// where none is). Whether the failure suspended the owner.
+    fn land_step(&mut self, write: &Write<'_>) -> bool {
         let place = |stream| (key(stream), write.owner.to_string());
         for mark in write.marks {
             let at = place(mark.stream);
@@ -230,9 +232,49 @@ impl Data {
             let version = self.state_version(&at) + 1;
             Arc::make_mut(&mut self.reactor_states).insert(at, (version, kept.state.clone()));
         }
-        if let Some(failure) = write.failure {
-            self.land_failure(place(failure.stream), failure);
+        let Some(failure) = write.failure else {
+            return false;
+        };
+        self.land_failure(place(failure.stream), failure);
+        failure.counts.is_some_and(|limit| {
+            let since = failure.latest.at;
+            self.suspend_at(limit, write.owner, since)
+        })
+    }
+
+    /// Suspend `handler` whole, since `since`, if as many as `limit` of its
+    /// letters count; whether it did.
+    fn suspend_at(&mut self, limit: NonZeroU32, handler: &str, since: Timestamp) -> bool {
+        let letters = self.dead_letters.values();
+        let counting = letters.filter(|letter| letter.counts && letter.handler == handler);
+        counting.count() as u64 >= u64::from(limit.get())
+            && self.suspend(&Suspension::of_handler(handler), since)
+    }
+
+    /// Put `suspension` in place since `since`; false, and as it was, if it is
+    /// already.
+    fn suspend(&mut self, suspension: &Suspension, since: Timestamp) -> bool {
+        if self.suspensions.contains_key(suspension) {
+            return false;
         }
+        Arc::make_mut(&mut self.suspensions).insert(suspension.clone(), since);
+        true
+    }
+
+    /// Lift `suspension`; false if it is not in place. A whole handler's
+    /// letters count no more once it is lifted.
+    fn resume(&mut self, suspension: &Suspension) -> bool {
+        if !self.suspensions.contains_key(suspension) {
+            return false;
+        }
+        Arc::make_mut(&mut self.suspensions).remove(suspension);
+        if suspension.is_of_handler() {
+            let letters = Arc::make_mut(&mut self.dead_letters).values_mut();
+            for letter in letters.filter(|letter| letter.handler == suspension.component) {
+                letter.counts = false;
+            }
+        }
+        true
     }
 
     /// `failure`, counted on the letter at `at`, or its first.
@@ -242,6 +284,7 @@ impl Data {
         if let Some(letter) = letters.get_mut(&at) {
             letter.failures = letter.failures.saturating_add(tries);
             letter.latest = failure.latest.clone();
+            letter.counts = failure.counts.is_some();
             return;
         }
         self.last_letter += 1;
@@ -254,6 +297,7 @@ impl Data {
             failures: tries,
             first: failure.first.clone(),
             latest: failure.latest.clone(),
+            counts: failure.counts.is_some(),
         };
         letters.insert(at, letter);
     }
@@ -317,7 +361,7 @@ impl Data {
     }
 
     /// Every row, as [`Export`] orders it: each stream holding any row,
-    /// in key order.
+    /// in key order, then each suspension in its order.
     fn export(&self) -> Vec<ExportRow> {
         let mut streams: BTreeSet<&Key> = self
             .streams
@@ -329,8 +373,15 @@ impl Data {
         streams.extend(self.positions.keys().map(|(k, _)| k));
         streams.extend(self.reactor_states.keys().map(|(k, _)| k));
         streams.extend(self.dead_letters.keys().map(|(k, _)| k));
+        let suspensions = (self.suspensions.iter()).map(|(suspension, since)| {
+            ExportRow::Suspension(Suspended {
+                suspension: suspension.clone(),
+                since: *since,
+            })
+        });
         (streams.into_iter())
             .flat_map(|k| self.export_stream(k))
+            .chain(suspensions)
             .collect()
     }
 
@@ -525,6 +576,7 @@ impl State {
             || !data.positions.is_empty()
             || !data.reactor_states.is_empty()
             || !data.dead_letters.is_empty()
+            || !data.suspensions.is_empty()
     }
 
     /// Purge stream `k` (see `Data::purge`), its commands with it.
@@ -624,7 +676,10 @@ impl EventStore for MemoryStore {
             && write.marks.is_empty()
             && write.failure.is_none()
         {
-            return Ok(Written { next_sequence });
+            return Ok(Written {
+                next_sequence,
+                suspended: false,
+            });
         }
         if let Some(events) = landing {
             state.land(key(events.stream), events.pages);
@@ -633,9 +688,12 @@ impl EventStore for MemoryStore {
         if let Some((k, snapshot)) = snapshot {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
-        data.land_step(&write);
+        let suspended = data.land_step(&write);
         self.committed(state);
-        Ok(Written { next_sequence })
+        Ok(Written {
+            next_sequence,
+            suspended,
+        })
     }
 
     async fn read(
@@ -662,6 +720,51 @@ impl EventStore for MemoryStore {
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         Ok(covers_of(&self.lock().data.streams, aggregate))
+    }
+
+    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
+        Some(self)
+    }
+}
+
+impl RuntimeStore for MemoryStore {
+    async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        if Arc::make_mut(&mut state.data).suspend(&suspended.suspension, suspended.since) {
+            self.committed(state);
+        }
+        Ok(())
+    }
+
+    async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        if !Arc::make_mut(&mut state.data).resume(suspension) {
+            return Err(suspension.not_found());
+        }
+        self.committed(state);
+        Ok(())
+    }
+
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspended>, StoreError> {
+        let state = self.lock();
+        let of = |(held, _): &(&Suspension, &Timestamp)| held.component == component;
+        let of = state.data.suspensions.iter().filter(of);
+        Ok(of
+            .map(|(suspension, since)| Suspended {
+                suspension: suspension.clone(),
+                since: *since,
+            })
+            .collect())
+    }
+
+    async fn is_suspended(
+        &self,
+        component: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<bool, StoreError> {
+        let state = self.lock();
+        let mut held = state.data.suspensions.keys();
+        Ok(held.any(|suspension| suspension.covers(component, stream)))
     }
 }
 
@@ -928,15 +1031,9 @@ impl DeadLetterStore for MemoryStore {
 
 impl Import for MemoryStore {
     /// The rows judged whole ([`crate::import::plan`]), then landed under
-    /// the store's lock at once: one commit. It keeps no runtime state, so
-    /// a suspension is refused ([`StoreError::ImportUnkeptRow`]).
+    /// the store's lock at once: one commit.
     async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
         let plan = crate::import::plan(rows)?;
-        if !plan.suspensions.is_empty() {
-            return Err(StoreError::ImportUnkeptRow {
-                kind: "suspension".to_string(),
-            });
-        }
         let mut state = self.lock();
         if state.holds_any_row() {
             return Err(StoreError::ImportTargetNotEmpty);
@@ -967,6 +1064,9 @@ impl Import for MemoryStore {
         for letter in &plan.dead_letters {
             let stream = StreamRef::try_from(&letter.stream)?;
             letters.insert((key(stream), letter.handler.clone()), letter.clone());
+        }
+        for suspended in &plan.suspensions {
+            data.suspend(&suspended.suspension, suspended.since);
         }
         let imported = (plan.dead_letters.iter()).map(|letter| letter.id.0).max();
         data.last_letter = imported.unwrap_or_default();

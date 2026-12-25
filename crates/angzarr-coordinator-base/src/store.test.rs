@@ -232,14 +232,6 @@ fn import_rows() -> Vec<Row> {
             Code::InvalidArgument,
             [("stream", &stream), ("sequence", "2"), ("head", "2")],
         ),
-        row(
-            StoreError::ImportUnkeptRow {
-                kind: "suspension".to_string(),
-            },
-            "angzarr-ports-store-import-unkept-row",
-            Code::InvalidArgument,
-            [("kind", "suspension")],
-        ),
     ]
 }
 

@@ -38,7 +38,7 @@ use angzarr_ports::{
     Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
     ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
     ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef,
-    Suspension, Touched, Uuid, Watch, WireStamp, Write, Written,
+    Suspended, Suspension, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost_types::Timestamp;
@@ -1012,13 +1012,14 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// event its owner failed on, all admitted ([`Landing::moves`]): a
     /// position moved has taken the owner's letter there with it (migration
     /// 0023's triggers), one forgotten takes its state too, and the state and
-    /// the failure the write carries land after.
+    /// the failure the write carries land after. Whether the failure suspended
+    /// the owner.
     async fn put_marks(
         &mut self,
         write: &Write<'_>,
         landing: &Landing<'_>,
         facts: &mut Facts,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         loop {
             match landing.moves(facts) {
                 Ok(()) => break,
@@ -1042,11 +1043,31 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(statements::upsert_snapshot::<ReactorStates>(key, state)?)
                 .await?;
         }
-        if let Some(failed) = &write.failure {
-            self.execute(statements::put_letter(write.owner, failed, None)?)
-                .await?;
+        match &write.failure {
+            Some(failed) => self.put_failure(write.owner, failed).await,
+            None => Ok(false),
         }
-        Ok(())
+    }
+
+    /// `owner`'s letter of `failed` kept, and the whole handler suspended if
+    /// that is one too many ([`FailedEvent::counts`]); whether it was.
+    async fn put_failure(
+        &mut self,
+        owner: &str,
+        failed: &FailedEvent<'_>,
+    ) -> Result<bool, StoreError> {
+        self.execute(statements::put_letter(owner, failed, None)?)
+            .await?;
+        let Some(limit) = failed.counts else {
+            return Ok(false);
+        };
+        let stopped = self.rows(statements::stopped_at_least(owner, limit));
+        if stopped.await?.is_empty() {
+            return Ok(false);
+        }
+        let whole = Suspension::of_handler(owner);
+        let put = statements::put_suspension(&whole, &failed.latest.at)?;
+        Ok(self.execute(put).await? == 1)
     }
 
     /// The store's followers learn `stream` was written to, or purged, in
@@ -1057,17 +1078,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             from: written.start,
             head: written.end,
         });
-    }
-
-    /// The store's followers learn that the events of `stream` may be handled
-    /// again, at the head it has; one with no event has nothing to handle.
-    async fn released_stream(&mut self, stream: StreamRef<'_>) -> Result<(), StoreError> {
-        let head = self.head(stream).await?;
-        if head.next_sequence > 0 {
-            self.touched
-                .push(Touched::at(stream.to_cover(), head.next_sequence));
-        }
-        Ok(())
     }
 
     /// `owner`'s `mark`, landed only over the position it expects: the
@@ -1122,10 +1132,11 @@ impl SqliteStore {
                 if let Some(append) = write.events {
                     ex.land(append).await?;
                 }
-                ex.put_marks(&write, &landing, &mut facts).await?;
+                let suspended = ex.put_marks(&write, &landing, &mut facts).await?;
                 self.midway(Point::Write).await;
                 Ok(Written {
                     next_sequence: landing.next_sequence(),
+                    suspended,
                 })
             })
             .await
@@ -1158,7 +1169,8 @@ impl EventStore for SqliteStore {
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted and its snapshot replaced, the
     /// positions and the reactor's state upserted, and the event its owner
-    /// failed on kept as its dead letter. Nothing is held open
+    /// failed on kept as its dead letter, the owner suspended if it is one too
+    /// many. Nothing is held open
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.write_with(write, None).await
@@ -1358,50 +1370,54 @@ impl DeadLetterStore for SqliteStore {
     }
 }
 
-/// `rows` of `runtime_state`, `(domain, edition, root, component)` each, as
-/// suspensions.
-fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspension>, StoreError> {
+/// `rows` of `statements::suspension_rows` as suspensions.
+fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspended>, StoreError> {
     (rows.into_iter())
         .map(|row| {
             let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            rows::suspension(
+            let since: Vec<u8> = row.try_get(4).map_err(unavailable)?;
+            let suspension = rows::suspension(
                 row.try_get(0).map_err(unavailable)?,
                 row.try_get(1).map_err(unavailable)?,
                 &root,
                 row.try_get(3).map_err(unavailable)?,
-            )
+            )?;
+            let since = rows::since(&since)?;
+            Ok(Suspended { suspension, since })
         })
         .collect()
 }
 
-/// The runtime's operational state in table `runtime_state` (migrations 0013
-/// and 0020): a suspension put or lifted is a write as any other, and one of
-/// a stream lifted hands that stream to the store's followers.
+/// The runtime's operational state in table `runtime_state` (migrations 0013,
+/// 0020 and 0024): a suspension put or lifted is a write as any other, and
+/// neither is handed to the store's followers.
 impl RuntimeStore for SqliteStore {
-    async fn suspend(&self, suspension: &Suspension) -> Result<(), StoreError> {
-        let put = statements::put_suspension(suspension)?;
+    async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
+        let put = statements::put_suspension(&suspended.suspension, &suspended.since)?;
         self.conn
             .written(async |ex| ex.execute(put).await.map(drop))
             .await
     }
 
-    /// One delete of exactly its row: none deleted is
-    /// [`StoreError::SuspensionNotFound`].
+    /// One delete of exactly its row, none deleted being
+    /// [`StoreError::SuspensionNotFound`], and for a whole handler's its
+    /// letters counting no more, in one transaction.
     async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
         self.conn
             .written(async |ex| {
                 if ex.execute(statements::lift_suspension(suspension)).await? == 0 {
                     return Err(suspension.not_found());
                 }
-                match suspension.stream() {
-                    Some(stream) => ex.released_stream(stream).await,
-                    None => Ok(()),
+                if suspension.is_of_handler() {
+                    let cleared = statements::count_none(&suspension.component);
+                    ex.execute(cleared).await?;
                 }
+                Ok(())
             })
             .await
     }
 
-    async fn suspensions(&self, component: &str) -> Result<Vec<Suspension>, StoreError> {
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspended>, StoreError> {
         let mut ex = self.conn.exec().await?;
         suspensions(ex.rows(statements::suspensions_of(component)).await?)
     }
@@ -1642,6 +1658,7 @@ fn stored_letter(stream: Cover, row: &SqliteRow) -> Result<(Letter, Vec<u8>), St
         failures: row.try_get(7).map_err(unavailable)?,
         first: failure(8)?,
         latest: failure(11)?,
+        counts: row.try_get(14).map_err(unavailable)?,
     };
     letter.letter(stream)
 }
@@ -1744,12 +1761,13 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 tries: NonZeroU32::new(letter.failures).unwrap_or(NonZeroU32::MIN),
                 first: &letter.first,
                 latest: &letter.latest,
+                counts: letter.counts.then_some(NonZeroU32::MIN),
             };
             let put = statements::put_letter(&letter.handler, &failed, Some(letter.id))?;
             self.execute(put).await?;
         }
-        for suspension in &plan.suspensions {
-            self.execute(statements::put_suspension(suspension)?)
+        for Suspended { suspension, since } in &plan.suspensions {
+            self.execute(statements::put_suspension(suspension, since)?)
                 .await?;
         }
         Ok(())

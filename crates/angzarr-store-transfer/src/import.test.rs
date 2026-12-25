@@ -24,7 +24,8 @@ fn an_end_before_the_last_line_is_a_truncation() {
 /// holding one is whole, and one cut short of it is still a truncation.
 #[test]
 fn a_suspension_is_counted_among_the_records_and_under_no_stream() {
-    let suspension = json!({"suspension": {"aggregate": "tasks", "component": "summary"}});
+    let suspension = json!({"suspension": {"aggregate": "tasks", "component": "summary",
+        "since": "1970-01-01T00:00:03Z"}});
     let whole = [
         lined(2, suspension.clone()),
         lined(3, json!({"end": {"records": "1", "streams": []}})),

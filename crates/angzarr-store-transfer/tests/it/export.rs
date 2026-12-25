@@ -76,7 +76,7 @@ async fn store() -> MemoryStore {
         expected: 0,
         next: 2,
     }];
-    let mut failure = fails(stream(), 2, 3, 6);
+    let mut failure = fails(stream(), 2, 3, 6).counting(2);
     failure.event = page(2);
     failure.first = failure.latest.clone();
     failure.latest.why = Why::Transport(origin("cut off"));
@@ -172,6 +172,7 @@ fn the_letter_is_written_whole(records: &[Value]) {
                     "description": "test",
                 }},
             },
+            "counts": true,
         })
     );
 }
@@ -199,8 +200,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 9,
-        "this build's protos (the draft whose covers name their aggregate), suspensions by edition, reactors' states and the events handlers failed on"
+        SCHEMA_VERSION, 10,
+        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, reactors' states, and the events handlers failed on with whether each counts"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(

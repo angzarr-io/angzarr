@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::EventPage;
-use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{EventStore, StoreError, StreamRef, Watch};
+use angzarr_ports::contract::{append, every_letter, fails, main_stream, page, put_failure, Fails};
+use angzarr_ports::{EventStore, RuntimeStore, StoreError, StreamRef, Suspension, Watch};
 
 use super::stall::{Point, Then};
 use super::SqliteStore;
@@ -23,6 +23,102 @@ use crate::test_database::{database, open};
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {
     main_stream("tasks", n)
+}
+
+/// The failure of `ledger` on stream `n` for good, one of two that suspend it.
+fn one_of_two(n: u8) -> Fails {
+    fails(stream(n), 0, 1, n).counting(2)
+}
+
+/// `ledger`'s failure on stream `n` written on a task of its own: whether it
+/// suspended it.
+fn spawn_failure(store: &Arc<SqliteStore>, n: u8) -> tokio::task::JoinHandle<bool> {
+    let store = Arc::clone(store);
+    tokio::spawn(async move {
+        let written = put_failure(&*store, "ledger", &one_of_two(n)).await;
+        written.unwrap().suspended
+    })
+}
+
+/// Whether `ledger` is suspended, and how many letters it has.
+async fn suspended_and_letters(store: &SqliteStore) -> (bool, usize) {
+    let suspended = store.is_suspended("ledger", stream(9)).await.unwrap();
+    (suspended, every_letter(store).await.len())
+}
+
+/// Why (C-1716): the letter that is one too many, its count and the suspension
+/// are one write. Ended between its statements and its commit, it leaves none
+/// of them: a letter with no suspension would leave a broken handler going,
+/// and a suspension with no letter one stopped by nothing anybody can find.
+#[tokio::test]
+async fn a_failure_that_ends_inside_its_transaction_suspends_nobody_and_the_next_does() {
+    let path = database();
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
+    put_failure(&*store, "ledger", &one_of_two(1))
+        .await
+        .unwrap();
+    let held = stall.arm(Point::Write, Then::Panic);
+    let task = spawn_failure(&store, 2);
+    held.reached.notified().await;
+    held.release.notify_one();
+    assert!(task.await.expect_err("the write panicked").is_panic());
+    assert_eq!(suspended_and_letters(&store).await, (false, 1));
+    assert!(spawn_failure(&store, 2).await.unwrap(), "it suspends");
+    assert_eq!(suspended_and_letters(&store).await, (true, 2));
+}
+
+/// Why: two copies of a handler, each failing on a stream of its own at the
+/// last place before the limit. The second is begun while the first has
+/// written its suspension and not committed: it says nothing, so one alert is
+/// raised, and its letter is kept.
+#[tokio::test]
+async fn a_failure_begun_inside_the_one_that_suspends_says_nothing_more() {
+    let path = database();
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
+    let copy = Arc::new(open(&path).await.unwrap());
+    put_failure(&*store, "ledger", &one_of_two(1))
+        .await
+        .unwrap();
+    let held = stall.arm(Point::Write, Then::Continue);
+    let first = spawn_failure(&store, 2);
+    held.reached.notified().await;
+    let second = spawn_failure(&copy, 3);
+    assert_eq!(suspended_and_letters(&copy).await, (false, 1), "unseen");
+    held.release.notify_one();
+    assert!(first.await.unwrap(), "the first says it");
+    assert!(!second.await.unwrap(), "the second does not");
+    assert_eq!(suspended_and_letters(&copy).await, (true, 3));
+}
+
+/// Why (C-1718, ruling 429): an operator resumes a handler while one of its
+/// streams is failing. The resume, begun while that failure is written and not
+/// committed, comes after it: the handler goes on, no letter counts, the one
+/// that raced it included, and the next failure is the first of the two.
+#[tokio::test]
+async fn a_resume_begun_inside_a_failures_write_clears_its_count_too() {
+    let path = database();
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
+    let operator = open(&path).await.unwrap();
+    for n in [1, 2] {
+        spawn_failure(&store, n).await.unwrap();
+    }
+    let held = stall.arm(Point::Write, Then::Continue);
+    let racing = spawn_failure(&store, 3);
+    held.reached.notified().await;
+    let whole = Suspension::of_handler("ledger");
+    let (resumed, ()) = tokio::join!(operator.resume_suspension(&whole), async {
+        held.release.notify_one();
+    });
+    assert_eq!(resumed, Ok(()));
+    assert!(!racing.await.unwrap());
+    assert_eq!(suspended_and_letters(&store).await, (false, 3));
+    let letters = every_letter(&operator).await;
+    assert!(letters.iter().all(|letter| !letter.counts), "{letters:?}");
+    assert!(!spawn_failure(&store, 4).await.unwrap(), "1 of 2");
+    assert!(spawn_failure(&store, 5).await.unwrap(), "2 of 2");
 }
 
 /// How long a call that waits on nothing is given: far past what it takes,
