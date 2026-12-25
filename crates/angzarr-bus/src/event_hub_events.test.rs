@@ -274,12 +274,18 @@ fn an_event_that_comes_again_after_its_letter_has_those_behind_it_given() {
         world.disk.commit(1, 8);
         world.disk.put(1, 5);
         let told = CommitSignal::new();
-        let _hub = world.start_with(1, told.follow(), &world.disk);
+        let hub = world.start_with(1, told.follow(), &world.disk);
         let wrote = |pages: &[EventPage]| Touched::wrote(key(1).cover().clone(), pages);
         told.wrote(&[wrote(&[event(5), event(6), event(7)])]);
         world.run();
         assert!(world.disk.letter(1).is_some());
         let again = world.ledger.books_of(1).len();
+        // One that asks for less looks at nothing, and nothing is learnt by it.
+        let called = hub.call(&key(1), 5, Deadline::NONE);
+        let called = world.pool.spawn_watched(called);
+        world.run();
+        let called = called.take().expect("answered").expect("by the step");
+        assert_eq!(called.turned, Turned::To { next: 5 });
         told.wrote(&[wrote(&[event(5)])]);
         world.run();
         let books = world.ledger.books_of(1)[again..].concat();
@@ -620,7 +626,7 @@ fn an_event_that_comes_between_two_turns_of_a_call_is_let_go_with_the_second() {
     assert!(world.disk.letter(1).is_some());
     let called = called.take().expect("answered").expect("by the step");
     assert_eq!(called.turned, Turned::Stopped(failure("bad-event")));
-    assert_eq!(holds(&hub), (0, 0));
+    assert_eq!(holds(&hub), (1, 0), "no event, the head alone");
 }
 
 // ------------------------------------------------- every order of things
