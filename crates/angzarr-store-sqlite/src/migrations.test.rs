@@ -269,7 +269,7 @@ const PINNED: [(&str, &str); 24] = [
     ),
     (
         "0024_suspended_handlers.sql",
-        "92abbeb6ab14599f0bf360fc80f14b1ab22e7f5fd0f9b8ef56486bd585f879545f71cdf2c6af9c53e1656ba6770bfae0",
+        "4b74859c39da7c17b8af16243242ff7a40b312d11919dae4587f23fb800f14b75b9912f6c3d678b45762b3c044fbb8a6",
     ),
 ];
 

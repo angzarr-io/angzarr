@@ -104,27 +104,31 @@ async fn raw(path: &Path) -> SqliteConnection {
         .unwrap()
 }
 
-/// Why: a suspension is durable (C-1209): "A restart keeps the
-/// suspension". The store closed and opened again from its file holds it,
-/// and its resume is still the one that lifts it.
+/// Why (C-1209, C-1716): a suspension is durable, one stream's and a whole
+/// handler's: "A restart keeps the suspension". The store closed and opened
+/// again from its file holds it, and its resume is still the one that lifts it.
 #[tokio::test]
 async fn a_suspension_is_kept_across_a_reopen() {
-    let path = database();
     let s = main_stream("order", 1);
-    let suspension = Suspension::of_stream(s, "summary");
-    let store = open(&path).await.unwrap();
-    store.suspend(&since(suspension.clone())).await.unwrap();
-    drop(store);
-    let reopened = open(&path).await.unwrap();
-    assert_eq!(reopened.is_suspended("summary", s).await, Ok(true));
-    assert_eq!(
-        reopened.suspensions("summary").await,
-        Ok(vec![since(suspension.clone())])
-    );
-    assert_eq!(reopened.resume_suspension(&suspension).await, Ok(()));
-    drop(reopened);
-    let again = open(&path).await.unwrap();
-    assert_eq!(again.is_suspended("summary", s).await, Ok(false));
+    for suspension in [
+        Suspension::of_stream(s, "summary"),
+        Suspension::of_handler("summary"),
+    ] {
+        let path = database();
+        let store = open(&path).await.unwrap();
+        store.suspend(&since(suspension.clone())).await.unwrap();
+        drop(store);
+        let reopened = open(&path).await.unwrap();
+        assert_eq!(reopened.is_suspended("summary", s).await, Ok(true));
+        assert_eq!(
+            reopened.suspensions("summary").await,
+            Ok(vec![since(suspension.clone())])
+        );
+        assert_eq!(reopened.resume_suspension(&suspension).await, Ok(()));
+        drop(reopened);
+        let again = open(&path).await.unwrap();
+        assert_eq!(again.is_suspended("summary", s).await, Ok(false));
+    }
 }
 
 /// Why: the comments of migrations 0020 and 0024 are what an operator reading the

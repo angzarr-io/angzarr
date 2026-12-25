@@ -40,6 +40,7 @@ pub const CHECKS: &[&str] = &[
     "an_aggregate_suspension_holds_every_stream_of_it",
     "a_handlers_suspension_holds_every_stream_of_every_aggregate",
     "a_resume_lifts_exactly_the_suspension_it_names",
+    "a_handlers_resume_leaves_every_narrower_suspension",
     "a_resume_of_a_suspension_not_in_place_is_refused_naming_it",
     "a_components_suspensions_are_its_own_in_order",
     "a_store_keeping_runtime_state_offers_it",
@@ -50,7 +51,7 @@ pub const CHECKS: &[&str] = &[
     "a_resume_is_handed_to_nobody",
     "the_failure_that_reaches_the_limit_suspends_its_whole_handler",
     "a_stream_that_fails_again_counts_once",
-    "a_letter_counts_as_its_latest_failure_does",
+    "a_letter_counts_until_its_event_is_handled",
     "a_refused_failure_suspends_nobody",
     "after_a_handlers_resume_only_newly_stopped_streams_count",
     "two_handles_at_the_last_stream_suspend_once",
@@ -240,6 +241,33 @@ pub async fn a_resume_lifts_exactly_the_suspension_it_names<S: RuntimeStore>(sto
     );
     assert_eq!(store.resume_suspension(&what_if).await, Ok(()));
     assert_eq!(listed(&store, "summary").await, [], "none is left");
+}
+
+/// Why (C-1716, MANAGE-RESUME-001): an operator suspends one stream, or one
+/// aggregate, for a reason of its own, which angzarr's suspension of the whole
+/// handler and its resume know nothing of. It stays, and holds.
+pub async fn a_handlers_resume_leaves_every_narrower_suspension<S>(store: S)
+where
+    S: RuntimeStore,
+{
+    let (order, payment) = (main_stream("order", 1), main_stream("payment", 2));
+    let whole = Suspension::of_handler("summary");
+    let mut narrower = [
+        Suspension::of_stream(order, "summary"),
+        Suspension::of_stream(in_edition("order", 1, "what-if"), "summary"),
+        Suspension::of_aggregate("payment", "summary"),
+    ];
+    narrower.sort();
+    for suspension in narrower.iter().chain([&whole]) {
+        suspend(&store, suspension).await;
+    }
+    assert_eq!(store.resume_suspension(&whole).await, Ok(()));
+    assert_eq!(listed(&store, "summary").await, narrower);
+    for stream in [order, payment] {
+        assert!(held(&store, "summary", stream).await, "{stream:?}");
+    }
+    let other = main_stream("order", 2);
+    assert!(!held(&store, "summary", other).await, "no other");
 }
 
 /// A resume of one not in place is NOT_FOUND
@@ -492,28 +520,32 @@ where
     assert!(suspends(&store, "summary", &stops(2, 2)).await);
 }
 
-/// Why (C-1717, ruling 315): a stream that failed for good and now fails
-/// because a target is away waits for the target, and one whose event has
-/// since been handled is not stopped at all: neither is a sign of a broken
-/// handler.
-pub async fn a_letter_counts_as_its_latest_failure_does<S>(store: S)
+/// Why (C-1717, BUS-STUCK-006): a stream that failed for good stands at the
+/// event that did it until that event is handled. An outage its next tries meet
+/// mends nothing of that: were it to take the stream out of the count, an outage
+/// over many stopped streams would keep a broken handler going. One that has
+/// met an outage alone never counts, and one whose event has since been handled
+/// is not stopped at all.
+pub async fn a_letter_counts_until_its_event_is_handled<S>(store: S)
 where
     S: Store + DeadLetterStore + RuntimeStore,
 {
-    let (away, handled) = (main_stream("order", 1), main_stream("order", 2));
+    let handled = main_stream("order", 2);
+    let away = |n| fails(main_stream("order", n), 0, 1, 5);
     let counts = |letters: Vec<crate::Letter>| -> Vec<bool> {
         letters.iter().map(|letter| letter.counts).collect()
     };
     for n in [1, 2] {
         assert!(!suspends(&store, "summary", &stops(n, 3)).await);
     }
-    assert_eq!(counts(every_letter(&store).await), [true, true]);
-    assert!(!suspends(&store, "summary", &fails(away, 0, 1, 5)).await);
-    assert_eq!(counts(every_letter(&store).await), [false, true]);
+    for n in [1, 3] {
+        assert!(!suspends(&store, "summary", &away(n)).await);
+    }
+    let counting = counts(every_letter(&store).await);
+    assert_eq!(counting, [true, true, false], "1 stands where it stopped");
     put(&store, key("summary", handled), 1).await.unwrap();
-    assert!(!suspends(&store, "summary", &stops(3, 3)).await, "1 of 3");
-    assert!(!suspends(&store, "summary", &stops(1, 3)).await, "2 of 3");
-    assert!(suspends(&store, "summary", &stops(4, 3)).await, "3 of 3");
+    assert!(!suspends(&store, "summary", &stops(4, 3)).await, "2 of 3");
+    assert!(suspends(&store, "summary", &stops(3, 3)).await, "3 of 3");
 }
 
 /// Why: the letter, the count and the suspension are one write: whole, or
@@ -644,6 +676,7 @@ macro_rules! runtime_store_contract {
             an_aggregate_suspension_holds_every_stream_of_it,
             a_handlers_suspension_holds_every_stream_of_every_aggregate,
             a_resume_lifts_exactly_the_suspension_it_names,
+            a_handlers_resume_leaves_every_narrower_suspension,
             a_resume_of_a_suspension_not_in_place_is_refused_naming_it,
             a_components_suspensions_are_its_own_in_order,
             a_store_keeping_runtime_state_offers_it,
@@ -675,7 +708,7 @@ macro_rules! runtime_store_contract {
         $crate::runtime_store_contract!(@each [$(#[$t])+], $f;
             the_failure_that_reaches_the_limit_suspends_its_whole_handler,
             a_stream_that_fails_again_counts_once,
-            a_letter_counts_as_its_latest_failure_does,
+            a_letter_counts_until_its_event_is_handled,
             a_refused_failure_suspends_nobody,
             after_a_handlers_resume_only_newly_stopped_streams_count,
         );

@@ -540,7 +540,7 @@ fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3]
 
 /// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
 /// next. Kept already, the letter counts these tries, says why the latest
-/// failed and whether it counts, and is otherwise as it was.
+/// failed, counts from now on if this failure does, and is otherwise as it was.
 pub(crate) fn put_letter(
     owner: &str,
     failed: &FailedEvent<'_>,
@@ -567,8 +567,10 @@ pub(crate) fn put_letter(
         DeadLetters::LatestAt,
         DeadLetters::LatestWhyKind,
         DeadLetters::LatestWhy,
-        DeadLetters::Counts,
     ]);
+    if failed.counts.is_some() {
+        again.update_column(DeadLetters::Counts);
+    }
     again.value(
         DeadLetters::Failures,
         counted.add(i64::from(failed.tries.get())),
@@ -726,26 +728,20 @@ pub(crate) fn export_suspensions() -> SelectStatement {
 }
 
 /// One row if a suspension holds `component` on `stream`: its component's,
-/// of the stream itself, of its whole aggregate or of the whole handler.
+/// of the stream itself, of its whole aggregate or of the whole handler, each
+/// looked up by its whole key.
 pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStatement {
-    let itself = Cond::all()
-        .add(Expr::col(RuntimeState::Edition).eq(stream.edition.unwrap_or_default()))
-        .add(Expr::col(RuntimeState::Root).eq(stream.root.as_bytes().to_vec()));
-    let of_no_stream = || Expr::col(RuntimeState::Root).eq(Vec::<u8>::new());
-    let of_aggregate = Cond::all()
-        .add(Expr::col(RuntimeState::Domain).eq(stream.aggregate))
-        .add(Cond::any().add(itself).add(of_no_stream()));
-    let of_handler = Cond::all()
-        .add(Expr::col(RuntimeState::Domain).eq(""))
-        .add(of_no_stream());
+    let holding = [
+        Suspension::of_stream(stream, component),
+        Suspension::of_aggregate(stream.aggregate, component),
+        Suspension::of_handler(component),
+    ];
+    let any = Cond::any();
+    let condition = (holding.iter()).fold(any, |any, one| any.add(suspension_of(one)));
     Query::select()
         .expr(literal(1))
         .from(RuntimeState::Table)
-        .cond_where(
-            suspensions()
-                .add(Expr::col(RuntimeState::Component).eq(component))
-                .add(Cond::any().add(of_aggregate).add(of_handler)),
-        )
+        .cond_where(condition)
         .limit(1)
         .to_owned()
 }

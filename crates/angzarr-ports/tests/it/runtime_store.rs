@@ -93,12 +93,17 @@ enum Bug {
     CountsOthers,
     /// It counts the failures written, whatever became of their letters.
     CountsFailures,
+    /// A failure that does not count takes its handler's letters out of the
+    /// count.
+    LatestDecides,
     /// A refused failure counts, and suspends.
     CountsRefused,
     /// A resume of a whole handler leaves its letters counting.
     ResumeKeepsCounts,
     /// A resume of anything clears the counts of its component's letters.
     AnyResumeClears,
+    /// A resume of a whole handler lifts every suspension of it.
+    WholeResumeLiftsAll,
     /// An imported letter counts no more.
     ImportForgetsCounts,
     /// A purge lifts every suspension.
@@ -171,6 +176,10 @@ impl Kept {
         let at = held.iter().position(|s| s.suspension == *suspension);
         if self.is(Bug::ResumeLiftsTheScope) {
             held.retain(|s| s.suspension.scope() != suspension.scope());
+            return Ok(());
+        }
+        if self.is(Bug::WholeResumeLiftsAll) && suspension.is_of_handler() {
+            held.retain(|s| s.suspension.component != suspension.component);
             return Ok(());
         }
         match at {
@@ -355,6 +364,9 @@ impl EventStore for Kept {
             self.suspended_by(write.owner, &failure).await?;
         }
         let written = written?;
+        if !counts && self.is(Bug::LatestDecides) {
+            self.clear_counts(write.owner).await?;
+        }
         let suspended = self.suspended_by(write.owner, &failure).await?;
         Ok(Written {
             suspended,
@@ -565,6 +577,11 @@ fn the_exact_resume_check_catches_a_resume_of_the_whole_scope() {
         kept,
         ResumeLiftsTheScope,
     );
+    catches_runtime!(
+        a_handlers_resume_leaves_every_narrower_suspension,
+        kept,
+        WholeResumeLiftsAll,
+    );
 }
 
 #[test]
@@ -672,10 +689,11 @@ fn the_limit_check_catches_a_suspension_early_late_or_said_again() {
 fn the_counting_checks_catch_failures_counted_and_not_the_streams_stopped() {
     catches_runtime!(a_stream_that_fails_again_counts_once, kept, CountsFailures);
     catches_runtime!(
-        a_letter_counts_as_its_latest_failure_does,
+        a_letter_counts_until_its_event_is_handled,
         kept,
         CountsEveryFailure,
         CountsFailures,
+        LatestDecides,
     );
     catches_runtime!(a_refused_failure_suspends_nobody, kept, CountsRefused);
 }

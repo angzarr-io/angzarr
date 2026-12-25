@@ -43,7 +43,8 @@ pub trait Stores: Send + Sync {
 
     /// The name of the store of `key`, as the runtime's readiness names
     /// it: the store whose write is wedged (`WRITER_WEDGED`'s failure,
-    /// decision 14.164). A tenant's or a project's name, a file's path;
+    /// decision 14.164); and as what its event handlers report does, a
+    /// handler suspended in it above all ([`crate::report::Report`]). A tenant's or a project's name, a file's path;
     /// one store's own name ([`EventStore::name`]).
     fn named(&self, key: &Self::Key) -> String;
 

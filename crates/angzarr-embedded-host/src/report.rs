@@ -25,9 +25,14 @@ pub(crate) const RETRY: Backoff = Backoff {
 /// ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)).
 #[derive(Debug)]
 pub enum Report<'a> {
-    /// What an event handler reports of an event it was handed (angzarr-bus's
-    /// `Report`).
-    Served(&'a angzarr_bus::Report<'a>),
+    /// What an event handler reports of an event it was handed, or of itself
+    /// (angzarr-bus's `Report`).
+    Served {
+        /// The store it runs over, by the name the host gives it
+        /// ([`Stores::named`](crate::Stores::named)).
+        store: &'a str,
+        report: &'a angzarr_bus::Report<'a>,
+    },
 }
 
 /// The host's report callback, as the App holds it.
@@ -43,23 +48,32 @@ pub(crate) fn unheard() -> OnReport {
 /// rests on the callback: a host that gave none is told nothing.
 pub(crate) fn logged(host: OnReport) -> OnReport {
     Arc::new(move |report: &Report<'_>| {
-        match report {
-            Report::Served(angzarr_bus::Report::Failed(failed)) => {
+        let Report::Served {
+            store,
+            report: served,
+        } = report;
+        match served {
+            angzarr_bus::Report::Failed(failed) => {
                 angzarr_embedded::log::item_failed(failed);
             }
-            Report::Served(angzarr_bus::Report::Suspended { subscription }) => {
-                angzarr_embedded::log::handler_suspended(subscription);
+            angzarr_bus::Report::Suspended { subscription } => {
+                angzarr_embedded::log::handler_suspended(store, subscription);
             }
         }
         host(report);
     })
 }
 
-/// What an event handler that runs beside its store tells, told to `host`,
-/// the host's report callback.
-pub(crate) fn telling(host: &OnReport) -> angzarr_embedded::Telling {
-    let host = Arc::clone(host);
-    Arc::new(move |report: &angzarr_bus::Report<'_>| host(&Report::Served(report)))
+/// What an event handler that runs beside the store named `store` tells, told
+/// to `host`, the host's report callback.
+pub(crate) fn telling(host: &OnReport, store: &str) -> angzarr_embedded::Telling {
+    let (host, store) = (Arc::clone(host), store.to_string());
+    Arc::new(move |report: &angzarr_bus::Report<'_>| {
+        host(&Report::Served {
+            store: &store,
+            report,
+        });
+    })
 }
 
 #[cfg(test)]

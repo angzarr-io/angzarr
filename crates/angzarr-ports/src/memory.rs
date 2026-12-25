@@ -283,7 +283,7 @@ impl Data {
         if let Some(letter) = letters.get_mut(&at) {
             letter.failures = letter.failures.saturating_add(tries);
             letter.latest = failure.latest.clone();
-            letter.counts = failure.counts.is_some();
+            letter.counts |= failure.counts.is_some();
             return;
         }
         self.last_letter += 1;

@@ -7,10 +7,10 @@
 //!   letter that is one too many
 //!   ([`FailedEvent::counts`](crate::FailedEvent::counts)), so that of two
 //!   copies of the handler one suspends it, and one alert is raised.
-//! - **What does not count**: a failure that may pass, whatever it was tried; a
-//!   failure on a stream's delete; a stream whose event has been handled since,
-//!   or that is deleted; and every stream that stopped it before its last
-//!   resume.
+//! - **What does not count**: a failure that may pass, whatever it was tried,
+//!   though a stream that counts already goes on counting; a failure on a
+//!   stream's delete; a stream whose event has been handled since, or that is
+//!   deleted; and every stream that stopped it before its last resume.
 //! - **While it is suspended** it is handed no event of any stream, by whoever
 //!   asks: a caller that waits for it is told at once. Its positions stay where
 //!   they are, so nothing is lost. An event it is working on already is

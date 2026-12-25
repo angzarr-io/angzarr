@@ -215,7 +215,7 @@ fn away_at_target(error: &KernelError) -> bool {
 
 /// `error` as a letter says why: the key the spec spells and its args, as a
 /// caller would be answered (decision 14.48), else its own code; never text.
-fn reason(error: &KernelError) -> Diagnostic {
+pub(crate) fn reason(error: &KernelError) -> Diagnostic {
     match error {
         KernelError::Router(error) => error.diagnostic(),
         error => (error.as_coded())

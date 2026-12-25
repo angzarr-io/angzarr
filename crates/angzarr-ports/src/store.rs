@@ -149,7 +149,7 @@ pub struct FailedEvent<'a> {
     /// counts the owner's letters that count, this one among them, and at that
     /// number or above puts [`Suspension::of_handler`] in place, since
     /// `latest`, in this same write ([`Written::suspended`]). None: this
-    /// failure does not count, and neither does its letter from now on.
+    /// failure does not count. A letter that counts already goes on counting.
     ///
     /// [`Suspension::of_handler`]: crate::Suspension::of_handler
     pub counts: Option<NonZeroU32>,
@@ -707,9 +707,9 @@ pub struct Letter {
     pub failures: u32,
     pub first: LetterFailure,
     pub latest: LetterFailure,
-    /// Whether its stream counts towards suspending the whole handler: its
-    /// latest failure did ([`FailedEvent::counts`]), and the handler has not
-    /// been resumed since.
+    /// Whether its stream counts towards suspending the whole handler: a
+    /// failure of it did ([`FailedEvent::counts`]), whatever its later ones
+    /// were, and the handler has not been resumed since.
     pub counts: bool,
 }
 
@@ -886,6 +886,9 @@ pub struct Imported {
 ///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
 ///   still empty. Watchers see one commit, and each stream once.
+/// - **Nothing dropped.** A store that keeps no operational state
+///   ([`EventStore::runtime_store`] none) refuses a suspension, and with it the
+///   import: dropped, the handler it holds would run after the move.
 /// - **As given.** Each page lands at its own sequence with its own meta;
 ///   nothing is restamped and no expected length is checked.
 /// - **The store's shape, judged whole** ([`crate::import::plan`]): every

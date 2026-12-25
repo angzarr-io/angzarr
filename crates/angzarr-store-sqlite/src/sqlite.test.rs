@@ -1105,6 +1105,28 @@ async fn a_handlers_letters_are_found_by_an_index_and_not_by_reading_them_all() 
     assert_eq!(plan, [index], "no sort beside it");
 }
 
+/// Why: whether a handler is suspended is read at its every turn, and
+/// suspensions of single streams may be many. Each place that would hold it
+/// there is looked up by its whole key; by a part of one, every turn of every
+/// handler would read them all.
+#[tokio::test]
+async fn whether_a_handler_is_suspended_is_read_by_whole_keys() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let what_if = edition_stream("tasks", 1, "what-if");
+    let read = crate::statements::suspended("summary", what_if);
+    let plan = plan_of(&database, &read).await;
+    let on_state: Vec<_> = (plan.iter())
+        .filter(|step| step.contains("runtime_state"))
+        .collect();
+    let whole = "(kind=? AND domain=? AND edition=? AND root=? AND component=?)";
+    assert!(!on_state.is_empty(), "{plan:?}");
+    for step in on_state {
+        let by_key = step.starts_with("SEARCH ") && step.ends_with(whole);
+        assert!(by_key, "{step} (plan {plan:?})");
+    }
+}
+
 // ------------------------------------------------- opening, by those who read
 
 /// What a reader that answers empty for a store never written does: `list`
