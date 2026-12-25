@@ -403,6 +403,27 @@ async fn a_read_that_names_an_edition_is_refused() {
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
+/// A purge that names an edition is refused, whether this build can purge or
+/// not: nothing of a trial is there to remove, and "0 removed" would say it is
+/// gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_that_names_an_edition_is_refused() {
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, nothing).await.expect("the app runs");
+    let edition = "what-if".to_string();
+    let stream = Cover {
+        edition: Some(edition.clone()),
+        ..player()
+    };
+    let unknown = angzarr_embedded::Malformed::UnknownEdition { edition };
+    assert_eq!(
+        app.purge(&stream, 0, &sampled(1)).await,
+        Err(Failure::Kernel(KernelError::Malformed(unknown)))
+    );
+    app.shutdown(std::time::Duration::ZERO).await;
+}
+
 /// The App is shared by every task that sends it commands, and by the
 /// host's listener: `Send + Sync`, and `'static`.
 #[test]

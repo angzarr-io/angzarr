@@ -251,6 +251,10 @@ async fn a_call_that_names_no_letter_changes_nothing_and_says_so() {
         aggregate: String::new(),
         ..account()
     };
+    let trial = Cover {
+        edition: Some("what-if".to_string()),
+        ..account()
+    };
     let invalid = "ANGZARR_REASON_DEAD_LETTER_QUERY_INVALID";
     let missing = "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND";
     let cases = [
@@ -266,6 +270,12 @@ async fn a_call_that_names_no_letter_changes_nothing_and_says_so() {
             Code::InvalidArgument,
             invalid,
             ("field", "stream"),
+        ),
+        (
+            Some(Which::Stream(trial)),
+            Code::InvalidArgument,
+            invalid,
+            ("field", "stream.edition"),
         ),
         (Some(Which::Id(99)), Code::NotFound, missing, ("id", "99")),
         (Some(Which::Id(0)), Code::NotFound, missing, ("id", "0")),
@@ -376,17 +386,22 @@ async fn a_page_that_cannot_be_is_refused() {
         root: None,
         ..account()
     };
+    let trial = Cover {
+        edition: Some("what-if".to_string()),
+        ..account()
+    };
     let asks = |field: &str| {
         let mut request = ListDeadLettersRequest::default();
         match field {
             "page_token" => request.page_token = "garbage".to_string(),
             "page_size" => request.page_size = -1,
+            "stream.edition" => request.stream = Some(trial.clone()),
             _ => request.stream = Some(nameless.clone()),
         }
         request
     };
     let store = crate::testing::MemoryStore::new();
-    for field in ["page_token", "page_size", "stream"] {
+    for field in ["page_token", "page_size", "stream", "stream.edition"] {
         let refused = list_dead_letters(&store, &asks(field)).await;
         let refused = refused.expect_err(field);
         assert_eq!(refused.key, "ANGZARR_REASON_DEAD_LETTER_QUERY_INVALID");

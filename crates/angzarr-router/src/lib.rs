@@ -134,6 +134,23 @@ pub(crate) fn unwritten(event: &Any) -> Option<error::CodedError> {
     })
 }
 
+/// Refused if any of `covers` names an edition ([`pb::Cover::unknown_edition`]):
+/// INVALID_ARGUMENT, `angzarr-router-unknown-edition`, before any business code,
+/// which would take a trial for the real thing.
+pub(crate) fn known_edition<'a>(
+    covers: impl IntoIterator<Item = Option<&'a pb::Cover>>,
+) -> Result<(), error::CodedError> {
+    let mut covers = covers.into_iter().flatten();
+    match covers.find_map(pb::Cover::unknown_edition) {
+        Some(edition) => Err(error::CodedError::new(
+            error::Code::InvalidArgument,
+            concat!(env!("CARGO_PKG_NAME"), "-unknown-edition"),
+            [("edition".to_string(), edition.to_string())],
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Decodes the payload `any`, a `kind`, as the message `M`: bytes that do
 /// not decode are ANGZARR_REASON_PAYLOAD_UNDECODABLE naming `kind`, the
 /// Any's type URL and `M` as `message_type`

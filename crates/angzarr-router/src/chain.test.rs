@@ -20,7 +20,6 @@ use crate::policy::{self, PolicyDispatch};
 use crate::test_support::*;
 
 const INSTANCE: u8 = 7;
-const EDITION: &str = "what-if";
 
 fn wallet() -> AggregateDispatch<TestState> {
     AggregateDispatch::new("wallet", "wallet", fresh_rebuilder()).on_command(
@@ -81,9 +80,8 @@ fn buyin_wallet() -> PolicyDispatch {
 }
 
 /// The output as the policy's coordinator sends it to Handle: to its
-/// destination's stream in the trigger's edition, with the identity it
-/// derives, produced by the trigger event its output names.
-fn sent(output: &cpb::Output, edition: Option<&str>, trigger: &pb::Cover) -> cpb::HandleRequest {
+/// destination's stream, with the identity it derives, produced by the trigger event its output names.
+fn sent(output: &cpb::Output, trigger: &pb::Cover) -> cpb::HandleRequest {
     let Some(cpb::output::Body::Command(payload)) = output.body.clone() else {
         panic!("a command");
     };
@@ -92,7 +90,7 @@ fn sent(output: &cpb::Output, edition: Option<&str>, trigger: &pb::Cover) -> cpb
             cover: Some(pb::Cover {
                 aggregate: "wallet".to_string(),
                 root: output.cover.as_ref().and_then(|c| c.root.clone()),
-                edition: edition.map(str::to_string),
+                edition: None,
             }),
             page: Some(pb::CommandPage {
                 payload: Some(payload),
@@ -120,11 +118,11 @@ fn produced(trigger: &pb::Cover, output: &cpb::Output) -> pb::Produced {
     }
 }
 
-/// Runs the chain from StartBuyIn (in `edition`) to the buy-in's answer to
+/// Runs the chain from StartBuyIn to the buy-in's answer to
 /// the refusal, and returns the event it records.
-fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
+fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
     let buyin_aggregate = buyin();
-    let instance = stream("buyin", edition, INSTANCE);
+    let instance = stream("buyin", None, INSTANCE);
 
     // 1. The buy-in starts: a client's StartBuyIn to a new instance.
     let mut start = command_for(any_of(&StartBuyIn { amount: 150 }));
@@ -151,7 +149,7 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
         .outputs;
     assert_eq!(outputs.len(), 2, "one per started event");
     assert_eq!(outputs[1].cause, Some(pb::Sequence::at(1)));
-    let delivery = sent(&outputs[1], edition, &instance);
+    let delivery = sent(&outputs[1], &instance);
 
     // 3. The wallet refuses: an OK
     //    answer in its refused arm.
@@ -216,19 +214,5 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
 // and the policy's one callback turns it into the source's domestic fact.
 #[test]
 fn a_refusal_is_translated_for_the_policies_source_in_process() {
-    assert_eq!(
-        run(buyin_wallet(), None),
-        any_of(&BuyInFailed { requested: 100 })
-    );
-}
-
-// The same chain in an edition: the policy's command stays in its trigger's
-// edition (the runtime addresses it), and the refusal fact returns to the
-// buy-in's stream in the edition.
-#[test]
-fn the_refusal_path_stays_in_its_edition() {
-    assert_eq!(
-        run(buyin_wallet(), Some(EDITION)),
-        any_of(&BuyInFailed { requested: 100 })
-    );
+    assert_eq!(run(buyin_wallet()), any_of(&BuyInFailed { requested: 100 }));
 }

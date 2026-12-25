@@ -6,8 +6,9 @@
 //! writes around it, and admits the input first.
 //!
 //! The router never sees a meta-event and has no edition-lifecycle outcome
-//! (owner ruling, 2026-10-28): refusing an input that names an edition, and
-//! purging, are the runtime's, decided before it calls the router.
+//! (owner ruling, 2026-10-28): purging is the runtime's. The runtime refuses an
+//! input that names an edition before it calls the router, and the router
+//! refuses it as well (ruling 417), whoever called it.
 //!
 //! `CommandHandlerService` has two verbs (decision 14.121): `Handle` runs
 //! a command handler and `Record` a fact handler, the payload's type URL
@@ -369,6 +370,7 @@ impl<S> AggregateDispatch<S> {
     /// the typed refusal. Either carries the rules version. Every outcome
     /// with no business answer is the error, a bug.
     pub fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        crate::known_edition([req.command.as_ref().and_then(|b| b.cover.as_ref())])?;
         let unsent = Any::default();
         let payload = req
             .command
@@ -396,6 +398,7 @@ impl<S> AggregateDispatch<S> {
     /// fact's handling fails only with a bug, so a refused fact cannot be
     /// expressed.
     pub fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        crate::known_edition([req.fact.as_ref().and_then(|b| b.cover.as_ref())])?;
         let unsent = Any::default();
         let payload = req
             .fact

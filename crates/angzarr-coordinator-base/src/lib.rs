@@ -23,7 +23,7 @@
 //! - [`rules`]: the pipeline's rules, pure functions every runtime judges
 //!   by (a command's conflict mode against its stream's head and window,
 //!   the race and window caps, an answer's checks against its component's
-//!   declarations, an unknown edition), a failed one a spec reason key
+//!   declarations), a failed one a spec reason key
 //!   and its args.
 
 mod answered;

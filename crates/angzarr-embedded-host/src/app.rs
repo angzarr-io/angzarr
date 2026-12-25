@@ -375,7 +375,8 @@ impl<R: Stores> App<R> {
     /// Purges the stream `cover` names in the store of `key` of the events
     /// after its last tombstone, guarded by the head `expected` the caller
     /// read ([`Kernel::purge`]); its readers are handed the tombstone, as
-    /// any event. The purge an embedder makes, never [`Purge::purge`] on
+    /// any event. A cover that names an edition is [`KernelError::Malformed`] in
+    /// every build. The purge an embedder makes, never [`Purge::purge`] on
     /// [`App::stores`]' store, which knows of none of the App's conditions.
     /// Answers how many events were removed.
     pub async fn purge_in(
@@ -388,6 +389,7 @@ impl<R: Stores> App<R> {
     where
         R::Store: angzarr_embedded::Purge,
     {
+        known_edition(cover).map_err(|e| Failure::Kernel(KernelError::Malformed(e)))?;
         self.purge_in_as_built(key, cover, expected, sampled).await
     }
 

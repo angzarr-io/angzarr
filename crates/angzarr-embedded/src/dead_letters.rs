@@ -56,10 +56,14 @@ fn invalid(field: &str) -> CodedError {
     spec_coded(AngzarrReason::DeadLetterQueryInvalid, [field])
 }
 
-/// The stream that the request names.
+/// The stream that the request names, of no edition
+/// ([`Cover::unknown_edition`]).
 fn named(stream: &Cover) -> Result<StreamRef<'_>, CodedError> {
     if stream.aggregate.is_empty() {
         return Err(invalid("stream"));
+    }
+    if stream.unknown_edition().is_some() {
+        return Err(invalid("stream.edition"));
     }
     StreamRef::try_from(stream).map_err(|_| invalid("stream"))
 }

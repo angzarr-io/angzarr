@@ -14,8 +14,6 @@
 //! - [`Declarations`]: what a component's descriptor declares; [`refusal`],
 //!   [`events`] and [`output`]: an answer against them (a typed refusal, the
 //!   events recorded, a policy's output).
-//! - [`unknown_edition`]: the edition a cover names, for which its message is
-//!   refused.
 //!
 //! A rule's failure is a [`Verdict`]: the spec's reason key and its args,
 //! which the runtime answers as its own error under that key. The keys and
@@ -24,7 +22,6 @@
 mod caps;
 mod conflict;
 mod declared;
-mod edition;
 mod verdict;
 
 #[cfg(test)]
@@ -34,5 +31,4 @@ mod support;
 pub use caps::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP};
 pub use conflict::{commuting, distinct, judge, mismatch};
 pub use declared::{events, output, refusal, Declarations};
-pub use edition::unknown_edition;
 pub use verdict::Verdict;

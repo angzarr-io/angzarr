@@ -50,6 +50,8 @@
 //!   suspended its handlers. It is no stream's, so the `end` counts it
 //!   among its `records` alone. An import of one into a store that keeps
 //!   no runtime state is refused, never dropped.
+//! - **No edition is known** (ruling 417): an export writes the name of a row
+//!   that has one, and an import refuses its file.
 //! - **`schema_version`** is the file's one version, [`SCHEMA_VERSION`]: an
 //!   integer that grows with every change of the records' JSON. A file whose
 //!   header says another, or none, is refused before any record is parsed.

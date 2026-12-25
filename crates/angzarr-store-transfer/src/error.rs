@@ -222,6 +222,9 @@ pub enum ImportError {
     Unparsable { line: u64, ext_err_txt: String },
     /// An `Any` whose type the descriptors cannot resolve.
     UnresolvedType { line: u64, type_url: String },
+    /// A row that names an edition, which nobody knows: a trial must not land
+    /// as the real history (ruling 417).
+    UnknownEdition { line: u64, edition: String },
     /// A message the descriptors cannot decode as the build's type: a
     /// field it does not know, a value of the wrong kind.
     Undecodable {
@@ -266,6 +269,7 @@ impl Diagnostic for ImportError {
             ImportError::OtherVersion { .. } => code!("import-other-version"),
             ImportError::Unparsable { .. } => code!("import-unparsable"),
             ImportError::UnresolvedType { .. } => code!("import-unresolved-type"),
+            ImportError::UnknownEdition { .. } => code!("import-unknown-edition"),
             ImportError::Undecodable { .. } => code!("import-undecodable"),
             ImportError::Truncated { .. } => code!("import-truncated"),
             ImportError::CountsDiffer { .. } => code!("import-counts-differ"),
@@ -293,6 +297,10 @@ impl Diagnostic for ImportError {
             ImportError::UnresolvedType { line, type_url } => vec![
                 ("line", Arg::from(*line)),
                 ("type_url", Arg::from(type_url.as_str())),
+            ],
+            ImportError::UnknownEdition { line, edition } => vec![
+                ("line", Arg::from(*line)),
+                ("edition", Arg::from(edition.as_str())),
             ],
             ImportError::Undecodable {
                 line,
@@ -336,6 +344,10 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
         ImportError::Unparsable {
             line: 2,
             ext_err_txt: "unknown field `domian`".to_string(),
+        },
+        ImportError::UnknownEdition {
+            line: 2,
+            edition: "what-if".to_string(),
         },
         ImportError::UnresolvedType {
             line: 2,

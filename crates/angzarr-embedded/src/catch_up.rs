@@ -454,18 +454,24 @@ pub fn catch_up_unopened(
     refused
 }
 
-/// A named stream's cover checked: an aggregate, and a root of 16 bytes.
+/// A named stream's cover checked: an aggregate, a root of 16 bytes, and no
+/// edition ([`Cover::unknown_edition`]).
 fn valid_stream(cover: &Cover) -> Result<(), CatchUpError> {
     if cover.aggregate.is_empty() {
         return Err(CatchUpError::RequestInvalid {
             field: "stream.aggregate",
         });
     }
-    match cover.root.as_ref().map(|root| root.value.len()) {
-        Some(16) => Ok(()),
-        _ => Err(CatchUpError::RequestInvalid {
+    if cover.root.as_ref().map(|root| root.value.len()) != Some(16) {
+        return Err(CatchUpError::RequestInvalid {
             field: "stream.root",
+        });
+    }
+    match cover.unknown_edition() {
+        Some(_) => Err(CatchUpError::RequestInvalid {
+            field: "stream.edition",
         }),
+        None => Ok(()),
     }
 }
 

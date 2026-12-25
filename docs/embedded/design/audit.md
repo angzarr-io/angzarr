@@ -1099,9 +1099,11 @@ compares with the store's listing to find a stream gone) and
 `DeadLetterStore`.
 
 **An edition's name** has its place in every address and store key, and no
-edition exists: an input, a read or a subscription that names one is refused
-as malformed, INVALID_ARGUMENT, before anything is read or recorded
-(rulings 258, 261 to 266). A store reads a stream by its whole key: what it
+edition exists: an input, a read, a subscription, a purge or an operator's call
+that names one is refused as malformed, INVALID_ARGUMENT, before anything is
+read or recorded (rulings 258, 261 to 266, 417), and so is a file to import. The
+router refuses it as well, before any business code, so that no program takes a
+trial for the real thing. A store reads a stream by its whole key: what it
 holds under an edition's name is a stream of its own.
 
 On SQLite (angzarr-store-sqlite) a write is one `BEGIN IMMEDIATE`, begun
