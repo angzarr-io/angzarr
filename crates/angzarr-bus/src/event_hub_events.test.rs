@@ -949,7 +949,8 @@ impl Anything {
 ///
 /// It runs on one thread, so nothing comes in the middle of a step's end: that is
 /// `who_asked_during_the_tries_is_answered_by_them_however_late_he_is_heard` and
-/// `an_event_told_of_as_the_failed_turn_ends_is_let_go_too`.
+/// `an_event_told_of_as_the_failed_turn_ends_is_let_go_too`. Nor does it see a
+/// pause that is missing: it checks what was tried and why, never when.
 #[test]
 fn whatever_happens_every_event_is_given_in_order_and_none_is_lost() {
     for seed in 1..=2_000 {

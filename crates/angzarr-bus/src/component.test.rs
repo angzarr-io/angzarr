@@ -148,6 +148,37 @@ fn an_instance_just_free_takes_a_call_that_is_heard_with_it() {
     assert_eq!(refused.key, AngzarrReason::ComponentBusy.as_str_name());
 }
 
+/// Why: a stream takes one call at a time, so an instance that comes free is of no
+/// use to a call whose stream is taken, or has a call waiting already. Let in
+/// because of that instance, one call more waits than the host allows, and its
+/// caller, told nothing, waits as long as the stream is busy.
+#[test]
+fn an_instance_just_free_makes_no_room_for_a_call_it_cannot_take() {
+    for (streams, taken) in [([1, 1], 0), ([4, 4], 1)] {
+        let (_running, mut rig) = Rig::new(0, 3);
+        let _busy = [1, 2, 3].map(|n| rig.ask(n, u32::from(n)));
+        rig.run();
+        rig.gated.open(2);
+        rig.gated.open(3);
+        let mut call = 3;
+        let calls = streams.map(|stream| {
+            call += 1;
+            rig.client.call(ledger(stream), call, Deadline::NONE)
+        });
+        let calls = calls.map(|mut call| {
+            assert!(poll_once(&mut call).is_pending());
+            rig.pool.spawn_watched(call)
+        });
+        rig.run();
+        let refused = calls.each_ref().map(|call| call.take());
+        let refused = refused.into_iter().flatten().map(|call| {
+            let refused = call.expect_err("no room");
+            assert_eq!(refused.key, AngzarrReason::ComponentBusy.as_str_name());
+        });
+        assert_eq!(refused.count(), 2 - taken, "{streams:?}");
+    }
+}
+
 /// Why: a held stream frees its instance and is tried again with no further
 /// event, call or person: its delay ends on the host's timer. The attempt is
 /// told what it follows, so the step can lengthen the delay.
@@ -328,6 +359,22 @@ fn an_idle_instance_dropped_is_given_nothing_more() {
     let answers = calls.each_ref().map(|call| call.take());
     assert_eq!(answers, [Some(Ok(1)), Some(Ok(2))]);
     assert_eq!(running.lost(), 1);
+}
+
+/// Why: the same where the call is heard with the loss of the instance. Given to
+/// it, the call is answered that the component stopped, while another instance is
+/// free.
+#[test]
+fn a_call_heard_with_the_loss_of_an_idle_instance_goes_to_another() {
+    let (_running, mut rig) = Rig::new(4, 2);
+    rig.run();
+    rig.pool.abort(0);
+    rig.gated.open(1);
+    let mut call = rig.client.call(ledger(1), 1, Deadline::NONE);
+    assert!(poll_once(&mut call).is_pending());
+    let call = rig.pool.spawn_watched(call);
+    rig.run();
+    assert_eq!(call.take(), Some(Ok(1)));
 }
 
 /// Why: a notice has no caller to make it again: the book of an instance
