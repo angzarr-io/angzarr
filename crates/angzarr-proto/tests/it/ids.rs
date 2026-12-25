@@ -260,11 +260,11 @@ fn a_move_and_a_refusal_of_one_command_share_no_id() {
 }
 
 /// Why (reactors.md): a reactor answers a key it knows as it answered before.
-/// Each move of its target is another question, told apart by where the target
-/// was found; the same one asked again is the same key.
+/// A command sent again after a move expects another sequence, and its move is
+/// another question; the same command found stale again is the same key.
 #[test]
-fn a_moves_key_names_the_sequence_its_target_was_found_at() {
-    let key = |at| callback_key(&command(), at, "reminders").unwrap();
+fn a_moves_key_names_the_sequence_its_command_expected() {
+    let key = |expected| callback_key(&command(), expected, "reminders").unwrap();
     let name = "36:873812ef-90f2-55d2-af5f-5382ea3aaacc,9:reminders,5:moved,1:7,";
     assert_eq!(key(Some(7)), v5(name));
     assert_ne!(key(Some(7)), key(Some(8)));
