@@ -179,6 +179,61 @@ fn an_instance_just_free_makes_no_room_for_a_call_it_cannot_take() {
     }
 }
 
+/// What each of `calls` is refused with, made in the one moment in which stream 2's
+/// instance comes free: one call may wait, of two instances the other has stream 1,
+/// and `before` were made before that moment. A stream given with `false` is that of
+/// a caller who leaves in the same moment.
+fn beside_a_freed_instance(before: &[u8], calls: &[(u8, bool)]) -> Vec<bool> {
+    let (_running, mut rig) = Rig::new(1, 2);
+    let _busy = [1, 2].map(|n| rig.ask(n, u32::from(n)));
+    rig.run();
+    let _waits: Vec<_> = before.iter().map(|n| rig.ask(*n, 10)).collect();
+    rig.run();
+    rig.gated.open(2);
+    let mut call = 20;
+    let made = calls.iter().filter_map(|(stream, stays)| {
+        call += 1;
+        let mut call = rig.client.call(ledger(*stream), call, Deadline::NONE);
+        assert!(poll_once(&mut call).is_pending());
+        stays.then_some(call)
+    });
+    let made: Vec<_> = made.collect();
+    let made = made.into_iter().map(|call| rig.pool.spawn_watched(call));
+    let made: Vec<_> = made.collect();
+    rig.run();
+    let refused = made.iter().map(|call| {
+        let refused = call.take()?.expect_err("nothing has ended");
+        assert_eq!(refused.key, AngzarrReason::ComponentBusy.as_str_name());
+        Some(())
+    });
+    refused.map(|refused| refused.is_some()).collect()
+}
+
+/// Why: a call that starts on an instance just free does not wait. Counted as one that
+/// does, it takes the room of a call that has to, which is then told busy though
+/// nothing waits. Nor is a call given more room than there is.
+#[test]
+fn a_call_that_starts_on_an_instance_just_free_takes_no_room_to_wait() {
+    let (stays, leaves) = (true, false);
+    let both = [false, false];
+    assert_eq!(
+        beside_a_freed_instance(&[], &[(1, stays), (3, stays)]),
+        both
+    );
+    assert_eq!(
+        beside_a_freed_instance(&[], &[(3, stays), (1, stays)]),
+        both
+    );
+    let one_waits = beside_a_freed_instance(&[], &[(3, stays), (1, stays), (1, stays)]);
+    assert_eq!(one_waits, [false, false, true]);
+    let two_can_start = beside_a_freed_instance(&[], &[(3, stays), (4, stays), (5, stays)]);
+    assert_eq!(two_can_start, [false, false, true], "one of them does");
+    let waited_for_it = beside_a_freed_instance(&[2], &[(1, stays), (1, stays)]);
+    assert_eq!(waited_for_it, [false, true]);
+    let left = beside_a_freed_instance(&[], &[(3, leaves), (1, stays), (1, stays)]);
+    assert_eq!(left, [false, true]);
+}
+
 /// Why: a held stream frees its instance and is tried again with no further
 /// event, call or person: its delay ends on the host's timer. The attempt is
 /// told what it follows, so the step can lengthen the delay.

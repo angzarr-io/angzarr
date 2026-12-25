@@ -266,6 +266,8 @@ async fn overtaken(
     world.records("stock", 8, 5).await;
     let refused = cover("stock", 6);
     world.desk.answers(&refused, [Does::Refuses]);
+    let broken = std::iter::repeat_with(|| Does::Fails(Code::Internal, "test-broken"));
+    world.desk.answers(&cover("stock", 4), broken.take(9));
     let live = world.started().await;
     world.records("order", 1, 10).await;
     if how == Overtaken::Heard {
@@ -334,6 +336,32 @@ async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
         assert_eq!(world.recorded("stock", 9), [99]);
         assert_eq!(stood, [0, 0], "nothing saved, reactor: {reactor}");
         assert_eq!(logged.of(crate::log::FACT).len(), 1);
+    }
+}
+
+/// Why (ruling 466): a message that fails for good leaves no letter once its event was
+/// deleted, for there is nothing left to put back. The log is then the one place that
+/// says that what the handler answered did not come to its end.
+#[tokio::test(start_paused = true)]
+async fn a_message_that_fails_for_an_event_deleted_meanwhile_is_logged() {
+    for how in [Overtaken::Heard, Overtaken::Unheard] {
+        for reactor in [false, true] {
+            let logged = crate::testing::Logged::new();
+            let _here = tracing::dispatcher::set_default(&logged.dispatch());
+            let answers = || vec![does("stock", 4, 1)];
+            let (world, _) = overtaken((how, reactor), |rule| rule, answers).await;
+            assert_eq!(world.recorded("stock", 4), [0; 0]);
+            let lines = logged.of(crate::log::CONTENTION).into_iter().map(|line| {
+                let field = |name| line.field(name).unwrap_or_default().to_string();
+                ["component", "expected", "actual", "reason", "outcome"].map(field)
+            });
+            let refused = "angzarr-ports-store-position-moved";
+            assert_eq!(
+                lines.collect::<Vec<_>>(),
+                [[POLICY, "0", "1", refused, "covered"]],
+                "{how:?}, reactor: {reactor}"
+            );
+        }
     }
 }
 

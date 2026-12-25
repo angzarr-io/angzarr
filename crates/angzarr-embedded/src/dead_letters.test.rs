@@ -262,6 +262,45 @@ async fn the_event_in_hand_is_handled_though_the_operator_leaves() {
     assert_eq!(acts(&logged), [(said, "not_done: 1".to_string())]);
 }
 
+/// Why (MANAGE-REPLAY-001): one letter's event is handled and what the next letter's
+/// needs is away. The operator has to hear of both: asked for again, the first is not
+/// found, and nobody could tell him that it was handled.
+#[tokio::test(start_paused = true)]
+async fn a_letter_handled_is_told_so_before_what_is_away_for_the_next_letter() {
+    let (_, world, first) = failed_once([bug()]).await;
+    let handlers = world.running().await;
+    open_second(&world).await;
+    handlers.quiet().await;
+    drop(handlers);
+    let letters = world.letters();
+    let second = letters.iter().find(|letter| letter.id != first.id);
+    let second = second.expect("of the second stream").clone();
+
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let _handlers = world.running_over(&store).await;
+    let logged = Logged::new();
+    let call = async {
+        let which = Some(Which::Handler(PROJECTOR.to_string()));
+        let mut asked = world.kernel.put_back(&*world.store, which).await;
+        let asked = asked.as_mut().expect("answered");
+        let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
+        let lost = crate::StoreError::Lost { cause: gone };
+        let faults = std::iter::repeat_n(Fault::Error(lost), 2);
+        store.fail([Fault::Sound].into_iter().chain(faults));
+        assert_eq!(asked.next().await, Some(Ok(handled(&first))));
+        let ended = asked.next().await.expect("why").expect_err("away");
+        assert_eq!(ended.key, "ANGZARR_REASON_STORE_LOST");
+        assert!(asked.next().await.is_none(), "it has ended");
+    };
+    logged.during(call).await;
+    let [(_, outcome)] = &acts(&logged)[..] else {
+        panic!("one line");
+    };
+    let expected = "ANGZARR_REASON_STORE_LOST, handled: 1, not_done: 1";
+    assert_eq!(outcome, expected);
+    assert_eq!(world.letters(), [second], "as it was");
+}
+
 /// Why: a letter that its stream's next event, or another operator, took off
 /// between the listing and its turn is handled, which is what was wanted. Told
 /// that it does not exist, or handed again, either is wrong.
@@ -328,11 +367,15 @@ async fn a_catch_up_that_clears_a_letter_ends_with_its_caller() {
             let lost = crate::StoreError::Lost { cause: gone };
             store.fail([Fault::Sound, Fault::Error(lost)]);
             gate.notify_one();
-            caught.next().await.expect("why").expect_err("away");
+            let ended = caught.next().await.expect("why").expect_err("away");
+            let key = coded_diagnostic::Diagnostic::code(&ended);
+            assert_eq!(key, "ANGZARR_REASON_STORE_LOST");
+            assert_eq!(world.position(PROJECTOR), 1, "what is done stays done");
+            assert_eq!(view.handed(), [0, 1], "it ended at the next one");
+            assert!(caught.next().await.is_none(), "it has ended");
         }
         handlers.quiet().await;
         assert_eq!(world.letters(), []);
-        assert_eq!(view.handed()[0], 0);
         if leaves {
             assert_eq!((view.handed(), world.position(PROJECTOR)), (vec![0], 1));
         }
