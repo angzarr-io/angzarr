@@ -1,6 +1,6 @@
 # High-Level Design: angzarr
 
-This page and the part designs say what angzarr should be, which may differ from what is built. In the part designs, a mark covers the sentence that it ends: `[proposed]` is designed but not yet approved by the owner; `[inferred]` was read out of the code or an earlier decision, and is not confirmed; `[open]` is not decided.
+This page and the part designs say what angzarr should be, which may differ from what is built. In the part designs, a mark covers the sentence that it ends: `[proposed]` is designed but not yet approved by the owner; `[inferred]` was read out of the code or an earlier decision, and is not confirmed; `[open]` is not decided. On every page, *(planned)* marks what is wanted but built later: the section, paragraph, row or words that it stands at.
 
 ## Problem
 
@@ -12,14 +12,14 @@ Few teams work this way, because the plumbing is hard: getting every event to ev
 
 ## Approach
 
-angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
+angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC: Rust now, the others *(planned)*. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
 
 Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. angzarr runs in two ways, and the interfaces are the same gRPC services in both:
 
-- **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts, or some of each, so components in any language can take part. A few such programs may also share one store.
-- **Distributed**: each component has its coordinator in a process of its own, on as many machines as needed.
+- **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts *(planned)*, or some of each, so components in any language can take part. A few such programs may also share one store.
+- **Distributed** *(planned)*: each component has its coordinator in a process of its own, on as many machines as needed.
 
-Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies drives it from a configuration file.
+Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies *(planned)* drives it from a configuration file.
 
 The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 
@@ -49,7 +49,7 @@ What angzarr promises those who build on it:
 
 \* Unless someone deliberately erases it:
 
-- **Sensitive data** that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data, and the unreadable remains are then deleted too; personal data is the leading case, not the only one. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
+- **Sensitive data** *(planned)* that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data, and the unreadable remains are then deleted too; personal data is the leading case, not the only one. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
 - **A whole stream** that is no longer needed or wanted can be deleted, but only in a **delete build**, a build with the feature `delete`: by a person, or by a handler that declares that it sends deletes. In any other build its coordinator sends none.
 - **An edition**, a what-if, is not a record of what happened, and can be deleted in every build.
 
@@ -101,7 +101,7 @@ What a handler failed on goes on the **DLQ**, short for dead letter queue. Each 
 | **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
 | **Policy** | turns an event of its aggregate into commands or facts; remembers nothing | none |
 | **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
-| **Ingester** | turns an outside feed into facts | reads from it; never writes to it |
+| **Ingester** *(planned)* | turns an outside feed into facts | reads from it; never writes to it |
 
 **Nothing outside ever writes to a projector.** The outside world gives commands and facts to an aggregate. The aggregate records them as events, and the projector writes its read model from those events. There is no other way in.
 
@@ -158,15 +158,15 @@ Components pass messages to each other through their coordinators, never directl
 
 The platform makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process, or a broker. NATS is the first broker, and RabbitMQ is next.
-- **The store**: SQLite is the first, and Postgres is next.
+- **The bus**: in process, gRPC to another process *(planned)*, or a broker *(planned)*. NATS is the first broker, and RabbitMQ is next.
+- **The store**: SQLite is the first, and Postgres is next *(planned)*.
 
 Both are interfaces, and what stands behind them can be exchanged. More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
 
-| | Embedded | Distributed |
+| | Embedded | Distributed *(planned)* |
 |---|---|---|
 | Coordinators | all in one program | one process beside each component |
-| Business logic | in the same program, in child processes, or both | in a process of its own for each component |
+| Business logic | in the same program, in child processes *(planned)*, or both | in a process of its own for each component |
 | Calls to business logic | the gRPC service: a direct call inside the program, local gRPC to a child | the gRPC service, over the network |
 | Usual bus | in process | a broker |
 | Usual store | SQLite | Postgres |
@@ -180,12 +180,12 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors) | Business reactions; choosing where their messages go | Delivery, order, retry |
 | **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry; its DLQ, with listing and replay | Carrying bytes; business meaning |
-| **Platform and transports** (in process, gRPC, NATS) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
+| **Platform and transports** (in process, gRPC, NATS *(planned)*) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready *(planned)* | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
-| **Management** | What else an operator does: look, backfill, suspend, delete a stream, and ask for a shred | Anything automatic |
+| **Management** | What else an operator does: look, backfill, suspend *(planned)*, delete a stream, and ask for a shred *(planned)* | Anything automatic |
 | **Editions** (planned; only their name is built in now) | A what-if on changed data: where it diverges, what it changed, what stands in for the outside | Other business logic; accepting its outcome |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
-| **Sealing** | Keeping sensitive values apart from their messages, encrypted for their subject, so that destroying the subject's key erases them | Holding the keys |
+| **Sealing** *(planned)* | Keeping sensitive values apart from their messages, encrypted for their subject, so that destroying the subject's key erases them | Holding the keys |
 | **Scheduler**, for those who want it | Telling an aggregate that a time it asked for is reached | What that means; anything in the core |
 
 ## Key Design Decisions
@@ -194,15 +194,15 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 No start, connection or read lists or replays the store. A start goes on only with the streams that were saved as unfinished. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler was never offered, for instance because a broker had dropped it, may wait for its stream's next event or for a person.
 
 ### A reader reads what is there
-A reader never asks for a read model to be brought up to date. There are two kinds of read model:
+A reader never asks for a read model to be brought up to date. There are two kinds of read model, by who keeps it:
 
-- **Kept**, in files or a database. It is whole after a restart, and can list and search.
-- **Cached**, in memory, for looking up one thing by its cover. A lookup that misses loads that one stream from the event store, and answers as if the data had always been there.
+- **Kept by the projector**, in files or a database of its own. It can list and search.
+- **Kept by angzarr**, for looking up one thing by its cover. A lookup that misses loads that one stream from the event store, and answers as if the data had always been there.
 
 A caller that must see its own write names the projector in its command, and is given the result with the answer. If the projector fails, its error comes instead, and the command stands.
 
 ### A caller may wait for any handler, within one stream
-A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as sent, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
+A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as the handler decided it, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
 
 ### A read model may be in memory, what a reactor knows is durable
 What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. A projector's entry may be kept in memory, or be durable, in the store. The platform chooses, and no business logic changes. In memory is the usual choice early on, and may stay the right one where streams are short, since a miss reads a whole stream. A projector that must list or search keeps its own storage instead.
@@ -212,10 +212,10 @@ What a projector or a reactor knows of one stream is one entry, found by its cov
 ### A reactor is asked before it acts
 After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
 
-### A sensitive value never travels with its message
+### A sensitive value never travels with its message *(planned)*
 The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference. Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
 
-### Shredding destroys a key, and is recorded
+### Shredding destroys a key, and is recorded *(planned)*
 The shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and the key is destroyed at once after. Then nothing can read the subject's values again; they read as erased, and never as a failure. The caller is answered, and waits for nobody else. Being recorded, a shred that a crash cut short goes on by itself. Each coordinator, as it hears of the shred, records a shred event in every stream of its own that held such a value, and deletes the value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away may hear only at the next shred, or when an operator has it caught up.
 
 ### A stream can be ended
@@ -229,7 +229,7 @@ Each aggregate is a domain of its own. A policy and a reactor each follow the ev
 
 A projector may follow several, because it decides nothing and sends no commands. Order holds within each stream; between aggregates none is promised.
 
-Where a component runs has nothing to do with this: it may follow an aggregate from another process.
+Where a component runs has nothing to do with this: it may follow an aggregate from another process *(planned)*.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
@@ -255,13 +255,13 @@ Business logic chooses which aggregate and root a message is for. Everything aft
 An edition begins at one point in each stream, holds only what it changed, and shows everything else as it was at that point. What follows from a change carries the edition's name and stays in it. No real reactor is ever called for it: a stand-in is, or nobody, and the application can supply the answer. A copy of the whole application was the alternative; it holds far more than was changed, and needs a deployment for each question. Now, the edition's name only has its place in every address, and a message that names one is refused, so that no program built today can take a trial for the real thing. The feature follows later, embedded and distributed ([Editions](intent/editions/editions-design.md)).
 
 ### Waiting for a time is an aggregate's work
-angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.
+angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy sets an alarm there or cancels it. A clock outside angzarr's core says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.
 
 ### The platform is in control
 The **platform** is whatever an application runs on: one host, a Kubernetes cluster, or potentially a service such as Cloud Run or Lambda. angzarr meets it through one program, the application's own or the ready-made one, which hands in what the platform offers. As a library, angzarr opens no connections, reads no settings and starts nothing by itself. So a new platform changes that program and what it hands in, never the business logic. What a platform must offer is on the [Platform page](intent/platform/platform-design.md).
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, ingester *(planned)*, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
 
 ## What we give up
 
@@ -269,7 +269,7 @@ Speed first of all: in most arrangements a good part of the time goes into encod
 
 ## Success Metrics
 
-- No start or connection, and no read of a kept read model, gets slower as the store grows.
+- No start or connection, and no read of a saved read model, gets slower as the store grows.
 - Every moving part in the code traces to a rule, and every rule to these documents. One that does not is removed.
 - The code gets dramatically smaller.
 

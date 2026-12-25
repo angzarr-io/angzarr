@@ -9,8 +9,8 @@ A handler responds to events. This part covers the three kinds: what each is ask
 
 It does **not** decide which events a handler is given, their order, or what follows a failure (Bus), whether a command is
 accepted (Aggregates), or what a person may do (Management). The words stand in the [high-level
-design](../../high-level-design.md). The rules are in the feature files, as `@HANDLER-...`. What `[proposed]`, `[open]` and
-`[inferred]` mean stands there too.
+design](../../high-level-design.md). The rules are in the feature files, as `@HANDLER-...`. What `[proposed]`, `[open]`, `[inferred]`
+and *(planned)* mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -92,7 +92,7 @@ every policy that feeds it can work out from its own source stream, such as the 
 but a delete carries that of its own request, so it does not lead there. A refused command comes back to the policy that sent it, which may tell the aggregate with a fact. So may a policy that
 is told of a delete, an end or a shred. An alarm reaches the aggregate as a fact.
 
-**Wrapped events** (designed, not built). Many a policy on the way in would only pass the event on. angzarr can supply that
+**Wrapped events** *(planned)*. Many a policy on the way in would only pass the event on. angzarr can supply that
 policy. When an integration aggregate has a fact handler for another aggregate's event, its coordinator follows that
 aggregate, wraps each such event as a fact, and gives it to its own aggregate.
 
@@ -166,14 +166,14 @@ for messages already taken.
 
 **Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It goes
 last: it is saved together with the position, and sent when every other message of the answer has been dealt with, after a
-crash too `[proposed]`. It states no sequence, and the logic is not told what became of it. *No such stream* and *deleted
+crash too. It states no sequence, and the logic is not told what became of it. *No such stream* and *deleted
 before* count as done. A build that cannot delete does not send it, and logs that; if only the target's build cannot, that
 leaves a dead letter `[proposed]`, which stays until a build that can delete has done it (Bus, *The DLQ*).
 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
 Nothing is cleared.
 
-**Given a shred.** Destroying the key does not reach copies that a handler made in the clear. So the shred event, which
+**Given a shred** *(planned)*. Destroying the key does not reach copies that a handler made in the clear. So the shred event, which
 names the subject by its id, is given in order to every handler of a stream that held such a value (Sealing). The handler
 erases its copies, those in its entry included. In what angzarr keeps for it, only that subject's values change: they read
 as erased. If the events it follows hold sensitive fields and its author wrote nothing for a shred, it fails with
@@ -190,15 +190,15 @@ connects again, if the saved list or a broker holds the stream for it, or else w
 | angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
 | What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a process manager, a saga) | Such a kind sends on a decision that is not saved yet; after a crash or a failure it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
-| Wrapped events are a policy, run by the coordinator of the aggregate that is fed | A way into the aggregate of their own | Order, tries, dead letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
+| Wrapped events are a policy, run by the coordinator of the aggregate that is fed *(planned)* | A way into the aggregate of their own | Order, tries, dead letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
-| A handler's delete goes last, a policy's of its own stream too `[proposed]` | Send it with the other messages | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
+| A handler's delete goes last, a policy's of its own stream too | Send it with the other messages | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
 | A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |
 
 ## Relies on
 - **Bus**: *What the handler is given*, for the start time; order, failures, waiting callers and a handler asked again: BUS-STUCK-001, -002, BUS-CALL-001, -002.
 - **Aggregates**: *Repeats and conflicts*, for a message's id; *Ended and deleted streams*, AGG-DELETE-001.
 - **Store**: *Writing*, for the position and the entry; *Deleting a stream*, STORE-DELETE-001.
-- **Management**: *Acting*, for backfill, suspend and the alias.
+- **Management**: *Acting*, for backfill, suspend *(planned)* and the alias.
 - **Code generation**: *What is made from it*, for the calls each kind must answer.
 - **Sealing**: *The shred*, SEAL-SHRED-002.

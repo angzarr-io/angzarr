@@ -10,7 +10,7 @@ The bus brings recorded events to the handlers that want them. One handler gets 
 other; different streams run side by side. The bus decides what a handler is given, in what order, and what happens
 when it fails. Commands and facts do not travel by the bus: they go by a gRPC call to their target's coordinator.
 The words, and what a transient and a permanent failure are, stand in the [high-level design](../../high-level-design.md). The
-rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
+rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
 ## More words
 
@@ -68,7 +68,7 @@ for the caller next (below).
 
 ### What the handler is given
 **The types it lists**, of the aggregates it follows. An event of another type is passed over: the position moves on
-without a call `[proposed]`. angzarr's own events are always given: a stream was deleted, a stream has ended, a subject
+without a call. angzarr's own events are always given: a stream was deleted, a stream has ended, a subject
 was shredded. What happens if the author wrote nothing for one, Code generation says.
 
 **From where.** A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins
@@ -86,7 +86,7 @@ only if nothing is at work on the stream, the position is directly before the ev
 cases need care:
 - The stream may have been deleted meanwhile. In the same store, the read of the position shows it. A handler
   elsewhere may still be given the event, and then the delete.
-- A broker may bring an event in an old form, whose type the handler does not list. The store's copy is looked at
+- A broker *(planned)* may bring an event in an old form, whose type the handler does not list. The store's copy is looked at
   before such an event is passed over.
 
 ### When it fails
@@ -117,7 +117,7 @@ event that led to it is the dead letter, not the message. The whole event is giv
 anew. A message that its target recorded before is recognised by its id.
 
 **When nothing could be given.** If something is away that the bus itself needs, no event has failed. The streams
-wait, there is an alert for each failed try to connect, nothing goes on the DLQ, and the work goes on by itself when it
+wait, after a few quick tries there is an alert for each failed try to connect, nothing goes on the DLQ, and the work goes on by itself when it
 is back `[proposed]`. A broker is told "again later". What counts as away:
 - the handler's own store, also if the database says that its file is damaged, or its business logic; for what
   sends to a broker, the broker. Then everything waits.
@@ -140,9 +140,11 @@ start tries again, from the saved list.
 
 Logic that may hang, or bring its process down, belongs in a child process.
 
-**Suspended.** An operator can stop a handler on one stream, or on all streams of one aggregate. The suspension holds
+**Suspended** *(planned)*. An operator can stop a handler on one stream, or on all streams of one aggregate. The suspension holds
 from the moment it is saved. Nothing is given or replayed there. The operator's answer names
-calls that may still be running when the platform's time is up `[proposed]`. The resume finds which streams are behind
+calls that may still be running when the platform's time is up `[proposed]`.
+
+**Resumed.** An operator's resume finds which streams are behind
 and brings them up to date, those with a dead letter too `[proposed]`.
 
 **Taken down by its own failures** (BUS-STUCK-006). When 128 streams of one handler are stopped now, each by a permanent
@@ -187,7 +189,7 @@ failure never is. The bus looks for such dead letters from time to time, on the 
 
 **Two measurements** for each handler: how many dead letters it has, and how old the oldest is (Management).
 
-**Behind a broker**, the DLQ is the broker's, and is managed with the broker's own tools; angzarr builds nothing around it.
+**Behind a broker** *(planned)*, the DLQ is the broker's, and is managed with the broker's own tools; angzarr builds nothing around it.
 How the order in a stream, and the answer "done" (*Transports*), go together with a broker's DLQ is `[open]`.
 
 **A known gap.** A dead letter whose handler no longer exists can never be handled. Unless its stream is deleted, it
@@ -218,7 +220,7 @@ also saves the stream's name for each handler. Both are saved or neither. The na
 the position or saves the dead letter, unless a later event was recorded meanwhile. So a stop and a crash leave the same
 behind, and nothing is lost by either.
 
-| | A handler in process | A handler over gRPC | What sends to a broker |
+| | A handler in process | A handler over gRPC *(planned)* | What sends to a broker *(planned)* |
 |---|---|---|---|
 | Added to each write of events | One small row for each handler | The same | One row |
 | Removed | With the position | By one small write, when the handler's coordinator says up to which sequence it is done | With its position |
@@ -250,20 +252,20 @@ It waits for the stream's next event, or for an operator. After a delete there i
 ## Transports
 
 A transport carries events, turns them to and from bytes, keeps no positions and decides nothing. If its connection
-breaks, it connects again until it succeeds. After a few quick tries every failed one raises an alert, a refused
-credential included `[proposed]`.
+breaks, it connects again until it succeeds, whatever the cause, a refused credential included. After a few quick tries
+every failed one raises an alert `[proposed]`.
 
-| | The in-process bus | A broker: NATS |
+| | The in-process bus | A broker: NATS *(planned)* |
 |---|---|---|
-| Who uses it | A handler beside the store; or one in another process, over a gRPC connection | Handlers in other processes |
+| Who uses it | A handler beside the store; or one in another process, over a gRPC connection *(planned)* | Handlers in other processes |
 | How a handler hears | Each commit names its stream; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the platform |
 | Events a handler missed while away | Given when it connects again, unless the saving of the list is turned off | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
-**A broker must be durable:** it keeps an event for each handler until that handler's coordinator says "done",
+**A broker must be durable** *(planned)*: it keeps an event for each handler until that handler's coordinator says "done",
 within the limits of age and amount that the platform sets. NATS is the first, and RabbitMQ is next; others are added
 as they are needed, and each passes the same shared tests.
 
-**When a broker is told "done".** "Done" means that the bus is now responsible: the event is handled, a dead letter is
+**When a broker is told "done"** *(planned)*. "Done" means that the bus is now responsible: the event is handled, a dead letter is
 saved for its stream, or the handler is suspended there. Otherwise the answer is "again later". There is one exception. A
 copy too damaged to say which stream it is of is "done", with an alert, since bringing it again would not mend it.
 
@@ -293,11 +295,11 @@ fails for good goes on the DLQ, and is sent again when it is put back.
 | A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an outbox) | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile, or a refused command that is accepted the second time, leaves both messages standing; and a target that is away holds the whole source stream. |
 | The unfinished list is saved with every write, unless the platform turns that off | Save it only at an orderly stop; save it only if the platform asks | Work goes on after a crash by itself, and one way serves a stop and a crash. The cost: a small row for each handler in every write. With the saving off, an orderly stop loses the list too. |
 | The name is saved in the event's own write `[proposed]` | Save it before, in any storage | No crash falls between the two. Only the event store can hold it. |
-| A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits on the saved list. |
+| A handler in another process may do without a broker *(planned)* | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits on the saved list. |
 | A resume looks for what is behind `[proposed]` | Go by the saved list | It works also where the list is not saved. The resume of a whole aggregate compares every stream of it, once. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Read the store from the position | Sort arriving events in memory; a cache of decoded events | One way covers gaps, repeats and order. Each handler that is behind reads and decodes for itself. |
-| Pass over a type the handler does not list `[proposed]` | Give every event | Logic need not answer for what it does not follow. A release that lists more types is given them only from its position on. |
+| Pass over a type the handler does not list | Give every event | Logic need not answer for what it does not follow. A release that lists more types is given them only from its position on. |
 | In the application's own process, no second call while the first runs | Try again beside it; allow logic only in children | Two calls would overlap. A call that never ends holds its thread until a restart. |
 | A caller goes first | A fair queue | The caller sees his own write soon. A program that calls without pause can starve other streams. |
 

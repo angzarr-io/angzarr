@@ -9,8 +9,8 @@ An aggregate decides. It is given a command, and records events or refuses; or i
 This part covers everything from the arrival of a command or fact at the aggregate's coordinator to the answer. It
 does **not** decide who hears of the events (the bus), what a handler does with a refusal (Handlers), how bytes are
 kept or removed (Store), or who may send a command (the platform). The words stand in the [high-level
-design](../../high-level-design.md). The rules are in the feature files, as `@AGG-...`. What `[proposed]`, `[open]`
-and `[inferred]` mean stands there too.
+design](../../high-level-design.md). The rules are in the feature files, as `@AGG-...`. What `[proposed]`, `[open]`,
+`[inferred]` and *(planned)* mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -88,7 +88,7 @@ coordinator makes it, so all languages agree `[proposed]`. The parts must tell a
 if a price change is known by the new price alone, a later return to an earlier price is taken for a repeat, and lost.
 
 **A client's command without an id** is refused as malformed, before anything is stored, with an error that says why. So
-is a fact with neither an id nor marked fields that hold something `[proposed]`.
+is a fact with neither an id nor marked fields that hold something.
 
 **A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a command may state the
 expected sequence. A number ahead of the stream is always a sequence error. For an outdated command, its type says what
@@ -144,7 +144,7 @@ behalf.
 - **Cut short**, a call records nothing if its write had not begun; a write that has begun is finished.
 - **Logic that crashes or hangs** is a transient. While a hanging call still runs in the application's own process, no
   second call is started for its stream, and the sender is told to try again `[proposed]`.
-- **A shredded subject.** A command whose events need a new value encrypted for one, or a fact that does, gets
+- **A shredded subject** *(planned)*. A command whose events need a new value encrypted for one, or a fact that does, gets
   angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal `[proposed]`.
   For a handler's fact it is a failure of the event that led to it (Sealing).
 - **A handler's message** has nobody waiting. The event that led to it goes on the DLQ of its sender: at a permanent failure at once, at a
@@ -158,13 +158,13 @@ still recorded in it, but it takes no new command or fact.
 declares it. Its events are removed, in a delete build only. The business logic is not asked. The call may name handlers
 to wait for, as for an end, and state the expected sequence, since a program that prunes chose the stream
 by what it saw. The answer `[proposed]` is one of these: *deleted*, by this call or an earlier one, with what each named
-handler answered (what may be left elsewhere, or for a while in the file: Store); *no such stream* or *moved on*, and nothing was changed;
-or *not enabled in this build*.
+handler answered (what may be left elsewhere, or for a while in the file: Store); or *no such stream* or *moved on*, and nothing was changed.
+A build that cannot delete answers with an error.
 
 **Afterwards** every new command and fact gets an error that says which of the two happened, before the business logic.
 What is over never begins again by accident; a new life is a new root. The handlers are told (Bus).
 
-## A cover as text
+## A cover as text *(planned)*
 Between components a cover is a message. Wherever a string is wanted, it has one text form, by the URI standard, RFC
 3986. One function in each language's library writes and reads it.
 

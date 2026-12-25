@@ -11,7 +11,7 @@ everything between the two, a typed client for callers, and a new project to sta
 It does **not** decide what happens to a message when the component runs (Aggregates, Handlers, Bus), how a component
 joins a running system (Platform), or how sensitive data is encrypted (Sealing). Nothing it makes holds a rule of
 angzarr's. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files,
-as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
+as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -28,7 +28,7 @@ as `@GEN-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there to
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
 | **An event** | the one aggregate that records it | the aggregate a handler follows is worked out from it |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
-| **A field** | that it names the message's stream; that it holds a sensitive value; in a fact, that it is part of the id | generated code can then address, and seal, the message |
+| **A field** | that it names the message's stream; that it holds a sensitive value *(planned)*; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
 An event says nothing about who follows it, so a reaction is added without touching the aggregate. Everything that can
 be worked out is worked out, and cannot be stated as well: two statements of one thing can disagree. The aggregates that
@@ -69,7 +69,7 @@ declared for that handler. A fact's function has no way to refuse.
   checks every answer in any case.
 
 **A shred, a delete and an end** reach every handler of the stream. Where an event that a handler follows holds a marked
-field, its generated interface has a function for the shred, which fails with "unimplemented" until the author writes
+field, its generated interface has a function for the shred *(planned)*, which fails with "unimplemented" until the author writes
 it. The project builds, and the first shred leaves a dead letter and an alert. This default is generated code, not a starter
 file, so it is there too when a marked field comes later. A delete, an end, and a shred where no followed event holds a
 marked field are passed over if nothing is written for them `[proposed]`.
@@ -105,17 +105,17 @@ may state a sequence for a command. A command's answer is accepted, with its eve
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
 error.
 
-**Sensitive values.** In the generated code a marked field is a `Sealed`, whose shape is Sealing's. One is made only
+**Sensitive values** *(planned)*. In the generated code a marked field is a `Sealed`, whose shape is Sealing's. One is made only
 from the value and its subject's id together, and the id has a type of its own. So logic or a caller that names no
 subject does not build, or, in a language not checked before it runs, is refused by the coordinator.
 
-**The marks go into the description**, for every message that the component takes, records, sends or has kept for it: by
+**The marks go into the description** *(planned)*, for every message that the component takes, records, sends or has kept for it: by
 the field's number, and for a field inside another message by the path of numbers down to it `[proposed]`. From these
 the coordinator finds a marked field that was filled in directly, also when the logic was written without the generator
 but hands over the generated description. A message inside a field that may hold any type is not covered, since nothing
 tells of its mark.
 
-A mark is refused on a root, on anything below a map's value, inside another marked value, in a refusal, and in a type
+A mark *(planned)* is refused on a root, on anything below a map's value, inside another marked value, in a refusal, and in a type
 that contains itself, which has no such path. Generation cannot see the past, so it is the author who keeps marks off
 types that were ever released. A full marked field met in an old event is a permanent failure, by a name of its own.
 
@@ -131,7 +131,7 @@ The check looks at all the definitions of one generation, before anything is wri
 the mistake, by the same stable name that a platform uses when it meets that mistake at a start. What only the whole
 application shows, such as one name used by two separately built components, is the platform's to find.
 
-A declaration that works, but is seldom meant, is generated with a warning: a command that can never be refused (is it a
+A declaration that works, but is seldom meant, is generated with a warning *(planned)*: a command that can never be refused (is it a
 fact?), a ring of handlers that feed each other, or an aggregate that takes and records nothing. A ring may be meant, as
 in a game, so it is no error.
 
@@ -139,12 +139,12 @@ in a game, so it is no error.
 It is small: only what is the same in every generated file, or what a caller of any aggregate needs.
 
 - **It computes a root** from an aggregate and a business key.
-- **It writes a cover, or an event, as text, and reads it back**, with one function that refuses any other spelling.
-- **It reads a failed call**: what went wrong, by its stable name, whether sending the same message again may help, and
+- **It writes a cover, or an event, as text, and reads it back** *(planned)*, with one function that refuses any other spelling.
+- **It reads a failed call** *(planned)*: what went wrong, by its stable name, whether sending the same message again may help, and
   whether it may have been recorded.
-- **It holds the type `Sealed`.**
+- **It holds the type `Sealed`.** *(planned)*
 
-**What the caller hands it** is a connection, set up as the caller likes. The library
+**What the caller hands it** *(planned)* is a connection, set up as the caller likes. The library
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
 **An id is never random**, and the library makes none. For a command it is a required argument. So it is for a fact,
@@ -157,6 +157,8 @@ Reading events back needs no library: that is a plain gRPC service. Business log
 so its tests need no helpers.
 
 ## Languages
+Every language but Rust is *(planned)*.
+
 The generator is one program, in Rust, with one reading of the declarations and one output for each language. Rust and
 Python come first, as the proof that angzarr works across languages; others follow, such as C++, C#, Go, Java and
 TypeScript. So no rule leans on what only one language can do. Where the rules tell languages apart, they ask only
@@ -173,7 +175,7 @@ version** covers it all, so one number means one contract in every language `[pr
 `[open]`: how the generator reaches an author without Rust, and under which name Python imports angzarr's own messages,
 whose first folder, `io`, is Python's own.
 
-## A new project
+## A new project *(planned)*
 One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and, in Rust,
 a small program that starts. A project in another language gets instead the program that serves its components, and the
 file that sets up the program angzarr supplies. It has no Rust in it. The project names the version of the generator that
@@ -191,14 +193,14 @@ or the start, says is missing.
 | The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
-| A sensitive field keeps its own type, and is marked | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
+| A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
 | A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all `[proposed]` | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
-| An unwritten shred fails when it is first needed | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
+| An unwritten shred fails when it is first needed *(planned)* | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
 | An unwritten delete or end is passed over `[proposed]` | It fails too | Most handlers have nothing to do then. The cost: one that should have acted says nothing. |
-| Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
-| Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
+| Another language's project gets a file for the supplied program *(planned)* | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
+| Starter files are written once, by a command *(planned)* | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
 | The application's build injects its version | angzarr works one out as a hash of the source code | It is the version that people know, and says which build ran. The cost: a build that does not raise it keeps snapshots that may be wrong. |
 
 ## Relies on

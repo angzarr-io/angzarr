@@ -1,6 +1,6 @@
 # What we give up
 
-Every choice in the [high-level design](high-level-design.md) costs something. This page says what, in one place, so that whoever considers angzarr can tell early whether it fits. The reasons, and what we chose instead, are in the parts that are named.
+Every choice in the [high-level design](high-level-design.md) costs something. This page says what, in one place, so that whoever considers angzarr can tell early whether it fits. The reasons, and what we chose instead, are in the parts that are named. What *(planned)* means stands in the high-level design.
 
 ## Speed
 **angzarr is not built to be the fastest.** Messages are Protocol Buffers, encoded and decoded by a fast library (`prost` in Rust). Even so, in most arrangements a good part of the time goes into encoding, decoding and the network, and not into business logic. That is the price of logic in any language, and of parts that can be moved without being rewritten.
@@ -8,14 +8,14 @@ Every choice in the [high-level design](high-level-design.md) costs something. T
 | Arrangement | What one command pays, besides the logic |
 |---|---|
 | Rust logic inside the program | One write to the store. The event is encoded once, to be stored; between components it is handed over as it is. |
-| Logic in a child process | Also a local gRPC call: the message, the state and the answer are each encoded and decoded. |
-| Distributed | Also the network between the caller, the coordinator, its logic and the database; then a broker, and the same again for each handler. |
+| Logic in a child process *(planned)* | Also a local gRPC call: the message, the state and the answer are each encoded and decoded. |
+| Distributed *(planned)* | Also the network between the caller, the coordinator, its logic and the database; then a broker, and the same again for each handler. |
 
 - **A call carries the state.** Business logic remembers nothing between calls, so each call brings the last snapshot and every event since, and the answer brings the state back. A large state, or a long run of events without a snapshot, is costly in every call. Logic that remembers nothing can be restarted or replaced at any moment.
 - **Each accepted command waits for the disk**, or for the database to say that it is safe. Its write also notes, for each handler, that the stream is to be looked at, unless the platform turns that off.
 - **One stream does one thing at a time.** Many streams run side by side, but one busy stream is as fast as its commands one after another. A stream that everybody writes to is a design to avoid.
 - **The first read after a release is slow**, since snapshots of another version are not used: each stream is read whole, once (Aggregates).
-- **A sensitive value** costs a call to fetch it wherever it is not already at hand, and one to the key store (Sealing).
+- **A sensitive value** *(planned)* costs a call to fetch it wherever it is not already at hand, and one to the key store (Sealing).
 
 What helps: Rust logic in the program, small states, short streams, and few hops. Numbers belong here once they are measured; none are promised.
 
@@ -33,8 +33,8 @@ What helps: Rust logic in the program, small states, short streams, and few hops
 - **Thinking in events takes learning.** For an application that only keeps the latest value of things, an ordinary database is less work.
 - **A past mistake stays in the record.** It is corrected by a later event, and old kinds of event have to be understood for ever, with the help of upcasters.
 - **A question needs a read model.** Nobody can query the events for "all open orders"; a projector has to build that list first.
-- **More is written down**: a type for each message, and for each its aggregate and its refusals; and every caller has to give an id.
-- **More runs when distributed**: a coordinator beside each component, a broker and a database, each to be watched.
+- **More is written down**: a type for each message, and for each its aggregate and its refusals; and an id for each command, and for each fact that is not known by its own fields.
+- **More runs when distributed** *(planned)*: a coordinator beside each component, a broker and a database, each to be watched.
 
 ## Reach
 - **A coordinator has to keep running**, so a platform that stops a process between calls does not fit (Platform).

@@ -7,7 +7,7 @@ prefix: STORE
 ## Purpose
 The store keeps what angzarr must not lose: the events, and separately what each handler has done and kept. It does **not** decide on a command
 (Aggregates), deliver or retry (the bus), or hold keys (Sealing). The common words stand in the [high-level design](../../high-level-design.md). The
-rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
+rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -27,10 +27,11 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]` and
 | **Unsent deletes** | a handler that sends a delete | their target answers |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on, and each handler's delete that could not be done | it is handled, or its stream is deleted |
 | **Unfinished list** | each handler: the streams it has still to look at, with the last sequence of each | see *Writing* |
-| **Sensitive values**, encrypted, and an index of where each subject's are | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
+| **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions, aliases** | what an operator set, and the bus's own suspensions | an operator changes it |
 
-**One snapshot.** An older one never replaces a newer. A question about the past reads from the first event.
+**One snapshot.** An older one never replaces a newer. A question about the past may begin with the
+snapshot if that is old enough, and else reads from the first event `[proposed]`.
 
 **Where a handler's records are.** They are in the store of its own coordinator, which need not be the one with the events. So they are kept as given,
 and never compared with the events: a position may name a stream that this store has never seen. The cost: an older copy that is put back without them
@@ -51,10 +52,10 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | An aggregate decides | Its events, their sensitive values and index entries, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its position; its entry, if durable; a delete that it sends. The event's dead letter goes, if there was one |
 | A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event |
-| A handler is about to send a message with a sensitive value | The value. It goes in the write that moves the position past the event that caused the message |
+| A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 | A waiting delete is answered | It goes, and its dead letter with it. If it failed for good, a dead letter is saved, and it stays |
 
-A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted.
+A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted *(planned)*.
 
 **The unfinished list.** The write that records events or deletes a stream also saves the stream's name for each handler, unless the platform turned
 that off. The name goes with the write that saves the position at the end of the stream, or a dead letter; if the handler keeps its records elsewhere, in a
@@ -79,7 +80,7 @@ worked out from what was read: a snapshot may cover the end.
 
 ## Choosing and moving the store
 The platform opens the connections and hands them in. The store is an interface, and others are added as they are needed: SQLite is the first, and
-Postgres is next. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
+Postgres is next *(planned)*. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
 **A driver may keep a cache of its own.** How is up to the driver, and angzarr neither knows nor asks. What the store promises holds with the cache
@@ -90,7 +91,7 @@ what was deleted cannot be read again. The shared tests check a driver as a whol
 gives the same store again: everything in *What is kept*, dead letters with their ids, deleted marks, and each event in the format it was written in.
 - An import into a store that holds anything is refused, since two histories cannot be merged.
 - An export is refused while deletes are unsent, since both stores would send them `[proposed]`. One that failed for good needs an operator first, who has it sent again.
-- Keys are never in an export, so a value whose key was destroyed stays unreadable.
+- Keys are never in an export, so a value whose key was destroyed stays unreadable. *(planned)*
 - A store moves whole, and cannot be split among components on the way `[proposed]`.
 
 **A projector's own tables** never stand in the event store's file, nor among its tables on Postgres, since a long write of the projector would hold
@@ -102,12 +103,12 @@ with an export and an import, or with a fresh store. No code is written to read 
 
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
 format it was written and is read in the present one, at the cost of code for each old format. The platform may supply the means for a backup; without
-them the update goes ahead. An update drops no event, and carries dead letters over. Older releases also saved a note for each handler that could not go
+them the update goes ahead. If a backup that it wants fails, the application does not start, and the store is left as it was `[proposed]`. An update drops no event, and carries dead letters over. Older releases also saved a note for each handler that could not go
 on. The update removes it, since the position shows the same `[proposed]`.
 
 **Who starts the update.** An earlier release may still have the store open. So **every write checks** that the format is the one its program
 found at opening. If it is not, nothing is written, and the program stops and says that it must be restarted. Reads are not checked.
-- *angzarr's own program, on a shared database*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
+- *angzarr's own program, on a shared database* *(planned)*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
   copies go on. An operator stops them and runs the update.
 - *A program that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It should do so if its
   copies share a store, or the others stop at their next write `[proposed]`.
@@ -167,13 +168,13 @@ is already deleted is answered as deleted, in every build. A shred removes no ev
 - its events, its snapshot, and every handler's entry for it;
 - the dead letters about its events, which hold those events;
 - the deletes that its events caused, for whichever stream, and the deletes sent to it, unsent or on the DLQ;
-- the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly.
+- the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly *(planned)*.
 
 A delete that goes this way is never sent. Where there is no stream, nothing is deleted, no mark is left, and the answer says so `[proposed]`: a
 mistyped root must stay usable.
 
-**What stays** is a deleted mark, each handler's position, and suspensions. A handler whose position is before the mark is behind, and has still to be
-told. The write waits for nobody, since one handler that is away would hold it up for ever. Whoever asks may wait for handlers to say that they have
+**What stays** is a deleted mark, each handler's position, suspensions, and the stream's name on the unfinished list of each handler
+that has still to be told. A handler whose position is before the mark is behind. The write waits for nobody, since one handler that is away would hold it up for ever. Whoever asks may wait for handlers to say that they have
 heard. Deleting again changes nothing.
 
 **What stays elsewhere:** events that other streams recorded because of a deleted one, and any message that a handler sends when it is told of the
@@ -192,7 +193,7 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 |---|---|---|
 | Every write checks the store's format | Check only at opening, and leave it to the platform that no old copy runs | An old program can never write its way into newer tables. The cost: one more condition in every write, and an old copy stops when the store is updated. |
 | Refuse a store that notes no format, and the six earliest export formats | Guess the format | Guessing is much code, and may guess wrong. The cost: such a store or backup must first be opened with an older release. |
-| On a shared database, an operator updates | angzarr's own program does it, with a warning; or every change stays readable by the release before | Old copies may still be writing. The cost: a short interruption and a manual step at each release that changes the tables. |
+| On a shared database, an operator updates *(planned)* | angzarr's own program does it, with a warning; or every change stays readable by the release before | Old copies may still be writing. The cost: a short interruption and a manual step at each release that changes the tables. |
 | Deleting needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
 | Deleting takes the deletes that wait for other streams too, those on the DLQ included | Keep them | They came from what had to go. The look before a delete shows them. The cost: they are never sent. |
 
@@ -200,6 +201,6 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
 - **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003).
 - **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
-- **Management**: *Looking* and *Acting* (MANAGE-ANSWER-001), for the look before a delete.
+- **Management**: *Looking*, for the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).
 - **Platform and transports**: *What the platform hands in*, *Start and stop* (PLATFORM-START-001), *Health* (PLATFORM-HEALTH-ASK-001, PLATFORM-HEALTH-READY-001).

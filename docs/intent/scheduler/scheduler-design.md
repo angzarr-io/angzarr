@@ -8,8 +8,8 @@ prefix: SCHED
 The scheduler lets an application wait for a time: "if no payment arrives within 15 minutes, cancel the order". It is
 a **package of ordinary components** that angzarr brings, for whoever wants alarms. angzarr's core and bus know
 nothing of it. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
-the time (the platform). The words stand in the [high-level design](../../high-level-design.md); the rules will be in the
-feature files, as `@SCHED-...`. What `[proposed]`, `[open]` and `[inferred]` mean stands there too.
+the time (the platform). The words stand in the [high-level design](../../high-level-design.md); the rules are in the
+feature files, as `@SCHED-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -59,9 +59,8 @@ flowchart LR
 | `CancelAlarm {target, alarm_id}` | `AlarmCancelled`; if it is not set, no event is recorded |
 | `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired`, if the alarm is still as that event set it; else no event is recorded |
 
-**Setting and cancelling are never refused** `[proposed]`. A missing instant or name, or an unreadable target, is a permanent failure
-of the sender: the event that led to it goes on the DLQ, with an alert. The target is written in the short form, `order/<uuid>`. The long form, with
-`angzarr:` in front, is such a failure too `[proposed]`: it would lead to a second stream for the same target.
+**Setting and cancelling are never refused** `[proposed]`. A missing instant or name, or a target that names no stream, is a
+permanent failure of the sender: the event that led to it goes on the DLQ, with an alert. The target is a cover.
 
 **Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads
 an event stream. Then it waits on the platform's timer until the next instant, but no longer than a pause that the platform may
@@ -85,6 +84,9 @@ harmless.
 **When the target does not take alarms**, because its aggregate was retired or never declared `RecordAlarm`, there is an alert,
 and the alarm is passed over (Handlers). Otherwise a few such targets would stop the delivery for all. The cost: an author who
 forgot the declaration loses those alarms, with an alert for each.
+
+A target that takes alarms and fails for good holds up only its own. But when 128 targets do so, the bus suspends Delivery
+as it does any handler, and no alarm reaches anybody until an operator resumes it.
 
 **Sensitive data.** An alarm carries none, since a shred does not reach it. An alarm's name is not a person's name.
 
@@ -115,11 +117,11 @@ name and backfills it**. Until that is done, alarms set earlier do not fire.
 ## Where it runs
 Everything above holds embedded, without a broker, as it does distributed, and the author's code is the same.
 
-- **From a file:** the supplied program contains the package, switched off. The file switches it on, and names the
+- **From a file** *(planned)*: the supplied program contains the package, switched off. The file switches it on, and names the
   list's storage and the pause. So an application in Python alone has alarms.
 - **By a Rust application:** it adds the package in code, and hands in the list's connection, the time with its timer,
   and a task for the clock.
-- **Distributed**, the supplied program runs the scheduler's four components together `[proposed]`, and nothing else.
+- **Distributed** *(planned)*, the supplied program runs the scheduler's four components together `[proposed]`, and nothing else.
 
 An alarm does not start a program that is closed.
 

@@ -9,7 +9,7 @@ Management is what an operator sees of a running application and does to it. Thi
 
 It does **not** own the DLQ (Bus), what an act does (the part named beside it), who may ask (the platform), or the grouping of alerts (monitoring). angzarr never
 replays, resumes, deletes or shreds by itself; putting dead letters back by age is the bus's. The words stand in the
-[high-level design](../../high-level-design.md) and in the designs of the bus and of sealing. What `[proposed]`, `[open]` and `[inferred]` mean stands
+[high-level design](../../high-level-design.md) and in the designs of the bus and of sealing. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands
 there too.
 
 ## More words
@@ -17,16 +17,16 @@ there too.
 |---|---|
 | **Operator** | Whoever runs the system. |
 | **Look**, **act** | A look is a question that changes nothing. An act changes something. |
-| **Alert** | An error in the platform's log with the handler, the stream, the event and the code of the cause. It quotes nothing else, which could be sensitive `[inferred]`. |
+| **Alert** | An error in the platform's log with the handler, the stream, the event and the code of the cause; for a store, which one it is and what it needs. It quotes nothing else, which could be sensitive `[inferred]`. |
 
 ## Looking
 | Look | Answers |
 |---|---|
 | **The DLQ** | Every dead letter, or those of one handler or one stream. The bus answers this itself (Bus, *The DLQ*). |
-| **How a handler stands** | What is suspended, by whom or by the bus, and since when; whether it is disconnected. |
+| **How a handler stands** | What is suspended, whether the bus did it, and since when; whether it is disconnected. |
 | **What is behind** | For one handler or all, on one stream or all: which has events still to handle, and how many the stream holds past its position. It gives the handler's start time, and counts apart the streams that the handler never began `[proposed]`. |
 | **What a delete would take** | For one stream: the handlers behind on it, the unsent deletes, and the dead letters. |
-| **Is it shredded, is it deleted** | Yes or no, for subjects or streams (Sealing). |
+| **Is it shredded, is it deleted** *(planned)* | Yes or no, for subjects or streams (Sealing). |
 | **A stream's events** | What any reader is given (Platform and transports). It ends at an event that cannot be read, so an operator sees neither that event nor the later ones. |
 
 The first two cost the same however long the history is. *What is behind* compares every stream of an aggregate with the handler's positions, at a
@@ -38,21 +38,21 @@ broker dropped its events.
 oldest is. They go out through OpenTelemetry, on the meter that the platform hands in. So a missed alert
 still shows. How far a handler is behind is not among them, since that compares every stream.
 
-Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler.
+Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
-Each component answers for its own records, and one that could not be asked is named. An operator who needs proof compares the list with his own,
+**Distributed** *(planned)*, each component answers for its own records, and one that could not be asked is named. An operator who needs proof compares the list with his own,
 since it holds only components that made themselves known.
 
 ## Acting
 | Act | What the operator names | What the operator is told | Whose effect |
 |---|---|---|---|
 | **Replay** | a dead letter, or all of one handler or of one stream | handled; or failed again, and why; or suspended, and nothing was tried | Bus |
-| **Backfill** *(planned)* | a handler, and one stream or all | how each stream ended | Bus |
+| **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | what may still run; that it goes on | Bus |
-| **Forget a handler** | the handler's name | beforehand, what would go; then, that it is gone | this part |
+| **Forget a handler** *(planned)* | the handler's name | beforehand, what would go; then, that it is gone | this part |
 | **Move an alias** | the alias and the projector | which projector it stands for now | Handlers |
 | **End, or delete, a stream** | the stream; handlers to wait for, if any; for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
-| **Shred** | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
+| **Shred** *(planned)* | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
 **Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator waits
 for the outcome, so nothing is left half done after a crash `[proposed]`.
@@ -64,12 +64,14 @@ Each stream is reported as it ends, and one that fails does not stop the others.
 **Backfill** gives a handler all that it is behind on, for one stream or for each. A handler that sends or acts does so for every old event since its
 start time, also on the streams it never began. So the operator is told their number first `[proposed]`. A stream that is suspended is left as it is.
 
-**Suspend.** A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the platform's time,
+**Suspend** *(planned)*. A suspension holds from the moment it is saved. The answer comes when nothing that it covers still runs, or after the platform's time,
 with the calls that may still run `[proposed]`. Operators share it: any of them can end it. A stream can also be suspended together with its
-aggregate, and a resume ends only the suspension it names. The bus sets one itself when too many streams of a handler are stopped by permanent
+aggregate, and a resume ends only the suspension it names.
+
+**Suspended by the bus.** The bus sets a suspension itself when too many streams of a handler are stopped by permanent
 failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
 
-**Forget a handler** *(planned; built later)* removes all that is kept under the name of one that no longer exists: positions, entries, dead letters,
+**Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, entries, dead letters,
 unsent deletes, suspensions and its place on the saved list. Until it is built, the dead letters of such a handler stay. Events are not touched. It is
 refused while the handler is part of the running application. Under the same name a handler would begin anew. Distributed, nobody has the store of such
 a handler open any more, so the supplied program does it, run once on that store.
@@ -86,7 +88,7 @@ so, and nothing changes. Each act, done or not, leaves one line in the log. It c
 of whoever checked the caller `[inferred]`.
 
 ## How a call arrives
-**Embedded**, the platform makes the calls in its own process. **Distributed**, one **admin application** stands before all components. It passes a call on to the
+**Embedded**, the platform makes the calls in its own process. **Distributed** *(planned)*, one **admin application** stands before all components. It passes a call on to the
 component it names, and passes back that component's own answer. It has no store. Each component makes itself known to it at its start and every few seconds after `[proposed]`,
 and is itself asked what it can do, by gRPC reflection. One that has been silent for longer than the platform allows is shown as gone, since its dead letters would otherwise vanish from sight `[proposed]`. After a restart the admin application knows
 only the components that are running.
@@ -99,7 +101,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 |---|---|---|
 | A replay is always in order | An operator replays an event out of order, with a warning | A handler never has to expect it. |
 | Nobody can have a handler skip an event | An operator skips it for good | The event stays in the history, so whatever loads that history meets it again; and he would decide without knowing what the handler then lacks. Logic that copes with the event, or an upcaster, does it for every stream at once. The cost: the stream waits until the corrected release. |
-| An operator has a retired handler forgotten | Remove what belongs to a name that is missing at a start | A handler left out by mistake, or run elsewhere, must not lose its place. The cost: old records stay until someone asks. |
+| An operator has a retired handler forgotten *(planned)* | Remove what belongs to a name that is missing at a start | A handler left out by mistake, or run elsewhere, must not lose its place. The cost: old records stay until someone asks. |
 | Before a delete, a look shows what it would take `[proposed]` | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on
