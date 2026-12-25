@@ -88,6 +88,11 @@ impl<S: EventRead> Events<S> {
         }
     }
 
+    /// One past `stream`'s last event.
+    pub(super) async fn end(&self, stream: &StreamKey) -> Result<u64, StoreError> {
+        Ok(self.store.head(stream.at()).await?.next_sequence)
+    }
+
     /// The event a message of `stream` carried, as the book it is.
     pub(super) fn carried(&self, stream: &StreamKey, page: EventPage) -> Read {
         let from = page.plain_sequence();

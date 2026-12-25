@@ -559,12 +559,18 @@ impl Broker {
     }
 
     pub(crate) fn send(&self, stream: &Cover, sequence: u64, page: Option<EventPage>) -> usize {
+        self.send_at(stream, sequence + 1, page)
+    }
+
+    /// A message of `stream` that says its head is `head`, 0 if it does not
+    /// know it. Its number.
+    pub(crate) fn send_at(&self, stream: &Cover, head: u64, page: Option<EventPage>) -> usize {
         let (number, waiting) = {
             let mut mail = locked(&self.mail);
             let number = mail.messages.len();
             mail.messages.push(Message {
                 stream: stream.clone(),
-                head: sequence + 1,
+                head,
                 page,
                 letters: self.disk.landed_on(stream),
             });

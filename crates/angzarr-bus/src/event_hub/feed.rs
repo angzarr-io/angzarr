@@ -21,7 +21,8 @@ use crate::{Fired, Stop};
 pub struct Notice<T> {
     /// The stream.
     pub stream: StreamKey,
-    /// The stream's head as the message says it: one past its event.
+    /// The stream's head as the message says it: one past its event. 0 where
+    /// the message does not say: the stream is read to its end.
     pub head: u64,
     /// The event the message carried, at `head - 1`. Where it is the next one
     /// and nothing else is owed it is handed as it is, with no look at the

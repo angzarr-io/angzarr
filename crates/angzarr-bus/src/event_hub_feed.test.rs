@@ -404,6 +404,33 @@ fn a_message_of_a_stream_the_handler_does_not_read_is_answered() {
     assert!(world.disk.reads().is_empty());
 }
 
+/// Why: a message may say no more than that its stream is worth a look, for its
+/// feed could not read which event it is of. Answered with the stream not read
+/// to its end, it is gone, and the events wait for the stream's next one. A
+/// failure on the way leaves the rest owed as it was.
+#[test]
+fn a_message_at_no_known_head_has_its_stream_read_to_the_end() {
+    let mut world = World::one_a_call();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    world.disk.commit(1, 3);
+    for does in [Does::StopsAt(1), Does::Away("target-away")] {
+        world.ledger.next_on(1, does);
+    }
+    broker.send_at(&ledger(1), 0, None);
+    broker.send_at(&ledger(2), 0, None);
+    world.run();
+    assert_eq!(world.disk.position(1), 1);
+    assert_eq!(broker.unanswered(), [0], "of the second there is nothing");
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books_of(1), [[0], [1], [1], [2]]);
+    broker.send_again();
+    world.run();
+    assert_eq!(broker.unanswered(), []);
+    assert!(world.ledger.books_of(2).is_empty());
+}
+
 /// Why: a message can overtake the events before it, or bring one whose
 /// predecessors the broker no longer has. The gap is read from the store, and
 /// every event handed once, in order, whatever the order of the messages.

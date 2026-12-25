@@ -270,6 +270,26 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         (page, turn)
     }
 
+    /// All that `stream` has, which was told of at no known head: its turns
+    /// until the end that the store says now. One that fails is looked at
+    /// again.
+    async fn look(&self, stream: &StreamKey, task: &Task) -> Ended {
+        match self.events.end(stream).await {
+            Ok(end) => {
+                let task = Task {
+                    through: end,
+                    told: end,
+                    ..task.clone()
+                };
+                self.through(stream, &task, None).await.0
+            }
+            Err(error) => {
+                let error = self.handler.coded(&error);
+                self.away(stream, None, task, (error, 1))
+            }
+        }
+    }
+
     /// Turns of `stream` until its `task` is done, or one ends otherwise.
     async fn through(
         &self,
@@ -323,7 +343,10 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 // Nobody waits for it, so nobody leaves.
                 cancellation: Cancellation::default(),
             };
-            let (ended, _) = self.turn(&stream, &task, page).await;
+            let ended = match task.told {
+                0 => self.look(&stream, &task).await,
+                _ => self.turn(&stream, &task, page).await.0,
+            };
             turn.ended.insert(ended).outcome(task.told)
         })
     }
