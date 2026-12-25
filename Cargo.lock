@@ -370,8 +370,10 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-proto",
+ "angzarr-proto-status",
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
+ "futures-util",
  "tokio",
  "tonic",
 ]

@@ -1,0 +1,102 @@
+//! What an operator calls ([`serve_admin`]): `ReadinessAdminService`, over an
+//! embedded application. `CatchUp` is `App::catch_up`, each stream answered as
+//! it ends; the call's stream is polled by the connection it answers, so a
+//! caller who leaves drops it, and the catch-up ends after the event in hand.
+//! `GetRuntimeReadiness` is angzarr-coordinator-grpc's, over the App's own
+//! conditions.
+//!
+//! Nothing here asks who is calling: these are an operator's calls, for a
+//! listener of the operator's own, never the one the application's clients
+//! reach.
+
+use std::pin::Pin;
+use std::sync::Arc;
+
+use angzarr_coordinator::angzarr_coordinator_base::DiagnosticToWire;
+use angzarr_coordinator_grpc::{RuntimeReadiness, Server};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_server::{
+    ReadinessAdminService, ReadinessAdminServiceServer,
+};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    CatchUpRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
+    ListComponentReadinessRequest, ListComponentReadinessResponse, StreamCatchUp,
+};
+use angzarr_embedded::{v1, CatchUpError, CodedError};
+use angzarr_embedded_host::{App, Stores};
+use angzarr_proto_status::to_status;
+use futures_util::{stream, Stream};
+use tonic::{Request, Response, Status};
+
+/// `server`, serving what an operator asks of `app` on every listener. It
+/// serves `GetRuntimeReadiness` too, so a server of it takes no
+/// [`RuntimeReadiness`] of its own.
+pub fn serve_admin<R: Stores<Key = ()> + 'static>(server: Server, app: &Arc<App<R>>) -> Server {
+    let readiness = Readiness {
+        app: Arc::clone(app),
+        runtime: RuntimeReadiness::new(app.runtime_conditions()),
+    };
+    server.add_service(ReadinessAdminServiceServer::new(readiness))
+}
+
+/// What a call answers one by one, polled by its connection.
+type Answers<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+/// `error` as a caller is answered it.
+fn refused(error: CatchUpError) -> Status {
+    to_status(&match error {
+        CatchUpError::Away(error) => error,
+        error => CodedError::from_diagnostic(error.status(), &error.to_wire()),
+    })
+}
+
+/// `app`'s `ReadinessAdminService`.
+struct Readiness<R: Stores> {
+    app: Arc<App<R>>,
+    /// What angzarr-coordinator-grpc answers of a runtime.
+    runtime: RuntimeReadiness,
+}
+
+#[tonic::async_trait]
+impl<R: Stores<Key = ()> + 'static> ReadinessAdminService for Readiness<R> {
+    async fn list_component_readiness(
+        &self,
+        request: Request<ListComponentReadinessRequest>,
+    ) -> Result<Response<ListComponentReadinessResponse>, Status> {
+        self.runtime.list_component_readiness(request).await
+    }
+
+    async fn get_component_readiness(
+        &self,
+        request: Request<GetComponentReadinessRequest>,
+    ) -> Result<Response<v1::ComponentReadiness>, Status> {
+        self.runtime.get_component_readiness(request).await
+    }
+
+    async fn get_runtime_readiness(
+        &self,
+        request: Request<GetRuntimeReadinessRequest>,
+    ) -> Result<Response<v1::RuntimeReadiness>, Status> {
+        self.runtime.get_runtime_readiness(request).await
+    }
+
+    type CatchUpStream = Answers<StreamCatchUp>;
+
+    async fn catch_up(
+        &self,
+        request: Request<CatchUpRequest>,
+    ) -> Result<Response<Answers<StreamCatchUp>>, Status> {
+        let CatchUpRequest { component, scope } = request.into_inner();
+        let scope = scope.ok_or(CatchUpError::RequestInvalid { field: "scope" });
+        let scope = scope.map_err(refused)?;
+        let caught = self.app.catch_up(&(), &component, scope).await;
+        let answers = stream::unfold(caught.map_err(refused)?, |mut caught| async {
+            let answer = caught.next().await?;
+            Some((answer.map_err(refused), caught))
+        });
+        Ok(Response::new(Box::pin(answers)))
+    }
+}
+
+#[cfg(test)]
+#[path = "admin.test.rs"]
+mod tests;
