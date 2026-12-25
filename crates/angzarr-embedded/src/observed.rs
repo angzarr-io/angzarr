@@ -199,12 +199,11 @@ fn contended(error: &StoreError) -> bool {
 
 /// What `write` says of the medium once it lands: [`Landed::Work`] where it
 /// holds what no store can land without changing a row. The rest may
-/// change nothing: an entry cleared or a letter removed that was not
-/// there, a letter kept already.
+/// change nothing: a letter removed that was not there, a letter kept
+/// already.
 fn work(write: &Write<'_>) -> Landed {
     let changes = write.events.is_some_and(|events| !events.pages.is_empty())
         || write.marks.iter().any(|mark| mark.next != mark.expected)
-        || !write.claimed.is_empty()
         || write.reactor_state.is_some();
     match changes {
         true => Landed::Work,

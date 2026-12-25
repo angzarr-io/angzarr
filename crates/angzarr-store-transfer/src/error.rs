@@ -28,9 +28,6 @@ pub enum ExportError {
     /// The store's ledger is not exactly the build's migration set: a
     /// store older or newer than the build is not this build's shape.
     LedgerNotTheBuilds { applied: String, build: String },
-    /// The outbox holds pending entries: deliver them first (the plan's
-    /// D5 (a)).
-    PendingOutbox { entries: u64 },
     /// A stored row that does not decode as its message: the decoder's
     /// text.
     Undecodable {
@@ -95,7 +92,6 @@ impl Diagnostic for ExportError {
         match self {
             ExportError::Store(_) => code!("store"),
             ExportError::LedgerNotTheBuilds { .. } => code!("ledger-not-the-builds"),
-            ExportError::PendingOutbox { .. } => code!("pending-outbox"),
             ExportError::Undecodable { .. } => code!("undecodable"),
             ExportError::ReencodingDiffers { .. } => code!("reencoding-differs"),
             ExportError::UnresolvedType { .. } => code!("unresolved-type"),
@@ -114,7 +110,6 @@ impl Diagnostic for ExportError {
                 ("applied", Arg::from(applied.as_str())),
                 ("build", Arg::from(build.as_str())),
             ],
-            ExportError::PendingOutbox { entries } => vec![("entries", Arg::from(*entries))],
             ExportError::ReencodingDiffers { row, message } => {
                 let mut args = Vec::from(row_args(row));
                 args.push(("message", Arg::from(message.as_str())));
@@ -174,7 +169,6 @@ pub(crate) fn samples() -> Vec<ExportError> {
             applied: "1,2".to_string(),
             build: "1,2,3".to_string(),
         },
-        ExportError::PendingOutbox { entries: 2 },
         ExportError::Undecodable {
             row: row.clone(),
             message: "io.angzarr.v1.EventPage".to_string(),

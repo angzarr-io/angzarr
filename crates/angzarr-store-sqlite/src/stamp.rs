@@ -43,14 +43,13 @@ pub struct ShapeCounts {
     pub unrecognised: u64,
 }
 
-/// What [`probe::detect_wire`](crate::probe::detect_wire) found: the rows of each shape, the transient rows a legacy store holds,
+/// What [`probe::detect_wire`](crate::probe::detect_wire) found: the rows of each shape, the dead letters a legacy store holds,
 /// and what the open would refuse, if anything. Nothing was written.
 #[derive(Clone, PartialEq, Debug)]
 pub struct WireDetected {
     pub pages: ShapeCounts,
     pub snapshots: ShapeCounts,
     pub reactor_states: ShapeCounts,
-    pub outbox: u64,
     pub dead_letters: u64,
     pub refusal: Option<StoreError>,
 }
@@ -172,7 +171,6 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
         pages: ShapeCounts::default(),
         snapshots: ShapeCounts::default(),
         reactor_states: ShapeCounts::default(),
-        outbox: 0,
         dead_letters: 0,
         refusal: None,
     };
@@ -228,14 +226,9 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
     detected.reactor_states = states.counts;
     detected.refusal = (detected.refusal).or(own.refusal).or(states.refusal);
     legacy.extend(own.legacy.into_iter().map(Legacy::Snapshot));
-    detected.outbox = rows_of(conn, schema::Outbox::Table).await?;
     detected.dead_letters = rows_of(conn, schema::DeadLetters::Table).await?;
-    if detected.refusal.is_none()
-        && !legacy.is_empty()
-        && (detected.outbox > 0 || detected.dead_letters > 0)
-    {
+    if detected.refusal.is_none() && !legacy.is_empty() && detected.dead_letters > 0 {
         detected.refusal = Some(StoreError::WireLegacyTransient {
-            outbox: detected.outbox,
             dead_letters: detected.dead_letters,
         });
     }

@@ -100,8 +100,8 @@ async fn rows(store: &MemoryStore) -> usize {
 /// WHY: a per-session runner writes its session's facts and commands to
 /// the daemon and owns no aggregate (ctxloom's design, D16). It can be the
 /// kernel itself, `Registry::remote` for every aggregate, only if that kernel
-/// forwards with nothing written locally: no events, no positions, no
-/// outbox, no snapshots. The events must land on the owner's streams, and
+/// forwards with nothing written locally: no events, no positions,
+/// no snapshots. The events must land on the owner's streams, and
 /// the runner's own store must stay empty, so any store will do.
 #[tokio::test]
 async fn a_runner_whose_every_aggregate_is_remote_forwards_and_writes_nothing_locally() {

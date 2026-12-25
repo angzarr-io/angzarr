@@ -301,12 +301,9 @@ impl Export for Kept {
         "kept"
     }
 
-    /// The streams' rows, then the suspensions in their order, then the
-    /// outbox.
+    /// The streams' rows, then the suspensions in their order.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
-        let rows = self.events.export().await?;
-        let (outbox, streams): (Vec<ExportRow>, Vec<ExportRow>) =
-            (rows.into_iter()).partition(|row| matches!(row, ExportRow::Outbox(_)));
+        let streams = self.events.export().await?;
         let mut held = self.held();
         held.sort();
         let suspensions: Vec<ExportRow> = if self.is(Bug::ExportOmits) {
@@ -314,18 +311,9 @@ impl Export for Kept {
         } else {
             held.into_iter().map(ExportRow::Suspension).collect()
         };
-        Ok(if self.is(Bug::ExportFirst) {
-            suspensions
-                .into_iter()
-                .chain(streams)
-                .chain(outbox)
-                .collect()
-        } else {
-            streams
-                .into_iter()
-                .chain(suspensions)
-                .chain(outbox)
-                .collect()
+        Ok(match self.is(Bug::ExportFirst) {
+            true => [suspensions, streams].concat(),
+            false => [streams, suspensions].concat(),
         })
     }
 }

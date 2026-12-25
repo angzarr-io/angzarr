@@ -14,7 +14,7 @@
 //! of its own with its own operations on [`RuntimeStore`], never a key and
 //! an opaque value.
 //!
-//! Opt-in, as the outbox and the dead letters are: a store that keeps it
+//! Opt-in, as the dead letters are: a store that keeps it
 //! offers it through [`EventStore::runtime_store`](crate::EventStore::runtime_store),
 //! and one that keeps none offers none and refuses to import it
 //! ([`StoreError::ImportUnkeptRow`]).

@@ -65,12 +65,7 @@ pub enum StoreError {
         expected: u64,
         actual: u64,
     },
-    /// A write of `owner`'s claimed its outbox entry `id`
-    /// ([`crate::Write::claimed`]), and the entry is not pending as its own:
-    /// another write cleared it. Nothing was written; what the claim
-    /// recorded was recorded by that write.
-    NotPending { owner: Box<str>, id: Uuid },
-    /// A write of `owner`'s holds a `row` (`outbox` or `dead-letter`) of
+    /// A write of `owner`'s holds a `row` (`dead-letter`) of
     /// component `of`: a write holds one component's rows only. A caller
     /// bug; nothing was written.
     ForeignRow {
@@ -191,11 +186,11 @@ pub enum StoreError {
     },
     /// A row marked with a wire version this build has no decoder for.
     WireUnknownVersion { wire: u8 },
-    /// A store written in an older wire package holds `outbox` pending
-    /// entries and `dead_letters` dead letters, whole transient messages
+    /// A store written in an older wire package holds
+    /// `dead_letters` dead letters, whole transient messages
     /// of that package, which are not mapped: refused at open, untouched,
     /// until they are cleared.
-    WireLegacyTransient { outbox: u64, dead_letters: u64 },
+    WireLegacyTransient { dead_letters: u64 },
     /// A purge ([`Purge`](crate::Purge)) in a build without the `purge`
     /// feature: the port is in every build, and where purge is not enabled
     /// it refuses. Nothing was removed; the build has no code that
@@ -396,7 +391,6 @@ impl StoreError {
             | StoreError::MigrationsPending { .. }
             | StoreError::BackupUncreatable { .. }
             | StoreError::ForeignRow { .. }
-            | StoreError::NotPending { .. }
             | StoreError::NewerThanBuild { .. }
             | StoreError::MigrationFailed { .. }
             | StoreError::MigrationChanged { .. }
@@ -533,7 +527,6 @@ impl StoreError {
             StoreError::Conflict { .. } => code!("store-conflict"),
             StoreError::PositionMoved { .. } => code!("store-position-moved"),
             StoreError::ReactorStateMoved { .. } => code!("store-reactor-state-moved"),
-            StoreError::NotPending { .. } => code!("store-not-pending"),
             StoreError::ForeignRow { .. } => code!("store-foreign-row"),
             StoreError::Discontinuous { .. } => code!("store-discontinuous"),
             StoreError::MalformedStream { .. } => code!("store-malformed-stream"),
@@ -574,7 +567,6 @@ impl StoreError {
             StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
             | StoreError::ReactorStateMoved { .. }
-            | StoreError::NotPending { .. }
             | StoreError::ForeignRow { .. } => self.refused_write_args(),
             StoreError::Discontinuous {
                 stream,
@@ -634,13 +626,9 @@ impl StoreError {
             StoreError::WireUnknownVersion { wire } => {
                 vec![("wire", Arg::Uint(u64::from(*wire)))]
             }
-            StoreError::WireLegacyTransient {
-                outbox,
-                dead_letters,
-            } => vec![
-                ("outbox", Arg::Uint(*outbox)),
-                ("dead_letters", Arg::Uint(*dead_letters)),
-            ],
+            StoreError::WireLegacyTransient { dead_letters } => {
+                vec![("dead_letters", Arg::Uint(*dead_letters))]
+            }
             StoreError::Cascade { errors } => vec![("errors", Arg::List(errors.clone()))],
         }
     }
@@ -678,10 +666,6 @@ impl StoreError {
                 ("stream", stream_arg(stream)),
                 ("expected", Arg::Uint(*expected)),
                 ("actual", Arg::Uint(*actual)),
-            ],
-            StoreError::NotPending { owner, id } => vec![
-                ("owner", Arg::Str(owner.to_string())),
-                ("id", Arg::Str(id.to_string())),
             ],
             StoreError::ForeignRow { owner, row, of } => vec![
                 ("owner", Arg::Str(owner.to_string())),
@@ -782,7 +766,6 @@ impl StoreError {
             StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
             | StoreError::ReactorStateMoved { .. }
-            | StoreError::NotPending { .. }
             | StoreError::Unavailable { .. }
             | StoreError::Lost { .. } => Recovery::Retry,
             StoreError::MigrationsPending { .. } | StoreError::BackupUncreatable { .. } => {
@@ -892,11 +875,7 @@ pub fn store_error_samples() -> Vec<StoreError> {
         StoreError::conflict(stream(), 1, 2),
         StoreError::position_moved("ledger-projector", stream(), 1, 3),
         StoreError::reactor_state_moved("order-mailer", stream(), 1, 3),
-        StoreError::NotPending {
-            owner: "order-ledger".into(),
-            id: Uuid::from_bytes([3; 16]),
-        },
-        StoreError::foreign_row("order-ledger", "outbox", "order-wallet"),
+        StoreError::foreign_row("order-ledger", "dead-letter", "order-wallet"),
         StoreError::discontinuous(stream(), 2, 3),
         StoreError::malformed_stream(stream()),
         StoreError::transient(io()),
@@ -941,10 +920,7 @@ pub fn store_error_samples() -> Vec<StoreError> {
             sequence: 4,
         },
         StoreError::WireUnknownVersion { wire: 9 },
-        StoreError::WireLegacyTransient {
-            outbox: 2,
-            dead_letters: 1,
-        },
+        StoreError::WireLegacyTransient { dead_letters: 1 },
         StoreError::PurgeNotEnabled,
         crate::runtime_store::Suspension::of_stream(
             crate::stream::StreamRef::main("order", Uuid::from_bytes([7; 16])),

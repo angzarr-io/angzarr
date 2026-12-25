@@ -63,16 +63,12 @@ async fn contention_sets_nothing() {
 
 /// Every refusal a write is answered for a race it lost, which the store
 /// is sure of.
-fn races_lost() -> [StoreError; 4] {
+fn races_lost() -> [StoreError; 3] {
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
     [
         StoreError::conflict(stream, 0, 1),
         StoreError::position_moved("order-mailer", stream, 0, 1),
         StoreError::reactor_state_moved("order-mailer", stream, 1, 2),
-        StoreError::NotPending {
-            owner: "order-mailer".into(),
-            id: Uuid::from_bytes([2; 16]),
-        },
     ]
 }
 

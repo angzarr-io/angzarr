@@ -1,5 +1,5 @@
 //! The export half's red tests (the store export/import plan, section 7,
-//! E1 to E8), on angzarr-ports' MemoryStore and wrappers around it.
+//! E1 to E7), on angzarr-ports' MemoryStore and wrappers around it.
 
 use std::io::Write as _;
 
@@ -16,7 +16,7 @@ use angzarr_ports::contract::put_snapshot;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Mark, Migration,
-    Migrations, OutboxEntry, StoreError, StreamRef, Uuid, Watch, Write,
+    Migrations, StoreError, StreamRef, Uuid, Watch, Write,
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
 use coded_diagnostic::{Arg, Diagnostic as _};
@@ -494,31 +494,6 @@ async fn export_refuses_a_store_whose_ledger_is_not_the_builds() {
     assert_eq!(
         lines(&file)[0]["header"]["ledger"],
         serde_json::json!([1, 2, 3])
-    );
-}
-
-/// E8: a store with pending outbox entries is refused (D5 (a)): deliver
-/// them first.
-#[tokio::test]
-async fn export_refuses_a_pending_outbox() {
-    let store = store().await;
-    let entry = OutboxEntry {
-        id: uuid(9),
-        origin: "policy".to_string(),
-        message: origin("command"),
-        edition: None,
-        trigger: Default::default(),
-    };
-    store
-        .write(Write {
-            outbox: &[entry],
-            ..Write::by("policy")
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        exported(&store).await,
-        Err(ExportError::PendingOutbox { entries: 1 })
     );
 }
 

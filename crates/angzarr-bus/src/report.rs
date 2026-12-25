@@ -11,9 +11,7 @@ pub enum Outcome {
     /// nothing after it is handed meanwhile.
     Held,
     /// Passed: the handler's position is past it; it is not handed again, and
-    /// the stream goes on. Its failure is dead-lettered, or, for a handler
-    /// whose outputs go through an outbox, is an output left owed there, sent
-    /// again by the handler's runtime.
+    /// the stream goes on. Its failure is dead-lettered.
     Passed,
     /// Dead-lettered, and its stream parked at it: it is not handed again
     /// until its letter is replayed or deleted.

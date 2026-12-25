@@ -12,7 +12,7 @@
 //! | [`EventStore`] | one append-only log of opaque pages per stream, the dedup lookups | base |
 //! | [`SnapshotStore`] | the snapshot last written per stream, in the [`Write`] of its events, which the caller judges; and each reactor's state per stream it reacts to, kept apart from it | base |
 //! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
-//! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length and its snapshot when one is due, with the step's marks, reactor's state, outbox entries and dead letters; there is no unit of work | base |
+//! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length and its snapshot when one is due, with the step's marks, reactor's state and dead letters; there is no unit of work | base |
 //! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream's history, its snapshot and every reactor's state on it, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
@@ -20,7 +20,6 @@
 //! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]), and the streams each commit wrote ([`Follower`], [`Touched`]); [`Watch`] is its fallback for other processes | opt-in |
 //! | [`ReadUntilTime`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
-//! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
 //! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`EventStore::runtime_store`] | opt-in |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), listed store-wide and read by their [`LetterId`], their replays recorded, and counted per component for its readiness ([`LetterCounts`]) | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
@@ -35,12 +34,12 @@
 //!   `wasm32`, where a browser backend's futures need not be. **A native
 //!   backend whose futures are not `Send` is not supported.**
 //! - **dyn.** [`dyn_store`] boxes a port only where a caller holds it as a
-//!   trait object: [`DynReadUntilTime`], [`DynOutbox`], [`DynLetterReads`]
+//!   trait object: [`DynReadUntilTime`], [`DynLetterReads`]
 //!   and [`DynRuntimeStore`].
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator or a
 //!   host sharing one store holds through one (the base ports,
 //!   [`ListStreams`], [`Processed`], [`ReadUntilTime`], [`Watch`], [`CommitNotify`],
-//!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`], [`Outbox`]),
+//!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`]),
 //!   and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
 //!
@@ -125,7 +124,7 @@ pub mod faulty;
 #[cfg(feature = "memory")]
 pub mod memory;
 
-pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
+pub use dyn_store::{BoxFuture, DynLetterReads, DynReadUntilTime, DynRuntimeStore};
 pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
 pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{
@@ -143,10 +142,9 @@ pub use store::Purge;
 pub use store::{
     Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventRead,
     EventStore, Export, ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter,
-    LetterId, ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore,
-    Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
-    SnapshotStore, StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
-    UNNAMED_STORE,
+    LetterId, ListStreams, Mark, Park, ParkMark, Position, PositionStore, Processed, ReactorState,
+    ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, SnapshotStore, StateWrite, Store,
+    Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};
