@@ -218,11 +218,9 @@ pub use angzarr_proto::{CodedError, Deadline};
 /// its services' messages, so an application names the copy the kernel is
 /// built on.
 pub use angzarr_proto_transport_distributed;
-/// The coordinators' services, generated from the spec: what
+/// An aggregate's coordinator's service, generated from the spec: what
 /// [`Registry::remote`] is given, and what [`local::Local`] calls.
-pub use angzarr_proto_transport_distributed::v1::{
-    CommandHandlerCoordinatorService, ProjectorCoordinatorService,
-};
+pub use angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService;
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
 /// A component's service, by its kind, generated from the spec: what one

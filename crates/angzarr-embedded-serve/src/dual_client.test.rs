@@ -1,4 +1,4 @@
-//! One suite for each coordinator service, run through its client in this
+//! One suite for the coordinator service, run through its client in this
 //! process and through its gRPC client over loopback, against the same
 //! implementation of the service's generated trait. An embedded application
 //! moves a component out of the process by swapping the one client for the
@@ -15,9 +15,7 @@ use angzarr_embedded::angzarr_bus::component::{
 };
 use angzarr_embedded::angzarr_ports::{BoxFuture, CommitSignal, Time as _};
 use angzarr_embedded::local::{Called, Local};
-use angzarr_embedded::v1::{
-    AngzarrReason, CommandBook, Cover, EventBook, Projection, ReferenceBook,
-};
+use angzarr_embedded::v1::{AngzarrReason, CommandBook, Cover, EventBook, ReferenceBook};
 use angzarr_embedded::Any;
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto::google::rpc::Code;
@@ -25,13 +23,9 @@ use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc as command_grpc;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
-use angzarr_proto_transport_distributed::v1::projector_coordinator_service_client::ProjectorCoordinatorServiceClient;
-use angzarr_proto_transport_distributed::v1::projector_coordinator_service_grpc as projector_grpc;
-use angzarr_proto_transport_distributed::v1::projector_coordinator_service_server::ProjectorCoordinatorServiceServer;
 use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService,
-    CommandResult, CommandSyncResult, HandleSyncRequest, ProjectorCoordinatorService,
-    RecordSyncRequest,
+    CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
 use tonic::transport::{Channel, Endpoint};
 
@@ -49,7 +43,7 @@ const STALLS: &str = "stalls";
 
 const CASES: [&str; 7] = ["ledger", FAILS, CANCELS, DENIES, PANICS, REFUSES, STALLS];
 
-/// A coordinator of either kind. What it answers names the book's
+/// A coordinator. What it answers names the book's
 /// aggregate and the time its caller left it, in whole minutes.
 struct Toy;
 
@@ -96,29 +90,6 @@ fn refusal() -> Any {
     Any {
         type_url: "/examples.ledger.Overdrawn".to_string(),
         value: vec![8, 6].into(),
-    }
-}
-
-impl ProjectorCoordinatorService for Toy {
-    fn handle_sync<'a>(
-        &'a self,
-        book: &'a EventBook,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<Projection, CodedError>> {
-        Box::pin(async move {
-            Ok(Projection {
-                projector: answered(book.cover.as_ref(), deadline).await?,
-                ..Projection::default()
-            })
-        })
-    }
-
-    fn handle_async<'a>(
-        &'a self,
-        book: &'a EventBook,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<(), CodedError>> {
-        Box::pin(async move { answered(book.cover.as_ref(), deadline).await.map(drop) })
     }
 }
 
@@ -239,7 +210,7 @@ where
     )
 }
 
-/// The toy served over loopback, as both services, and a channel to it.
+/// The toy served over loopback, and a channel to it.
 async fn served() -> Channel {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -247,9 +218,6 @@ async fn served() -> Channel {
     let addr = listener.local_addr().expect("an address");
     tokio::spawn(
         tonic::transport::Server::builder()
-            .add_service(ProjectorCoordinatorServiceServer::new(
-                projector_grpc::Server(Arc::new(Toy)),
-            ))
             .add_service(CommandHandlerCoordinatorServiceServer::new(
                 command_grpc::Server(Arc::new(Toy)),
             ))
@@ -291,22 +259,6 @@ fn given(case: &str) -> Deadline {
         STALLS => Duration::from_millis(100),
         _ => Duration::from_secs(3600),
     })
-}
-
-/// The projector coordinator's suite: every case of every call.
-async fn projector_suite(client: &dyn ProjectorCoordinatorService) -> Vec<(String, Told)> {
-    let mut answers = Vec::new();
-    for case in CASES {
-        let book = EventBook {
-            cover: Some(cover(case)),
-            ..EventBook::default()
-        };
-        let synced = told(client.handle_sync(&book, given(case)).await);
-        answers.push((format!("HandleSync {case}"), synced));
-        let handled = told(client.handle_async(&book, given(case)).await);
-        answers.push((format!("HandleAsync {case}"), handled));
-    }
-    answers
 }
 
 /// The command handler coordinator's suite: every case of every call.
@@ -368,30 +320,11 @@ fn held(answers: &[(String, Told)]) {
 }
 
 /// Why: the client in this process is the gRPC client with the network
-/// taken out. If one service's answers, errors, deadline or bugs differ
+/// taken out. If the service's answers, errors, deadline or bugs differ
 /// between the two, an embedded application changes behaviour when it moves
 /// a component out of process, which the swap promises it never does (owner
-/// ruling 2026-12-10).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn projector_service_suite_passes_over_the_local_and_the_grpc_client() {
-    let running = in_process::<dyn ProjectorCoordinatorService>(Arc::new(Toy));
-    let local = Local::<dyn ProjectorCoordinatorService>::new(running.client());
-    let grpc = projector_grpc::Client::new(
-        COMPONENT,
-        ProjectorCoordinatorServiceClient::new(served().await),
-        Arc::new(TokioTime::new()),
-    );
-
-    let over_local = projector_suite(&local).await;
-    assert_eq!(over_local, projector_suite(&grpc).await);
-    held(&over_local);
-    let answer = over_local[0].1.as_deref().expect("projected");
-    assert!(answer.contains("ledger within Some(60)"), "{answer}");
-}
-
-/// Why: as the projector's, for the service a command crosses to its
-/// aggregate by, a typed refusal (an answer, never an error) among its
-/// cases.
+/// ruling 2026-12-10). A typed refusal (an answer, never an error) is among
+/// its cases.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn command_service_suite_passes_over_the_local_and_the_grpc_client() {
     let running = in_process::<dyn CommandHandlerCoordinatorService>(Arc::new(Toy));

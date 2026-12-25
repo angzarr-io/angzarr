@@ -1,7 +1,7 @@
 //! A runtime's own health, served (decision 14.164): the named statuses
 //! `angzarr-liveness` and `angzarr-readiness`, and the overall `""`, follow
 //! the runtime's conditions from before the server serves to its shutdown;
-//! ReadinessAdminService gets and watches the same conditions.
+//! ReadinessAdminService gets the same conditions.
 
 use crate::support;
 
@@ -11,9 +11,10 @@ use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminServiceServer;
 use angzarr_proto_transport_distributed::v1::{
-    GetRuntimeReadinessRequest, WatchRuntimeReadinessRequest,
+    GetRuntimeReadinessRequest, WatchComponentReadinessRequest, WatchRuntimeReadinessRequest,
 };
 use tonic::transport::Channel;
+use tonic::Code;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
@@ -174,31 +175,29 @@ async fn shutdown_drains_first_and_keeps_liveness_serving_through_it() {
 }
 
 /// C-1200 (`readiness-admin.md` §4): GetRuntimeReadiness answers the
-/// runtime's readiness now; WatchRuntimeReadiness sends it now, then at
-/// each change, with the failure that set a condition.
+/// runtime's readiness now, with the failure that set a condition. No feed
+/// of it is served (ruling 403): the watches answer UNIMPLEMENTED.
 #[tokio::test]
-async fn the_runtime_readiness_is_got_and_watched_through_the_readiness_admin() {
+async fn the_runtime_readiness_is_got_and_never_watched_through_the_readiness_admin() {
     let conditions = RuntimeConditions::new();
     let (running, channel) = served(&conditions).await;
     let mut admin = ReadinessAdminServiceClient::new(channel.clone());
-    let mut watch = admin
-        .watch_runtime_readiness(WatchRuntimeReadinessRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    let first = watch.message().await.unwrap().unwrap();
+    let get = GetRuntimeReadinessRequest {};
+    let first = admin.get_runtime_readiness(get).await.unwrap().into_inner();
     assert!(first.conditions.is_empty(), "{first:?}");
 
     conditions.set(RuntimeCondition::Unwritable, Some(full()));
-    let next = watch.message().await.unwrap().unwrap();
+    let next = admin.get_runtime_readiness(get).await.unwrap().into_inner();
     assert_eq!(next.conditions, vec![RuntimeCondition::Unwritable as i32]);
     assert_eq!(next.failures[0].cause, Some(full()));
-    let got = admin
-        .get_runtime_readiness(GetRuntimeReadinessRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(got, next);
-    drop(watch);
+
+    let runtime = admin
+        .watch_runtime_readiness(WatchRuntimeReadinessRequest {})
+        .await;
+    assert_eq!(runtime.unwrap_err().code(), Code::Unimplemented);
+    let component = admin
+        .watch_component_readiness(WatchComponentReadinessRequest::default())
+        .await;
+    assert_eq!(component.unwrap_err().code(), Code::Unimplemented);
     running.shutdown().await.unwrap();
 }

@@ -255,6 +255,15 @@ const UNBOUND_READINESS_ADMIN: Tag = Tag {
     why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
 };
 
+/// No feed of how a handler or the runtime stands is served (ruling 403):
+/// WatchComponentReadiness and WatchRuntimeReadiness are answered
+/// UNIMPLEMENTED; readiness is asked for, and `grpc.health.v1`'s own watch
+/// is served.
+const NO_READINESS_WATCH: Tag = Tag {
+    name: "unsupported_readiness_watch",
+    why: "WatchComponentReadiness and WatchRuntimeReadiness are dropped (ruling 403) and answered UNIMPLEMENTED by angzarr-coordinator-grpc; readiness is asked for",
+};
+
 /// Decision 14.167's admin application: a component's registration with
 /// it, its reflection of what each component serves, its forwarding and
 /// its leases, and the embedded host's internal admin API. None is built
@@ -639,8 +648,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1150", UNBOUND_READINESS_ADMIN),
     ("C-1528", UNBOUND_READINESS_ADMIN),
     ("C-1529", UNBOUND_READINESS_ADMIN),
-    ("C-1151", UNBOUND_READINESS_ADMIN),
-    ("C-1152", UNBOUND_READINESS_ADMIN),
+    ("C-1151", NO_READINESS_WATCH),
+    ("C-1152#1", UNBOUND_READINESS_ADMIN),
+    ("C-1152#2", NO_READINESS_WATCH),
     // rules_version.feature
     ("C-0554#1", NO_QUERY_SNAPSHOT),
     ("C-0555#1", NO_QUERY_SNAPSHOT),
@@ -666,7 +676,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1199", UNBOUND_RUNTIME_HEALTH),
-    ("C-1200", UNBOUND_RUNTIME_HEALTH),
+    ("C-1200", NO_READINESS_WATCH),
     ("C-1504", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1539", PENDING_UNFINISHED),
     ("C-1541", PENDING_UNFINISHED),

@@ -126,7 +126,7 @@ fn a_condition_reports_its_last_failure_until_cleared() {
     assert!(conditions.readiness().failures.is_empty());
 }
 
-/// A watch (Health/Watch, WatchRuntimeReadiness) is woken at each change
+/// A watch (Health/Watch) is woken at each change
 /// and only then: setting what already holds as it is, or clearing what
 /// does not hold, is no change, so a watcher never streams a repeat.
 #[test]

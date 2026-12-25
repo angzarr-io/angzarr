@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_bus::component::{start, Answered, Asked, Behind, Limits, Outcome, Running, Step};
 use angzarr_ports::CommitSignal;
-use angzarr_proto::v1::Uuid;
+use angzarr_proto::v1::{EventBook, Uuid};
 
 use super::*;
 use crate::{Inert, Spawn};
@@ -56,24 +56,6 @@ impl CommandHandlerCoordinatorService for Named {
     crate::toys::never_called! {
         handle(CommandBook) -> angzarr_proto_transport_distributed::v1::CommandResult,
         handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
-    }
-}
-
-impl ProjectorCoordinatorService for Named {
-    fn handle_sync<'a>(
-        &'a self,
-        _book: &'a EventBook,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<Projection, CodedError>> {
-        Box::pin(std::future::ready(Ok(Projection::default())))
-    }
-
-    fn handle_async<'a>(
-        &'a self,
-        _book: &'a EventBook,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<(), CodedError>> {
-        Box::pin(std::future::ready(Ok(())))
     }
 }
 
@@ -183,22 +165,5 @@ async fn a_call_waits_in_the_lane_of_the_stream_its_book_names() {
         stream(3, None),
         stream(4, None),
     ];
-    assert_eq!(*streams.lock().expect("told"), expected);
-}
-
-/// Why: as the command handler's, for a projector's two calls: one waited
-/// for and one handed over must not project the same stream side by side.
-#[tokio::test]
-async fn a_projectors_call_waits_in_the_lane_of_the_stream_its_book_names() {
-    let streams = Arc::default();
-    let running = started::<dyn ProjectorCoordinatorService>(Arc::new(Named), &streams);
-    let local = Local::<dyn ProjectorCoordinatorService>::new(running.client());
-    let book = |cover| EventBook {
-        cover: Some(cover),
-        ..EventBook::default()
-    };
-    let _ = (local.handle_sync(&book(stream(1, None)), Deadline::NONE)).await;
-    let _ = (local.handle_async(&book(stream(2, Some("what-if"))), Deadline::NONE)).await;
-    let expected = [stream(1, None), stream(2, Some("what-if"))];
     assert_eq!(*streams.lock().expect("told"), expected);
 }
