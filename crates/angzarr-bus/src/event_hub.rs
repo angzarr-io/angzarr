@@ -285,22 +285,18 @@ impl Book {
     /// cut the step short. A handler whose business code saves the position
     /// itself takes it before that runs.
     ///
-    /// Where the hub was told by now that the book's events are deleted, nothing
-    /// of the step is to be saved. The mark then expects `u64::MAX`, where no
-    /// handler stands, so a store refuses a write that holds it, and the step is
-    /// [`Handled::Moved`]. A delete that is told of later is not known of: the
-    /// events count as handled, and it follows them.
-    pub fn mark(&self, next: u64) -> Mark<'_> {
+    /// None, where the hub was told by now that the book's events are deleted:
+    /// nothing of the step is to be saved, and the handler answers
+    /// [`Handled::Moved`]. It is given the delete next. A delete that is told of
+    /// later is not known of: the events count as handled, and it follows them.
+    pub fn mark(&self, next: u64) -> Option<Mark<'_>> {
         self.cancellation.close();
         self.writing.close();
-        Mark {
+        (!self.is_deleted()).then(|| Mark {
             stream: self.stream.at(),
-            expected: match self.is_deleted() {
-                true => u64::MAX,
-                false => self.position,
-            },
+            expected: self.position,
             next,
-        }
+        })
     }
 }
 

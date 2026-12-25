@@ -571,7 +571,10 @@ impl Noted {
             latest: &failed,
             counts: None,
         };
-        let marks = [book.mark(position)];
+        let Some(mark) = book.mark(position) else {
+            return Handled::Moved;
+        };
+        let marks = [mark];
         let write = Write {
             failure: Some(failure),
             ..Write::marks(HANDLER, &marks)
@@ -621,12 +624,14 @@ impl Handler for Noted {
             if !book.pages.iter().all(known) {
                 return self.given_up(&book, "undecodable").await;
             }
-            let marks = [book.mark(book.next())];
+            let Some(mark) = book.mark(book.next()) else {
+                return Handled::Moved;
+            };
             let handled = Handled::To {
                 next: book.next(),
                 answer: (),
             };
-            self.landed(Write::marks(HANDLER, &marks), handled).await
+            self.landed(Write::marks(HANDLER, &[mark]), handled).await
         })
     }
 

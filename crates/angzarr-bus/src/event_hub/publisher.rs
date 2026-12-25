@@ -85,7 +85,10 @@ where
                     }
                 }
             }
-            match self.positions.save(&[book.mark(next)]).await {
+            let Some(mark) = book.mark(next) else {
+                return Handled::Moved;
+            };
+            match self.positions.save(&[mark]).await {
                 Ok(()) => Handled::To { next, answer: () },
                 Err(error) => match error.first() {
                     StoreError::PositionMoved { .. } => Handled::Moved,

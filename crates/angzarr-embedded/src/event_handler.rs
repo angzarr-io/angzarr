@@ -229,11 +229,9 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     /// The position saved past `book`, with nothing else in the write: false
     /// where another instance moved it first, or `book`'s stream was deleted.
     async fn passed(&self, book: &Book) -> Result<bool, KernelError> {
-        let mark = book.mark(book.next());
-        // The hub was told of the delete.
-        if mark.expected >= mark.next {
+        let Some(mark) = book.mark(book.next()) else {
             return Ok(false);
-        }
+        };
         match self.positions.save(&[mark]).await {
             Ok(()) => Ok(true),
             Err(error) if self.moved(&error, book.next()) => Ok(false),
@@ -264,11 +262,10 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         stored: &EventPage,
         (attempts, tried): (&Attempts<'_>, Tried),
     ) -> Handled<Answered> {
-        // Where the hub was told of the delete, the mark's position is none at all.
-        // The store is then to refuse the letter, and that is logged, so it is
-        // written where the handler stands: at its event. A handler given a delete
-        // may stand before it.
-        let position = book.mark(book.next()).expected.min(attempts.sequence);
+        // The hub was told that the event is deleted: the store refuses its letter,
+        // which is logged as any write refused is.
+        let mark = book.mark(book.next());
+        let position = mark.map_or(attempts.sequence, |mark| mark.expected);
         // Told of a delete, a handler that cannot forget the stream is not one
         // that cannot handle its events.
         let counts = tried.counts && !tombstone::is(stored);

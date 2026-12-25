@@ -511,12 +511,11 @@ impl Ledger {
     }
 
     async fn handled(&self, book: &Book, next: u64) -> Handled<u64> {
-        let marks = [book.mark(next)];
-        self.landed(
-            Write::marks(COMPONENT, &marks),
-            Handled::To { next, answer: next },
-        )
-        .await
+        let Some(mark) = book.mark(next) else {
+            return Handled::Moved;
+        };
+        let how = Handled::To { next, answer: next };
+        self.landed(Write::marks(COMPONENT, &[mark]), how).await
     }
 
     /// What the test said that its next book of the stream comes to.
@@ -541,13 +540,16 @@ impl Ledger {
                 self.handled(book, book.next()).await
             }
             Some(Does::WaitsInTheWrite(gate)) => {
-                let marks = [book.mark(book.next())];
+                let mark = book.mark(book.next());
                 let _ = gate.await;
+                let Some(mark) = mark else {
+                    return Handled::Moved;
+                };
                 let how = Handled::To {
                     next: book.next(),
                     answer: book.next(),
                 };
-                self.landed(Write::marks(COMPONENT, &marks), how).await
+                self.landed(Write::marks(COMPONENT, &[mark]), how).await
             }
             Some(Does::WaitsAndGivesUp(gate, code)) => {
                 let _ = gate.await;
@@ -585,7 +587,10 @@ impl Ledger {
             counts: None,
         };
         // Below it a purge may have left a gap.
-        let marks = [book.mark(position)];
+        let Some(mark) = book.mark(position) else {
+            return Handled::Moved;
+        };
+        let marks = [mark];
         let stream = book.stream.cover();
         let head = head_in(self.disk.plain(), stream);
         self.sees(stream, Seen::Writes(head));

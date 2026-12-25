@@ -130,8 +130,10 @@ impl Handler for Runner {
                 }
                 None => {}
             }
-            let marks = [book.mark(book.next())];
-            let landed = self.own.write(Write::marks(RUNNER, &marks)).await;
+            let Some(mark) = book.mark(book.next()) else {
+                return Handled::Moved;
+            };
+            let landed = self.own.write(Write::marks(RUNNER, &[mark])).await;
             match landed {
                 Ok(_) => {
                     let _ = given();
