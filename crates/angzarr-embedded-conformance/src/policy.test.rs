@@ -63,6 +63,9 @@ pub(crate) struct Reaction {
     pub(crate) covering: Option<String>,
     /// The sequence it expects its target to be at (decision 14.196).
     pub(crate) expecting: Option<u64>,
+    /// The bytes its payload holds: what a scenario tells two of a type
+    /// apart by.
+    pub(crate) holding: Vec<u8>,
 }
 
 /// What the policy's HandleRefusal callback answers, each output caused
@@ -199,7 +202,10 @@ impl Reaction {
         };
         let payload = match self.command.as_str() {
             "" => Any::default(),
-            command => payload(&self.aggregate, command),
+            command => Any {
+                value: self.holding.clone().into(),
+                ..payload(&self.aggregate, command)
+            },
         };
         let aggregate = (self.covering.as_ref()).unwrap_or(&self.aggregate).clone();
         cpb::Output {
