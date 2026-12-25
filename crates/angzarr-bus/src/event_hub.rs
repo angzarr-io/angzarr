@@ -489,6 +489,10 @@ mod fixture;
 mod tests;
 
 #[cfg(test)]
+#[path = "event_hub_events.test.rs"]
+mod events_tests;
+
+#[cfg(test)]
 #[path = "event_hub_feed.test.rs"]
 mod feed_tests;
 

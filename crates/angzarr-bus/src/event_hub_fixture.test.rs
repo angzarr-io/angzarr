@@ -120,7 +120,7 @@ impl Fuse {
 pub(crate) struct Disk {
     pub(crate) faulty: FaultyStore<MemoryStore>,
     fuse: Arc<Fuse>,
-    reads: Mutex<Vec<(Cover, u64)>>,
+    reads: Mutex<Vec<(Cover, u64, Option<u64>)>>,
     lost: Mutex<Option<(Cover, u64)>>,
     /// The stream of each letter that landed.
     letters: Mutex<Vec<Cover>>,
@@ -129,9 +129,20 @@ pub(crate) struct Disk {
 }
 
 impl Disk {
-    /// Each read of a stream made so far: which, and from where.
-    pub(crate) fn reads(&self) -> Vec<(Cover, u64)> {
+    /// Each read of a stream's events made so far: which, from where and to
+    /// where.
+    pub(crate) fn reads(&self) -> Vec<(Cover, u64, Option<u64>)> {
         locked(&self.reads).clone()
+    }
+
+    /// The events of the ledger of `root` that were asked of the store: each
+    /// read's, from its first up to the last there is.
+    pub(crate) fn read_of(&self, root: u8) -> Vec<Vec<u64>> {
+        let head = self.head(root);
+        let reads = self.reads().into_iter();
+        let of = reads.filter(|(stream, ..)| *stream == ledger(root));
+        of.map(|(_, from, to)| (from..to.map_or(head, |to| to.min(head))).collect())
+            .collect()
     }
 
     /// The event at `sequence` of `stream` is gone, and no purge took it.
@@ -162,6 +173,25 @@ impl Disk {
     /// `count` more events on `stream`, in one commit.
     pub(crate) fn commit_to(&self, stream: &Cover, count: u64) {
         append_to(self.plain(), stream, count);
+    }
+
+    /// One more event of `bytes` on the ledger of `root`.
+    pub(crate) fn commit_large(&self, root: u8, bytes: usize) {
+        let mut page = event(self.head(root));
+        if let Some(event_page::Body::Event(any)) = &mut page.body {
+            any.value = vec![0; bytes].into();
+        }
+        append_pages(self.plain(), &ledger(root), &[page]);
+    }
+
+    /// The ledger of `root` is deleted: its events go, and its tombstone is
+    /// left.
+    #[cfg(feature = "purge")]
+    pub(crate) fn delete(&self, root: u8) {
+        let (stream, meta) = (key(root), Default::default());
+        let deleted =
+            angzarr_ports::Purge::purge(self.plain(), stream.at(), self.head(root), &meta);
+        now(deleted).expect("deleted");
     }
 
     /// The head of the ledger of `root`.
@@ -208,10 +238,16 @@ fn head_in(store: &MemoryStore, stream: &Cover) -> u64 {
 
 /// `count` more events on `stream` of `store`, in one commit.
 pub(crate) fn append_to(store: &MemoryStore, stream: &Cover, count: u64) {
-    let at = StreamRef::try_from(stream).expect("a stream");
     let head = head_in(store, stream);
     let pages: Vec<EventPage> = (head..head + count).map(event).collect();
-    now(store.write(Write::append(at.aggregate, at, head, &pages))).expect("committed");
+    append_pages(store, stream, &pages);
+}
+
+/// `pages`, the next of `stream` in `store`, in one commit.
+fn append_pages(store: &MemoryStore, stream: &Cover, pages: &[EventPage]) {
+    let at = StreamRef::try_from(stream).expect("a stream");
+    let head = head_in(store, stream);
+    now(store.write(Write::append(at.aggregate, at, head, pages))).expect("committed");
 }
 
 /// Where the handler stands on `stream` in `store`.
@@ -246,7 +282,7 @@ impl EventStore for Disk {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        locked(&self.reads).push((stream.to_cover(), from));
+        locked(&self.reads).push((stream.to_cover(), from, to));
         let mut read = EventStore::read(&self.faulty, stream, from, to).await?;
         if let Some((of, sequence)) = &*locked(&self.lost) {
             if *of == stream.to_cover() {
@@ -313,6 +349,9 @@ pub(crate) enum Does {
     WaitsInTheWrite(oneshot::Receiver<()>),
     /// It waits for the test, then gives the event up under this code.
     WaitsAndGivesUp(oneshot::Receiver<()>, &'static str),
+    /// It gives the event up under this code, and waits for the test once the
+    /// write of its letter has begun.
+    GivesUpInTheWrite(oneshot::Receiver<()>, &'static str),
 }
 
 /// The handler. See the module.
@@ -416,7 +455,14 @@ impl Ledger {
         .await
     }
 
-    async fn given_up(&self, book: &Book, code: &str) -> Handled<u64> {
+    /// The book's event given up under `code`, its letter written once `gate`
+    /// is open.
+    async fn given_up(
+        &self,
+        book: &Book,
+        code: &str,
+        gate: Option<oneshot::Receiver<()>>,
+    ) -> Handled<u64> {
         let page = &book.pages[0];
         let position = page.plain_sequence();
         let failed = LetterFailure {
@@ -438,6 +484,9 @@ impl Ledger {
         };
         // Below it a purge may have left a gap.
         let marks = [book.mark(position)];
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
         let write = Write {
             failure: Some(failure),
             ..Write::marks(COMPONENT, &marks)
@@ -490,7 +539,10 @@ impl Handler for Ledger {
                 Some(Does::Claims(next)) => Handled::To { next, answer: next },
                 Some(Does::Away(code)) => Handled::Away(failure(code), 1),
                 Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
-                Some(Does::GivesUp(code)) => self.given_up(&book, code).await,
+                Some(Does::GivesUp(code)) => self.given_up(&book, code, None).await,
+                Some(Does::GivesUpInTheWrite(gate, code)) => {
+                    self.given_up(&book, code, Some(gate)).await
+                }
                 Some(Does::Panics) => panic!("the test's own: business code that panics"),
                 Some(Does::Waits(gate)) => {
                     let _ = gate.await;
@@ -507,7 +559,7 @@ impl Handler for Ledger {
                 }
                 Some(Does::WaitsAndGivesUp(gate, code)) => {
                     let _ = gate.await;
-                    self.given_up(&book, code).await
+                    self.given_up(&book, code, None).await
                 }
             }
         })

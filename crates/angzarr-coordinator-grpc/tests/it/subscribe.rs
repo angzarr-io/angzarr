@@ -549,12 +549,13 @@ async fn serve_recorded(name: &str) -> (Following, Asked) {
     (served.await, asked)
 }
 
-/// Why (the bus design's 9.1): the commit says which streams it wrote. A
-/// subscription that listed the aggregate, or read every stream of it at each
-/// commit, would cost the store more the more it holds, for every subscriber.
+/// Why (the bus design's 9.1; ruling 442): the commit says which streams it
+/// wrote, and brings the events. A subscription that listed the aggregate, or
+/// read each commit's events back, would cost the store more with every
+/// subscriber.
 #[tokio::test]
-async fn one_commit_reads_only_the_streams_it_wrote() {
-    let (served, asked) = serve_recorded("sub-one-stream").await;
+async fn what_a_commit_recorded_is_sent_with_no_read_of_the_store() {
+    let (served, asked) = serve_recorded("sub-no-read").await;
     for stream in 1..=3 {
         served.write(stream, 1, &format!("before-{stream}")).await;
     }
@@ -569,7 +570,7 @@ async fn one_commit_reads_only_the_streams_it_wrote() {
         by_stream(&mut books, 1).await,
         BTreeMap::from([(4, vec![0])])
     );
-    assert_eq!(asked.take(), [cover(2), cover(4)]);
+    assert_eq!(asked.take(), []);
     assert_eq!(asked.lists(), 0);
 }
 
