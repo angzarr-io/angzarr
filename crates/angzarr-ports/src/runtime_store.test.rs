@@ -34,7 +34,24 @@ fn a_suspension_covers_its_scope_and_nothing_else() {
     assert!(!whole.covers("audit", StreamRef::main("payment", root(9))));
 }
 
-/// WHY: a store lists suspensions in this order (aggregate, the whole
+/// WHY: the store suspends a whole handler, whatever aggregates it follows
+/// (C-1716): one held on the aggregate of its last failure alone goes on being
+/// handed the others' events. An aggregate's or a stream's is no whole
+/// handler's: a resume of either clears no count.
+#[test]
+fn a_handlers_suspension_covers_every_stream_of_it_and_no_other_handler() {
+    let handler = Suspension::of_handler("summary");
+    let edition = StreamRef::in_edition("payment", "what-if", root(2));
+    for stream in [StreamRef::main("order", root(1)), edition] {
+        assert!(handler.covers("summary", stream), "{stream:?}");
+        assert!(!handler.covers("audit", stream), "another handler");
+        assert!(!Suspension::of_stream(stream, "summary").is_of_handler());
+    }
+    assert!(handler.is_of_handler());
+    assert!(!Suspension::of_aggregate("order", "summary").is_of_handler());
+}
+
+/// WHY: a store lists suspensions in this order (a whole handler, aggregate, the whole
 /// aggregate before each stream, main before an edition whatever the root,
 /// then by component), so a listing compares equal across stores and an export of one store is
 /// always the same.
@@ -51,11 +68,13 @@ fn suspensions_order_by_aggregate_then_scope_then_handler() {
         Suspension::of_aggregate("payment", "audit"),
         Suspension::of_aggregate("order", "summary"),
         Suspension::of_aggregate("order", "audit"),
+        Suspension::of_handler("summary"),
     ];
     given.sort();
     assert_eq!(
         given,
         [
+            Suspension::of_handler("summary"),
             Suspension::of_aggregate("order", "audit"),
             Suspension::of_aggregate("order", "summary"),
             main(1, "audit"),

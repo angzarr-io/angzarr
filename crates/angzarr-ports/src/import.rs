@@ -6,9 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
+use prost_types::Timestamp;
 
 use crate::error::StoreError;
-use crate::runtime_store::Suspension;
+use crate::runtime_store::{Suspended, Suspension};
 use crate::store::{ImportRow, Imported, Letter, LetterId};
 use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
@@ -30,7 +31,7 @@ pub struct ImportPlan {
     pub positions: Vec<(Cover, String, u64)>,
     pub reactor_states: Vec<(Cover, String, Snapshot)>,
     pub dead_letters: Vec<Letter>,
-    pub suspensions: Vec<Suspension>,
+    pub suspensions: Vec<Suspended>,
     pub imported: Imported,
 }
 
@@ -103,7 +104,9 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
             .map(|((k, reactor), state)| (cover(&k), reactor, state))
             .collect(),
         dead_letters: letters.into_values().collect(),
-        suspensions: suspensions.into_iter().collect(),
+        suspensions: (suspensions.into_iter())
+            .map(|(suspension, since)| Suspended { suspension, since })
+            .collect(),
         imported,
     })
 }
@@ -115,7 +118,7 @@ struct Gathered {
     positions: BTreeMap<(Key, String), u64>,
     reactor_states: BTreeMap<(Key, String), Snapshot>,
     letters: BTreeMap<(Key, String), Letter>,
-    suspensions: BTreeSet<Suspension>,
+    suspensions: BTreeMap<Suspension, Timestamp>,
     ids: BTreeSet<LetterId>,
 }
 
@@ -129,7 +132,7 @@ impl Gathered {
             positions: BTreeMap::new(),
             reactor_states: BTreeMap::new(),
             letters: BTreeMap::new(),
-            suspensions: BTreeSet::new(),
+            suspensions: BTreeMap::new(),
             ids: BTreeSet::new(),
         };
         for row in rows {
@@ -197,8 +200,8 @@ impl Gathered {
                     return twice(stream, "dead-letter", handler);
                 }
             }
-            ImportRow::Suspension(suspension) => {
-                if !self.suspensions.insert(suspension.clone()) {
+            ImportRow::Suspension(Suspended { suspension, since }) => {
+                if (self.suspensions.insert(suspension.clone(), *since)).is_some() {
                     return twice(&suspension.scope(), "suspension", &suspension.component);
                 }
             }

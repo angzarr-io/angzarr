@@ -12,7 +12,7 @@
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
-use crate::runtime_store::{RuntimeStore, Suspension};
+use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::send::{MaybeSend, MaybeSync};
 use crate::store::ReadUntilTime;
 use crate::stream::{Slice, StreamRef};
@@ -34,7 +34,7 @@ pub trait DynReadUntilTime: MaybeSend + MaybeSync {
 /// it to a runtime holding the store as a plain [`Store`](crate::Store).
 /// Each method means what [`RuntimeStore`]'s of its name does.
 pub trait DynRuntimeStore: MaybeSend + MaybeSync {
-    fn suspend<'a>(&'a self, suspension: &'a Suspension) -> BoxFuture<'a, Result<(), StoreError>>;
+    fn suspend<'a>(&'a self, suspended: &'a Suspended) -> BoxFuture<'a, Result<(), StoreError>>;
     fn resume_suspension<'a>(
         &'a self,
         suspension: &'a Suspension,
@@ -42,7 +42,7 @@ pub trait DynRuntimeStore: MaybeSend + MaybeSync {
     fn suspensions<'a>(
         &'a self,
         component: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<Suspension>, StoreError>>;
+    ) -> BoxFuture<'a, Result<Vec<Suspended>, StoreError>>;
     fn is_suspended<'a>(
         &'a self,
         component: &'a str,
@@ -63,8 +63,8 @@ impl<T: ReadUntilTime> DynReadUntilTime for T {
 }
 
 impl<T: RuntimeStore> DynRuntimeStore for T {
-    fn suspend<'a>(&'a self, suspension: &'a Suspension) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(RuntimeStore::suspend(self, suspension))
+    fn suspend<'a>(&'a self, suspended: &'a Suspended) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(RuntimeStore::suspend(self, suspended))
     }
     fn resume_suspension<'a>(
         &'a self,
@@ -75,7 +75,7 @@ impl<T: RuntimeStore> DynRuntimeStore for T {
     fn suspensions<'a>(
         &'a self,
         component: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<Suspension>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Vec<Suspended>, StoreError>> {
         Box::pin(RuntimeStore::suspensions(self, component))
     }
     fn is_suspended<'a>(

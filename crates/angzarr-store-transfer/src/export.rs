@@ -4,7 +4,8 @@ use std::io::Write;
 
 use angzarr_ports::angzarr_proto::v1::{Cover, Diagnostic, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
-    AppliedMigration, Export, ExportRow, LetterFailure, Migration, Migrations, StreamRef, Why,
+    AppliedMigration, Export, ExportRow, LetterFailure, Migration, Migrations, StreamRef,
+    Suspended, Why,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
@@ -160,7 +161,7 @@ fn row_at(row: &ExportRow) -> RowAt {
         ExportRow::DeadLetter { letter, .. } => {
             ("dead-letter", &letter.stream, letter.handler.clone())
         }
-        ExportRow::Suspension(suspension) => {
+        ExportRow::Suspension(Suspended { suspension, .. }) => {
             return RowAt {
                 kind: "suspension",
                 stream: stream_text(&suspension.scope()),
@@ -251,19 +252,23 @@ impl<'p> Writer<'p> {
                 failures: letter.failures,
                 first: self.failure(&letter.first, &at)?,
                 latest: self.failure(&letter.latest, &at)?,
+                counts: letter.counts,
             }),
-            ExportRow::Suspension(suspension) => Record::Suspension(SuspensionRecord {
-                aggregate: suspension.aggregate.clone(),
-                root: match suspension.stream() {
-                    Some(stream) => {
-                        let root: Uuid = stream.root.into();
-                        Some(self.json(&self.uuid, &root.encode_to_vec(), &at)?)
-                    }
-                    None => None,
-                },
-                edition: suspension.scope().edition,
-                component: suspension.component.clone(),
-            }),
+            ExportRow::Suspension(Suspended { suspension, since }) => {
+                Record::Suspension(SuspensionRecord {
+                    aggregate: suspension.aggregate.clone(),
+                    root: match suspension.stream() {
+                        Some(stream) => {
+                            let root: Uuid = stream.root.into();
+                            Some(self.json(&self.uuid, &root.encode_to_vec(), &at)?)
+                        }
+                        None => None,
+                    },
+                    edition: suspension.scope().edition,
+                    component: suspension.component.clone(),
+                    since: self.json(&self.timestamp, &since.encode_to_vec(), &at)?,
+                })
+            }
         })
     }
 

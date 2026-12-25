@@ -398,7 +398,9 @@ impl Coordinator {
             row: BTreeMap::new(),
             failed: failed.clone(),
             told: Arc::new(move |report| {
-                let angzarr_embedded::angzarr_bus::Report::Failed(one) = report;
+                let angzarr_embedded::angzarr_bus::Report::Failed(one) = report else {
+                    return;
+                };
                 let one = angzarr_embedded::angzarr_bus::Failed::clone(one);
                 told.lock()
                     .unwrap_or_else(PoisonError::into_inner)

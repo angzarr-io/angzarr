@@ -317,15 +317,39 @@ mod import_watch {
     angzarr_ports::store_contract!(import_watch, #[tokio::test], MemoryStore::new());
 }
 
-/// MemoryStore keeps no runtime state (the owner: no memory version of
-/// it now), so it refuses to import a suspension rather than lose it.
-mod import_keeps_no_runtime_state {
+/// The runtime's operational state, in memory.
+mod runtime_state {
     use super::*;
-    angzarr_ports::store_contract!(
-        import_keeps_no_runtime_state,
-        #[tokio::test],
-        MemoryStore::new()
-    );
+    angzarr_ports::runtime_store_contract!(#[tokio::test], MemoryStore::new());
+    mod shared {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(shared_handles, #[tokio::test], pair());
+    }
+    mod export {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(export, #[tokio::test], MemoryStore::new());
+    }
+    mod import {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(import, #[tokio::test], MemoryStore::new());
+    }
+    mod follow {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(follow, #[tokio::test], MemoryStore::new());
+    }
+    mod counted {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(counted, #[tokio::test], MemoryStore::new());
+    }
+    mod counted_import {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(counted_import, #[tokio::test], MemoryStore::new());
+    }
+    #[cfg(feature = "purge")]
+    mod counted_purge {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(counted_purge, #[tokio::test], MemoryStore::new());
+    }
 }
 
 mod export_import {

@@ -9,6 +9,8 @@
 //! checksums. The reads of one stream share one condition, its key
 //! ([`keyed`]).
 
+use std::num::NonZeroU32;
+
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::tombstone;
@@ -402,7 +404,7 @@ pub(crate) fn export_positions() -> SelectStatement {
 }
 
 /// A letter's columns, its stream's first.
-const LETTER: [DeadLetters; 14] = [
+const LETTER: [DeadLetters; 15] = [
     DeadLetters::Domain,
     DeadLetters::Edition,
     DeadLetters::Root,
@@ -417,6 +419,7 @@ const LETTER: [DeadLetters; 14] = [
     DeadLetters::LatestAt,
     DeadLetters::LatestWhyKind,
     DeadLetters::LatestWhy,
+    DeadLetters::Counts,
 ];
 
 /// Rows of [`LETTER`]: every dead letter, by stream and handler.
@@ -536,8 +539,8 @@ fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3]
 }
 
 /// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
-/// next. Kept already, the letter counts these tries and says why the latest
-/// failed, and is otherwise as it was.
+/// next. Kept already, the letter counts these tries, says why the latest
+/// failed and whether it counts, and is otherwise as it was.
 pub(crate) fn put_letter(
     owner: &str,
     failed: &FailedEvent<'_>,
@@ -556,6 +559,7 @@ pub(crate) fn put_letter(
     ];
     values.extend(failure_columns(failed.first));
     values.extend(failure_columns(failed.latest));
+    values.push(i32::from(failed.counts.is_some()).into());
     let [domain, edition, root] = DeadLetters::KEY;
     let mut again = OnConflict::columns([domain, edition, root, DeadLetters::Handler]);
     let counted = Expr::col((DeadLetters::Table, DeadLetters::Failures));
@@ -563,6 +567,7 @@ pub(crate) fn put_letter(
         DeadLetters::LatestAt,
         DeadLetters::LatestWhyKind,
         DeadLetters::LatestWhy,
+        DeadLetters::Counts,
     ]);
     again.value(
         DeadLetters::Failures,
@@ -575,6 +580,35 @@ pub(crate) fn put_letter(
         .map_err(unavailable)?
         .on_conflict(again)
         .to_owned())
+}
+
+/// Whether a `dead_letters` row is a letter of `handler`'s that counts, the
+/// condition migration 0024's index is made on.
+fn counting(handler: &str) -> Condition {
+    Cond::all()
+        .add(Expr::col(DeadLetters::Handler).eq(handler))
+        .add(Expr::col(DeadLetters::Counts).eq(literal(1)))
+}
+
+/// One row if at least `limit` letters of `handler`'s count, reading no more
+/// than that many.
+pub(crate) fn stopped_at_least(handler: &str, limit: NonZeroU32) -> SelectStatement {
+    Query::select()
+        .expr(literal(1))
+        .from(DeadLetters::Table)
+        .cond_where(counting(handler))
+        .limit(1)
+        .offset(u64::from(limit.get()) - 1)
+        .to_owned()
+}
+
+/// Every letter of `handler`'s counts no more.
+pub(crate) fn count_none(handler: &str) -> UpdateStatement {
+    Query::update()
+        .table(DeadLetters::Table)
+        .value(DeadLetters::Counts, 0)
+        .cond_where(counting(handler))
+        .to_owned()
 }
 
 /// Delete every dead letter on `stream`.
@@ -599,8 +633,8 @@ const RUNTIME_STATE: [RuntimeState; 5] = [
 ];
 
 /// `suspension`'s row: its aggregate, its stream's edition (`''` for main)
-/// and root (its bytes), `''` and `x''` for the whole aggregate, and its
-/// component.
+/// and root (its bytes), `''` and `x''` for the whole aggregate and for the
+/// whole handler, whose aggregate is `''` too, and its component.
 fn suspension_row(suspension: &Suspension) -> (String, String, Vec<u8>, String) {
     let (edition, root) = (suspension.stream())
         .map(|stream| {
@@ -631,18 +665,23 @@ fn suspension_of(suspension: &Suspension) -> Condition {
         .add(Expr::col(RuntimeState::Component).eq(component))
 }
 
-/// Keep `suspension`, unless it is kept already: the row kept unchanged.
-pub(crate) fn put_suspension(suspension: &Suspension) -> Result<InsertStatement, StoreError> {
+/// Keep `suspension` in place since `since`, unless it is kept already: the row
+/// kept unchanged.
+pub(crate) fn put_suspension(
+    suspension: &Suspension,
+    since: &Timestamp,
+) -> Result<InsertStatement, StoreError> {
     let (aggregate, edition, root, component) = suspension_row(suspension);
     Ok(Query::insert()
         .into_table(RuntimeState::Table)
-        .columns(RUNTIME_STATE)
+        .columns(RUNTIME_STATE.into_iter().chain([RuntimeState::Since]))
         .values([
             SUSPENSION.into(),
             aggregate.into(),
             edition.into(),
             root.into(),
             component.into(),
+            since.encode_to_vec().into(),
         ])
         .map_err(unavailable)?
         .on_conflict(OnConflict::columns(RUNTIME_STATE).do_nothing().to_owned())
@@ -658,8 +697,8 @@ pub(crate) fn lift_suspension(suspension: &Suspension) -> DeleteStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, component)` of the suspensions under `condition`,
-/// in their order.
+/// Rows `(domain, edition, root, component, since)` of the suspensions under
+/// `condition`, in their order.
 fn suspension_rows(condition: Condition) -> SelectStatement {
     let columns = [
         RuntimeState::Domain,
@@ -669,39 +708,43 @@ fn suspension_rows(condition: Condition) -> SelectStatement {
     ];
     Query::select()
         .columns(columns)
+        .column(RuntimeState::Since)
         .from(RuntimeState::Table)
         .cond_where(condition)
         .order_by_columns(ascending(columns))
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, component)`: `component`'s suspensions,
-/// in their order.
+/// [`suspension_rows`]: `component`'s suspensions.
 pub(crate) fn suspensions_of(component: &str) -> SelectStatement {
     suspension_rows(suspensions().add(Expr::col(RuntimeState::Component).eq(component)))
 }
 
-/// Rows `(domain, edition, root, component)`: every suspension, in their order. An
-/// export's.
+/// [`suspension_rows`]: every suspension. An export's.
 pub(crate) fn export_suspensions() -> SelectStatement {
     suspension_rows(suspensions())
 }
 
 /// One row if a suspension holds `component` on `stream`: its component's,
-/// of the stream itself or of its whole aggregate.
+/// of the stream itself, of its whole aggregate or of the whole handler.
 pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStatement {
     let itself = Cond::all()
         .add(Expr::col(RuntimeState::Edition).eq(stream.edition.unwrap_or_default()))
         .add(Expr::col(RuntimeState::Root).eq(stream.root.as_bytes().to_vec()));
-    let aggregate = Expr::col(RuntimeState::Root).eq(Vec::<u8>::new());
+    let of_no_stream = || Expr::col(RuntimeState::Root).eq(Vec::<u8>::new());
+    let of_aggregate = Cond::all()
+        .add(Expr::col(RuntimeState::Domain).eq(stream.aggregate))
+        .add(Cond::any().add(itself).add(of_no_stream()));
+    let of_handler = Cond::all()
+        .add(Expr::col(RuntimeState::Domain).eq(""))
+        .add(of_no_stream());
     Query::select()
         .expr(literal(1))
         .from(RuntimeState::Table)
         .cond_where(
             suspensions()
                 .add(Expr::col(RuntimeState::Component).eq(component))
-                .add(Expr::col(RuntimeState::Domain).eq(stream.aggregate))
-                .add(Cond::any().add(itself).add(aggregate)),
+                .add(Cond::any().add(of_aggregate).add(of_handler)),
         )
         .limit(1)
         .to_owned()

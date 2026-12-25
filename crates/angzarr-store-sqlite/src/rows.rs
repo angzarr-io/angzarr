@@ -7,6 +7,7 @@ use angzarr_ports::{
     Letter, LetterFailure, LetterId, StoreError, SuspendedStream, Suspension, Why,
 };
 use prost::{DecodeError, Message};
+use prost_types::Timestamp;
 
 use crate::error::{bad_root, undecodable, undecodable_text};
 use crate::Dialect;
@@ -101,6 +102,7 @@ pub(crate) struct LetterRow {
     /// Of its first failure and its latest: when, why's kind and why.
     pub(crate) first: (Vec<u8>, String, Vec<u8>),
     pub(crate) latest: (Vec<u8>, String, Vec<u8>),
+    pub(crate) counts: bool,
 }
 
 impl LetterRow {
@@ -126,6 +128,7 @@ impl LetterRow {
             failures: u32::try_from(self.failures).unwrap_or(u32::MAX),
             first: failure(&self.first)?,
             latest: failure(&self.latest)?,
+            counts: self.counts,
         })
     }
 }
@@ -137,15 +140,15 @@ fn failure((at, kind, why): &(Vec<u8>, String, Vec<u8>)) -> Result<LetterFailure
         _ => Why::Reason(Diagnostic::decode(why.as_slice())?),
     };
     Ok(LetterFailure {
-        at: prost_types::Timestamp::decode(at.as_slice())?,
+        at: Timestamp::decode(at.as_slice())?,
         why,
     })
 }
 
 /// A suspension's stored row: its aggregate, its stream's edition (`''` for
-/// main) and root (sixteen bytes), or neither for the whole aggregate, and
-/// its component. A root of another length, or
-/// none in an edition, is [`bad_root`].
+/// main) and root (sixteen bytes), or neither for the whole aggregate, nor an
+/// aggregate for the whole handler, and its component. A root of another
+/// length, or none in an edition, is [`bad_root`].
 pub(crate) fn suspension(
     aggregate: String,
     edition: String,
@@ -163,5 +166,13 @@ pub(crate) fn suspension(
         aggregate,
         stream,
         component,
+    })
+}
+
+/// Since when a suspension is in place, as its column holds it.
+pub(crate) fn since(at: &[u8]) -> Result<Timestamp, StoreError> {
+    let at = Timestamp::decode(at);
+    at.map_err(|error| StoreError::Damaged {
+        cause: undecodable(error),
     })
 }

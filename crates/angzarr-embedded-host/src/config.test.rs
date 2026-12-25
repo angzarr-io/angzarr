@@ -253,6 +253,7 @@ fn the_retry_settings_are_the_kernels() {
             multiplier: 3.0,
             max_backoff_ms: 1_000,
             jitter: 0.5,
+            ..RetryConfig::default()
         }),
         OnRetryable {
             max_retries: 5,

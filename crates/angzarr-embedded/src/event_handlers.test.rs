@@ -162,7 +162,9 @@ async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
     let alerts = Arc::new(Mutex::new(0));
     let told = Arc::clone(&alerts);
     let handlers = (world.telling(Arc::new(move |report: &Report<'_>| {
-        let Report::Failed(failed) = report;
+        let Report::Failed(failed) = report else {
+            return;
+        };
         *told.lock().unwrap() += u32::from(failed.outcome == Outcome::DeadLettered);
     })))
     .await;

@@ -319,9 +319,6 @@ enum Bug {
     /// An import numbers the pages after a stream's latest tombstone
     /// itself, so a hole above it is accepted.
     ImportAnyHoleAfterTombstone,
-    /// An import drops the suspensions it cannot keep, answering as if
-    /// they landed.
-    ImportDropsUnkept,
     /// An import drops the positions.
     ImportDropsPositions,
     /// An import drops the snapshots.
@@ -533,6 +530,7 @@ impl Broken {
             failures: failed.tries.get(),
             first: failed.first.clone(),
             latest: failed.latest.clone(),
+            counts: failed.counts.is_some(),
         });
     }
 }
@@ -588,6 +586,7 @@ impl Broken {
                 Bug::EmptyAppendUnchecked => {
                     return Ok(ControlFlow::Break(Written {
                         next_sequence: Some(append.expected),
+                        suspended: false,
                     }))
                 }
                 Bug::EmptyAppendCreates => {
@@ -1892,7 +1891,6 @@ impl Broken {
             Bug::ImportDropsReactorStates => {
                 rows.retain(|r| !matches!(r, ImportRow::ReactorState { .. }))
             }
-            Bug::ImportDropsUnkept => rows.retain(|r| !matches!(r, ImportRow::Suspension(_))),
             _ => {}
         }
         Ok(rows)
@@ -3658,18 +3656,6 @@ fn the_one_moment_export_check_catches_two_moments() {
 }
 
 // ------------------------------------------------- import: each check catches
-
-/// Why: a store keeping no runtime state that took an import holding a
-/// suspension would lose what suspended a handler (decision 14.165)
-/// while answering that the file landed.
-#[test]
-fn the_unkept_row_check_catches_a_store_dropping_a_suspension() {
-    catches!(
-        an_import_holding_a_suspension_into_a_store_keeping_none_is_refused,
-        broken,
-        ImportDropsUnkept,
-    );
-}
 
 #[test]
 fn the_empty_target_check_catches_an_import_over_rows() {

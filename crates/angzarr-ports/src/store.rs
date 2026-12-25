@@ -30,7 +30,7 @@ use angzarr_proto::Any;
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
-use crate::runtime_store::Suspension;
+use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
 
@@ -143,6 +143,16 @@ pub struct FailedEvent<'a> {
     pub first: &'a LetterFailure,
     /// Why the last of them did.
     pub latest: &'a LetterFailure,
+    /// The stream counts towards suspending the whole handler
+    /// ([`Letter::counts`]), which happens at this many: a store that keeps the
+    /// runtime's operational state ([`RuntimeStore`](crate::RuntimeStore))
+    /// counts the owner's letters that count, this one among them, and at that
+    /// number or above puts [`Suspension::of_handler`] in place, since
+    /// `latest`, in this same write ([`Written::suspended`]). None: this
+    /// failure does not count, and neither does its letter from now on.
+    ///
+    /// [`Suspension::of_handler`]: crate::Suspension::of_handler
+    pub counts: Option<NonZeroU32>,
 }
 
 /// One stream's pages at the length the writer expects it to have, and its
@@ -236,6 +246,9 @@ impl<'a> Write<'a> {
 pub struct Written {
     /// The written stream's new length; `None` when the write named none.
     pub next_sequence: Option<u64>,
+    /// Whether its failure suspended the owner ([`FailedEvent::counts`]): said
+    /// by the one write that did, and by none that found it suspended.
+    pub suspended: bool,
 }
 
 // =================================================================== base
@@ -694,6 +707,10 @@ pub struct Letter {
     pub failures: u32,
     pub first: LetterFailure,
     pub latest: LetterFailure,
+    /// Whether its stream counts towards suspending the whole handler: its
+    /// latest failure did ([`FailedEvent::counts`]), and the handler has not
+    /// been resumed since.
+    pub counts: bool,
 }
 
 impl From<LetterFailure> for DeadLetterFailure {
@@ -786,7 +803,7 @@ pub enum ExportRow {
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
     /// 14.165).
-    Suspension(Suspension),
+    Suspension(Suspended),
 }
 
 /// Opt-in: every row the store keeps, at one moment, so a store can be
@@ -801,7 +818,7 @@ pub enum ExportRow {
 /// reactor's state or a dead letter. Within a stream: its pages by
 /// sequence, then its snapshot, then the positions on it by handler, then
 /// the reactors' states on it by reactor, then the dead letters on it by handler. Then the suspensions in
-/// place, in their order ([`Suspension`]), from a store that keeps them
+/// place, in their order ([`Suspension`](crate::Suspension)), from a store that keeps them
 /// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
 /// orders nothing (there is no order across streams: decision 14.35).
@@ -842,11 +859,8 @@ pub enum ImportRow {
     /// A dead letter, under its own id: a letter kept after the import is
     /// given an id above every imported one.
     DeadLetter(Box<Letter>),
-    /// A suspension, put in place as it was: landed only by a store that
-    /// keeps the runtime's operational state
-    /// ([`RuntimeStore`](crate::RuntimeStore)), refused
-    /// [`StoreError::ImportUnkeptRow`] by any other.
-    Suspension(Suspension),
+    /// A suspension, put in place as it was.
+    Suspension(Suspended),
 }
 
 /// What an import landed: how many streams held any row, and how many rows
@@ -883,9 +897,6 @@ pub struct Imported {
 ///   [`StoreError::ImportDuplicateRow`], as is a second letter of one id
 ///   or a second of one suspension; a snapshot at or past its stream's head,
 ///   [`StoreError::ImportSnapshotPastHead`].
-/// - **Nothing lost.** A suspension into a store that keeps no runtime
-///   state ([`EventStore::runtime_store`] none) is refused
-///   [`StoreError::ImportUnkeptRow`].
 pub trait Import: MaybeSend + MaybeSync {
     fn import(
         &self,

@@ -140,6 +140,7 @@ mod snapshot_policy;
 mod state_cache;
 mod store;
 mod stream;
+mod suspension;
 mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
@@ -267,14 +268,14 @@ pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, 
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
-pub use settings::Settings;
+pub use settings::{Settings, DEFAULT_SUSPEND_AFTER};
 pub use snapshot_policy::SnapshotPolicy;
 pub use state_cache::StateCache;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
     Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
     Purge, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
-    Watch, Why, Write, Written,
+    Suspension, Watch, Why, Write, Written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;

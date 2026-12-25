@@ -18,6 +18,7 @@ fn failed(times: u32, first: &str, latest: &str) -> Ended {
         first: failure(first),
         latest: failure(latest),
         error: KernelError::Router(CodedError::new(Code::Internal, latest, [])),
+        counts: false,
     }))
 }
 
@@ -32,6 +33,29 @@ fn the_failed_tries_of_two_messages_add_up() {
     assert_eq!(both.tries.get(), 4);
     let (first, latest): (Why, Why) = (both.first.why, both.latest.why);
     assert_eq!((first, latest), (reason("a", &[]), reason("d", &[])));
+}
+
+/// Why (C-1723): one of an event's two messages failed for good and the other for
+/// a target that is away: a wait mends only the one, so the stream stays
+/// stopped, and counts, whichever was sent last.
+#[test]
+fn one_message_that_fails_for_good_is_enough_to_count() {
+    let counting = |counts| {
+        let Ended::Failed(tried) = failed(1, "a", "a") else {
+            panic!("failed");
+        };
+        Ended::Failed(Box::new(Tried { counts, ..*tried }))
+    };
+    for (one, other, want) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        let Ended::Failed(both) = counting(one).and(counting(other)) else {
+            panic!("failed");
+        };
+        assert_eq!(both.counts, want, "{one} and {other}");
+    }
 }
 
 /// Why (C-2288): an event is not failed while what it needs is away, whatever

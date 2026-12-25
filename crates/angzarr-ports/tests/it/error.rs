@@ -116,20 +116,11 @@ fn cascades() -> Vec<(StoreError, &'static str, Recovery)> {
 /// the caller's to fix (NOT_FOUND), and so is an import of state a store
 /// cannot keep.
 fn runtime_errors() -> Vec<(StoreError, &'static str, Recovery)> {
-    vec![
-        (
-            Suspension::of_aggregate("order", "summary").not_found(),
-            code!("store-suspension-not-found"),
-            Recovery::Invalid,
-        ),
-        (
-            StoreError::ImportUnkeptRow {
-                kind: "suspension".to_string(),
-            },
-            code!("store-import-unkept-row"),
-            Recovery::Invalid,
-        ),
-    ]
+    vec![(
+        Suspension::of_aggregate("order", "summary").not_found(),
+        code!("store-suspension-not-found"),
+        Recovery::Invalid,
+    )]
 }
 
 /// The errors of a stream's reads and writes, and the store's own.
@@ -412,13 +403,6 @@ fn a_suspension_not_found_names_its_component_aggregate_and_stream() {
             ("stream", Arg::Str(String::new())),
         ],
         "the whole aggregate"
-    );
-    assert_eq!(
-        StoreError::ImportUnkeptRow {
-            kind: "suspension".to_string()
-        }
-        .args(),
-        vec![("kind", Arg::Str("suspension".to_string()))]
     );
 }
 

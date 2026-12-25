@@ -1,6 +1,7 @@
 //! What an application is built of, in one value: [`Settings`], filled once
 //! by the host's builder and shared by every kernel made over it.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,13 @@ use super::publish::Publishes;
 use super::registry::Registry;
 use super::snapshot_policy::SnapshotPolicy;
 use super::state_cache::StateCache;
+
+/// How many streams an event handler stops at before it is suspended, unless the
+/// application says otherwise ([`Settings::suspend_after`]).
+pub const DEFAULT_SUSPEND_AFTER: NonZeroU32 = match NonZeroU32::new(128) {
+    Some(streams) => streams,
+    None => NonZeroU32::MIN,
+};
 
 /// What an application's kernels run on: the registry, how a step is
 /// retried, and what the
@@ -39,6 +47,7 @@ pub struct Settings {
     cache: Option<StateCache>,
     publish: Option<Arc<dyn Publishes>>,
     window_cap: u64,
+    suspend_after: NonZeroU32,
     metrics: Arc<dyn Metrics>,
 }
 
@@ -55,6 +64,7 @@ impl Settings {
             cache: None,
             publish: None,
             window_cap: DEFAULT_WINDOW_CAP,
+            suspend_after: DEFAULT_SUSPEND_AFTER,
             metrics: Arc::new(DefaultMetrics),
         }
     }
@@ -79,6 +89,15 @@ impl Settings {
     /// [`DEFAULT_WINDOW_CAP`] unless told otherwise.
     pub fn window_cap(mut self, cap: u64) -> Settings {
         self.window_cap = cap;
+        self
+    }
+
+    /// Suspends an event handler whole once `streams` streams stand stopped by
+    /// its own failures, for good or by a crash (`suspension`'s module docs):
+    /// one number for every handler of the application, and for each on its own
+    /// streams alone. [`DEFAULT_SUSPEND_AFTER`] unless told otherwise.
+    pub fn suspend_after(mut self, streams: NonZeroU32) -> Settings {
+        self.suspend_after = streams;
         self
     }
 
@@ -182,6 +201,12 @@ impl Settings {
     /// the mismatch ([`Settings::window_cap`]).
     pub fn window_capped_at(&self) -> u64 {
         self.window_cap
+    }
+
+    /// How many streams stopped by an event handler suspend it
+    /// ([`Settings::suspend_after`]).
+    pub fn suspended_after(&self) -> NonZeroU32 {
+        self.suspend_after
     }
 
     /// How long a SIMPLE call waits for the projectors it names

@@ -246,7 +246,9 @@ impl World {
         let handler = handlers.find(|one| one.name() == name).expect("registered");
         let told = Arc::clone(told);
         let telling: super::Telling = Arc::new(move |report: &angzarr_bus::Report<'_>| {
-            let angzarr_bus::Report::Failed(failed) = report;
+            let angzarr_bus::Report::Failed(failed) = report else {
+                return;
+            };
             let said = (failed.stream.clone(), failed.outcome);
             told.lock().unwrap().push(said);
         });

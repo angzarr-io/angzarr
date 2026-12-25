@@ -125,7 +125,9 @@ struct Told(Arc<Mutex<Vec<(String, String, Outcome)>>>);
 
 impl Told {
     fn told(&self, report: &crate::report::Report<'_>) {
-        let crate::report::Report::Served(Report::Failed(failed)) = report;
+        let crate::report::Report::Served(Report::Failed(failed)) = report else {
+            return;
+        };
         let said = (
             failed.subscription.clone(),
             failed.stream.aggregate.clone(),

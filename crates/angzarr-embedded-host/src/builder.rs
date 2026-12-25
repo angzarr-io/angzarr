@@ -1,5 +1,6 @@
 //! [`AppBuilder`]: an application being built from its parts, and its start.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -99,7 +100,7 @@ impl<R: Stores> AppBuilder<R> {
     /// became of it, and what a stop left
     /// ([`crate::report::Report`]). Called on the handler's task, as each
     /// happens: it must not block. Until given, told nothing. Whether given
-    /// or not, each event failed is logged (`angzarr_embedded::log::BUS`).
+    /// or not, each event failed, and each handler suspended, is logged (`angzarr_embedded::log::BUS`).
     pub fn on_serve_report(
         mut self,
         report: impl Fn(&crate::report::Report<'_>) + Send + Sync + 'static,
@@ -136,6 +137,14 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`Settings::window_cap`]): the kernel's default until given.
     pub fn window_cap(mut self, cap: u64) -> AppBuilder<R> {
         self.settings = self.settings.window_cap(cap);
+        self
+    }
+
+    /// How many streams an event handler may stop at before it is suspended
+    /// ([`Settings::suspend_after`]), until an operator resumes it
+    /// ([`App::resume`]): the kernel's default until given.
+    pub fn suspend_after(mut self, streams: NonZeroU32) -> AppBuilder<R> {
+        self.settings = self.settings.suspend_after(streams);
         self
     }
 

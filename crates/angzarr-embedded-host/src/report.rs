@@ -1,7 +1,8 @@
 //! What an [`App`](crate::App) tells its host as it runs: what its event
 //! handlers report of each event ([`Report`]), to the callback the host gave
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)).
-//! Each failure is logged too, whatever the callback ([`logged`]).
+//! Each failure, and each suspension, is logged too, whatever the callback
+//! ([`logged`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,13 +38,19 @@ pub(crate) fn unheard() -> OnReport {
     Arc::new(|_: &Report<'_>| {})
 }
 
-/// `host`, the host's report callback, each event it is told a handler failed
-/// logged first (`angzarr_embedded::log::item_failed`), so none rests on the
-/// callback: a host that gave none is told nothing.
+/// `host`, the host's report callback, what it is told logged first
+/// (`angzarr_embedded::log::item_failed` and `handler_suspended`), so no alert
+/// rests on the callback: a host that gave none is told nothing.
 pub(crate) fn logged(host: OnReport) -> OnReport {
     Arc::new(move |report: &Report<'_>| {
-        let Report::Served(angzarr_bus::Report::Failed(failed)) = report;
-        angzarr_embedded::log::item_failed(failed);
+        match report {
+            Report::Served(angzarr_bus::Report::Failed(failed)) => {
+                angzarr_embedded::log::item_failed(failed);
+            }
+            Report::Served(angzarr_bus::Report::Suspended { subscription }) => {
+                angzarr_embedded::log::handler_suspended(subscription);
+            }
+        }
         host(report);
     })
 }

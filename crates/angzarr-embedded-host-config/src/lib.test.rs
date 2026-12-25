@@ -160,6 +160,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             multiplier: 2.0,
             max_backoff_ms: 5_000,
             jitter: 0.2,
+            suspend_after: NonZeroU32::new(128).unwrap(),
         }
     );
     assert_eq!(
@@ -483,15 +484,16 @@ fn exposures_widen_from_none_to_loopback_to_ip() {
     assert!(Expose::Loopback < Expose::Ip);
 }
 
-/// `retry` sets the cap, the backoff and the jitter, each with the
-/// kernel's default when left out.
+/// `retry` sets the cap, the backoff, the jitter and how many stopped streams
+/// suspend a handler, each with the kernel's default when left out; a handler
+/// suspended at none would never run.
 #[test]
 fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
     let retry = |body: &str| read(body).map(|c| c.retry);
     assert_eq!(
         retry(
             "retry:\n  max_retries: 5\n  max_race_runs: 4\n  initial_backoff_ms: 50\n  \
-             multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n"
+             multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n  suspend_after: 3\n"
         ),
         Ok(RetryConfig {
             max_retries: 5,
@@ -500,6 +502,7 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
             multiplier: 3.0,
             max_backoff_ms: 1_000,
             jitter: 0.5,
+            suspend_after: NonZeroU32::new(3).unwrap(),
         })
     );
     assert_eq!(
@@ -510,6 +513,8 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
         })
     );
     assert_eq!(retry(""), Ok(RetryConfig::default()));
+    let (_, none) = refused_at("retry:\n  suspend_after: 0\n");
+    assert!(none.starts_with("retry.suspend_after"), "{none}");
 }
 
 /// `store` names the SQLite file, or none on disk.

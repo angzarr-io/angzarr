@@ -9,8 +9,9 @@ use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fails};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    AppliedMigration, EventStore, Export, ExportRow, Import, ImportRow, Imported, Mark, Migration,
-    Migrations, PositionKey, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Why, Write,
+    AppliedMigration, EventStore, Export, Import, ImportRow, Imported, Mark, Migration, Migrations,
+    PositionKey, RuntimeStore, SnapshotStore, StoreError, StreamRef, Suspended, Suspension, Uuid,
+    Why, Write,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -390,82 +391,39 @@ fn a_file_that_cannot_be_read_carries_the_io_errors_text() {
     assert_eq!(text("ext_err_txt").as_deref(), Some(UNREADABLE));
 }
 
-/// A store keeping suspensions beside `MemoryStore`'s rows, as a store
-/// keeping the runtime's operational state exports and imports them:
-/// after the streams' rows, in their order.
-#[derive(Default)]
-struct Suspended {
-    inner: MemoryStore,
-    suspensions: std::sync::Mutex<Vec<Suspension>>,
-}
-
-impl Export for Suspended {
-    fn backend(&self) -> &str {
-        "suspended"
-    }
-
-    async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
-        let mut rows = self.inner.export().await?;
-        let mut held = self.suspensions.lock().unwrap().clone();
-        held.sort();
-        rows.extend(held.into_iter().map(ExportRow::Suspension));
-        Ok(rows)
-    }
-}
-
-impl Import for Suspended {
-    async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
-        let (held, rest): (Vec<ImportRow>, Vec<ImportRow>) =
-            (rows.iter().cloned()).partition(|row| matches!(row, ImportRow::Suspension(_)));
-        let mut imported = self.inner.import(&rest).await?;
-        for row in held {
-            if let ImportRow::Suspension(suspension) = row {
-                self.suspensions.lock().unwrap().push(suspension);
-                imported.suspensions += 1;
-            }
-        }
-        Ok(imported)
-    }
-}
-
-impl Migrations for Suspended {
-    fn migrations(&self) -> Vec<Migration> {
-        Vec::new()
-    }
-    async fn applied(&self) -> Result<Vec<AppliedMigration>, StoreError> {
-        Ok(Vec::new())
-    }
-    async fn run_to(&self, _target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        Ok(Vec::new())
-    }
-    async fn undo_to(&self, _target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        Ok(Vec::new())
-    }
-}
-
-/// `source()`'s rows, and a handler's suspensions: of one stream, of its
-/// root in an edition, and of a whole aggregate.
-async fn suspended_source() -> Suspended {
-    let store = Suspended {
-        inner: source().await,
-        ..Suspended::default()
-    };
-    store.suspensions.lock().unwrap().extend([
-        Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
-        Suspension::of_stream(
-            StreamRef::in_edition("tasks", "what-if", uuid(1)),
-            "projector",
-        ),
+/// `projector`'s suspensions, in their order: the whole handler, a whole
+/// aggregate, one stream, and its root in an edition; each since its own
+/// instant.
+fn suspensions() -> [Suspended; 4] {
+    let what_if = StreamRef::in_edition("tasks", "what-if", uuid(1));
+    let mut seconds = 0;
+    [
+        Suspension::of_handler("projector"),
         Suspension::of_aggregate("payments", "projector"),
-    ]);
+        Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
+        Suspension::of_stream(what_if, "projector"),
+    ]
+    .map(|suspension| {
+        seconds += 1;
+        let since = Timestamp { seconds, nanos: 0 };
+        Suspended { suspension, since }
+    })
+}
+
+/// `source()`'s rows, and [`suspensions`].
+async fn suspended_source() -> MemoryStore {
+    let store = source().await;
+    for suspended in suspensions() {
+        store.suspend(&suspended).await.unwrap();
+    }
     store
 }
 
 /// WHY: decision 14.165: an export carries the suspensions and an import
 /// restores them, so a store moved keeps what suspended its handlers; the
 /// file says each by its aggregate, its stream's root (a UUID in proto3
-/// JSON) and edition, each absent where the suspension names none, and its
-/// component; and the store exports back to the same bytes.
+/// JSON) and edition, each absent where the suspension names none, its
+/// component and since when it is in place; and the store exports back to the same bytes.
 #[tokio::test]
 async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes() {
     let original = exported(&suspended_source().await).await;
@@ -487,44 +445,44 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
             "suspension",
             "suspension",
             "suspension",
+            "suspension",
             "end"
         ],
         "after the streams, before the end"
     );
     assert_eq!(
         records[8],
-        json!({"suspension": {"aggregate": "payments", "component": "projector"}}),
-        "every root: none named; in their order"
+        json!({"suspension": {"aggregate": "", "component": "projector",
+            "since": "1970-01-01T00:00:01Z"}}),
+        "the whole handler: no aggregate named; in their order"
     );
-    let named = &records[9]["suspension"];
+    assert_eq!(
+        records[9],
+        json!({"suspension": {"aggregate": "payments", "component": "projector",
+            "since": "1970-01-01T00:00:02Z"}}),
+        "every root: none named"
+    );
+    let named = &records[10]["suspension"];
     assert_eq!(named["aggregate"], json!("tasks"));
     assert_eq!(named["component"], json!("projector"));
     assert_eq!(named["root"], records[1]["page"]["cover"]["root"]);
     assert_eq!(named.get("edition"), None, "main is no edition");
     assert_eq!(
-        records[10],
-        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if", "component": "projector"}})
+        records[11],
+        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if",
+            "component": "projector", "since": "1970-01-01T00:00:04Z"}})
     );
     assert_eq!(
-        records[11]["end"]["records"],
-        json!("10"),
+        records[12]["end"]["records"],
+        json!("11"),
         "counted as records"
     );
-    let target = Suspended::default();
+    let target = MemoryStore::new();
     let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(imported.suspensions, 3);
+    assert_eq!(imported.suspensions, 4);
     assert_eq!(imported.streams, 1, "a suspension is no stream");
-    assert_eq!(
-        *target.suspensions.lock().unwrap(),
-        [
-            Suspension::of_aggregate("payments", "projector"),
-            Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
-            Suspension::of_stream(
-                StreamRef::in_edition("tasks", "what-if", uuid(1)),
-                "projector"
-            ),
-        ]
-    );
+    let landed = target.suspensions("projector").await;
+    assert_eq!(landed, Ok(suspensions().to_vec()));
     assert_eq!(exported(&target).await, original);
 }
 
@@ -537,10 +495,10 @@ async fn a_suspension_naming_an_edition_of_nothing_is_refused() {
     let whole = lines(&exported(&suspended_source().await).await);
     for (key, value) in [("root", None), ("edition", Some(json!("")))] {
         let mut bad = whole.clone();
-        let named = bad[10]["suspension"].as_object_mut().unwrap();
+        let named = bad[11]["suspension"].as_object_mut().unwrap();
         named.remove(key);
         named.extend(value.map(|value| (key.to_string(), value)));
-        let target = Suspended::default();
+        let target = MemoryStore::new();
         let refused = import(&target, &pool(), file(&bad).as_slice()).await;
         assert!(
             matches!(
@@ -549,24 +507,8 @@ async fn a_suspension_naming_an_edition_of_nothing_is_refused() {
             ),
             "{key}: {refused:?}"
         );
-        assert!(target.suspensions.lock().unwrap().is_empty());
+        assert!(empty(&target).await);
     }
-}
-
-/// WHY: a store keeping no runtime state must not take a file holding a
-/// suspension and drop it: the import is refused, by the store's key, and
-/// nothing of the file lands.
-#[tokio::test]
-async fn a_suspension_into_a_store_keeping_none_is_refused_and_lands_nothing() {
-    let original = exported(&suspended_source().await).await;
-    let target = MemoryStore::new();
-    assert_eq!(
-        import(&target, &pool(), original.as_slice()).await,
-        Err(ImportError::Store(StoreError::ImportUnkeptRow {
-            kind: "suspension".to_string()
-        }))
-    );
-    assert!(empty(&target).await);
 }
 
 /// A failure on the event at `sequence` of `stream`, first for a reason, then

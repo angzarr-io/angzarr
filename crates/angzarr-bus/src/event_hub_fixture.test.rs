@@ -421,6 +421,7 @@ impl Ledger {
             tries: NonZeroU32::MIN,
             first: &failed,
             latest: &failed,
+            counts: None,
         };
         // Below it a purge may have left a gap.
         let marks = [book.mark(position)];

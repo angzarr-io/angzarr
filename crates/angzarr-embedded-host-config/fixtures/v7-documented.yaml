@@ -85,3 +85,6 @@ retry:
   multiplier: 2.0             # this many times longer each retry,
   max_backoff_ms: 5000        # at most this long,
   jitter: 0.2                 # less up to this fraction of it at random
+  suspend_after: 128          # an event handler stopped for good on this many
+                              # streams is suspended until an operator resumes
+                              # it (at least 1)

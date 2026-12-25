@@ -188,6 +188,7 @@ fn letter(id: u64) -> ImportRow {
         failures: 1,
         first: why.clone(),
         latest: why,
+        counts: false,
     }))
 }
 
@@ -274,6 +275,14 @@ fn a_snapshot_at_or_past_its_streams_head_is_refused() {
     );
 }
 
+/// `suspension`, in place since second `seconds`.
+fn since(suspension: &Suspension, seconds: i64) -> Suspended {
+    Suspended {
+        suspension: suspension.clone(),
+        since: Timestamp { seconds, nanos: 0 },
+    }
+}
+
 /// WHY: a suspension is the runtime's operational state, carried by an
 /// import (decision 14.165): it is planned in its order, counted, and is
 /// no stream, so a file of suspensions alone lands no stream.
@@ -285,11 +294,11 @@ fn suspensions_are_planned_in_their_order_and_counted_apart_from_streams() {
     );
     let whole = Suspension::of_aggregate("tasks", "summary");
     let planned = plan(&[
-        ImportRow::Suspension(named.clone()),
-        ImportRow::Suspension(whole.clone()),
+        ImportRow::Suspension(since(&named, 1)),
+        ImportRow::Suspension(since(&whole, 2)),
     ])
     .unwrap();
-    assert_eq!(planned.suspensions, [whole, named]);
+    assert_eq!(planned.suspensions, [since(&whole, 2), since(&named, 1)]);
     assert_eq!(
         planned.imported,
         Imported {
@@ -301,8 +310,8 @@ fn suspensions_are_planned_in_their_order_and_counted_apart_from_streams() {
 }
 
 /// WHY: an import is one file into an empty store: a suspension given
-/// twice is a bad file, refused as any duplicate row is, naming its scope
-/// and its component.
+/// twice is a bad file, whenever each says it began, refused as any duplicate row
+/// is, naming its scope and its component.
 #[test]
 fn a_suspension_given_twice_is_a_duplicate_row() {
     let named = Suspension::of_stream(
@@ -316,9 +325,9 @@ fn a_suspension_given_twice_is_a_duplicate_row() {
     };
     assert_eq!(
         plan(&[
-            ImportRow::Suspension(named.clone()),
-            ImportRow::Suspension(Suspension::of_aggregate("tasks", "summary")),
-            ImportRow::Suspension(named),
+            ImportRow::Suspension(since(&named, 1)),
+            ImportRow::Suspension(since(&Suspension::of_aggregate("tasks", "summary"), 1)),
+            ImportRow::Suspension(since(&named, 2)),
         ]),
         Err(StoreError::import_duplicate_row(
             scope,

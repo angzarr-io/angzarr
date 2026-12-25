@@ -49,8 +49,8 @@ use super::state_cache::StateCache;
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
     Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef, Watch,
-    Why, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
+    Suspension, Watch, Why, Write, Written,
 };
 
 /// The purge port, in every build; without the `purge` feature every
