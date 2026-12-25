@@ -440,9 +440,11 @@ async fn a_caller_whose_events_are_deleted_before_they_are_handed_is_told_so() {
 /// gone. The projector's failure has its dead letter, as any has.
 #[tokio::test(start_paused = true)]
 async fn a_caller_is_told_so_too_when_the_projector_fails_on_the_delete() {
-    for (code, letters) in [(Code::Internal, 1), (Code::Unavailable, 0)] {
+    // For good, whoever hands it the delete again; and away for a while.
+    for (code, times, letters) in [(Code::Internal, 9, 1), (Code::Unavailable, 1, 0)] {
         let fails = CodedError { code, ..away() };
-        let world = overtaken_by_its_delete(&Scripted::failing([fails])).await;
+        let view = Scripted::failing(std::iter::repeat_n(fails, times));
+        let world = overtaken_by_its_delete(&view).await;
         assert_eq!(world.letters().len(), letters, "{code:?}");
     }
 }
