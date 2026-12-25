@@ -165,10 +165,10 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
     fn stopped(
         &self,
         request: &Self::Request,
-        saw: &Range<u64>,
+        let_go: &Range<u64>,
         error: &CodedError,
     ) -> Option<Self::Response> {
-        let _ = (request, saw, error);
+        let _ = (request, let_go, error);
         None
     }
 
@@ -222,14 +222,13 @@ pub enum Outcome {
     Held { after: Duration, error: CodedError },
     /// Forgotten here until something tells of the stream again.
     Parked,
-    /// Forgotten the same way, for `error`, by a step that saw the stream's
-    /// events `saw`, the component's position the first of them, and let go of
-    /// every one below `let_go`: what was told of those while it ran is told of
-    /// nothing new, and starts no other step, unless something waits for one ([`Step::awaited`]). A call that waited
-    /// is asked about ([`Step::stopped`]).
+    /// Forgotten the same way, for `error`, by a step that let go of the stream's
+    /// events `let_go`, the component's position the first of them: what was told
+    /// of those while it ran is told of nothing new, and starts no other step,
+    /// unless something waits for one ([`Step::awaited`]). A call that waited is
+    /// asked about ([`Step::stopped`]).
     Stopped {
-        saw: Range<u64>,
-        let_go: u64,
+        let_go: Range<u64>,
         error: CodedError,
     },
 }

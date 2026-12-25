@@ -123,16 +123,14 @@ impl Task {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Ended {
     /// The position is `next`, and nothing holds the stream, which goes on to
-    /// `end` as far as was told or read. No `end`: nothing asked or told of was
-    /// beyond it, and nobody looked whether there is more.
+    /// `end` as far as was told or read. No `end`: the handler was past what the
+    /// call asks, and nobody looked whether there is more.
     At { next: u64, end: Option<u64> },
-    /// The handler gave the first of the events `saw` up, its letter kept, for
-    /// this. They are all the stream had from its position on, as far as was
-    /// read or had come. Every event told of before the letter's write began, below
-    /// `let_go`, was let go with them.
+    /// The handler gave the first of the events `let_go` up, its letter kept, for
+    /// this. They are all the stream had from its position on, as far as was read
+    /// or was told of before the letter's write began: nobody keeps the others.
     Stopped {
-        saw: Range<u64>,
-        let_go: u64,
+        let_go: Range<u64>,
         error: CodedError,
     },
     /// The handler is paused, its position `at`.
@@ -153,7 +151,7 @@ impl Ended {
                 next,
                 end: end.unwrap_or(next),
             },
-            Ended::Stopped { saw, let_go, error } => Outcome::Stopped { saw, let_go, error },
+            Ended::Stopped { let_go, error } => Outcome::Stopped { let_go, error },
             Ended::Paused { .. } => Outcome::Parked,
             Ended::Away { after, error, .. } => Outcome::Held { after, error },
         }
@@ -165,7 +163,7 @@ impl Ended {
     pub(super) fn turned(&self, head: u64) -> Turned {
         let (at, met) = match self.clone() {
             Ended::At { next, .. } => return Turned::To { next },
-            Ended::Stopped { saw, error, .. } => (Some(saw.start), Turned::Stopped(error)),
+            Ended::Stopped { let_go, error } => (Some(let_go.start), Turned::Stopped(error)),
             Ended::Paused { at } => (Some(at), Turned::Paused),
             Ended::Away { at, error, .. } => (at, Turned::Away(error)),
         };
@@ -228,7 +226,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         match self.next(stream, position, task).await.map_err(coded)? {
             Read::Missing(sequence) => Err(missing(sequence)),
             Read::End => at(Some(position)),
-            Read::Unasked => at(None),
             Read::Book(book, seen) => self.hand(stream, position, task, (book, seen)).await,
         }
     }
@@ -252,15 +249,14 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             None => task.told > position,
         };
         let (mut book, mut seen) = (Pages::from(position), 0);
-        let asks = missing || task.look || whole;
-        if asks {
+        if missing || task.look || whole {
             let span = match first {
                 Some(first) if missing => most.min(first - position),
                 _ => most,
             };
             match self.events.book(stream, position, span, task.told).await? {
                 Read::Book(read, end) => (book, seen) = (read, end),
-                Read::End | Read::Unasked => {}
+                Read::End => {}
                 Read::Missing(sequence) => return Ok(Read::Missing(sequence)),
             }
         }
@@ -268,10 +264,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let came = locked(&self.mail).run(stream, book.next, room);
         self.events.add(stream, &mut book, came);
         if book.pages.is_empty() {
-            return Ok(match asks {
-                true => Read::End,
-                false => Read::Unasked,
-            });
+            return Ok(Read::End);
         }
         let seen = seen.max(book.next);
         Ok(Read::Book(book, seen))
@@ -317,9 +310,8 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 Ok((ended, None))
             }
             Handled::Stopped(error) => {
-                let let_go = seen.max(locked(&self.mail).let_go(stream));
-                let saw = position..seen;
-                Ok((Ended::Stopped { saw, let_go, error }, None))
+                let let_go = position..seen.max(locked(&self.mail).let_go(stream));
+                Ok((Ended::Stopped { let_go, error }, None))
             }
         }
     }
@@ -474,18 +466,18 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
     }
 
     /// The one round of tries is the answer of everybody who asked for an event
-    /// it saw, and whoever asked for less has it handled ([`Ended::turned`]).
+    /// that was let go with it, and whoever asked for less has it handled ([`Ended::turned`]).
     fn stopped(
         &self,
         &Through { head, .. }: &Through,
-        saw: &Range<u64>,
+        let_go: &Range<u64>,
         error: &CodedError,
     ) -> Option<Called<H::Answer>> {
-        let turned = match head <= saw.start {
-            true => Turned::To { next: saw.start },
+        let turned = match head <= let_go.start {
+            true => Turned::To { next: let_go.start },
             false => Turned::Stopped(error.clone()),
         };
-        (head <= saw.end).then_some(Called {
+        (head <= let_go.end).then_some(Called {
             turned,
             answer: None,
         })

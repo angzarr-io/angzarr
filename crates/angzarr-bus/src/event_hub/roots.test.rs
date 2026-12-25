@@ -34,8 +34,7 @@ fn away(after: Duration) -> Ended {
 /// A turn that gave the event up.
 fn stopped() -> Ended {
     Ended::Stopped {
-        saw: 0..1,
-        let_go: 1,
+        let_go: 0..1,
         error: CodedError::panicked(),
     }
 }
@@ -290,10 +289,9 @@ fn an_event_told_of_late_below_what_was_let_go_goes_with_it() {
     roots.begin(&key(1));
     let (_, writing) = roots.steps(&key(1));
     writing.close();
-    let let_go = roots.let_go(&key(1));
+    let let_go = 0..roots.let_go(&key(1));
     roots.told(&key(1), &wrote(1, 1..2));
     let error = CodedError::unhandled();
-    let saw = 0..1;
-    roots.end(&key(1), &Ended::Stopped { saw, let_go, error });
+    roots.end(&key(1), &Ended::Stopped { let_go, error });
     assert_eq!(roots.holds(), (0, 0));
 }

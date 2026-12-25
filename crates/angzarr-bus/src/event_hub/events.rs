@@ -31,8 +31,6 @@ pub struct Events<S> {
 pub(super) enum Read {
     /// Nothing: the position is the stream's end.
     End,
-    /// Nothing came, and the store was not asked whether it has more.
-    Unasked,
     /// The event at this sequence should be there, and is not.
     Missing(u64),
     /// These events, and how far the stream goes as far as was read.

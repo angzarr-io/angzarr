@@ -257,10 +257,10 @@ impl<S: Step> Dispatcher<S> {
     }
 
     fn finished(&mut self, stream: Cover, mut how: Outcome) {
-        if let Outcome::Stopped { saw, error, .. } = &how {
+        if let Outcome::Stopped { let_go, error } = &how {
             let step = &self.step;
             self.lanes.sift(&stream, |call| {
-                let Some(answer) = step.stopped(&call.request, saw, error) else {
+                let Some(answer) = step.stopped(&call.request, let_go, error) else {
                     return Some(call);
                 };
                 // Refused only when the caller has left.

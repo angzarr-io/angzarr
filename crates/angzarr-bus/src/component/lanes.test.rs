@@ -396,8 +396,8 @@ fn a_notice_during_the_step_that_parks_is_not_lost() {
 }
 
 /// Why (C-1485, C-1158): a commit told of beside the call that hands its event
-/// is nothing new to a step that saw the event and gave it up: another round of
-/// tries would count one failure twice. An event past what the step saw is new,
+/// is nothing new to a step that gave the event up: another round of tries would
+/// count one failure twice. An event past what the step let go of is new,
 /// and has the failed one handed again.
 #[test]
 fn what_a_stopped_step_let_go_of_starts_no_other_and_a_later_event_does() {
@@ -407,8 +407,8 @@ fn what_a_stopped_step_let_go_of_starts_no_other_and_a_later_event_does() {
         assert_eq!(next(&mut lanes), book(1, 3));
         lanes.notice(wrote(1, head));
         let error = unreachable_target();
-        let (saw, let_go) = (0..2, 3);
-        lanes.finished(&ledger(1), Outcome::Stopped { saw, let_go, error });
+        let let_go = 0..3;
+        lanes.finished(&ledger(1), Outcome::Stopped { let_go, error });
         assert_eq!(next(&mut lanes), then);
     }
 }

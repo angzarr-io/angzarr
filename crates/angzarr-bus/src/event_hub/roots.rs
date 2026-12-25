@@ -9,8 +9,7 @@
 //! passes them, at the latest when the turn that handled them ends
 //! ([`Roots::end`]), and let go when nobody is going to need them soon: behind
 //! an event that is a dead letter, and of a stream its handler is paused on
-//! ([`Roots::let_go`]). A stream handled to its end leaves nothing; of one with
-//! events behind a letter, the head it was told of stays.
+//! ([`Roots::let_go`]). A stream at rest leaves nothing.
 //!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
 //! event is saved, or the letter of an event before it is. So while an instance has a
@@ -69,10 +68,6 @@ struct Root<T> {
     writing: Cancellation,
     /// An instance has it.
     running: bool,
-    /// Its last turn left events behind that nobody keeps: let go behind a
-    /// letter, or by an operator's one event. Were the head told forgotten, the
-    /// letter's event, come again alone, would be taken for all there is.
-    behind: bool,
 }
 
 impl<T> Root<T> {
@@ -215,20 +210,12 @@ impl<T> Roots<T> {
     /// turn is to give is dropped: a stream at rest may never have another.
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
         match how {
-            Ended::At { next, end } => {
-                self.passed(stream, *next);
-                let root = self.root(stream);
-                root.behind = end.map_or(root.behind, |end| *next < end);
+            Ended::At { next, .. } => self.passed(stream, *next),
+            // Told of late, it is below those let go: nobody owes it a turn.
+            Ended::Stopped { let_go, .. } if self.root(stream).told <= let_go.end => {
+                self.passed(stream, u64::MAX);
             }
-            Ended::Stopped { saw, let_go, .. } => {
-                let root = self.root(stream);
-                root.behind = saw.start + 1 < *let_go;
-                // Told of late, it is below those let go: nobody owes it a turn.
-                if root.told <= *let_go {
-                    self.passed(stream, u64::MAX);
-                }
-            }
-            Ended::Paused { .. } | Ended::Away { .. } => {}
+            Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => {}
         }
         let root = self.root(stream);
         let waiting = match how {
@@ -284,9 +271,10 @@ impl<T> Roots<T> {
 
     /// Forget `stream` if nothing is kept of it.
     fn settle(&mut self, stream: &StreamKey) {
-        let empty = self.roots.get(stream).is_some_and(|root| {
-            !root.awaited() && root.pages.is_empty() && !root.running && !root.behind
-        });
+        let empty = self
+            .roots
+            .get(stream)
+            .is_some_and(|root| !root.awaited() && root.pages.is_empty() && !root.running);
         if empty {
             self.roots.remove(stream);
         }
@@ -303,7 +291,6 @@ impl<T> Roots<T> {
             before: 0,
             writing: Cancellation::default(),
             running: false,
-            behind: false,
         })
     }
 }

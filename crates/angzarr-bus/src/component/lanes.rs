@@ -278,7 +278,7 @@ impl<C> Lanes<C> {
         let owed = match how {
             Outcome::At { next, end } if next < end => merged(Some(Owed::to(end)), since),
             Outcome::At { .. } | Outcome::Parked => since,
-            Outcome::Stopped { let_go, .. } => since.filter(|owed| owed.head > let_go),
+            Outcome::Stopped { let_go, .. } => since.filter(|owed| owed.head > let_go.end),
             Outcome::Held { error, .. } => {
                 let failures = failures(before.as_ref()).saturating_add(1);
                 merged(before, since).map(|owed| Owed {
