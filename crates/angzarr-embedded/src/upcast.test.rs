@@ -236,31 +236,23 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
 
 #[test]
 fn a_meta_event_page_is_not_sent_and_kept() {
-    let fork = EventPage {
-        sequence: Some(crate::v1::Sequence::at(0)),
-        body: Some(event_page::Body::MetaEvent(crate::v1::MetaEvent {
-            kind: Some(crate::v1::meta_event::Kind::Created(
-                crate::v1::EditionCreated { parent: None },
-            )),
-        })),
-        meta: None,
-    };
+    let meta = crate::toys::meta_event_page(0);
     let pages = [
-        fork.clone(),
+        meta.clone(),
         page(1, pack(&account::v0::Credited { euros: 1 })),
     ];
     let port = Answering(vec![keyed(1, pack(&account::Deposited { cents: 100 }))]);
     assert_eq!(
         upcast_through(&port, &pages).unwrap(),
         [
-            fork.clone(),
+            meta.clone(),
             page(1, pack(&account::Deposited { cents: 100 }))
         ]
     );
     // Nothing to send: no request, the pages as read.
     assert_eq!(
-        upcast_through(&Answering(vec![]), std::slice::from_ref(&fork)).unwrap(),
-        [fork]
+        upcast_through(&Answering(vec![]), std::slice::from_ref(&meta)).unwrap(),
+        [meta]
     );
 }
 

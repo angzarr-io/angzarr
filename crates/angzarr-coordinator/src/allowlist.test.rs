@@ -110,22 +110,6 @@ fn an_empty_type_url_is_never_allowed() {
     assert_eq!(allowlist().permits(&CommandBook::default()), empty);
 }
 
-/// An administration is permitted only when listed, and lists nothing else.
-#[test]
-fn an_admin_op_is_permitted_only_when_listed() {
-    let denied = Err(Denied::AdminNotAllowed {
-        operation: "end_edition",
-    });
-    assert_eq!(allowlist().permits_admin(AdminOp::EndEdition), denied);
-    let admin = Allowlist::none().admin(AdminOp::EndEdition);
-    assert_eq!(admin.permits_admin(AdminOp::EndEdition), Ok(()));
-    assert_eq!(
-        admin.permits(&command("d", 1, COMMAND, 1)),
-        Err(Denied::BodyKindNotAllowed { kind: "command" })
-    );
-    assert!(admin.permits_read(ReadOp::Events).is_err());
-}
-
 #[test]
 fn a_read_op_is_permitted_only_when_listed() {
     let list = allowlist();
@@ -162,7 +146,6 @@ fn an_unrestricted_allowlist_permits_everything() {
     assert_eq!(open.permits_fact(&fact("d", 1, "", 1)), Ok(()));
     assert_eq!(open.permits(&CommandBook::default()), Ok(()));
     assert_eq!(open.permits_fact(&ReferenceBook::default()), Ok(()));
-    assert_eq!(open.permits_admin(AdminOp::EndEdition), Ok(()));
     assert_eq!(open.permits_read(ReadOp::Subscribe), Ok(()));
     assert_ne!(open, Allowlist::none());
     let _ = uuid(1);
@@ -176,5 +159,4 @@ fn body_kinds_and_read_ops_have_arg_names() {
     assert_eq!(ReadOp::Correlated.as_str(), "correlated");
     assert_eq!(ReadOp::ListStreams.as_str(), "list_streams");
     assert_eq!(ReadOp::Subscribe.as_str(), "subscribe");
-    assert_eq!(AdminOp::EndEdition.as_str(), "end_edition");
 }

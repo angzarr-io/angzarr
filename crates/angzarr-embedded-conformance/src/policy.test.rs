@@ -59,9 +59,8 @@ pub(crate) struct Reaction {
     pub(crate) command: String,
     pub(crate) arm: Arm,
     pub(crate) root: Root,
-    /// The aggregate and the edition its Cover names, when not the
-    /// destination and none.
-    pub(crate) covering: Option<(String, Option<String>)>,
+    /// The aggregate its Cover names, when not the destination.
+    pub(crate) covering: Option<String>,
     /// The sequence it expects its target to be at (decision 14.196).
     pub(crate) expecting: Option<u64>,
 }
@@ -202,13 +201,12 @@ impl Reaction {
             "" => Any::default(),
             command => payload(&self.aggregate, command),
         };
-        let (aggregate, edition) =
-            (self.covering.clone()).unwrap_or_else(|| (self.aggregate.clone(), None));
+        let aggregate = (self.covering.as_ref()).unwrap_or(&self.aggregate).clone();
         cpb::Output {
             cover: Some(angzarr_embedded::v1::Cover {
                 aggregate,
                 root,
-                edition,
+                edition: None,
             }),
             cause: page.sequence,
             body: Some(match self.arm {

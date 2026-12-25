@@ -20,7 +20,7 @@
 //! reads snapshots, streams and positions, looks commands up, and writes,
 //! a step's dead letters in its write (kept by a store that is a
 //! [`DeadLetterStore`], dropped by one that is not).
-//! The rest (purge, read units, watch, the outbox, editions) is the
+//! The rest (purge, read units, watch, the outbox) is the
 //! application's, through the store directly.
 //!
 //! **Opaque.** A store keeps angzarr's pages as written and never decodes a
@@ -32,13 +32,8 @@
 //! [`Slice`] at 0: "no such stream" and "empty" are one answer, so a
 //! snapshot whose stream has no events is never used.
 //!
-//! **Editions** are per-stream forks (14.32), the store's to enforce: an
-//! edition stream never forked reads as main's, and a write to it is
-//! refused ([`StoreError::EditionNotForked`]). The kernel reads the fork
-//! from the stream it loads, and refuses every input to an unforked
-//! edition stream, a client's or a reaction's, at its load, before business
-//! code (`ANGZARR_REASON_EDITION_NOT_FORKED`): a client is answered, a
-//! reaction is dead-lettered. The kernel creates no edition.
+//! **Editions**: a stream's key has a place for an edition's name, and no
+//! input or read that names one reaches a store ([`check`](super::check)).
 
 use angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot, Uuid};
 

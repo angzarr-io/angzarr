@@ -86,11 +86,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^"([\w-]+)" records (BuyInStarted|BuyInCancelled) (?:for \d+ from|for|from) wallet "([\w-]+)"(?: in edition "([\w-]+)")?(?: under correlation "([^"]+)")?$"#,
+        r#"^"([\w-]+)" records (BuyInStarted|BuyInCancelled) (?:for \d+ from|for|from) wallet "([\w-]+)"(?: under correlation "([^"]+)")?$"#,
         |w, c| {
-            Box::pin(async move {
-                records_buy_in(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)).await
-            })
+            Box::pin(async move { records_buy_in(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
         },
     ),
     given(
@@ -245,7 +243,6 @@ async fn records_buy_in(
     name: String,
     event: String,
     wallet: String,
-    edition: String,
     correlation: String,
 ) {
     let correlation = if correlation.is_empty() {
@@ -259,10 +256,7 @@ async fn records_buy_in(
     }
     w.begin();
     let aggregate = w.aggregate_of(&name);
-    let cover = Cover {
-        edition: (!edition.is_empty()).then_some(edition),
-        ..w.cover(&aggregate, &correlation)
-    };
+    let cover = w.cover(&aggregate, &correlation);
     w.record(&cover, &event, Some(&correlation)).await;
 }
 

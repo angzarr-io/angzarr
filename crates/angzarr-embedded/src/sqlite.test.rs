@@ -20,7 +20,7 @@ use coded_diagnostic::{Arg, Diagnostic, Report};
 use file_system::{Fs, Perms};
 use test_dir::TestFile;
 
-use crate::toys::{self, cover, cover_in, ledger, ledger_root, AccountCmd, Bookkeeping, Edit};
+use crate::toys::{self, cover, ledger, ledger_root, AccountCmd, Bookkeeping, Edit};
 use crate::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, Sequence, Snapshot, Uuid,
 };
@@ -408,33 +408,6 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
         }
         assert_eq!(count(&store, &registry, &stream).await, 22);
     }
-}
-
-/// A command to a stream not forked into its edition is refused before its
-/// handler runs (`ANGZARR_REASON_EDITION_NOT_FORKED`; C-0633), and
-/// nothing is written: the SQLite adapter reads an unforked edition stream
-/// as main's, as every store does. (`angzarr-embedded`' own
-/// `a_command_to_an_edition_is_refused_and_writes_nothing` holds
-/// `MemoryStore` to the same.)
-#[tokio::test]
-async fn a_command_to_an_edition_is_refused_and_writes_nothing() {
-    let registry = Arc::new(registry());
-    let store = open_in_memory().await.unwrap();
-    let stream = cover_in("tally", 1, "what-if");
-    let failure = handle::<Tally>(&store, &registry, add(stream.clone(), 1, 1))
-        .await
-        .err()
-        .unwrap();
-    let Failure::Kernel(KernelError::Router(refused)) = &failure else {
-        panic!("refused before its handler: {failure:?}")
-    };
-    assert_eq!(refused.key, "ANGZARR_REASON_EDITION_NOT_FORKED");
-    assert_eq!(
-        refused.code,
-        angzarr_router::error::Code::FailedPrecondition
-    );
-    assert_eq!(failure.recovery(), Recovery::Business);
-    assert_eq!(store.covers("tally").await, Ok(vec![]), "nothing written");
 }
 
 // ----------------------------------------------------- committed steps

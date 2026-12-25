@@ -16,7 +16,7 @@ malformed-bad-root = the root is { $len ->
         [one] one byte
        *[other] { $len } bytes
     }, not a UUID's 16
-malformed-empty-edition = the edition is set but empty: the main timeline is the unset edition
+malformed-unknown-edition = the edition "{ $edition }" is unknown: leave the edition field unset for the main timeline
 malformed-no-page = the book has no page
 malformed-no-provenance = the page has no provenance: a command is a client's or produced, a fact external or produced
 malformed-no-payload = the command or fact has no payload

@@ -387,15 +387,15 @@ fn a_remote_refusal_is_the_callers_rejection() {
 /// dead-lettered.
 #[test]
 fn a_remote_framework_key_under_a_business_status_is_no_refusal() {
-    let not_forked = crate::spec_coded(crate::v1::AngzarrReason::EditionNotForked, []);
-    let coordinator = FakeCoordinator::answering(Reply::Failed(not_forked.clone()));
+    let ended = crate::spec_coded(crate::v1::AngzarrReason::StreamEnded, []);
+    let coordinator = FakeCoordinator::answering(Reply::Failed(ended.clone()));
     let registry = Arc::new(registry_with(&coordinator));
     let log = Arc::new(MemoryDeadLetters::new());
     let failed = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
         .expect_err("answered");
-    assert_eq!(failed, Failure::Kernel(KernelError::Router(not_forked)));
+    assert_eq!(failed, Failure::Kernel(KernelError::Router(ended)));
     assert_eq!(failed.recovery(), crate::Recovery::Business);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }

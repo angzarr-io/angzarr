@@ -7,9 +7,8 @@
 //! reads alone behind the same service, with no application and no command
 //! half (query_server.feature). Bound here: upcasting's queries (C-0585,
 //! C-1004, C-1116), the standalone server (C-0588, C-0589), the snapshot
-//! rule's queries answered with no snapshot (rules_version.feature),
-//! temporal queries answered with none (temporal_query.feature) and a
-//! query in an edition (C-0634, C-0817).
+//! rule's queries answered with no snapshot (rules_version.feature) and
+//! temporal queries answered with none (temporal_query.feature).
 
 use std::sync::Arc;
 

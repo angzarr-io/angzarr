@@ -207,8 +207,7 @@ pub enum KernelError {
     /// angzarr-router refused the input or a policy's answer: its
     /// `CodedError`, whose `code` (SCREAMING_SNAKE, angzarr's `ErrorInfo`
     /// reason) is this error's `reason`; or one of the kernel's own spec
-    /// keys answered in the router's shape (an edition stream not forked,
-    /// `ANGZARR_REASON_EDITION_NOT_FORKED`). A typed refusal is
+    /// keys answered in the router's shape. A typed refusal is
     /// never this ([`Failure::Rejected`]); under a business status it is
     /// the framework's refusal, answered to a client and never a policy's
     /// HandleRefusal; under INTERNAL a bug; under ABORTED the coordinator's

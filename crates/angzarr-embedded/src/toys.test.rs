@@ -1863,40 +1863,15 @@ pub fn slice(store: &impl EventStore, stream: &Cover) -> crate::Slice {
     store.read(sref(stream), 0, None).ready().unwrap()
 }
 
-/// The fork of `stream`, an edition stream, off its main stream's head:
-/// its `EditionCreated` meta-event, the page an explicit fork writes
-/// (decision 14.107).
-pub fn fork_page(sequence: u64) -> EventPage {
+/// A framework meta-event page at `sequence`: no business event.
+pub fn meta_event_page(sequence: u64) -> EventPage {
     EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(crate::v1::event_page::Body::MetaEvent(
-            crate::v1::MetaEvent {
-                kind: Some(crate::v1::meta_event::Kind::Created(
-                    crate::v1::EditionCreated { parent: None },
-                )),
-            },
+            crate::v1::MetaEvent::default(),
         )),
         meta: None,
     }
-}
-
-/// Fork edition stream `stream` off its main stream's head, as an
-/// application does through its store: its fork page written at that head.
-pub fn fork(store: &impl Store, stream: &Cover) {
-    let main = Cover {
-        edition: None,
-        ..stream.clone()
-    };
-    let head = slice(store, &main).next_sequence;
-    store
-        .write(crate::Write::append(
-            sref(stream).aggregate,
-            sref(stream),
-            head,
-            &[fork_page(head)],
-        ))
-        .ready()
-        .expect("the fork is written");
 }
 
 /// The expected sequence and the actual head of `failure`, if it is the

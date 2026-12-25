@@ -55,8 +55,7 @@
 //!    for a reaction, its causation (its trigger: handed to business code
 //!    and tracing, never stamped on its events). An [`Identified`].
 //! 3. **Load, then admit**: the snapshot and newer events are loaded
-//!    first; an input to an edition stream not forked there is refused
-//!    (decision 14.107); then the command id is looked up on the addressed
+//!    first; then the command id is looked up on the addressed
 //!    stream, and the kernel admits the input (deduplication by the events
 //!    found, a marked `(root)` on its own stream).
 //!    Events found are answered [`Handled::Duplicate`], and nothing below
@@ -247,7 +246,8 @@ pub use answer::{Answer, Handled, Recorded};
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
 pub use catalog::{Catalog, Description};
 pub use check::{
-    check, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed, Sampled,
+    check, known_edition, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed,
+    Sampled,
 };
 pub use codec::MessageCodec;
 /// coded-diagnostic, the crate every error here implements
@@ -443,7 +443,9 @@ fn malformed_samples() -> Vec<Malformed> {
         },
         Malformed::NoRoot,
         Malformed::BadRoot { len: 15 },
-        Malformed::EmptyEdition,
+        Malformed::UnknownEdition {
+            edition: "what-if".to_string(),
+        },
         Malformed::NoPage,
         Malformed::NoProvenance,
         Malformed::NoPayload,
@@ -556,8 +558,7 @@ fn replay_samples() -> Vec<ReplayError> {
 
 /// The store's errors, angzarr-ports': forwarded under their own codes,
 /// every one a step's reads and write, an open migrating the store, or a
-/// purge where it is not enabled can meet (an edition's fork and removal
-/// are the application's).
+/// purge where it is not enabled can meet.
 fn store_samples() -> Vec<StoreError> {
     use angzarr_ports::Cause;
     vec![
@@ -594,12 +595,6 @@ fn store_samples() -> Vec<StoreError> {
                     angzarr_ports::Arg::Str("buffer underflow".to_string()),
                 )],
             ),
-        },
-        StoreError::EditionNotForked {
-            stream: Box::new(sample_stream()),
-        },
-        StoreError::EditionNotFound {
-            name: "what-if".to_string(),
         },
         StoreError::NewerThanBuild {
             applied: 6,

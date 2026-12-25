@@ -7,7 +7,7 @@ use angzarr_coordinator::angzarr_coordinator_base::{
     by_recovery, Answer, Answered, CodedError, DiagnosticToWire,
 };
 use angzarr_coordinator::{Commands, Exposure, Served, Synced};
-use angzarr_embedded::angzarr_ports::{BoxFuture, Editions};
+use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
 use angzarr_embedded::{
     Answer as AppAnswer, Failure, Handled, HandledSync, KernelError, Malformed, Sampled,
@@ -20,8 +20,7 @@ type Sample = Arc<dyn Fn() -> Sampled + Send + Sync>;
 
 /// An application of one store as the edge's command half: a command is
 /// `App::handle` (`HandleSync`: `App::handle_sync`), a fact `App::record`
-/// (`RecordSync`: `App::record_sync`), `EndEdition` `App::end_edition`,
-/// each sampled afresh by the application's sampler and run under the
+/// (`RecordSync`: `App::record_sync`), each sampled afresh by the application's sampler and run under the
 /// App's own retries and wait. Each aggregate is served at its exposure
 /// ([`App::exposure`]), so the edge refuses one not exposed to where a
 /// request arrived as it refuses one nobody serves.
@@ -80,11 +79,7 @@ fn answered(handled: &Handled, cover: Option<Cover>) -> Answered {
     }
 }
 
-impl<R> Commands for ServedApp<R>
-where
-    R: Stores<Key = ()>,
-    R::Store: std::ops::Deref<Target: Editions + Sized>,
-{
+impl<R: Stores<Key = ()>> Commands for ServedApp<R> {
     type Failure = CodedError;
 
     fn unknown_aggregate(&self, aggregate: &str) -> CodedError {
@@ -148,13 +143,6 @@ where
                 synced.map_err(|failure| failed(&failure))?,
                 cover,
             ))
-        })
-    }
-
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), CodedError>> {
-        Box::pin(async move {
-            let ended = self.app.end_edition(&name, &(self.sample)()).await;
-            ended.map(|_| ()).map_err(|error| crate::coded(&error))
         })
     }
 }

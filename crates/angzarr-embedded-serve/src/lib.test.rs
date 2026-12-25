@@ -5,23 +5,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{
-    AdminOp, Allowlist, Arrival, BodyKind, Credential, Gate, Principal, ReadOp, Unauthenticated,
+    Allowlist, Arrival, BodyKind, Credential, Gate, Principal, ReadOp, Unauthenticated,
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore as _, StreamRef, Uuid, Write};
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
-use angzarr_embedded::v1::{
-    event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Sequence,
-};
+use angzarr_embedded::v1::{event_page, Cover, EventPage, Sequence};
 use angzarr_embedded::Spawn;
 use angzarr_embedded_host::TokioSpawn;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
-use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, EndEditionRequest, ListStreamsRequest, Query, SequenceRange,
-    StreamFrom, SubscribeRequest,
+    query, subscribe_request, ListStreamsRequest, Query, SequenceRange, StreamFrom,
+    SubscribeRequest,
 };
 use tonic::transport::{Channel, Endpoint};
 
@@ -48,39 +45,8 @@ impl Gate for Allowed {
     }
 }
 
-/// `table` stream `root` in `edition` (main for `None`).
-fn stream(root: u8, edition: Option<&'static str>) -> StreamRef<'static> {
-    StreamRef {
-        aggregate: "table",
-        root: Uuid::from_bytes([root; 16]),
-        edition,
-    }
-}
-
 fn cover(root: u8) -> Cover {
     crate::served::tests::cover(root)
-}
-
-/// A store with stream 2 forked into `what-if`.
-fn store() -> MemoryStore {
-    let store = MemoryStore::new();
-    let created = EventPage {
-        sequence: Some(Sequence::at(0)),
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
-        })),
-        meta: None,
-    };
-    store
-        .write(Write::append(
-            "table",
-            stream(2, Some("what-if")),
-            0,
-            &[created],
-        ))
-        .ready()
-        .expect("forked");
-    store
 }
 
 /// The table app on `store` served on loopback (the listener declared
@@ -134,26 +100,18 @@ pub(crate) fn everything() -> Allowlist {
         .read(ReadOp::Events)
         .read(ReadOp::ListStreams)
         .read(ReadOp::Subscribe)
-        .admin(AdminOp::EndEdition)
 }
 
 /// Why: the crate is the serving path of an embedded application: one
-/// server answers a command through its kernel (Handle), EndEdition
-/// (C-1085), GetEvents and ListStreams from its store, and Subscribe as its
+/// server answers a command through its kernel (Handle), GetEvents and ListStreams from its store, and Subscribe as its
 /// kernel commits, to a caller allowed them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_app_is_served_handle_end_edition_reads_and_subscribe() {
-    let (_running, channel) = served(store(), everything()).await;
+async fn the_app_is_served_handle_reads_and_subscribe() {
+    let (_running, channel) = served(MemoryStore::new(), everything()).await;
 
     let mut commands = CommandHandlerCoordinatorServiceClient::new(channel.clone());
     let seat = crate::served::tests::command(1, "test.table.v1.Seat");
     commands.handle(seat).await.expect("handled");
-
-    let mut admin = EditionAdminServiceClient::new(channel.clone());
-    let request = EndEditionRequest {
-        name: "what-if".to_string(),
-    };
-    admin.end_edition(request).await.expect("ended");
 
     let mut queries = EventQueryServiceClient::new(channel.clone());
     let query = Query {
@@ -201,10 +159,6 @@ async fn the_app_is_served_handle_end_edition_reads_and_subscribe() {
         .expect("open")
         .expect("a book");
     assert_eq!(committed.pages.len(), 1, "the command's one event");
-    assert!(
-        listed.contains(&cover(2).root),
-        "the forked stream is listed"
-    );
 }
 
 /// `table` stream 1 in `store` gains a `Seated` in a retired shape,
@@ -221,7 +175,7 @@ fn append_retired_shape(store: &MemoryStore, sequence: u64) {
     store
         .write(Write::append(
             "table",
-            stream(1, None),
+            StreamRef::main("table", Uuid::from_bytes([1; 16])),
             sequence,
             &[retired],
         ))

@@ -1,6 +1,6 @@
 //! Serves an embedded kernel over the coordinator edges:
 //! angzarr-coordinator-grpc's `CommandHandlerCoordinatorService` (`Handle`,
-//! `HandleSync`, `Record`, `RecordSync`), `EditionAdminService` (`EndEdition`),
+//! `HandleSync`, `Record`, `RecordSync`), `EditionAdminService` (UNIMPLEMENTED),
 //! `EventQueryService` (`GetEvents`, `ListStreams`) and `EventStreamService`
 //! (`Subscribe`), behind the application's [`Gate`], over angzarr-embedded's
 //! kernel and its store.
@@ -8,7 +8,7 @@
 //! - [`ServedApp`]: the edge's command half, an embedded application
 //!   (angzarr-embedded-host's `App`) of one store: a command is its
 //!   `handle` (`HandleSync` its `handle_sync`), a fact its `record`
-//!   (`RecordSync` its `record_sync`), `EndEdition` its `end_edition`, each
+//!   (`RecordSync` its `record_sync`), each
 //!   sampled afresh by the application's sampler, under the App's own
 //!   retries and wait. Who may reach each aggregate is the App's exposure
 //!   (`App::exposure`).
@@ -44,8 +44,7 @@ pub use angzarr_embedded_host;
 pub use answer::coded;
 pub use served::ServedApp;
 
-/// The edge over an application of stores `R`: its inputs and EndEdition
-/// ([`ServedApp`]), the reads `Q` (usually [`ServedReads`], from
+/// The edge over an application of stores `R`: its inputs ([`ServedApp`]), the reads `Q` (usually [`ServedReads`], from
 /// [`reads`]), behind gate `G`.
 pub type AppEdge<R, Q, G> = Edge<ServedApp<R>, Q, G>;
 

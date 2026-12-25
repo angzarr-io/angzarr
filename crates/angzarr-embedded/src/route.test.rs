@@ -217,10 +217,10 @@ fn a_spec_key_is_coded_under_its_declared_status() {
     use angzarr_proto::v1::AngzarrReason;
     use angzarr_router::error::Code;
     let coded = super::spec_coded(
-        AngzarrReason::EditionNotForked,
+        AngzarrReason::StreamEnded,
         [("stream".to_string(), "a/1".to_string())],
     );
-    assert_eq!(coded.key, "ANGZARR_REASON_EDITION_NOT_FORKED");
+    assert_eq!(coded.key, "ANGZARR_REASON_STREAM_ENDED");
     assert_eq!(coded.code, Code::FailedPrecondition);
     assert_eq!(coded.args.get("stream").map(String::as_str), Some("a/1"));
     for (grpc, expected) in [
@@ -246,7 +246,7 @@ fn a_spec_key_is_coded_under_its_declared_status() {
     use super::SpecKey;
     assert_eq!(AngzarrReason::MissingRulesVersion.grpc(), None);
     assert_eq!(
-        AngzarrReason::EditionNotForked.grpc(),
+        AngzarrReason::StreamEnded.grpc(),
         Some(Code::FailedPrecondition)
     );
     assert_eq!(

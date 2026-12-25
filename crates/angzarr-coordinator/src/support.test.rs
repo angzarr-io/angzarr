@@ -29,8 +29,8 @@ use angzarr_proto::v1::{
 };
 
 use crate::{
-    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Exposure, Gate,
-    Principal, Reach, ReadOp, Served, Unauthenticated,
+    Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Exposure, Gate, Principal, Reach,
+    ReadOp, Served, Unauthenticated,
 };
 
 /// The type URL of the fact the table's agents send.
@@ -118,9 +118,8 @@ pub struct TestGate {
 }
 
 impl TestGate {
-    /// Three tokens: `tok-fact` (a fact-only agent owning root 1), `tok-both`
-    /// (facts and commands, roots 1 and 2, reads events and correlated) and
-    /// `tok-admin` (may end an edition, and send nothing).
+    /// Two tokens: `tok-fact` (a fact-only agent owning root 1) and `tok-both`
+    /// (facts and commands, roots 1 and 2, reads events and correlated).
     pub fn new() -> TestGate {
         let entry = |token, name, roots: Vec<u8>, allowlist| Entry {
             token,
@@ -148,12 +147,6 @@ impl TestGate {
                         .send(BodyKind::Command, COMMAND)
                         .read(ReadOp::Events)
                         .read(ReadOp::Correlated),
-                ),
-                entry(
-                    "tok-admin",
-                    "admin",
-                    vec![1],
-                    Allowlist::none().admin(AdminOp::EndEdition),
                 ),
             ],
             identified: AtomicUsize::new(0),
@@ -371,7 +364,6 @@ mod endpoint {
         pub handled: Mutex<Vec<CommandBook>>,
         pub recorded: Mutex<Vec<ReferenceBook>>,
         pub synced: Mutex<Vec<Vec<String>>>,
-        pub ended: Mutex<Vec<String>>,
         seen: Mutex<BTreeSet<Vec<u8>>>,
     }
 
@@ -389,7 +381,6 @@ mod endpoint {
                 handled: Mutex::new(Vec::new()),
                 recorded: Mutex::new(Vec::new()),
                 synced: Mutex::new(Vec::new()),
-                ended: Mutex::new(Vec::new()),
                 seen: Mutex::new(BTreeSet::new()),
             }
         }
@@ -479,13 +470,6 @@ mod endpoint {
                     answered: self.take(book),
                     projections: Vec::new(),
                 })
-            })
-        }
-
-        fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Failure>> {
-            Box::pin(async move {
-                self.ended.lock().unwrap().push(name);
-                Ok(())
             })
         }
     }

@@ -1,7 +1,7 @@
 [package]
 name = "angzarr-embedded-serve"
 version = "0.1.0"
-description = "Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's EditionAdminService, EventQueryService and EventStreamService over angzarr-embedded's kernel and store. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
+description = "Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's CommandHandlerCoordinatorService, EventQueryService and EventStreamService over angzarr-embedded's kernel and store. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
@@ -12,14 +12,14 @@ rust-version = "1.96"
 # The edge's halves and gate: Commands, Served, Reach, Gate, Coordinator,
 # NoCommands, CodedError (the failure every half answers).
 angzarr-coordinator = { path = "../angzarr-coordinator" }
-# The edge itself and its server (EditionAdminService, EventQueryService,
-# EventStreamService): `commands` for EndEdition, `reads` for GetEvents and
+# The edge itself and its server (CommandHandlerCoordinatorService,
+# EventQueryService, EventStreamService): `commands` for Handle and Record, `reads` for GetEvents and
 # ListStreams, `subscribe` for Subscribe.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
 # The kernel's vocabulary: KernelError, Failure, Malformed, Sampled, and
 # the storage ports it re-exports.
 angzarr-embedded = { path = "../angzarr-embedded" }
-# The application served: App (its handle, record and EndEdition, under its
+# The application served: App (its handle and record, under its
 # own retries and wait), its exposure, which is the edge's reach, and its
 # upcasters, which the read half's pages pass through.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }

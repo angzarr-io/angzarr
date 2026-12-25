@@ -144,8 +144,6 @@ pub(crate) struct Coordinator {
     /// What the clock reads when the next input is accepted, if a given
     /// set it.
     pub(crate) clock: Option<Timestamp>,
-    /// The edition the scenario's inputs are sent in, if not main.
-    pub(crate) edition: Option<String>,
     /// Each catch-up projector a scenario declares, by name: its source
     /// aggregate and every book it was handed (processed_state.feature).
     pub(crate) projectors: BTreeMap<String, crate::tests::processed::Projected>,
@@ -391,7 +389,6 @@ impl Coordinator {
             names: BTreeMap::new(),
             order_correlation: None,
             projectors: BTreeMap::new(),
-            edition: None,
             sidecars: BTreeMap::new(),
             without: BTreeMap::new(),
             restarting: BTreeMap::new(),

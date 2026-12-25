@@ -19,7 +19,7 @@ use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uu
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, AggregateFrom, OneEdition, StreamFrom, StreamHead, SubscribeRequest,
+    subscribe_request, AggregateFrom, StreamFrom, StreamHead, SubscribeRequest,
 };
 use angzarr_reads::{Query, ReadError};
 use tonic::codegen::tokio_stream::StreamExt as _;
@@ -28,7 +28,6 @@ use tonic::{Request, Status};
 use angzarr_embedded_serve::{edge, reads};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::editions::in_edition;
 use crate::tests::queries::Allowed;
 use crate::tests::queries::{app_of, served_to_all};
 use crate::tests::world::Coordinator as World;
@@ -263,12 +262,12 @@ fn stream_from(cover: Cover) -> SubscribeRequest {
     }
 }
 
-/// A subscription to every stream of `aggregate`, in `edition`.
-fn aggregate_from(aggregate: &str, edition: Option<OneEdition>) -> SubscribeRequest {
+/// A subscription to every stream of `aggregate`.
+fn aggregate_from(aggregate: &str) -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
             aggregate: aggregate.to_string(),
-            edition,
+            edition: None,
         })),
     }
 }
@@ -312,10 +311,7 @@ fn covers_listed(w: &World, text: &str) -> Vec<Cover> {
                 "" => (quoted[1], quoted[3]),
                 named => (named, quoted[1]),
             };
-            let edition = item
-                .split_once("in edition \"")
-                .map(|(_, rest)| rest.trim_end_matches('"'));
-            in_edition(&w.cover(aggregate, root), edition)
+            w.cover(aggregate, root)
         })
         .collect()
 }
@@ -372,7 +368,7 @@ fn each_cover_named(w: &mut World) {
             Some(16),
             "{cover:?}"
         );
-        assert_ne!(cover.edition.as_deref(), Some(""), "{cover:?}");
+        assert_eq!(cover.edition, None, "{cover:?}");
     }
 }
 
@@ -398,7 +394,7 @@ fn malformed(w: &World, request: &str) -> SubscribeRequest {
             }),
             ..order
         }),
-        "an aggregate target naming no aggregate" => aggregate_from("", None),
+        "an aggregate target naming no aggregate" => aggregate_from(""),
         other => panic!("no request worded {other:?}"),
     }
 }

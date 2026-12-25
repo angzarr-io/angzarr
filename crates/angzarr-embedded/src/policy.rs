@@ -525,8 +525,7 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// again with capped backoff ([`OnRetryable`](super::OnRetryable)), and at the
 /// cap dead-lettered the same way. A fact is recorded by its target and never
 /// refused: one that fails holds the policy's position, whatever the failure
-/// setting, so it is sent again (decision 14.120); one refused because its
-/// edition ended is skipped; one its destination's own bug keeps from being
+/// setting, so it is sent again (decision 14.120); one its destination's own bug keeps from being
 /// recorded is retried to the cap, then parked there as rejected_fact, and the
 /// position moves on (decision 14.147); one its destination refuses as
 /// malformed is the policy's bad output, its trigger dead-lettered and its

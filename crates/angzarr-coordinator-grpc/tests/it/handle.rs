@@ -14,9 +14,7 @@ use crate::support;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use angzarr_proto::v1::{
-    CommandPage, DeliveryOutcome, EventPage, FactPage, ReferenceBook, Sequence,
-};
+use angzarr_proto::v1::{CommandPage, DeliveryOutcome, FactPage, ReferenceBook, Sequence};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
@@ -415,75 +413,6 @@ async fn an_input_with_no_provenance_is_invalid_argument() {
     assert!(read[0].pages.is_empty(), "nothing was written");
 }
 
-/// C-1054, C-1055, C-1058: EndEdition ends every stream forked into the
-/// edition (one EditionEnded each, nothing removed); an edition with no
-/// fork is NOT_FOUND, and main (the empty name) cannot be ended. Only an
-/// administrator may end one: anyone else is refused PERMISSION_DENIED and
-/// nothing is written (C-1085, decision 14.143).
-#[tokio::test]
-async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
-    use angzarr_ports::contract::fork;
-    use angzarr_ports::{EventRead, StreamRef};
-    use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
-    use angzarr_proto_transport_distributed::v1::EndEditionRequest;
-
-    let dir = TestDir::new("end-edition");
-    let harness = serve(socket(&dir)).await;
-    let channel = support::uds(&harness.path).await;
-    let root = angzarr_proto::uuid::Uuid::try_from(&cover(2).root.unwrap()).unwrap();
-    let stream = StreamRef {
-        aggregate: AGGREGATE,
-        root,
-        edition: Some("what-if"),
-    };
-    fork(&*harness.store, stream).await;
-    let mut admin = EditionAdminServiceClient::new(channel.clone());
-    let end = |name: &str| EndEditionRequest {
-        name: name.to_string(),
-    };
-
-    let denied = admin
-        .end_edition(bearing(end("what-if"), WRITER))
-        .await
-        .expect_err("not the writer's");
-    assert_eq!(denied.code(), Code::PermissionDenied);
-    assert_eq!(
-        Some(from_status(&denied).key.as_str()),
-        Some("angzarr-coordinator-permission-denied")
-    );
-    let untouched = EventRead::read(&*harness.store, stream, 0, None)
-        .await
-        .unwrap();
-    assert!(
-        !untouched.pages.iter().any(angzarr_ports::is_ended),
-        "nothing is written for a denied caller"
-    );
-    admin
-        .end_edition(bearing(end("what-if"), counter::ADMIN))
-        .await
-        .expect("ended");
-    let read = EventRead::read(&*harness.store, stream, 0, None)
-        .await
-        .unwrap();
-    let ended: Vec<&EventPage> = read
-        .pages
-        .iter()
-        .filter(|page| angzarr_ports::is_ended(page))
-        .collect();
-    assert_eq!(ended.len(), 1, "one EditionEnded: {:?}", read.pages);
-
-    let missing = admin
-        .end_edition(bearing(end("never"), counter::ADMIN))
-        .await
-        .expect_err("no such edition");
-    assert_eq!(missing.code(), Code::NotFound);
-    let main = admin
-        .end_edition(bearing(end(""), counter::ADMIN))
-        .await
-        .expect_err("main is unnamed");
-    assert_eq!(main.code(), Code::InvalidArgument);
-}
-
 /// C-0832, C-0957, C-1086, C-1220: ListStreams answers one stream per
 /// stream, its cover and its head (decision 14.166), of every aggregate or
 /// of the one asked for; each one the caller may list (a
@@ -596,7 +525,7 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
     use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
     use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
     use angzarr_proto_transport_distributed::v1::{
-        CorrelationQuery, ForkStreamRequest, ListEditionsRequest,
+        CorrelationQuery, EndEditionRequest, ForkStreamRequest, ListEditionsRequest,
     };
 
     let dir = TestDir::new("unimplemented");
@@ -629,6 +558,13 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
             "list_editions",
             admin
                 .list_editions(bearing(ListEditionsRequest::default(), WRITER))
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "end_edition",
+            admin
+                .end_edition(bearing(EndEditionRequest::default(), WRITER))
                 .await
                 .unwrap_err(),
         ),

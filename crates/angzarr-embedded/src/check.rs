@@ -105,9 +105,9 @@ pub enum Malformed {
     NoRoot,
     /// The root is not a UUID's 16 bytes.
     BadRoot { len: usize },
-    /// `cover.edition` is set but empty: the main timeline is the unset
-    /// edition, never `""`.
-    EmptyEdition,
+    /// `cover.edition` names an edition: none is known, the empty name's
+    /// included, and the main timeline is the unset one.
+    UnknownEdition { edition: String },
     /// The book has no page.
     NoPage,
     /// The page has no provenance arm (the owner's ruling Q10).
@@ -150,7 +150,7 @@ impl Diagnostic for Malformed {
             Malformed::UnknownAggregate { .. } => code!("malformed-unknown-aggregate"),
             Malformed::NoRoot => code!("malformed-no-root"),
             Malformed::BadRoot { .. } => code!("malformed-bad-root"),
-            Malformed::EmptyEdition => code!("malformed-empty-edition"),
+            Malformed::UnknownEdition { .. } => code!("malformed-unknown-edition"),
             Malformed::NoPage => code!("malformed-no-page"),
             Malformed::NoProvenance => code!("malformed-no-provenance"),
             Malformed::NoPayload => code!("malformed-no-payload"),
@@ -171,6 +171,7 @@ impl Diagnostic for Malformed {
             Malformed::UnknownAggregate { aggregate } => {
                 vec![("aggregate", aggregate.as_str().into())]
             }
+            Malformed::UnknownEdition { edition } => vec![("edition", edition.as_str().into())],
             Malformed::BadRoot { len }
             | Malformed::BadCommandId { len }
             | Malformed::BadCorrelationId { len } => vec![("len", (*len).into())],
@@ -466,7 +467,7 @@ fn identity_checked(body: &Body, id: Option<&Uuid>) -> Result<(), Malformed> {
 }
 
 /// The book's cover, and its root: an aggregate here or a remote one's, a
-/// well-formed root, and an edition unset or named.
+/// well-formed root, and no edition ([`known_edition`]).
 fn checked_cover(cover: Option<Cover>, catalog: &Catalog) -> Result<(Cover, Uuid), Malformed> {
     let cover = cover.ok_or(Malformed::NoCover)?;
     if !catalog.is_here(&cover.aggregate) && !catalog.is_remote(&cover.aggregate) {
@@ -476,10 +477,20 @@ fn checked_cover(cover: Option<Cover>, catalog: &Catalog) -> Result<(Cover, Uuid
     }
     let root = cover.root.clone().ok_or(Malformed::NoRoot)?;
     well_formed(Some(&root), |len| Malformed::BadRoot { len })?;
-    if cover.edition.as_deref() == Some("") {
-        return Err(Malformed::EmptyEdition);
-    }
+    known_edition(&cover)?;
     Ok((cover, root))
+}
+
+/// `cover` names no edition; else it is refused
+/// ([`angzarr_coordinator_base::rules::unknown_edition`]), an input's as a
+/// read's.
+pub fn known_edition(cover: &Cover) -> Result<(), Malformed> {
+    match angzarr_coordinator_base::rules::unknown_edition(cover) {
+        Some(edition) => Err(Malformed::UnknownEdition {
+            edition: edition.to_string(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// `id`, when there is one, is 16 bytes; else it is `malformed` of its

@@ -10,9 +10,8 @@
 //! - a fact not recorded (decision 14.120; one is parked only at its retry
 //!   cap, for its destination's own bug, decision 14.147),
 //!   under [`FACT`], at each failure, naming its stream, its type, its
-//!   `fact_id` and the reason: a client's fact its sender retries, a
-//!   policy's fact held and sent again, and one refused because its
-//!   edition ended, skipped (the owner's ruling Q4).
+//!   `fact_id` and the reason: a client's fact its sender retries, and a
+//!   policy's fact held and sent again.
 //!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the

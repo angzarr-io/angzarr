@@ -358,246 +358,57 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     );
 }
 
-/// Editions are explicit per-stream forks (decision 14.107): a command to
-/// a stream not forked into its edition is refused before its handler runs
-/// (`ANGZARR_REASON_EDITION_NOT_FORKED`, FAILED_PRECONDITION; C-0633), the
-/// framework's key, never a typed refusal, and nothing is written.
-/// angzarr-embedded creates no edition.
+/// No edition is known (ruling 417): a command or a fact that names one is
+/// refused before anything else happens (C-2291), its sender's to fix
+/// (INVALID_ARGUMENT), and nothing is written, no letter either.
 #[test]
-fn a_command_to_an_edition_not_forked_is_refused_and_writes_nothing() {
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
+fn an_input_that_names_an_edition_is_refused_and_records_nothing() {
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = Kernel::new(Settings::new(Arc::new(registry())).log_with(log.clone()));
     let store = MemoryStore::new();
     let stream = cover_in("account", 1, "what-if");
     let open = command(stream.clone(), AccountCmd::Open.to_any());
-    let failure = kernel
-        .handle::<Account, _>(&store, open, &at(30))
-        .ready()
-        .err()
-        .unwrap();
-    let Failure::Kernel(KernelError::Router(coded)) = &failure else {
-        panic!("refused before its handler: {failure:?}")
-    };
-    assert_eq!(coded.key, "ANGZARR_REASON_EDITION_NOT_FORKED");
-    assert_eq!(
-        coded.code,
-        crate::angzarr_router::error::Code::FailedPrecondition
-    );
-    // The stream alone: its edition is the other arg (C-0633), as the store's
-    // own refusal of the write names it.
-    assert_eq!(
-        coded.args.get("stream").map(String::as_str),
-        Some("account/0a000000-0000-0000-0000-000000000001")
-    );
-    assert_eq!(
-        coded.args.get("edition").map(String::as_str),
-        Some("what-if")
-    );
-    assert_eq!(failure.recovery(), Recovery::Business);
+    let payment = crate::toys::AccountFact::PaymentReceived(5).to_any();
+    let paid = crate::toys::fact(stream, payment, "pi_1");
+    let refused = [
+        kernel
+            .handle::<Account, _>(&store, open, &at(30))
+            .ready()
+            .err(),
+        kernel
+            .record::<Account, _>(&store, paid, &at(30))
+            .ready()
+            .err(),
+    ];
+    for failure in refused {
+        let failure = failure.expect("refused");
+        let Failure::Kernel(KernelError::Malformed(malformed)) = &failure else {
+            panic!("refused as malformed: {failure:?}")
+        };
+        let edition = "what-if".to_string();
+        assert_eq!(*malformed, crate::Malformed::UnknownEdition { edition });
+        assert_eq!(failure.recovery(), Recovery::Invalid);
+    }
     assert_eq!(streams(&store), [], "nothing written");
-    assert!(
-        log.lines().is_empty(),
-        "the caller's: nothing dead-lettered"
-    );
+    assert!(log.lines().is_empty(), "nothing dead-lettered");
 }
 
-/// An input to a stream whose edition has ended (its EditionEnded
-/// written) is answered FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`,
-/// naming the stream and the edition, before business code (C-1066; the
-/// owner's ruling Q4, checked per stream): nothing is written, and not the
-/// store's own write refusal after the handler ran.
+/// A read of a stream that names an edition is refused as an input to it
+/// is (C-2291), before the store is asked.
 #[test]
-fn an_input_to_an_ended_edition_is_refused_before_its_handler() {
-    use angzarr_ports::Editions as _;
-    let registry = Arc::new(registry());
-    let store = MemoryStore::new();
-    opened(&store, &registry, 1, 10);
+fn a_load_that_names_an_edition_is_refused() {
+    let kernel = Kernel::new(Settings::new(Arc::new(registry())));
     let stream = cover_in("account", 1, "what-if");
-    crate::toys::fork(&store, &stream);
-    store
-        .end_edition("what-if", &crate::v1::EventMeta::default())
+    let refused = (kernel.load::<Account, _>(&MemoryStore::new(), &stream))
         .ready()
-        .expect("ended");
-    let before = pages(&store, &stream).len();
-    let failure = Kernel::new(Settings::new(registry.clone()))
-        .handle::<Account, _>(
-            &store,
-            command(stream.clone(), AccountCmd::Deposit(5).to_any()),
-            &at(30),
-        )
-        .ready()
-        .expect_err("refused");
-    let Failure::Kernel(KernelError::Router(coded)) = &failure else {
-        panic!("refused before its handler: {failure:?}")
-    };
-    assert_eq!(coded.key, "ANGZARR_REASON_EDITION_ENDED");
+        .map(|(_, head)| head);
+    let edition = "what-if".to_string();
     assert_eq!(
-        coded.code,
-        crate::angzarr_router::error::Code::FailedPrecondition
+        refused,
+        Err(KernelError::Malformed(crate::Malformed::UnknownEdition {
+            edition
+        }))
     );
-    // The stream alone: its edition is the other arg (C-0633), as the store's
-    // own refusal of the write names it.
-    assert_eq!(
-        coded.args.get("stream").map(String::as_str),
-        Some("account/0a000000-0000-0000-0000-000000000001")
-    );
-    assert_eq!(
-        coded.args.get("edition").map(String::as_str),
-        Some("what-if")
-    );
-    assert_eq!(pages(&store, &stream).len(), before, "nothing written");
-}
-
-/// Once forked, an edition stream takes commands, on its own timeline.
-#[test]
-fn a_command_to_a_forked_edition_is_decided_there() {
-    let registry = Arc::new(registry());
-    let store = MemoryStore::new();
-    opened(&store, &registry, 1, 10);
-    let stream = cover_in("account", 1, "what-if");
-    crate::toys::fork(&store, &stream);
-    let handled = crate::toys::handle::<Account>(
-        &store,
-        &registry,
-        command(stream.clone(), AccountCmd::Deposit(5).to_any()),
-        &at(30),
-    )
-    .expect("forked: decided");
-    assert_eq!(accepted(handled).books()[0].cover, Some(stream));
-    assert_eq!(
-        slice(&store, &cover("account", 1)).next_sequence,
-        2,
-        "main untouched"
-    );
-}
-
-/// An edition's run of a policy starts at its fork (decision 14.107): the
-/// events below the fork are main's, settled on main, and handed to the
-/// edition's policies as the edition's own they would re-send, inside the
-/// edition, what main had already sent for them.
-#[test]
-fn an_editions_policy_starts_at_its_fork_not_at_mains_earlier_events() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 10);
-    let account = cover_in("account", 1, "what-if");
-    crate::toys::fork(&store, &account);
-    let ledger = crate::policy::cover_in("ledger", &account, &ledger_root());
-    crate::toys::fork(&store, &ledger);
-    let log = Arc::new(MemoryDeadLetters::new());
-    crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .handle::<Account, _>(
-        &store,
-        command(account, AccountCmd::Deposit(5).to_any()),
-        &at(30),
-    )
-    .ready()
-    .expect("the edition's deposit is decided");
-    let recorded: Vec<i64> = pages(&store, &ledger)
-        .iter()
-        .filter_map(crate::angzarr_router::page_event)
-        .map(|event| {
-            <ledger::Recorded as crate::Payload>::from_any(event)
-                .unwrap()
-                .cents
-        })
-        .collect();
-    assert_eq!(
-        recorded,
-        [5],
-        "only the edition's own deposit reaches the edition's ledger"
-    );
-}
-
-/// How many stored v0 `Credited` events [`counted_credited`] has upcast.
-static CREDITED_UPCAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The account's rule bringing a v0 `Credited` to a `Deposited`, counted.
-fn counted_credited(
-    credited: crate::toys::account::v0::Credited,
-) -> Result<crate::toys::account::Deposited, coded_diagnostic::Report> {
-    CREDITED_UPCAST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    Ok(crate::toys::account::Deposited {
-        cents: credited.euros * 100,
-    })
-}
-
-/// An edition's policies settle from its fork, and only the events a
-/// policy is handed are upcast: main's events below the fork, read with
-/// the edition's stream, are no policy's (decision 14.107) and never sent
-/// to the upcaster. Here main holds a stored v0 `Credited` below the
-/// edition's fork, and `bookkeeping` settles the edition from 0. Guards an
-/// upcast per page no policy is owed: a sidecar's round trip each, and its
-/// failure failing a settle that needed none of them (review r3 F12).
-#[test]
-fn an_editions_settle_upcasts_only_the_events_a_policy_is_handed() {
-    use crate::v1::{command_cause, ClientCause, CommandCause, EventPage};
-    let plain = Arc::new(crate::toys::registry_with_upcasters());
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 10);
-    let main = cover("account", 1);
-    let credited = crate::pack(&crate::toys::account::v0::Credited { euros: 2 });
-    let stored = EventPage {
-        body: Some(crate::v1::event_page::Body::Event(credited)),
-        meta: Some(EventMeta {
-            causation: Some(Causation::Command(CommandCause {
-                command_id: Some(crate::toys::command_id(77)),
-                provenance: Some(command_cause::Provenance::Client(ClientCause {})),
-            })),
-            correlation_id: Some(crate::toys::command_id(77)),
-            recorded_at: Some(crate::toys::instant(12)),
-            rules_version: "v2".to_string(),
-        }),
-        sequence: Some(Sequence::at(2)),
-    };
-    let write = crate::Write::append("account", sref(&main), 2, std::slice::from_ref(&stored));
-    store.write(write).ready().unwrap();
-    let account = cover_in("account", 1, "what-if");
-    crate::toys::fork(&store, &account);
-    let ledger = crate::policy::cover_in("ledger", &account, &ledger_root());
-    crate::toys::fork(&store, &ledger);
-    let deposit = command(account, AccountCmd::Deposit(5).to_any());
-    crate::toys::handle::<Account>(&store, &plain, deposit, &at(30)).expect("decided");
-
-    let mut registry = crate::Registry::new();
-    let upcaster = crate::Upcaster::new("account-upcaster", "account")
-        .rule::<crate::toys::account::v0::Credited, crate::toys::account::Deposited>(
-        counted_credited,
-    );
-    crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
-    let ledger_upcaster = crate::Upcaster::new("ledger-upcaster", "ledger");
-    crate::toys::register::<Ledger>(&mut registry, ledger_upcaster).unwrap();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    crate::toys::caught_up(&store, &registry, &main);
-    let before = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst);
-    let caught = triggered(
-        &Kernel::new(Settings::new(registry.clone())),
-        &store,
-        "bookkeeping",
-        &at(40),
-    );
-    assert!(!caught.is_empty(), "the edition's stream is owed");
-    let upcast = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst) - before;
-    assert_eq!(upcast, 0, "main's events below the fork are no policy's");
-    let recorded: Vec<i64> = (pages(&store, &ledger).iter())
-        .filter_map(crate::angzarr_router::page_event)
-        .map(|event| {
-            let recorded = <ledger::Recorded as crate::Payload>::from_any(event);
-            recorded.unwrap().cents
-        })
-        .collect();
-    assert_eq!(recorded, [5], "the edition's own deposit, as before");
 }
 
 #[test]
@@ -4757,163 +4568,6 @@ fn an_answer_shows_its_arm() {
         crate::Recorded::default(),
     ));
     assert_eq!(format!("{accepted:?}"), "Accepted(..)");
-}
-
-/// A policy answering account 1's events in the edition `what-if` with a
-/// payment fact for account 2, in that edition.
-struct PaymentToTwo;
-
-impl crate::angzarr_router::cpb::PolicyService for PaymentToTwo {
-    fn react<'a>(
-        &'a self,
-        request: &'a cpb::ReactRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        Box::pin(async move {
-            let book = request.events.clone().unwrap_or_default();
-            if book.cover != Some(cover_in("account", 1, "what-if")) {
-                return Ok(cpb::ReactResponse::default());
-            }
-            let fact = crate::angzarr_router::policy::fact(
-                cover("account", 2).root,
-                crate::toys::AccountFact::PaymentReceived(5).to_any(),
-            );
-            let first = (book.pages.first()).and_then(|page| page.sequence);
-            Ok(cpb::ReactResponse {
-                outputs: crate::angzarr_router::policy::caused_by(
-                    vec![fact],
-                    first.unwrap_or_default(),
-                ),
-            })
-        })
-    }
-
-    fn handle_refusal<'a>(
-        &'a self,
-        _: &'a crate::angzarr_router::pb::RefusedCommand,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
-        Box::pin(async move { Err(CodedError::bug("toy-translates-nothing", [])) })
-    }
-}
-
-impl crate::toys::Named for PaymentToTwo {
-    fn name(&self) -> &str {
-        "payment-to-two"
-    }
-
-    fn input_aggregates(&self) -> &[String] {
-        crate::toys::sources!("account")
-    }
-
-    fn sends(&self) -> &[String] {
-        crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
-    }
-}
-
-/// Accounts 1 and 2 opened on main and forked into `what-if`, account 1
-/// deposited into there by a kernel without [`PaymentToTwo`]: what a
-/// catch-up of it owes, and the trigger's sequence.
-fn owed_in_what_if(store: &MemoryStore) -> u64 {
-    let plain = Arc::new(registry());
-    opened(store, &plain, 1, 0);
-    opened(store, &plain, 2, 0);
-    let one = cover_in("account", 1, "what-if");
-    crate::toys::fork(store, &one);
-    crate::toys::fork(store, &cover_in("account", 2, "what-if"));
-    let deposit = command(one.clone(), AccountCmd::Deposit(5).to_any());
-    let deposited = Kernel::new(Settings::new(plain.clone()))
-        .handle::<Account, _>(store, deposit, &at(30))
-        .ready();
-    assert!(deposited.is_ok(), "{deposited:?}");
-    slice(store, &one).next_sequence - 1
-}
-
-/// A kernel with [`PaymentToTwo`] catching it up over `store`, as an
-/// operator triggers it.
-fn resume_paying(store: &MemoryStore) {
-    let mut registry = registry();
-    registry.component_policy(PaymentToTwo).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
-    ));
-    let _caught = triggered(&kernel, store, "payment-to-two", &at(31));
-}
-
-/// A policy's fact to a stream whose edition has ended is skipped, its
-/// step settled (the owner's ruling Q4): the edition takes no input any
-/// more, so a policy held on the fact would be held for ever, its stream
-/// stalled behind a step that can never land. Its position moves past
-/// the trigger and nothing reaches the ended stream.
-#[test]
-fn a_policys_fact_to_an_ended_edition_is_skipped_and_its_position_moves_past() {
-    use angzarr_ports::Editions as _;
-    let store = MemoryStore::new();
-    let trigger = owed_in_what_if(&store);
-    store
-        .end_edition("what-if", &crate::v1::EventMeta::default())
-        .ready()
-        .expect("ended");
-    let two = cover_in("account", 2, "what-if");
-    let ended = pages(&store, &two).len();
-    resume_paying(&store);
-    assert_eq!(pages(&store, &two).len(), ended, "nothing reached it");
-    let one = cover_in("account", 1, "what-if");
-    let held = crate::toys::position(&store, "payment-to-two", &one);
-    assert!(held > trigger, "past the deposit: {held}");
-}
-
-/// As [`a_policys_fact_to_an_ended_edition_is_skipped_and_its_position_moves_past`],
-/// the edition ended between the fact's check and its write: the store's
-/// own refusal of the write, under the same reason, skips it alike.
-#[test]
-fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let plain = Arc::new(registry());
-    opened(store.inner(), &plain, 1, 0);
-    opened(store.inner(), &plain, 2, 0);
-    let (one, two) = (
-        cover_in("account", 1, "what-if"),
-        cover_in("account", 2, "what-if"),
-    );
-    crate::toys::fork(store.inner(), &one);
-    crate::toys::fork(store.inner(), &two);
-    let mut registry = registry();
-    registry.component_policy(PaymentToTwo).unwrap();
-    let registry = Arc::new(registry);
-    let ended = angzarr_ports::StoreError::EditionEnded {
-        stream: Box::new(two.clone()),
-    };
-    // The deposit's write, the policy's outbox write, then the fact's.
-    crate::toys::caught_up(store.inner(), &registry, &one);
-    store.fail([Fault::Sound, Fault::Sound, Fault::Error(ended)]);
-    let deposit = command(one.clone(), AccountCmd::Deposit(5).to_any());
-    let deposited = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
-    ))
-    .handle::<Account, _>(&store, deposit, &at(30))
-    .ready();
-    let wrote = store.writes();
-    assert_eq!(
-        wrote[2].wrote.as_ref().map(|w| &w.0),
-        Some(&two),
-        "{wrote:?}"
-    );
-    assert!(!wrote[2].landed, "refused: {wrote:?}");
-    assert_eq!(
-        owed(store.inner()),
-        0,
-        "the fact's entry done, never sent again"
-    );
-    assert!(deposited.is_ok(), "skipped, not failed: {deposited:?}");
-    let trigger = slice(store.inner(), &one).next_sequence - 1;
-    let held = crate::toys::position(store.inner(), "payment-to-two", &one);
-    assert!(held > trigger, "past the deposit: {held}");
 }
 
 /// Which failure a walk over a step's outputs or owed outbox entries

@@ -32,7 +32,6 @@ fn coordinator_errors_have_catalog_messages() {
         "angzarr-coordinator-denied-body-kind-not-allowed",
         "angzarr-coordinator-denied-not-owner",
         "angzarr-coordinator-denied-selection-not-allowed",
-        "angzarr-coordinator-denied-admin-not-allowed",
     ]
     .into_iter()
     .map(str::to_string)

@@ -48,14 +48,6 @@ fn each_denial_has_its_reason_code_and_args() {
             "angzarr-coordinator-denied-selection-not-allowed",
             1,
         ),
-        (
-            Denied::AdminNotAllowed {
-                operation: "end_edition",
-            },
-            "admin_not_allowed",
-            "angzarr-coordinator-denied-admin-not-allowed",
-            1,
-        ),
     ];
     for (denied, reason, code, args) in cases {
         assert_eq!(denied.reason(), reason);
@@ -98,9 +90,6 @@ fn every_denial_of_the_caller_is_permission_denied_and_reach_is_not() {
         },
         Denied::SelectionNotAllowed {
             operation: "events",
-        },
-        Denied::AdminNotAllowed {
-            operation: "end_edition",
         },
     ] {
         assert_eq!(denial.answered("events"), denied("events"), "{denial:?}");

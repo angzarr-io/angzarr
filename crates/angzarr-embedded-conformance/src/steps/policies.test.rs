@@ -2,8 +2,6 @@
 //! a source event with, and the source events recorded for them to react
 //! to.
 
-use angzarr_embedded::v1::Cover;
-
 use crate::tests::bind::{done, given, when, Binding, Captures as _};
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::world::{Coordinator, Remote};
@@ -103,7 +101,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let takes = declares != "does not";
                 w.remotes.insert(aggregate.clone(), Remote::taking(takes));
             }
-            answers_covering(w, c.arg(0), c.arg(1), (aggregate, None), c.arg(4));
+            answers_covering(w, c.arg(0), c.arg(1), aggregate, c.arg(4));
             done()
         },
     ),
@@ -189,8 +187,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             Box::pin(async move {
                 let correlation = c.arg(3);
-                recorded_for_order(w, c.arg(1), correlation, c.arg(0), String::new(), c.arg(2))
-                    .await
+                recorded_for_order(w, c.arg(1), correlation, c.arg(0), c.arg(2)).await
             })
         },
     ),
@@ -262,13 +259,9 @@ async fn recorded_for_order(
     event: String,
     correlation: String,
     order: String,
-    edition: String,
     at: String,
 ) {
-    let cover = Cover {
-        edition: (!edition.is_empty()).then_some(edition),
-        ..w.cover("order", &order)
-    };
+    let cover = w.cover("order", &order);
     if let Ok(at) = at.parse::<usize>() {
         // The events before it, written as a given's are.
         let before = at - w.pages(&cover).len();
@@ -290,12 +283,12 @@ async fn add_item_handled(w: &mut Coordinator, order: String) {
 }
 
 /// The policy's reaction to `on`: `command` at `root`, its Cover naming
-/// `covering`, an aggregate and an edition.
+/// the aggregate `covering`.
 fn answers_covering(
     w: &mut Coordinator,
     on: String,
     command: String,
-    covering: (String, Option<String>),
+    covering: String,
     root: String,
 ) {
     let def = w.policies.last().expect("a policy");

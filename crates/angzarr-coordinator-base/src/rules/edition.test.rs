@@ -1,19 +1,19 @@
-//! Only the edition-ended refusal skips a fact: any other refusal skipped
-//! would lose a fact a retry or a fix could still land.
+//! Ruling 417: a name nobody knows, taken for main, would let a trial act as
+//! the real thing.
 
 use super::*;
 
-/// The owner's ruling Q4: a fact to an ended edition is skipped.
+/// Every name is unknown, the empty one too; main, the unset one, is not a
+/// name.
 #[test]
-fn a_fact_refused_for_its_ended_edition_is_skipped() {
-    assert!(skips_fact(AngzarrReason::EditionEnded.as_str_name()));
-}
-
-/// A fact refused for another reason, its edition not forked among them,
-/// is not skipped by this rule.
-#[test]
-fn a_fact_refused_for_another_reason_is_not_skipped() {
-    assert!(!skips_fact(AngzarrReason::EditionNotForked.as_str_name()));
-    assert!(!skips_fact(AngzarrReason::StoreUnavailable.as_str_name()));
-    assert!(!skips_fact(""));
+fn every_named_edition_is_unknown_and_main_names_none() {
+    let naming = |edition: Option<&str>| Cover {
+        aggregate: "order".to_string(),
+        edition: edition.map(str::to_string),
+        ..Cover::default()
+    };
+    for name in ["what-if", ""] {
+        assert_eq!(unknown_edition(&naming(Some(name))), Some(name));
+    }
+    assert_eq!(unknown_edition(&naming(None)), None);
 }

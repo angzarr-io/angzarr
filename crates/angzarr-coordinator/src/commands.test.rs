@@ -102,10 +102,6 @@ fn the_defaults_are_unimplemented_with_their_operation() {
         block_on(endpoint.record_sync(fact("table"), vec!["p".to_string()])),
         Err(expect("record_sync"))
     );
-    assert_eq!(
-        block_on(endpoint.end_edition("what-if".to_string())),
-        Err(expect("end_edition"))
-    );
     let answer = block_on(endpoint.handle(book("table"))).unwrap();
     assert_eq!(
         answer
@@ -116,9 +112,9 @@ fn the_defaults_are_unimplemented_with_their_operation() {
     );
 }
 
-/// C-0588: a coordinator with no command half answers every input, and
-/// `EndEdition`, UNIMPLEMENTED `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`
-/// with the aggregate (none for `EndEdition`).
+/// C-0588: a coordinator with no command half answers every input
+/// UNIMPLEMENTED `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED` with the
+/// aggregate.
 #[test]
 fn no_commands_answers_every_input_commands_not_served() {
     let none = NoCommands;
@@ -138,9 +134,6 @@ fn no_commands_answers_every_input_commands_not_served() {
         block_on(none.record_sync(fact("table"), Vec::new())).unwrap_err(),
         coded
     );
-    let ended = block_on(none.end_edition("what-if".to_string())).unwrap_err();
-    assert_eq!(ended.key, COMMANDS_NOT_SERVED);
-    assert_eq!(ended.args.get("aggregate").map(String::as_str), Some(""));
     assert_eq!(none.unknown_aggregate("table"), coded);
     assert_eq!(none.exposure(), &Exposure::default());
 }

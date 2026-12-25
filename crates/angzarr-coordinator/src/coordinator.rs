@@ -311,7 +311,7 @@ mod commands {
     use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 
     use super::Session;
-    use crate::{AdminOp, Commands, Denied, Gate, NoProvenance, PermissionDenied, Served, Synced};
+    use crate::{Commands, Denied, Gate, NoProvenance, Served, Synced};
 
     impl<C: Commands + Served, R, G: Gate> Session<'_, C, R, G> {
         /// DECISION: the command, through the gate, to the endpoint's
@@ -351,22 +351,6 @@ mod commands {
                 .commands
                 .record_sync(book, projectors)
                 .await
-        }
-
-        /// `EndEdition`: an administration the principal's allowlist must
-        /// list. Refused, it is PERMISSION_DENIED with the operation (the
-        /// real reason audited; decision 14.143), and nothing is written.
-        pub async fn end_edition(&self, name: String) -> Result<(), C::Failure> {
-            self.ensure_valid().await?;
-            if let Err(denied) = self.allowlist().permits_admin(AdminOp::EndEdition) {
-                self.refuse(denied);
-                return Err(PermissionDenied {
-                    operation: AdminOp::EndEdition.as_str(),
-                }
-                .coded()
-                .into());
-            }
-            self.coordinator.commands.end_edition(name).await
         }
 
         /// The gate's order for a command sent by `operation`: still

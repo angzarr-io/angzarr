@@ -13,7 +13,7 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 use crate::BodyKind;
 
 /// The endpoint does not implement `operation` (`handle_sync`, `record`,
-/// `record_sync`, `end_edition`): UNIMPLEMENTED, keyed, with the operation.
+/// `record_sync`): UNIMPLEMENTED, keyed, with the operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unimplemented {
     pub operation: &'static str,
@@ -44,8 +44,8 @@ impl Diagnostic for Unimplemented {
 
 impl std::error::Error for Unimplemented {}
 
-/// The caller is not allowed `operation` (an administration such as
-/// `end_edition`, or a read such as `list_streams`): PERMISSION_DENIED,
+/// The caller is not allowed `operation` (a read such as
+/// `list_streams`): PERMISSION_DENIED,
 /// keyed, with the operation (decision 14.143). The gate's real reason
 /// goes to the audit sink; the caller learns only that the call is not
 /// theirs.
@@ -175,7 +175,7 @@ pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
         }),
         Box::new(Unauthenticated),
         Box::new(PermissionDenied {
-            operation: "end_edition",
+            operation: "list_streams",
         }),
         Box::new(NoProvenance {
             input: BodyKind::Fact,
