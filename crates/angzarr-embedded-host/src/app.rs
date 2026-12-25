@@ -84,15 +84,13 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
-use angzarr_embedded::CatchUpError;
 use angzarr_embedded::{
-    known_edition, EventStore, Failure, Handled, Kernel, KernelError, Registry, Sampled, Settings,
-    StateCache, StoreError, StreamRef,
+    catch_up_unopened, known_edition, CatchUp, CatchUpError, EventStore, Failure, Handled, Kernel,
+    KernelError, Observed, Registry, Sampled, Settings, StateCache, StoreError, StreamRef,
 };
 use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
 
@@ -235,19 +233,20 @@ impl<R: Stores> App<R> {
     }
 
     /// CatchUp, in process (decision 14.167): event handler `component`
-    /// handed `scope`'s streams in the store of `key` from its positions
-    /// ([`Kernel::catch_up`]). Only when asked.
+    /// handed `scope`'s streams in the store of `key` from its positions, each
+    /// told of as it ends ([`Kernel::catch_up`], [`CatchUp::next`]). Only when
+    /// asked. What it answers borrows nothing of the App, and ends with
+    /// [`App::shutdown`].
     pub async fn catch_up(
         &self,
         key: &R::Key,
         component: &str,
         scope: Scope,
-    ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
+    ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError> {
         let open = self.open_in(key).await;
-        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-
-        let caught = open.kernel.catch_up(&*open.store, component, scope);
-        off_worker(self.may_block, caught).await
+        let open = open.map_err(|cause| catch_up_unopened(component, &scope, cause))?;
+        let store = Arc::clone(&open.store);
+        open.kernel.catch_up(store, component, scope).await
     }
 
     /// Where the application's streams are kept.

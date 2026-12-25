@@ -254,7 +254,7 @@ pub use event_handler::{Answered, EventHandler, Telling};
 pub use event_handlers::{EventHandlers, OnTasks};
 pub use failures::RuntimeMemory;
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
-pub use handle::catch_up::CatchUpError;
+pub use handle::catch_up::{catch_up_unopened, CatchUp, CatchUpError};
 pub use handle::{
     hasher_draw, Kernel, OnRetryable, DEFAULT_METRICS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };

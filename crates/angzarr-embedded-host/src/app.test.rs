@@ -1,3 +1,4 @@
+use angzarr_embedded::testing::to_end;
 use angzarr_embedded::Settings;
 use std::path::{Path, PathBuf};
 
@@ -826,7 +827,7 @@ mod owed_at_a_crash {
         let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
             angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
         );
-        let caught = app.catch_up(&(), "left-right", behind).await;
+        let caught = to_end(app.catch_up(&(), "left-right", behind)).await;
         let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
         assert_eq!(
             outcomes,
@@ -1389,7 +1390,8 @@ mod parts {
             let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
                 angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
             );
-            let caught = app.catch_up(&key.to_string(), "left-right", behind).await;
+            let key_of = key.to_string();
+            let caught = to_end(app.catch_up(&key_of, "left-right", behind)).await;
             let caught = caught.expect("answered");
             answered.extend(caught.iter().map(|c| (key, c.outcome())));
         }

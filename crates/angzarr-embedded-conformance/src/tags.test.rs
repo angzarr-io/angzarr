@@ -398,7 +398,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2111", PENDING_OBJECTS_IN_PROCESS),
     // catch_up.feature
     ("C-2277", UNBOUND_SUSPENSION),
-    ("C-2293", UNBOUND_HANDLERS_ON_TASKS),
     ("C-0994", UNBOUND),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1450", UNBOUND_HANDLERS_ON_TASKS),

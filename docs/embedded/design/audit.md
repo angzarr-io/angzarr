@@ -901,7 +901,9 @@ runs three ways:
 - **Caught up**, when an operator asks (`Kernel::catch_up`): one stream, or
   every stream it is behind on, each from where the projector is on it. The
   running handler is asked for a turn of the stream, so what a commit hands
-  it and what a catch-up does never cross. Where it is on a stream is its
+  it and what a catch-up does never cross. Each stream's end is told as it
+  comes (`CatchUp::next`); it is asked for one event at a time, so a caller who
+  leaves ends the call after the event in hand. Where it is on a stream is its
   own record in the store (`Processed`),
   which a purge never touches: a purged stream keeps its sequences, so the
   projector is handed the stream's tombstone, then what follows it.
@@ -1187,7 +1189,10 @@ expected, the one the store held, the refusal's code and its outcome:
 `covered` (another instance did the step; this one's result is
 discarded), `answered` (handed to the reader's caller, which runs it again
 or answers it), `rerun` (an aggregate's command run again on the new head)
-at warn, and `given_up` (at the race re-run cap) at error. The test
+at warn, and `given_up` (at the race re-run cap) at error. An operator's act
+is logged once, when it has ended, at info under `angzarr_embedded::acts`: what
+it was asked for, and how many ended how, or the code it was refused with. The
+test
 support's `Logged` captures them, their level with them, with no
 subscriber crate.
 

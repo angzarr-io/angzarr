@@ -256,14 +256,14 @@ impl Attended {
         self.during(store, call).await
     }
 
-    /// [`Kernel::catch_up`], and what it leads to.
+    /// [`Kernel::catch_up`] to its end, and what it leads to.
     pub async fn catch_up<S: Managed>(
         &self,
         store: &S,
         component: &str,
         scope: Scope,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
-        let call = self.kernel.catch_up(store, component, scope);
+        let call = super::to_end(self.kernel.catch_up(store, component, scope));
         self.during(store, call).await
     }
 }
