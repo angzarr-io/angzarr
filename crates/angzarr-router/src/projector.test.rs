@@ -300,10 +300,11 @@ fn a_failing_fold_is_a_handler_bug_naming_its_page() {
     }
 }
 
-// A projector handler that panics is caught: a failing fold whose cause is
-// ANGZARR_REASON_HANDLER_PANICKED (decision 14.37).
+// A projector handler that panics has crashed, as any handler that does: it is
+// UNAVAILABLE, for the event to be tried again (C-1485), and never
+// ANGZARR_REASON_FOLD_FAILED, which would not be.
 #[test]
-fn a_panicking_fold_handler_is_a_fold_failure_caused_by_handler_panicked() {
+fn a_panicking_fold_handler_is_a_crash() {
     let err = ProjectorDispatch::new("write-model", Folded::default)
         .with_projection_type("test.Board")
         .on_event(&cover_full_name(), |_p, _any, _ctx| {
@@ -311,11 +312,7 @@ fn a_panicking_fold_handler_is_a_fold_failure_caused_by_handler_panicked() {
         })
         .dispatch(&book("order", cover_pages("order", 1)))
         .expect_err("the handler panicked");
-    assert_eq!(err.key, "ANGZARR_REASON_FOLD_FAILED");
-    assert_eq!(
-        err.args.get("cause").map(String::as_str),
-        Some("ANGZARR_REASON_HANDLER_PANICKED")
-    );
+    assert_eq!(err, crate::error::CodedError::panicked());
 }
 
 #[test]

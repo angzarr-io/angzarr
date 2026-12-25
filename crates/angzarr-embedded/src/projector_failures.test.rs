@@ -5,15 +5,18 @@
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::Settings;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
+use crate::angzarr_router::projector::ProjectorDispatch;
+use crate::payload::type_name;
 use crate::toys::prelude::*;
 
 use crate::toys::{
     assert_letter, at, command, cover, letters, no_retries, one_letter, opened, reason, registry,
-    Account, AccountCmd, Edit as _,
+    Account, AccountCmd, AccountEvent, Edit as _,
 };
 use crate::v1::{CommandBook, Cover};
 use crate::{Kernel, Payload as _, Registry};
@@ -190,6 +193,37 @@ fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
         [0, 1, 2, 3],
         "the owed events, then the new one, in order"
     );
+    assert_eq!(letters(&store), []);
+}
+
+/// C-1485: a projector that crashes inside angzarr-router is tried again as any
+/// handler that crashes is. Guards a crash taken for a fold that fails by its
+/// own error, which is never tried again: one letter for what passes by itself.
+#[test]
+fn a_projector_that_crashes_in_the_router_is_tried_again() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let called = calls.clone();
+    let opened_type = AccountEvent::Opened.to_any().type_url;
+    let projector = ProjectorDispatch::new("summary", || ()).on_event(
+        type_name(&opened_type),
+        move |_, _, _| {
+            assert!(called.fetch_add(1, Ordering::Relaxed) >= 2, "crashes twice");
+            Ok(())
+        },
+    );
+    let mut registry = registry_without();
+    (registry.handler_projector(&["account"], projector)).unwrap();
+    let store = MemoryStore::new();
+
+    let open = command(cover("account", 1), AccountCmd::Open.to_any());
+
+    let handled = crate::testing::Attended::new(Kernel::new(Settings::new(registry)))
+        .handle::<Account, _>(&store, open.id(1), &at(10))
+        .ready();
+
+    assert!(handled.is_ok(), "{handled:?}");
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(position(&store, "summary", &cover("account", 1)), 1);
     assert_eq!(letters(&store), []);
 }
 

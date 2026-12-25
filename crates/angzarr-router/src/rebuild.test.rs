@@ -10,7 +10,7 @@ use std::sync::Arc;
 use angzarr_proto::Any;
 use prost::Message;
 
-use crate::error::AngzarrReason;
+use crate::error::{AngzarrReason, CodedError};
 use crate::pb;
 use crate::rebuild::{FoldFailure, PageOrigin, Rebuilder};
 use crate::test_support::*;
@@ -101,7 +101,7 @@ fn an_applier_failing_on_a_persisted_event_is_a_handler_bug_naming_it() {
 #[test]
 fn an_applier_failing_with_a_coded_error_gives_the_fold_its_cause() {
     let r = fresh_rebuilder().apply(&cover_full_name(), |_state: &mut TestState, _event| {
-        Err(Box::new(crate::error::CodedError::unknown_type(
+        Err(Box::new(CodedError::unknown_type(
             crate::error::AngzarrReason::UnknownCommandType,
             "/bad.Cover",
         )))
@@ -684,12 +684,12 @@ fn apply_page_goes_through_a_batched_fold_when_registered() {
     assert_eq!(*calls.lock().unwrap(), vec![(vec![4], String::new())]);
 }
 
-// --- a panicking applier or batched fold (decision 14.37) -------------------
+// --- a panicking applier or batched fold ------------------------------------
 //
-// A panic in a fold is a handler bug like an error is: the fold fails as
-// ANGZARR_REASON_FOLD_FAILED (ANGZARR_REASON_FOLD_FAILED_EMITTED for the command's own events) with cause
-// ANGZARR_REASON_HANDLER_PANICKED, and the router answers rather than unwinding into its
-// host. The panic's message stays in the handler's own log.
+// A crash is a crash wherever it happens, and may pass (C-1485): folding, it is
+// answered as a handler's is, UNAVAILABLE and tried again. A fold that fails by
+// its own error is ANGZARR_REASON_FOLD_FAILED, and would fail so again. Either
+// way the router answers rather than unwinding into its host.
 
 /// A rebuilder over "/test.State" whose Cover applier panics.
 fn panicking_applier() -> Rebuilder<TestState> {
@@ -707,21 +707,6 @@ fn panicking_fold() -> Rebuilder<TestState> {
         .with_fold(|_s: &mut TestState, _pages, _cover| panic!("index out of bounds"))
 }
 
-/// The fold failed with cause ANGZARR_REASON_HANDLER_PANICKED and no other cause args.
-fn assert_panicked_cause(err: &crate::error::CodedError) {
-    assert_eq!(
-        err.args.get(reason_args::CAUSE).map(String::as_str),
-        Some(AngzarrReason::HandlerPanicked.as_str_name()),
-        "a panicking fold's cause: {:?}",
-        err.args
-    );
-    assert!(
-        !err.args.keys().any(|k| k.starts_with("cause.")),
-        "a panic's message stays in the handler's log: {:?}",
-        err.args
-    );
-}
-
 /// Runs `fold`, failing the test if its panic escapes.
 fn answered<T>(fold: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(fold))
@@ -729,60 +714,31 @@ fn answered<T>(fold: impl FnOnce() -> T) -> T {
 }
 
 #[test]
-fn a_panicking_applier_fails_the_rebuild_naming_the_page() {
+fn a_panicking_applier_is_a_crash() {
     let r = panicking_applier();
     let err = answered(|| r.rebuild(Some(&three_pages()))).expect_err("the applier panicked");
-    let type_url = crate::type_url(&cover_full_name());
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED",
-        &[
-            (reason_args::SEQUENCE, "4"),
-            (reason_args::TYPE_URL, type_url.as_str()),
-        ],
-        "/test.State",
-    );
-    assert_panicked_cause(&err);
+    assert_eq!(err, CodedError::panicked());
 }
 
 #[test]
-fn a_panicking_batched_fold_fails_the_rebuild_naming_the_batchs_range() {
+fn a_panicking_batched_fold_is_a_crash() {
     let r = panicking_fold();
     let err = answered(|| r.rebuild(Some(&three_pages()))).expect_err("the fold panicked");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED",
-        &[
-            (reason_args::FIRST_SEQUENCE, "4"),
-            (reason_args::LAST_SEQUENCE, "6"),
-        ],
-        "/test.State",
-    );
-    assert!(!err.args.contains_key(reason_args::SEQUENCE));
-    assert_panicked_cause(&err);
+    assert_eq!(err, CodedError::panicked());
 }
 
 #[test]
-fn a_panicking_batched_fold_of_emitted_pages_is_fold_failed_emitted() {
+fn a_panicking_batched_fold_of_emitted_pages_is_a_crash() {
     let r = panicking_fold();
     let mut state = TestState::default();
     let book = three_pages();
     let err = answered(|| r.apply_pages(&mut state, &book.pages, None, PageOrigin::Emitted))
         .expect_err("the fold panicked");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED_EMITTED",
-        &[
-            (reason_args::FIRST_SEQUENCE, "4"),
-            (reason_args::LAST_SEQUENCE, "6"),
-        ],
-        "/test.State",
-    );
-    assert_panicked_cause(&err);
+    assert_eq!(err, CodedError::panicked());
 }
 
 #[test]
-fn a_panicking_applier_of_emitted_pages_is_fold_failed_emitted() {
+fn a_panicking_applier_of_emitted_pages_is_a_crash() {
     let r = panicking_applier();
     let mut state = TestState::default();
     let err = answered(|| {
@@ -795,61 +751,35 @@ fn a_panicking_applier_of_emitted_pages_is_fold_failed_emitted() {
         )
     })
     .expect_err("the applier panicked");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED_EMITTED",
-        &[(reason_args::SEQUENCE, "7")],
-        "/test.State",
-    );
-    assert_panicked_cause(&err);
+    assert_eq!(err, CodedError::panicked());
 }
 
 #[test]
-fn a_panicking_batched_fold_of_one_page_names_it() {
+fn a_panicking_batched_fold_of_one_page_is_a_crash() {
     let r = panicking_fold();
     let mut state = TestState::default();
     let err = answered(|| r.apply_page(&mut state, &sequenced_event_page(9, cover_any("a")), None))
         .expect_err("the fold panicked");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED",
-        &[
-            (reason_args::FIRST_SEQUENCE, "9"),
-            (reason_args::LAST_SEQUENCE, "9"),
-        ],
-        "/test.State",
-    );
-    assert_panicked_cause(&err);
+    assert_eq!(err, CodedError::panicked());
 }
 
-// A panicking codec is a defect in user code, not corrupt data (corrupt
-// bytes are a decode error): ANGZARR_REASON_FOLD_FAILED with cause ANGZARR_REASON_HANDLER_PANICKED, naming
-// the snapshot by its sequence and its state's type URL.
+// A panicking codec is a crash of user code, not corrupt data (corrupt bytes
+// are a decode error).
 #[test]
-fn a_panicking_codec_fails_the_rebuild_naming_the_snapshot() {
+fn a_panicking_codec_is_a_crash() {
     let r = cover_applier(fresh_rebuilder().with_state_type("test.State"))
         .with_state_codec(|_any| panic!("index out of bounds"), |_| Any::default());
-    let snap_state = cover_any("snap");
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(3)),
-            state: Some(snap_state.clone()),
+            state: Some(cover_any("snap")),
             ..Default::default()
         }),
         pages: vec![sequenced_event_page(4, cover_any("a"))],
         ..Default::default()
     };
     let err = answered(|| r.rebuild(Some(&book))).expect_err("the codec panicked");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED",
-        &[
-            (reason_args::SEQUENCE, "3"),
-            (reason_args::TYPE_URL, snap_state.type_url.as_str()),
-        ],
-        "/test.State",
-    );
-    assert_panicked_cause(&err);
+    assert_eq!(err, CodedError::panicked());
 }
 
 // A tombstone (a purge's) only marks that the stream had events once: it
