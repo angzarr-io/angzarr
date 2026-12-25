@@ -8,8 +8,11 @@
 //! scenario's handlers running: each reads the stream from its position on.
 //! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
+use std::future::Future as _;
 use std::sync::Arc;
 
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitWait, DynRuntimeStore, EventStore, Follower, Head, ListStreams,
     PositionKey, PositionStore, Processed, ReactorState, ReadStore, Slice, SnapshotStore, Uuid,
@@ -18,11 +21,14 @@ use angzarr_embedded::angzarr_ports::{
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Snapshot};
-use angzarr_embedded::{CatchUpError, StoreError, StreamRef};
+use angzarr_embedded::{
+    CatchUpError, DeadLetterStore, EventHandlers, Letter, LetterId, OnTasks, StoreError, StreamRef,
+};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope as CatchUp;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::processed::Midway;
 use crate::tests::world::Coordinator;
 
 /// Every book the projector `name` was handed, in order.
@@ -100,6 +106,48 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r#"^the operator asks for "(\w+)" to be caught up on an order stream whose root is not 16 bytes$"#,
         |w, c| Box::pin(async move { asks_short_root(w, c.arg(0)).await }),
+    ),
+    given(
+        r#"^the operator asked for "(\w+)", which has processed nothing, to be caught up on every stream it is behind on, and it is handling the first event it was handed$"#,
+        |w, c| {
+            processed_nothing(w, c.arg(0));
+            let projected = w.projectors.get(c.text(0)).expect("the projector");
+            *projected.pauses.lock().unwrap() = Some(Arc::default());
+            w.caught.asked = Some(c.arg(0));
+            done()
+        },
+    ),
+    when(r"^the operator ends the call$", |w, _| {
+        ends_the_call(w);
+        done()
+    }),
+    then(
+        r#"^"(\w+)" finishes that event, which counts as handled, and is handed nothing more$"#,
+        |w, c| {
+            let handed = books(w, c.text(0));
+            let [one] = &handed[..] else {
+                panic!("the event in hand alone: {handed:?}");
+            };
+            let stream = one.cover.clone().expect("its stream");
+            assert_eq!(w.position(c.text(0), &stream), 1);
+            done()
+        },
+    ),
+    when(r"^the operator asks for the same again$", |w, _| {
+        Box::pin(async move {
+            let name = w.caught.asked.clone().expect("asked before");
+            asks_behind_all(w, name).await;
+        })
+    }),
+    then(
+        r#"^"(\w+)" is handed every other event of the two orders, each once, each order's in sequence order$"#,
+        |w, c| {
+            for (order, last) in [(IT, 4), ("0192a6b0-0000-7000-8000-0000000000b4", 1)] {
+                let cover = stream(w, "order", order);
+                handed_in_order(w, c.arg(0), (0, last), cover);
+            }
+            done()
+        },
     ),
     then(r#"^it is handed nothing of order "([\w-]+)"$"#, |w, c| {
         let names: Vec<String> = w.projectors.keys().cloned().collect();
@@ -256,18 +304,50 @@ pub(crate) struct Caught {
     pub(crate) inline: bool,
     /// The last catch-up's answer.
     caught: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
+    /// The handler asked for in a call that is ended.
+    asked: Option<String>,
 }
 
 /// The scenario's store: each call first yields once to the runtime, so
 /// calls made at once interleave at every store call, as they do over a store
 /// that waits on its disk.
 #[derive(Clone)]
-pub(crate) struct Yielding(pub(crate) MemoryStore);
+pub(crate) struct Yielding {
+    store: MemoryStore,
+    /// Its records of the handlers' dead letters cannot be reached.
+    pub(crate) away: bool,
+}
+
+impl Yielding {
+    pub(crate) fn over(store: &MemoryStore) -> Yielding {
+        Yielding {
+            store: store.clone(),
+            away: false,
+        }
+    }
+}
+
+impl DeadLetterStore for Yielding {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        tokio::task::yield_now().await;
+        if self.away {
+            let cause = angzarr_embedded::angzarr_ports::Cause::new("store-away", []);
+            return Err(StoreError::transient(cause));
+        }
+        self.store.letters(handler, stream, after, limit).await
+    }
+}
 
 impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.0.write(write).await
+        self.store.write(write).await
     }
 
     async fn read(
@@ -277,12 +357,12 @@ impl EventStore for Yielding {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         tokio::task::yield_now().await;
-        self.0.read(stream, from, to).await
+        self.store.read(stream, from, to).await
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
         tokio::task::yield_now().await;
-        self.0.head(stream).await
+        self.store.head(stream).await
     }
 
     async fn find_command(
@@ -291,16 +371,16 @@ impl EventStore for Yielding {
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.find_command(stream, command_id).await
+        self.store.find_command(stream, command_id).await
     }
 
     async fn probe(&self) -> Result<(), StoreError> {
-        self.0.probe().await
+        self.store.probe().await
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.covers(aggregate).await
+        self.store.covers(aggregate).await
     }
 
     async fn write_hooked(
@@ -309,53 +389,53 @@ impl EventStore for Yielding {
         hook: &dyn WriteLockHook,
     ) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.0.write_hooked(write, hook).await
+        self.store.write_hooked(write, hook).await
     }
 
     fn runtime_store(&self) -> Option<&dyn DynRuntimeStore> {
-        self.0.runtime_store()
+        self.store.runtime_store()
     }
 }
 
 impl SnapshotStore for Yielding {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.read_snapshot(stream).await
+        self.store.read_snapshot(stream).await
     }
 
     async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
-        self.0.read_reactor_state(key).await
+        self.store.read_reactor_state(key).await
     }
 }
 
 impl PositionStore for Yielding {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
-        self.0.position(key).await
+        self.store.position(key).await
     }
 }
 
 impl ListStreams for Yielding {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.list_streams(aggregate).await
+        self.store.list_streams(aggregate).await
     }
 }
 
 impl Processed for Yielding {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.processed(handler).await
+        self.store.processed(handler).await
     }
 }
 
 impl CommitNotify for Yielding {
     fn next_commit(&self) -> CommitWait {
-        self.0.next_commit()
+        self.store.next_commit()
     }
 
     fn follow(&self) -> Follower {
-        self.0.follow()
+        self.store.follow()
     }
 }
 
@@ -366,7 +446,7 @@ impl ReadStore for Yielding {
         Self: 's;
 
     async fn begin_read(&self) -> Result<Self::Reads<'_>, StoreError> {
-        self.0.begin_read().await
+        self.store.begin_read().await
     }
 }
 
@@ -427,6 +507,57 @@ async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
     let caught = kernel.catch_up(&store, name, scope);
     let caught = w.logged.during(caught).await;
     w.caught.caught = Some(caught);
+}
+
+/// The call asked for, its caller gone while the handler is at the first event
+/// it is handed, which it then finishes.
+fn ends_the_call(w: &mut Coordinator) {
+    w.caught.inline = true;
+    w.begin();
+    let name = w.caught.asked.clone().expect("asked");
+    let projected = w.projectors.get(&name).expect("the projector");
+    let midway = projected.pauses.lock().unwrap().clone().expect("it waits");
+    let registry = Arc::new(w.registry());
+    let kernel = w.kernel(&registry);
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let left = left_in_the_middle(kernel.kernel(), &w.store, (&name, &midway));
+    runtime.expect("a runtime").block_on(left);
+}
+
+/// `kernel`'s handlers running over `store`, a catch-up of `name` left once the
+/// handler is `midway`, and the handlers waited for until they owe nothing.
+async fn left_in_the_middle(
+    kernel: &angzarr_embedded::Kernel,
+    store: &MemoryStore,
+    (name, midway): (&str, &Midway),
+) {
+    let on = OnTasks {
+        spawn: &angzarr_embedded_host::TokioSpawn::current(),
+        retry: Backoff {
+            initial: std::time::Duration::ZERO,
+            multiplier: 1.0,
+            max: std::time::Duration::ZERO,
+            jitter: 0.0,
+        },
+        conditions: &RuntimeConditions::starting(),
+        told: Arc::new(|_| {}),
+    };
+    let handlers = EventHandlers::start(kernel, &Arc::new(store.clone()), &on);
+    {
+        let behind = CatchUp::Behind(CatchUpBehind { aggregate: None });
+        let asked = kernel.catch_up(store, name, behind).await;
+        let mut caught = asked.expect("answered");
+        let mut next = std::pin::pin!(caught.next());
+        let mut reached = std::pin::pin!(midway.reached.notified());
+        std::future::poll_fn(|cx| {
+            assert!(next.as_mut().poll(cx).is_pending(), "it is at its first");
+            reached.as_mut().poll(cx)
+        })
+        .await;
+    }
+    midway.goes_on.notify_one();
+    handlers.quiet().await;
+    handlers.shutdown(std::time::Duration::ZERO).await;
 }
 
 async fn asks_stream(w: &mut Coordinator, name: String, order: String) {
@@ -536,10 +667,14 @@ fn reports_failed(w: &Coordinator, order: &str, at: u64) {
 
 fn refused(w: &mut Coordinator, status: String, reason: String) {
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
+    let status = crate::tests::answer::status(&status);
+    if let Some(error) = w.dlq.refused() {
+        assert_eq!((error.code, &*error.key), (status, &*reason));
+        return;
+    }
     let caught = w.caught.caught.as_ref().expect("a catch-up");
     let error = caught.as_ref().expect_err("the call is refused");
     assert_eq!(error.code(), reason, "{error:?}");
-    let status = crate::tests::answer::status(&status);
     assert_eq!(error.status(), status, "{error:?}");
 }
 
@@ -564,7 +699,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
     let book = w.command(&cover, "RecordHappened");
     let registry = Arc::new(w.registry());
     let sampled = w.next_sample();
-    let store = Yielding(w.store.clone());
+    let store = Yielding::over(&w.store);
     let kernel = w.kernel(&registry);
     let looking = async {
         match second {
@@ -575,6 +710,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
             Second::CatchUp => {
                 let scope = CatchUp::Stream(cover.clone());
                 let caught = kernel.kernel().catch_up(&store, &name, scope);
+                let caught = angzarr_embedded::testing::to_end(caught);
                 caught.await.expect("the catch-up is answered");
             }
         }

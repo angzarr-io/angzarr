@@ -37,7 +37,7 @@ pub(crate) struct Scripted(pub(crate) Arc<Mutex<Script>>);
 #[derive(Default)]
 pub(crate) struct Script {
     pub(crate) failures: VecDeque<CodedError>,
-    handed: Vec<u64>,
+    pub(crate) handed: Vec<u64>,
     /// How long each attempt was given.
     given: Vec<Option<Duration>>,
     /// It works on what it is handed until this is let go.

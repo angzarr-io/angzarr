@@ -50,6 +50,8 @@
 //!   14.165), never an event: carried so a store moved keeps what
 //!   suspended its handlers. It is no stream's, so the `end` counts it
 //!   among its `records` alone.
+//! - **No edition is known** (ruling 417): an export writes the name of a row
+//!   that has one, and an import refuses its file.
 //! - **`schema_version`** is the file's one version, [`SCHEMA_VERSION`]: an
 //!   integer that grows with every change of the records' JSON. A file whose
 //!   header says another, or none, is refused before any record is parsed.

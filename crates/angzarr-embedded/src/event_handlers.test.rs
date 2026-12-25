@@ -22,8 +22,22 @@ const HOUR: Duration = Duration::from_secs(3600);
 
 impl World {
     /// Its handlers, running.
-    async fn running(&self) -> EventHandlers {
+    pub(crate) async fn running(&self) -> EventHandlers {
         self.telling(Arc::new(|_: &Report<'_>| {})).await
+    }
+
+    /// Its handlers, running over `store`, which is its own underneath.
+    pub(crate) async fn running_over<S>(&self, store: &Arc<S>) -> EventHandlers
+    where
+        S: crate::Store + crate::CommitNotify + 'static,
+    {
+        let on = OnTasks {
+            spawn: &Tasks,
+            retry: RETRY,
+            conditions: &self.unwritable,
+            told: Arc::new(|_: &Report<'_>| {}),
+        };
+        EventHandlers::start(&self.kernel, store, &on)
     }
 
     /// Its handlers, running, what they report told to `told`.
@@ -62,7 +76,7 @@ impl World {
     async fn catch_up(&self, handler: &str) -> Vec<CatchUpOutcome> {
         let scope = crate::toys::Scope::Stream(account());
         let caught = (self.kernel).catch_up(&*self.store, handler, scope);
-        let caught = caught.await.expect("caught up");
+        let caught = crate::testing::to_end(caught).await.expect("caught up");
         caught.iter().map(StreamCatchUp::outcome).collect()
     }
 
@@ -78,7 +92,7 @@ impl World {
 }
 
 /// A handler at its work until it is let go.
-fn busy(of: &Scripted) -> Arc<tokio::sync::Notify> {
+pub(crate) fn busy(of: &Scripted) -> Arc<tokio::sync::Notify> {
     let gate = Arc::new(tokio::sync::Notify::new());
     of.0.lock().unwrap().busy = Some(Arc::clone(&gate));
     gate
@@ -229,11 +243,185 @@ async fn a_catch_up_takes_the_streams_own_turn() {
 
     let scope = crate::toys::every_behind();
     let caught = (world.kernel).catch_up(&*world.store, PROJECTOR, scope);
-    let caught = caught.await.expect("answered");
+    let caught = crate::testing::to_end(caught).await.expect("answered");
     let outcomes: Vec<_> = caught.iter().map(|one| one.outcome()).collect();
     let caught_up = angzarr_proto_transport_distributed::v1::CatchUpOutcome::CaughtUp;
     assert_eq!(outcomes, [caught_up]);
     assert_eq!(view.handed(), [0, 1]);
+}
+
+/// An operator's call on every stream [`PROJECTOR`] is behind on.
+async fn asked<P>(world: &World, store: P) -> Result<crate::CatchUp<P>, crate::CatchUpError>
+where
+    P: std::ops::Deref,
+    P::Target: crate::Store + crate::ListStreams + crate::Processed + Sized,
+{
+    let scope = crate::toys::every_behind();
+    world.kernel.catch_up(store, PROJECTOR, scope).await
+}
+
+/// The one line of the log each act of `logged` is: what was asked for, and
+/// what it came to.
+fn acts(logged: &crate::testing::Logged) -> Vec<(String, String)> {
+    let lines = logged.of(crate::log::ACTS).into_iter().map(|line| {
+        assert_eq!(line.level, tracing::Level::INFO);
+        assert_eq!(line.field(crate::log::ACT), Some(crate::log::CATCH_UP));
+        let field = |name| line.field(name).unwrap_or_default().to_string();
+        (field(crate::log::ASKED), field(crate::log::OUTCOME))
+    });
+    lines.collect()
+}
+
+/// Why (C-2293): an operator who sees that a backfill was a mistake must be
+/// able to end it. Read to the stream's end for one asked, the handler would go
+/// on through a million events for nobody. The event in hand is finished, for
+/// nobody can take back what it began.
+#[tokio::test(start_paused = true)]
+async fn a_caller_who_leaves_a_catch_up_ends_it_after_the_event_in_hand() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    for n in 1..=3 {
+        world.commit(n).await;
+    }
+    let handlers = world.running().await;
+    let gate = busy(&view);
+    let logged = crate::testing::Logged::new();
+    let leaves = async {
+        let mut caught = asked(&world, &*world.store).await.expect("answered");
+        // The clock moves once every task waits: the handler is at its event.
+        let waited = tokio::time::timeout(HOUR, caught.next()).await;
+        assert!(waited.is_err(), "it is at its first");
+    };
+    logged.during(leaves).await;
+    assert_eq!(view.handed(), [0]);
+    gate.notify_one();
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0], "nothing more");
+    assert_eq!(world.position(PROJECTOR), 1, "it counts as handled");
+    let said = "scripted-view on every stream behind".to_string();
+    assert_eq!(acts(&logged), [(said, "not_done: 1".to_string())]);
+
+    view.0.lock().unwrap().busy = None;
+    assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);
+    assert_eq!(view.handed(), [0, 1, 2], "the rest, each once");
+}
+
+/// Why (MANAGE-BACKFILL-001): a backfill of many streams takes long, and its
+/// operator watches it. Answered at the end alone, one that is stuck looks like
+/// one that works.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_answers_each_stream_before_the_next_is_begun() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    world.commit(1).await;
+    open_second(&world).await;
+    let _handlers = world.running().await;
+    let logged = crate::testing::Logged::new();
+    let call = async {
+        let mut caught = asked(&world, &*world.store).await.expect("answered");
+        assert!(view.handed().is_empty(), "none before it is asked for");
+        let first = caught.next().await.expect("one").expect("ended");
+        assert_eq!((first.done, first.total), (1, 2));
+        assert_eq!(view.handed(), [0], "the second is not begun");
+        let second = caught.next().await.expect("two").expect("ended");
+        assert_eq!((second.done, second.total), (2, 2));
+        assert!(caught.next().await.is_none());
+        assert!(caught.next().await.is_none(), "it has ended");
+    };
+    logged.during(call).await;
+    let said = "scripted-view on every stream behind".to_string();
+    assert_eq!(acts(&logged), [(said, "caught_up: 2".to_string())]);
+}
+
+/// Account 2, opened.
+pub(crate) async fn open_second(world: &World) {
+    use crate::toys::Edit as _;
+    use crate::Payload as _;
+    let opened = crate::toys::AccountCmd::Open.to_any();
+    let when = at(9);
+    let opened = crate::toys::command(crate::toys::cover("account", 2), opened).id(1);
+    let handled = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opened, &when);
+    crate::toys::accepted(handled.await.expect("handled"));
+}
+
+/// Why (readiness-admin.md): with its store away, a handler can be handed
+/// nothing, and each further stream would say so once more. The call ends with
+/// the reason; what it answered before stays true.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_ends_with_what_is_away_and_keeps_what_is_done() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    world.commit(1).await;
+    open_second(&world).await;
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let _handlers = world.running_over(&store).await;
+    // The first stream's step lands; the disk is gone at the second's.
+    let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
+    let lost = crate::StoreError::Lost { cause: gone };
+    store.fail([Fault::Sound, Fault::Error(lost.clone()), Fault::Error(lost)]);
+    let logged = crate::testing::Logged::new();
+    let call = async {
+        let mut caught = asked(&world, &*store).await.expect("answered");
+        let first = caught.next().await.expect("one").expect("ended");
+        assert_eq!(first.outcome(), CatchUpOutcome::CaughtUp);
+        let ended = caught.next().await.expect("why").expect_err("away");
+        assert_eq!(
+            ended.status(),
+            crate::angzarr_router::error::Code::Unavailable
+        );
+        assert!(caught.next().await.is_none(), "it has ended");
+        coded_diagnostic::Diagnostic::code(&ended).to_string()
+    };
+    let key = logged.during(call).await;
+    let (_, outcome) = acts(&logged).pop().expect("one line");
+    assert_eq!(outcome, format!("{key}, caught_up: 1, not_done: 1"));
+}
+
+/// Why (C-1903): who asked for what, and was refused, is a question asked
+/// after the fact, of the log.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_refused_or_with_nothing_to_do_is_logged_too() {
+    let world = World::projecting(&Scripted::default());
+    let _handlers = world.running().await;
+    let logged = crate::testing::Logged::new();
+    let calls = async {
+        let mut nothing = asked(&world, &*world.store).await.expect("answered");
+        assert!(nothing.next().await.is_none());
+        let scope = crate::toys::Scope::Stream(account());
+        let refused = (world.kernel).catch_up(&*world.store, "nobody", scope);
+        let refused = refused.await;
+        assert!(refused.is_err());
+    };
+    logged.during(calls).await;
+    let [nothing, refused] = &acts(&logged)[..] else {
+        panic!("one line each");
+    };
+    assert_eq!(nothing.1, "none");
+    assert!(refused.0.starts_with("nobody on account/"), "{refused:?}");
+    assert_eq!(refused.1, "ANGZARR_REASON_COMPONENT_NOT_FOUND");
+}
+
+/// Why (C-1548): a stream deleted while a handler was away leaves what the
+/// handler made of it. A backfill that passed over the streams with no event
+/// left would leave it there for good.
+#[cfg(feature = "purge")]
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_hands_a_stream_that_was_deleted_its_delete_once() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    world.commit(1).await;
+    world.commit(2).await;
+    let cover = account();
+    let stream = crate::StreamRef::try_from(&cover).expect("a stream");
+    let when = at(3);
+    let purged = (world.kernel).purge(&*world.store, stream, 2, &when);
+    purged.await.expect("deleted");
+    let _handlers = world.running().await;
+    assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);
+    assert_eq!(view.handed(), [2], "the delete, and nothing before it");
+    assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::Level]);
+    assert_eq!(view.handed(), [2]);
 }
 
 // ------------------------------------------------------------------ a stop

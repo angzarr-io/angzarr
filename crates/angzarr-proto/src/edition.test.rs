@@ -13,7 +13,7 @@ fn every_named_edition_is_unknown_and_main_names_none() {
         ..Cover::default()
     };
     for name in ["what-if", ""] {
-        assert_eq!(unknown_edition(&naming(Some(name))), Some(name));
+        assert_eq!(naming(Some(name)).unknown_edition(), Some(name));
     }
-    assert_eq!(unknown_edition(&naming(None)), None);
+    assert_eq!(naming(None).unknown_edition(), None);
 }

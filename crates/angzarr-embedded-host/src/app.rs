@@ -78,21 +78,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_coordinator::angzarr_coordinator_base::UpcastPages;
+use angzarr_coordinator::angzarr_coordinator_base::{Refusal, UpcastPages};
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
-use angzarr_embedded::CatchUpError;
 use angzarr_embedded::{
-    known_edition, EventStore, Failure, Handled, Kernel, KernelError, Registry, Sampled, Settings,
-    StateCache, StoreError, StreamRef, Suspension,
+    catch_up_unopened, known_edition, list_dead_letters, put_back_unopened, CatchUp, CatchUpError,
+    DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError, Observed, PutBack,
+    Registry, Sampled, Settings, StateCache, StoreError, StreamRef, Suspension,
 };
 use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::StreamCatchUp;
+use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+use angzarr_proto_transport_distributed::v1::{ListDeadLettersRequest, ListDeadLettersResponse};
 use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
 
@@ -235,19 +236,52 @@ impl<R: Stores> App<R> {
     }
 
     /// CatchUp, in process (decision 14.167): event handler `component`
-    /// handed `scope`'s streams in the store of `key` from its positions
-    /// ([`Kernel::catch_up`]). Only when asked.
+    /// handed `scope`'s streams in the store of `key` from its positions, each
+    /// told of as it ends ([`Kernel::catch_up`], [`CatchUp::next`]). Only when
+    /// asked. What it answers borrows nothing of the App, and ends with
+    /// [`App::shutdown`].
     pub async fn catch_up(
         &self,
         key: &R::Key,
         component: &str,
-        scope: Scope,
-    ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
+        scope: impl Into<Option<Scope>>,
+    ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError> {
+        let scope = scope.into();
         let open = self.open_in(key).await;
-        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
+        let open = open.map_err(|cause| catch_up_unopened(component, scope.as_ref(), cause))?;
+        let store = Arc::clone(&open.store);
+        open.kernel.catch_up(store, component, scope).await
+    }
 
-        let caught = open.kernel.catch_up(&*open.store, component, scope);
-        off_worker(self.may_block, caught).await
+    /// The page of the dead letters in the store of `key` that `request` asks
+    /// for ([`list_dead_letters`]).
+    pub async fn dead_letters(
+        &self,
+        key: &R::Key,
+        request: &ListDeadLettersRequest,
+    ) -> Result<ListDeadLettersResponse, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        let open = self.open_in(key).await.map_err(|cause| cause.coded())?;
+        list_dead_letters(&*open.store, request).await
+    }
+
+    /// The dead letters in the store of `key` that `which` names, put back, each
+    /// told of as it ends ([`Kernel::put_back`], [`PutBack::next`]). What it
+    /// answers borrows nothing of the App, and ends with [`App::shutdown`].
+    pub async fn put_back(
+        &self,
+        key: &R::Key,
+        which: Option<Which>,
+    ) -> Result<PutBack<Arc<Observed<R::Store>>>, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| put_back_unopened(which.as_ref(), cause))?;
+        let store = Arc::clone(&open.store);
+        open.kernel.put_back(store, which).await
     }
 
     /// `suspension` lifted, in process, from the event handler it names, in the
@@ -355,7 +389,8 @@ impl<R: Stores> App<R> {
     /// Purges the stream `cover` names in the store of `key` of the events
     /// after its last tombstone, guarded by the head `expected` the caller
     /// read ([`Kernel::purge`]); its readers are handed the tombstone, as
-    /// any event. The purge an embedder makes, never [`Purge::purge`] on
+    /// any event. A cover that names an edition is [`KernelError::Malformed`] in
+    /// every build. The purge an embedder makes, never [`Purge::purge`] on
     /// [`App::stores`]' store, which knows of none of the App's conditions.
     /// Answers how many events were removed.
     pub async fn purge_in(
@@ -368,6 +403,7 @@ impl<R: Stores> App<R> {
     where
         R::Store: angzarr_embedded::Purge,
     {
+        known_edition(cover).map_err(|e| Failure::Kernel(KernelError::Malformed(e)))?;
         self.purge_in_as_built(key, cover, expected, sampled).await
     }
 

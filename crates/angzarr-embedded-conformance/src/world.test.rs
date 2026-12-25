@@ -9,6 +9,7 @@ use angzarr_embedded::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -88,6 +89,9 @@ pub(crate) struct Coordinator {
     pub(crate) store: MemoryStore,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
+    /// How many streams may stop a handler before it is suspended, where the
+    /// scenario's platform says.
+    pub(crate) suspend_after: Option<NonZeroU32>,
     pub(crate) waits: Arc<Waits>,
     /// Inputs given, not yet handled.
     pub(crate) pending: Vec<Input>,
@@ -145,6 +149,8 @@ pub(crate) struct Coordinator {
     /// Aggregates another coordinator owns, by name: each the inputs its
     /// port was handed, as the policy's coordinator stamped them.
     pub(crate) remotes: BTreeMap<String, Remote>,
+    /// What the operator asked of the dead letters, and was answered.
+    pub(crate) dlq: crate::tests::dead_letter_queue::Dlq,
     /// What the kernel's log seam recorded during the scenario's calls.
     pub(crate) logged: Logged,
     /// The input a Given words, its name and kind, that a When sends.
@@ -388,6 +394,7 @@ impl Coordinator {
             store: MemoryStore::new(),
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
+            suspend_after: None,
             waits: Arc::new(Waits::default()),
             pending: Vec::new(),
             handled: Vec::new(),
@@ -420,6 +427,7 @@ impl Coordinator {
             kept_readiness: None,
             clock: None,
             remotes: BTreeMap::new(),
+            dlq: Default::default(),
             accepting: None,
             results: Vec::new(),
             logged: Logged::new(),
@@ -1016,6 +1024,10 @@ impl Coordinator {
             .sync_within(None);
         let settings = match self.window_cap {
             Some(cap) => settings.window_cap(cap),
+            None => settings,
+        };
+        let settings = match self.suspend_after {
+            Some(streams) => settings.suspend_after(streams),
             None => settings,
         };
         let kernel = Kernel::new(settings).remember_in(Arc::clone(&self.memory));

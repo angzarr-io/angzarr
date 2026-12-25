@@ -38,11 +38,10 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// An operator's dead letter queue: the list, and putting back. A letter is
-/// kept until its event is handled.
-const PENDING_DLQ_ADMIN: Tag = Tag {
-    name: "pending_dlq_admin",
-    why: "piece H2: no operator lists dead letters or puts one back; the letters are kept, and held by angzarr-embedded's tries.test.rs and direct.test.rs",
+/// What an operator measures of the dead letters (MANAGE-MEASURE-001).
+const PENDING_DLQ_MEASURES: Tag = Tag {
+    name: "pending_dlq_measures",
+    why: "no handler's dead letters are counted, nor their age told, on the meter that the host hands in",
 };
 
 /// An ingester's fact that fails is reported and stops its feed until the
@@ -398,7 +397,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2111", PENDING_OBJECTS_IN_PROCESS),
     // catch_up.feature
     ("C-2277", UNBOUND_SUSPENSION),
-    ("C-2293", UNBOUND_HANDLERS_ON_TASKS),
     ("C-0994", UNBOUND),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
@@ -434,16 +432,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1721", PENDING_MESSAGE_IDS),
     ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
-    ("C-1030", PENDING_DLQ_ADMIN),
-    ("C-1031", PENDING_DLQ_ADMIN),
-    ("C-0802", PENDING_DLQ_ADMIN),
-    ("C-1155", PENDING_DLQ_ADMIN),
+    ("C-0802#3", PENDING_PURGE),
     ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1900", PENDING_DLQ_ADMIN),
-    ("C-2250", PENDING_DLQ_ADMIN),
-    ("C-1029", PENDING_DLQ_ADMIN),
-    ("C-1153", PENDING_DLQ_ADMIN),
-    ("C-1903", PENDING_DLQ_ADMIN),
+    ("C-2250", PENDING_DLQ_MEASURES),
+    ("C-1903", UNBOUND_SUSPENSION),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
     ("C-1265#3", UNBOUND),
@@ -488,8 +480,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // handler_failure.feature
     ("C-2123", UNBOUND),
     ("C-1456", UNBOUND),
-    ("C-1159#1", PENDING_DLQ_ADMIN),
-    ("C-1160", PENDING_DLQ_ADMIN),
     ("C-1519", PENDING_REMOTE_FEED),
     ("C-2251", UNBOUND),
     ("C-1485#1", UNBOUND),
@@ -497,14 +487,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1485#3", PARKED),
     ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1538", PENDING_HOLDS),
-    ("C-1166#1", PENDING_DLQ_ADMIN),
-    ("C-1166#2", PENDING_DLQ_ADMIN),
-    ("C-1166#3", PENDING_DLQ_ADMIN),
+    ("C-1166#1", UNBOUND),
+    ("C-1166#2", UNBOUND),
+    ("C-1166#3", UNBOUND),
     ("C-1166#4", PARKED),
     ("C-1166#5", PARKED),
     ("C-1166#6", PARKED),
     ("C-1165#1", UNBOUND),
-    ("C-1526", PENDING_DLQ_ADMIN),
+    ("C-1526", UNBOUND),
     ("C-2288", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
@@ -559,15 +549,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1349", PENDING_PURGE),
     ("C-1713", PENDING_PURGE),
     // policy_facts.feature
-    ("C-2289", PENDING_DLQ_ADMIN),
+    ("C-2289", UNBOUND),
     ("C-1487", PENDING_PURGE),
-    ("C-1488", PENDING_DLQ_ADMIN),
+    ("C-1488", UNBOUND),
     ("C-1726", PENDING_PURGE),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
     ("C-2252", UNBOUND),
     ("C-1489#3", UNBOUND),
-    ("C-1521", PENDING_DLQ_ADMIN),
+    ("C-1521", UNBOUND),
     // processed_state.feature
     ("C-1445", PENDING_PURGE),
     ("C-0880", PENDING_PURGE),
@@ -607,16 +597,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1711", PENDING_ENTRIES),
     ("C-1439", PENDING_REACTOR_STATE),
     // readiness.feature
-    ("C-1138#1", PENDING_DLQ_ADMIN),
-    ("C-1138#2", PENDING_DLQ_ADMIN),
-    ("C-1138#3", PENDING_DLQ_ADMIN),
-    ("C-1138#4", PENDING_DLQ_ADMIN),
-    ("C-1138#5", PENDING_DLQ_ADMIN),
-    ("C-1138#6", PENDING_DLQ_ADMIN),
+    ("C-1138#1", UNBOUND_READINESS_ADMIN),
+    ("C-1138#2", UNBOUND_READINESS_ADMIN),
+    ("C-1138#3", UNBOUND_READINESS_ADMIN),
+    ("C-1138#4", UNBOUND_READINESS_ADMIN),
+    ("C-1138#5", UNBOUND_READINESS_ADMIN),
+    ("C-1138#6", UNBOUND_READINESS_ADMIN),
     ("C-2290", UNBOUND_SUSPENSION),
     ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1032", PENDING_DLQ_ADMIN),
-    ("C-1904", PENDING_DLQ_ADMIN),
     ("C-1501", UNBOUND_SUSPENSION),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature

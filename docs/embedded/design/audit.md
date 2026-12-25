@@ -902,7 +902,9 @@ runs three ways:
 - **Caught up**, when an operator asks (`Kernel::catch_up`): one stream, or
   every stream it is behind on, each from where the projector is on it. The
   running handler is asked for a turn of the stream, so what a commit hands
-  it and what a catch-up does never cross. Where it is on a stream is its
+  it and what a catch-up does never cross. Each stream's end is told as it
+  comes (`CatchUp::next`); it is asked for one event at a time, so a caller who
+  leaves ends the call after the event in hand. Where it is on a stream is its
   own record in the store (`Processed`),
   which a purge never touches: a purged stream keeps its sequences, so the
   projector is handed the stream's tombstone, then what follows it.
@@ -1098,9 +1100,11 @@ compares with the store's listing to find a stream gone) and
 `DeadLetterStore`.
 
 **An edition's name** has its place in every address and store key, and no
-edition exists: an input, a read or a subscription that names one is refused
-as malformed, INVALID_ARGUMENT, before anything is read or recorded
-(rulings 258, 261 to 266). A store reads a stream by its whole key: what it
+edition exists: an input, a read, a subscription, a purge or an operator's call
+that names one is refused as malformed, INVALID_ARGUMENT, before anything is
+read or recorded (rulings 258, 261 to 266, 417), and so is a file to import. The
+router refuses it as well, before any business code, so that no program takes a
+trial for the real thing. A store reads a stream by its whole key: what it
 holds under an edition's name is a stream of its own.
 
 On SQLite (angzarr-store-sqlite) a write is one `BEGIN IMMEDIATE`, begun
@@ -1157,6 +1161,12 @@ the handler's event.
 - There is one for a handler and an event, under the same id while it stands.
 - The write that moves the handler past the event removes it, as does a purge
   that removes the event.
+- An operator lists them by pages (`list_dead_letters`), and has one, or every
+  one of a handler or of a stream, put back (`Kernel::put_back`): the running
+  handler is given what it missed on that stream, one event at a time to the
+  head, and he is told of each letter as it ends (`PutBack::next`). It is judged
+  by the store, the handler's position or the letter itself, and nothing but the
+  handler's own step moves the one or removes the other.
 - Its why (`Why`) is a `reason`, the key the spec spells and its args as they
   were answered (decisions 14.37 and 14.48), never English; or a `transport`'s
   own, which the kernel never sets.
@@ -1188,7 +1198,10 @@ expected, the one the store held, the refusal's code and its outcome:
 `covered` (another instance did the step; this one's result is
 discarded), `answered` (handed to the reader's caller, which runs it again
 or answers it), `rerun` (an aggregate's command run again on the new head)
-at warn, and `given_up` (at the race re-run cap) at error. The test
+at warn, and `given_up` (at the race re-run cap) at error. An operator's act
+is logged once, when it has ended, at info under `angzarr_embedded::acts`: what
+it was asked for, and how many ended how, or the code it was refused with. The
+test
 support's `Logged` captures them, their level with them, with no
 subscriber crate.
 

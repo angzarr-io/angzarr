@@ -392,16 +392,13 @@ fn a_file_that_cannot_be_read_carries_the_io_errors_text() {
 }
 
 /// `projector`'s suspensions, in their order: the whole handler, a whole
-/// aggregate, one stream, and its root in an edition; each since its own
-/// instant.
-fn suspensions() -> [Suspended; 4] {
-    let what_if = StreamRef::in_edition("tasks", "what-if", uuid(1));
+/// aggregate, and one stream; each since its own instant.
+fn suspensions() -> [Suspended; 3] {
     let mut seconds = 0;
     [
         Suspension::of_handler("projector"),
         Suspension::of_aggregate("payments", "projector"),
         Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
-        Suspension::of_stream(what_if, "projector"),
     ]
     .map(|suspension| {
         seconds += 1;
@@ -422,8 +419,8 @@ async fn suspended_source() -> MemoryStore {
 /// WHY: decision 14.165: an export carries the suspensions and an import
 /// restores them, so a store moved keeps what suspended its handlers; the
 /// file says each by its aggregate, its stream's root (a UUID in proto3
-/// JSON) and edition, each absent where the suspension names none, its
-/// component and since when it is in place; and the store exports back to the same bytes.
+/// JSON), each absent where the suspension names none, its component and since
+/// when it is in place; and the store exports back to the same bytes.
 #[tokio::test]
 async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes() {
     let original = exported(&suspended_source().await).await;
@@ -442,7 +439,6 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
             "position",
             "reactorState",
             "deadLetter",
-            "suspension",
             "suspension",
             "suspension",
             "suspension",
@@ -468,46 +464,83 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
     assert_eq!(named["root"], records[1]["page"]["cover"]["root"]);
     assert_eq!(named.get("edition"), None, "main is no edition");
     assert_eq!(
-        records[11],
-        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if",
-            "component": "projector", "since": "1970-01-01T00:00:04Z"}})
-    );
-    assert_eq!(
-        records[12]["end"]["records"],
-        json!("11"),
+        records[11]["end"]["records"],
+        json!("10"),
         "counted as records"
     );
     let target = MemoryStore::new();
     let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(imported.suspensions, 4);
+    assert_eq!(imported.suspensions, 3);
     assert_eq!(imported.streams, 1, "a suspension is no stream");
     let landed = target.suspensions("projector").await;
     assert_eq!(landed, Ok(suspensions().to_vec()));
     assert_eq!(exported(&target).await, original);
 }
 
-/// WHY: a suspension holds a whole aggregate, or one stream in its edition:
-/// an edition of no root, or an edition named by nothing, is neither, and
-/// taken for the nearest thing it would hold streams nobody named. It is
-/// refused as a malformed stream, and nothing of the file lands.
+/// A whole file of one row, `record`, its end counting it: of `kind`, of the
+/// stream at `cover`, or of none.
+fn alone(header: &Value, record: &Value, (kind, cover): (&str, Option<&Value>)) -> Vec<u8> {
+    let one = |counted: &str| json!(if counted == kind { "1" } else { "0" });
+    let streams: Vec<Value> = (cover.into_iter())
+        .map(|cover| {
+            let mut counted = json!({
+                "cover": cover,
+                "pages": one("page"),
+                "head": one("page"),
+                "positions": one("position"),
+                "reactorStates": one("reactorState"),
+                "deadLetters": one("deadLetter"),
+            });
+            if kind == "snapshot" {
+                counted["snapshot"] = json!("1");
+            }
+            counted
+        })
+        .collect();
+    let end = json!({"end": {"records": "1", "streams": streams}});
+    file(&[header.clone(), record.clone(), end])
+}
+
+/// WHY (Editions, "Built now"): no edition is known, so a row of one, whatever
+/// it keeps, landed as it is written would be a history that nothing can read,
+/// and landed without its edition a trial taken for the real thing. The file is
+/// refused, the empty name as any other, and nothing of it lands.
 #[tokio::test]
-async fn a_suspension_naming_an_edition_of_nothing_is_refused() {
+async fn a_file_that_names_an_edition_is_refused() {
     let whole = lines(&exported(&suspended_source().await).await);
-    for (key, value) in [("root", None), ("edition", Some(json!("")))] {
-        let mut bad = whole.clone();
-        let named = bad[11]["suspension"].as_object_mut().unwrap();
-        named.remove(key);
-        named.extend(value.map(|value| (key.to_string(), value)));
-        let target = MemoryStore::new();
-        let refused = import(&target, &pool(), file(&bad).as_slice()).await;
-        assert!(
-            matches!(
-                refused,
-                Err(ImportError::Store(StoreError::MalformedStream { .. }))
-            ),
-            "{key}: {refused:?}"
-        );
-        assert!(empty(&target).await);
+    for kind in [
+        "page",
+        "snapshot",
+        "position",
+        "reactorState",
+        "deadLetter",
+        "suspension",
+    ] {
+        // Of the pages the first, and of the suspensions a stream's.
+        let mut rows = whole.iter().filter(|record| record.get(kind).is_some());
+        let row = match kind {
+            "suspension" => rows.next_back(),
+            _ => rows.next(),
+        };
+        for edition in ["what-if", ""] {
+            let mut trial = row.expect("a row").clone();
+            let cover = match trial[kind].get("cover").is_some() {
+                true => &mut trial[kind]["cover"],
+                false => &mut trial[kind],
+            };
+            cover["edition"] = json!(edition);
+            let cover = trial[kind].get("cover").cloned();
+            let alone = alone(&whole[0], &trial, (kind, cover.as_ref()));
+            let target = MemoryStore::new();
+            let refused = import(&target, &pool(), alone.as_slice()).await;
+            let expected = ImportError::UnknownEdition {
+                line: 2,
+                edition: edition.to_string(),
+            };
+            assert_eq!(refused, Err(expected), "{kind}");
+            assert!(empty(&target).await);
+            assert_eq!(target.suspensions("projector").await, Ok(Vec::new()));
+        }
     }
 }
 

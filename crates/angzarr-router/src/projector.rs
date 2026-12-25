@@ -126,7 +126,8 @@ impl<P> ProjectorDispatch<P> {
     /// into one projection instance, then runs the finisher, answering its
     /// payload (none without one). An undeclared aggregate folds nothing but
     /// still finishes; an event type with no thunk is skipped, but for the
-    /// stream's delete and its end, which fail UNIMPLEMENTED. It guards no envelope (decision 14.42): a request with no
+    /// stream's delete and its end, which fail UNIMPLEMENTED. It guards no envelope
+    /// (decision 14.42) but a named edition: a request with no
     /// run is an empty one, and a run with no cover is read as one with an
     /// empty cover.
     pub fn dispatch(&self, req: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
@@ -134,6 +135,7 @@ impl<P> ProjectorDispatch<P> {
         let events = req.events.as_ref().unwrap_or(&unsent);
         let uncovered = pb::Cover::default();
         let cover = events.cover.as_ref().unwrap_or(&uncovered);
+        crate::known_edition([Some(cover)])?;
 
         let mut projection = (self.factory)();
         let consumed = match self.aggregates.as_ref() {

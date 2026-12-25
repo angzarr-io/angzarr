@@ -135,6 +135,11 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
         }),
         ..cover("account", 1)
     };
+    // No edition is known: its real history must not be handed for a trial's.
+    let trial = crate::v1::Cover {
+        edition: Some("what-if".to_string()),
+        ..cover("account", 1)
+    };
     let asked = |component, scope| (kernel.catch_up(&store, component, scope).ready()).err();
     let ledgers = Scope::Behind(CatchUpBehind {
         aggregate: Some("ledger".to_string()),
@@ -144,6 +149,7 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
         asked("account", every_behind()),
         asked("bookkeeping", ledgers),
         asked("bookkeeping", Scope::Stream(short)),
+        asked("bookkeeping", Scope::Stream(trial)),
     ];
     let codes: Vec<_> = (refused.iter())
         .map(|e| e.as_ref().map(|e| e.code().to_string()))
@@ -155,12 +161,19 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
             Some("ANGZARR_REASON_COMPONENT_NOT_EVENT_HANDLER".to_string()),
             Some("ANGZARR_REASON_CATCH_UP_SCOPE_UNREAD".to_string()),
             Some("ANGZARR_REASON_CATCH_UP_REQUEST_INVALID".to_string()),
+            Some("ANGZARR_REASON_CATCH_UP_REQUEST_INVALID".to_string()),
         ]
     );
     assert_eq!(
         refused[3],
         Some(CatchUpError::RequestInvalid {
             field: "stream.root"
+        })
+    );
+    assert_eq!(
+        refused[4],
+        Some(CatchUpError::RequestInvalid {
+            field: "stream.edition"
         })
     );
     // Each key is answered under the status the spec pairs it with.
@@ -172,6 +185,7 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
             NotFound,
             FailedPrecondition,
             FailedPrecondition,
+            InvalidArgument,
             InvalidArgument
         ]
     );

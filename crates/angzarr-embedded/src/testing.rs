@@ -73,6 +73,27 @@ pub async fn mark<S: crate::Store>(
     store.write(Write::marks(handler, &marks)).await.map(drop)
 }
 
+/// The catch-up `asked` for, run to its end: each stream's answer, or the
+/// error that ended the call.
+///
+/// # Errors
+///
+/// The call's own, at its start or on the way.
+pub async fn to_end<P>(
+    asked: impl Future<Output = Result<crate::CatchUp<P>, crate::CatchUpError>>,
+) -> Result<Vec<crate::angzarr_proto_transport_distributed::v1::StreamCatchUp>, crate::CatchUpError>
+where
+    P: std::ops::Deref,
+    P::Target: crate::Store + crate::Processed + Sized,
+{
+    let mut caught = asked.await?;
+    let mut answers = Vec::new();
+    while let Some(answer) = caught.next().await {
+        answers.push(answer?);
+    }
+    Ok(answers)
+}
+
 /// Run `future`, whose every await is ready at once (an in-memory store's,
 /// a fake's), to its end with no runtime. Panics if it waits.
 pub fn block_on_ready<F: Future>(future: F) -> F::Output {

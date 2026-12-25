@@ -16,6 +16,7 @@ use tokio::sync::Barrier;
 
 use angzarr_store_sqlite::SqliteStore;
 
+use crate::angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 use crate::angzarr_router::aggregate::AggregateDispatch;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
@@ -24,6 +25,7 @@ use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{
     away, bug, Books, Scripted, Tasks, World, POLICY, PROJECTOR, RETRY,
 };
+use crate::testing::to_end;
 use crate::toys::account::cmd;
 use crate::toys::prelude::*;
 use crate::toys::{
@@ -824,12 +826,16 @@ async fn after_a_resume_a_catch_up_hands_the_stream_it_names_alone() {
     let catch_up = async || {
         let scope = Scope::Stream(ledger.clone());
         let caught = (shop.world.kernel).catch_up(store, PROJECTOR, scope);
-        caught.await.expect("answered");
+        let caught = to_end(caught).await.expect("answered");
+        caught
+            .iter()
+            .map(StreamCatchUp::outcome)
+            .collect::<Vec<_>>()
     };
-    catch_up().await;
+    assert_eq!(catch_up().await, [CatchUpOutcome::Suspended]);
     assert_eq!(summary.handed(), [], "a catch-up lifts no suspension");
     assert_eq!(shop.resume().await, Ok(()));
-    catch_up().await;
+    assert_eq!(catch_up().await, [CatchUpOutcome::CaughtUp]);
     shop.quiet().await;
     assert_eq!(summary.handed(), [(ledger.clone(), 1)]);
 }

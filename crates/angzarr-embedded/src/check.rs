@@ -479,11 +479,10 @@ fn checked_cover(cover: Option<Cover>, catalog: &Catalog) -> Result<(Cover, Uuid
     Ok((cover, root))
 }
 
-/// `cover` names no edition; else it is refused
-/// ([`angzarr_coordinator_base::rules::unknown_edition`]), an input's as a
-/// read's.
+/// `cover` names no edition; else it is refused ([`Cover::unknown_edition`]), an
+/// input's as a read's.
 pub fn known_edition(cover: &Cover) -> Result<(), Malformed> {
-    match angzarr_coordinator_base::rules::unknown_edition(cover) {
+    match cover.unknown_edition() {
         Some(edition) => Err(Malformed::UnknownEdition {
             edition: edition.to_string(),
         }),

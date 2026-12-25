@@ -53,9 +53,9 @@ use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    ChangeToken, CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
-    PositionStore, Processed, ReadStore, ReadUnit, Slice, SnapshotStore, StoreError, StreamRef,
-    Unavailability, Uuid, Watch, Write, Written,
+    ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head, Letter,
+    LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice,
+    SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -293,6 +293,18 @@ impl<S: ListStreams> ListStreams for Observed<S> {
 impl<S: Processed> Processed for Observed<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.answered(self.store.processed(handler).await)
+    }
+}
+
+impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        self.answered(self.store.letters(handler, stream, after, limit).await)
     }
 }
 

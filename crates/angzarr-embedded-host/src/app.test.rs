@@ -1,3 +1,4 @@
+use angzarr_embedded::testing::to_end;
 use angzarr_embedded::Settings;
 use std::path::{Path, PathBuf};
 
@@ -398,6 +399,27 @@ async fn a_read_that_names_an_edition_is_refused() {
     assert_eq!(
         app.events(&stream).await,
         Err(KernelError::Malformed(unknown))
+    );
+    app.shutdown(std::time::Duration::ZERO).await;
+}
+
+/// A purge that names an edition is refused, whether this build can purge or
+/// not: nothing of a trial is there to remove, and "0 removed" would say it is
+/// gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_that_names_an_edition_is_refused() {
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, nothing).await.expect("the app runs");
+    let edition = "what-if".to_string();
+    let stream = Cover {
+        edition: Some(edition.clone()),
+        ..player()
+    };
+    let unknown = angzarr_embedded::Malformed::UnknownEdition { edition };
+    assert_eq!(
+        app.purge(&stream, 0, &sampled(1)).await,
+        Err(Failure::Kernel(KernelError::Malformed(unknown)))
     );
     app.shutdown(std::time::Duration::ZERO).await;
 }
@@ -826,7 +848,7 @@ mod owed_at_a_crash {
         let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
             angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
         );
-        let caught = app.catch_up(&(), "left-right", behind).await;
+        let caught = to_end(app.catch_up(&(), "left-right", behind)).await;
         let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
         assert_eq!(
             outcomes,
@@ -1389,7 +1411,8 @@ mod parts {
             let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
                 angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
             );
-            let caught = app.catch_up(&key.to_string(), "left-right", behind).await;
+            let key_of = key.to_string();
+            let caught = to_end(app.catch_up(&key_of, "left-right", behind)).await;
             let caught = caught.expect("answered");
             answered.extend(caught.iter().map(|c| (key, c.outcome())));
         }

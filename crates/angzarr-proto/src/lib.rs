@@ -190,6 +190,7 @@ mod any;
 mod coded_error;
 mod deadline;
 mod diagnostic;
+mod edition;
 pub mod ids;
 pub mod protos;
 mod send;

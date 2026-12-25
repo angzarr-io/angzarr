@@ -23,8 +23,15 @@ angzarr-embedded = { path = "../angzarr-embedded" }
 # own retries and wait), its exposure, which is the edge's reach, and its
 # upcasters, which the read half's pages pass through.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# A failure of an operator's call as the gRPC status that carries it.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 # The read engine over the kernel's store, the read half's.
 angzarr-reads = { path = "../angzarr-reads" }
+# `stream::unfold` and `Stream`: an operator's call answered one by one, polled
+# by its connection, so that no task goes on for a caller who has left.
+futures-util = { version = "0.3", default-features = false }
+# The traits of the services an operator calls, their requests and statuses.
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
 
 # Each dev-dependency, with why:
 [dev-dependencies]

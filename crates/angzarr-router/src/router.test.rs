@@ -550,3 +550,58 @@ fn a_policy_dispatch_answers_through_its_services_trait() {
         [any_of_type("test.ReserveFailed")]
     );
 }
+
+/// Why (Editions, "Built now"): a program built today must not take a trial for
+/// the real thing, so its business code never sees what names an edition,
+/// whoever sent it and by whichever call; the empty name is one too.
+#[test]
+fn what_names_an_edition_is_refused_before_any_business_code() {
+    let trial = |edition: &str| pb::Cover {
+        edition: Some(edition.to_string()),
+        ..crate::test_support::stream("order", None, 1)
+    };
+    let aggregate = AggregateDispatch::new("order", "order", fresh_rebuilder())
+        .on_command("test.Create", |_, _, _| panic!("a command was decided"))
+        .on_fact("test.Paid", |_, _, _| panic!("a fact was decided"));
+    let policy = PolicyDispatch::new("s")
+        .on_event("order", "test.Created", |_, _| panic!("a reaction ran"))
+        .on_refused(|_, _, _| panic!("a refusal callback ran"));
+    let projector = ProjectorDispatch::new("p", || panic!("a projection began"))
+        .on_event("test.Created", |_: &mut (), _, _| Ok(()));
+    for edition in ["what-if", ""] {
+        let mut sent = command("order", "test.Create");
+        sent.command.as_mut().unwrap().cover = Some(trial(edition));
+        let mut told = fact("order", "test.Paid");
+        told.fact.as_mut().unwrap().cover = Some(trial(edition));
+        let mut handed = trigger("order");
+        handed.events.as_mut().unwrap().cover = Some(trial(edition));
+        let refused_command = pb::RefusedCommand {
+            command: sent.command.clone(),
+            ..Default::default()
+        };
+        let refused_trigger = pb::RefusedCommand {
+            trigger: handed.events.clone(),
+            ..Default::default()
+        };
+        let run = cpb::ProjectRequest {
+            events: handed.events.clone(),
+            ..Default::default()
+        };
+        let expected = CodedError::new(
+            crate::error::Code::InvalidArgument,
+            "angzarr-router-unknown-edition",
+            [("edition".to_string(), edition.to_string())],
+        );
+        let refusals = [
+            aggregate.handle(&sent).err(),
+            aggregate.record(&told).err(),
+            policy.react(&handed).err(),
+            policy.handle_refusal(&refused_command).err(),
+            policy.handle_refusal(&refused_trigger).err(),
+            projector.dispatch(&run).err(),
+        ];
+        for refused in refusals {
+            assert_eq!(refused.as_ref(), Some(&expected));
+        }
+    }
+}

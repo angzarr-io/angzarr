@@ -160,7 +160,7 @@ pub(crate) fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
 
 /// The summary projector's descriptor, as its proto would generate it:
 /// its name its own, of `aggregates`.
-fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
+pub(crate) fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: Summary.name().to_string(),
         rules_version: "v1".to_string(),

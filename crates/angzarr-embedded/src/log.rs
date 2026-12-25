@@ -70,6 +70,14 @@
 //!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
 //!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
 //!
+//! - an operator's act, a catch-up or dead letters put back, once it has ended
+//!   (MANAGE-ANSWER-001),
+//!   done or not: one line, at info under [`ACTS`], naming the act ([`ACT`]),
+//!   what it was asked for ([`ASKED`]) and what it came to ([`OUTCOME`]): how
+//!   many ended how, `not_done` those its caller left undone, `none` where
+//!   there was nothing to do; or the code it failed with. Who asked is the
+//!   host's to log.
+//!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
 //!   14.164): at error under [`CHILD`], naming the component
@@ -120,12 +128,23 @@ pub const STORE: &str = "angzarr_embedded::store";
 /// The target of what an event handler tells: of an event that failed, and that
 /// it is suspended.
 pub const BUS: &str = "angzarr_embedded::bus";
+/// The target of an operator's act.
+pub const ACTS: &str = "angzarr_embedded::acts";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The event handler that tells of it, by name.
 pub const SUBSCRIPTION: &str = "subscription";
 /// The field naming the store a handler is suspended in, as the host names it.
 pub const STORE_NAME: &str = "store";
+
+/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`].
+pub const ACT: &str = "act";
+/// The field naming what an act was asked for.
+pub const ASKED: &str = "asked";
+/// A handler's catch-up, asked for ([`Kernel::catch_up`](crate::Kernel::catch_up)).
+pub const CATCH_UP: &str = "catch_up";
+/// Dead letters put back ([`Kernel::put_back`](crate::Kernel::put_back)).
+pub const PUT_BACK: &str = "put_back";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -370,6 +389,84 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
         outcome = lost.as_str(),
         "a store write refused for contention",
     );
+}
+
+/// An operator's act, told under [`ACTS`] once it has ended, however it does:
+/// its caller's leaving, which drops it, is an end too.
+pub(crate) struct Act {
+    act: &'static str,
+    asked: String,
+    /// How many were to be done and are not.
+    left: usize,
+    /// How many ended how, in the order each way was first met.
+    ended: Vec<(&'static str, usize)>,
+    failed: Option<String>,
+    told: bool,
+}
+
+impl Act {
+    /// `act`, asked for `asked`.
+    pub(crate) fn asked(act: &'static str, asked: String) -> Act {
+        Act {
+            act,
+            asked,
+            left: 0,
+            ended: Vec::new(),
+            failed: None,
+            told: false,
+        }
+    }
+
+    /// It has `many` to do.
+    pub(crate) fn of(&mut self, many: usize) {
+        self.left = many;
+    }
+
+    /// One of them ended `how`.
+    pub(crate) fn one(&mut self, how: &'static str) {
+        self.left = self.left.saturating_sub(1);
+        match self.ended.iter_mut().find(|(ended, _)| *ended == how) {
+            Some((_, many)) => *many += 1,
+            None => self.ended.push((how, 1)),
+        }
+    }
+
+    /// It ended with the error of the code `code`.
+    pub(crate) fn failed(&mut self, code: &str) {
+        self.failed = Some(code.to_string());
+        self.end();
+    }
+
+    /// It has ended: told, unless it was.
+    pub(crate) fn end(&mut self) {
+        if std::mem::replace(&mut self.told, true) {
+            return;
+        }
+        tracing::info!(
+            target: ACTS,
+            act = self.act,
+            asked = %self.asked,
+            outcome = %self.outcome(),
+            "an operator's act",
+        );
+    }
+
+    fn outcome(&self) -> String {
+        let left = (self.left > 0).then_some(("not_done", self.left));
+        let ended = self.ended.iter().copied().chain(left);
+        let ended = ended.map(|(how, many)| format!("{how}: {many}"));
+        let all: Vec<String> = self.failed.clone().into_iter().chain(ended).collect();
+        match all.is_empty() {
+            true => "none".to_string(),
+            false => all.join(", "),
+        }
+    }
+}
+
+impl Drop for Act {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 /// The alert for damage found in the store while running (decision

@@ -26,6 +26,8 @@ pub(crate) struct Projecting {
     pub(crate) fails_on: Arc<Mutex<Option<(Cover, String)>>>,
     /// Its failure on every book, when a Given makes it fail so.
     pub(crate) every: Arc<Mutex<Option<CodedError>>>,
+    /// The streams it fails on, whatever they hold, each with its failure.
+    pub(crate) stuck: Arc<Mutex<Vec<(Cover, CodedError)>>>,
 }
 
 impl Projecting {
@@ -37,16 +39,20 @@ impl Projecting {
             handed: Arc::default(),
             fails_on: Arc::default(),
             every: Arc::default(),
+            stuck: Arc::default(),
         }
     }
 
     /// Its failure on `book`, if a Given made it fail there.
     fn failure(&self, book: &angzarr_embedded::v1::EventBook) -> Option<CodedError> {
         use angzarr_embedded::angzarr_router::error::PayloadKind;
+        let stream = book.cover.clone().unwrap_or_default();
+        if let Some((_, why)) = (self.stuck.lock().unwrap().iter()).find(|(at, _)| *at == stream) {
+            return Some(why.clone());
+        }
         if let Some(every) = self.every.lock().unwrap().clone() {
             return Some(every);
         }
-        let stream = book.cover.clone().unwrap_or_default();
         if let Some((at, event)) = &*self.fails_on.lock().unwrap() {
             if *at == stream && event_names(book).contains(event) {
                 return Some(internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"));
@@ -80,6 +86,15 @@ impl Projecting {
         registry
             .described_projector(descriptor, self.clone())
             .unwrap_or_else(|e| panic!("{} registers: {e}", self.name));
+    }
+}
+
+impl Projecting {
+    /// It fails on every event of `stream` with `why`, and on none with none.
+    pub(crate) fn sticks_on(&self, stream: &Cover, why: Option<CodedError>) {
+        let mut stuck = self.stuck.lock().unwrap();
+        stuck.retain(|(at, _)| at != stream);
+        stuck.extend(why.map(|why| (stream.clone(), why)));
     }
 }
 

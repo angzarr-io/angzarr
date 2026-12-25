@@ -76,22 +76,28 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
 ];
 
-/// The dead letters a scenario starts with: each handler fails on its
-/// event for good, or cannot answer now.
+/// The dead letters a scenario starts with: each handler cannot answer now, and
+/// a projector goes on so, on that order alone.
 async fn holds(w: &mut Coordinator, row: &[String]) {
     let words = |text: &str| crate::tests::policies::quoted(text);
     let mut why = internal(&row[3]);
     why.code = status("UNAVAILABLE");
     let handler = &words(&row[1])[0];
     let order = &words(&row[2])[0];
-    if row[1].starts_with("the policy") {
+    let cover = w.cover("order", order);
+    let policy = row[1].starts_with("the policy");
+    if policy {
         let script = w.policy(handler, "order", "inventory");
         locked(&script).fails = Some(why);
     } else {
-        *run_inline(w, handler, "order").every.lock().unwrap() = Some(why);
+        run_inline(w, handler, "order").sticks_on(&cover, Some(why));
     }
-    let cover = w.cover("order", order);
     w.record(&cover, "OrderPlaced", None).await;
+    if policy {
+        locked(&w.policy(handler, "order", "inventory")).fails = None;
+    }
+    let id = row[0].parse().expect("an id");
+    crate::tests::dead_letter_queue::numbered(w, id, (handler, &cover));
 }
 
 fn none_published(w: &mut Coordinator) {

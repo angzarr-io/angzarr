@@ -218,12 +218,13 @@ impl PolicyDispatch {
     /// in one index space and in order (decision 14.69); none for an
     /// undeclared event type or a book with no page. A stream's delete or its
     /// end that the policy has no thunk for fails UNIMPLEMENTED. The router
-    /// guards no envelope (decision 14.42).
+    /// guards no envelope (decision 14.42) but a named edition.
     pub fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let mut outputs = Vec::new();
         let Some(book) = req.events.as_ref() else {
             return Ok(cpb::ReactResponse { outputs });
         };
+        crate::known_edition([book.cover.as_ref()])?;
         for page in &book.pages {
             let Some(event) = crate::page_event(page) else {
                 continue;
@@ -260,6 +261,8 @@ impl PolicyDispatch {
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let unsent = pb::CommandBook::default();
         let sent = req.command.as_ref().unwrap_or(&unsent);
+        let trigger = req.trigger.as_ref().and_then(|b| b.cover.as_ref());
+        crate::known_edition([sent.cover.as_ref(), trigger])?;
         let untyped = Any::default();
         let command = sent
             .page

@@ -668,10 +668,15 @@ impl World {
 
     /// [`POLICY`] brought up to date on the order `n`, by a caller who waits.
     pub(super) async fn caught_up(&self, n: u128) -> CatchUpOutcome {
+        self.catches_up(n).await.expect("caught up")
+    }
+
+    /// [`World::caught_up`], or why the call ended.
+    async fn catches_up(&self, n: u128) -> Result<CatchUpOutcome, crate::CatchUpError> {
         let scope = crate::toys::Scope::Stream(cover("order", n));
         let caught = (self.kernel).catch_up(&*self.store, POLICY, scope);
-        let caught = tokio::time::timeout(HOUR, caught).await;
-        caught.expect("answered").expect("caught up")[0].outcome()
+        let caught = tokio::time::timeout(HOUR, crate::testing::to_end(caught)).await;
+        Ok(caught.expect("answered")?[0].outcome())
     }
 }
 
@@ -782,7 +787,9 @@ async fn after_a_crash_before_the_position_is_saved_nothing_is_recorded_twice() 
     let mut faults = vec![Fault::Sound];
     faults.extend(std::iter::repeat_n(Fault::Unavailable, 9));
     world.store.fail(faults);
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
+    let ended = world.catches_up(1).await.expect_err("the store is away");
+    let code = coded_diagnostic::Diagnostic::code(&ended).to_string();
+    assert_eq!(code, "ANGZARR_REASON_STORE_UNAVAILABLE");
     live.crash().await;
     world.store.fail([]);
     assert_eq!(world.recorded("stock", 7), [10]);
@@ -1207,7 +1214,7 @@ where
     let kernel = &world.kernel;
     let begun = |name: &'static str, from: &Cover| {
         let scope = crate::toys::Scope::Stream(from.clone());
-        kernel.catch_up(&*store, name, scope)
+        crate::testing::to_end(kernel.catch_up(&*store, name, scope))
     };
     let (order, stock) = tokio::join!(
         begun(POLICY, &streams[0]),

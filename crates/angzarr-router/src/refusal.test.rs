@@ -33,12 +33,12 @@ fn hold_funds() -> Any {
 /// buy-in's event at `cause`.
 fn sent(cause: u64) -> pb::CommandBook {
     pb::CommandBook {
-        cover: Some(stream("wallet", Some("what-if"), 2)),
+        cover: Some(stream("wallet", None, 2)),
         page: Some(pb::CommandPage {
             payload: Some(hold_funds()),
             provenance: Some(pb::command_page::Provenance::Produced(pb::Produced {
                 causation: Some(pb::EventRef {
-                    stream: Some(stream("buyin", Some("what-if"), 7)),
+                    stream: Some(stream("buyin", None, 7)),
                     sequence: Some(pb::Sequence::at(cause)),
                 }),
                 component: "buyin-wallet".to_string(),
@@ -65,7 +65,7 @@ fn buyin_page(sequence: u64, correlation: u8) -> pb::EventPage {
 /// HoldFunds' cause.
 fn trigger_book() -> pb::EventBook {
     pb::EventBook {
-        cover: Some(stream("buyin", Some("what-if"), 7)),
+        cover: Some(stream("buyin", None, 7)),
         pages: vec![buyin_page(2, 6), buyin_page(3, 7)],
         ..Default::default()
     }
@@ -187,7 +187,7 @@ fn the_callback_reads_the_command_refusal_trigger_and_command() {
     let (command, refusal, cover, sequence, correlation, sent_book) = &seen[0];
     assert_eq!(command, &hold_funds());
     assert_eq!(refusal, &Refused::ByBusiness(insufficient()));
-    assert_eq!(cover, &Some(stream("buyin", Some("what-if"), 7)));
+    assert_eq!(cover, &Some(stream("buyin", None, 7)));
     assert_eq!(*sequence, 3, "the page the provenance names, not the first");
     assert_eq!(correlation, &Some(uuid_of(7)));
     assert_eq!(sent_book, &sent(3));

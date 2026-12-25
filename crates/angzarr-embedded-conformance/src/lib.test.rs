@@ -38,6 +38,8 @@ mod answer_declarations;
 pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]
 mod conflict;
+#[path = "steps/dead_letter_queue.test.rs"]
+pub(crate) mod dead_letter_queue;
 #[path = "steps/dead_letters.test.rs"]
 mod dead_letters;
 #[path = "steps/deliveries.test.rs"]
@@ -132,6 +134,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         answer_declarations::STEPS,
         catch_up::STEPS,
         conflict::STEPS,
+        dead_letter_queue::STEPS,
         dead_letters::STEPS,
         deliveries::STEPS,
         delivery_configurations::STEPS,

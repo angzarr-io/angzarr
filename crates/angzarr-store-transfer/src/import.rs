@@ -41,7 +41,8 @@ pub struct Loaded {
 /// ([`ImportError::Unparsable`]); held to its `end`
 /// ([`ImportError::Truncated`], [`ImportError::CountsDiffer`]); every
 /// message decoded through `pool` ([`ImportError::UnresolvedType`],
-/// [`ImportError::Undecodable`]); and its streams judged as a store judges
+/// [`ImportError::Undecodable`]), none of an edition
+/// ([`ImportError::UnknownEdition`]); and its streams judged as a store judges
 /// an import ([`ImportError::Store`]).
 pub fn check<R: BufRead>(input: R, pool: &DescriptorPool) -> Result<Loaded, ImportError> {
     let (header, lines) = read(input, FORMAT)?;
@@ -242,6 +243,17 @@ fn sequence_of(row: &Value) -> u64 {
 
 // ------------------------------------------------------------ decoding
 
+/// `cover`, read at `line`, unless it names an edition.
+fn known(cover: Cover, line: u64) -> Result<Cover, ImportError> {
+    match cover.unknown_edition() {
+        Some(edition) => Err(ImportError::UnknownEdition {
+            line,
+            edition: edition.to_string(),
+        }),
+        None => Ok(cover),
+    }
+}
+
 /// Decodes records into the ports' rows through one
 /// pool: the export's path reversed, proto3 JSON to the build's types.
 pub(crate) struct Decoder<'p> {
@@ -288,24 +300,30 @@ impl<'p> Decoder<'p> {
         self.message(&self.any, any, line)
     }
 
+    /// The stream of a row read at `line`, refused if it names an edition
+    /// ([`Cover::unknown_edition`]).
+    fn stream(&self, cover: &Value, line: u64) -> Result<Cover, ImportError> {
+        known(self.cover(cover, line)?, line)
+    }
+
     /// The row of `record`, read at `line`; none for the header and the end.
     fn row(&self, record: &Record, line: u64) -> Result<Option<ImportRow>, ImportError> {
         Ok(Some(match record {
             Record::Page(p) => ImportRow::Page {
-                stream: self.message(&self.cover, &p.cover, line)?,
+                stream: self.stream(&p.cover, line)?,
                 page: Box::new(self.message(&self.page, &p.page, line)?),
             },
             Record::Snapshot(s) => ImportRow::Snapshot {
-                stream: self.message(&self.cover, &s.cover, line)?,
+                stream: self.stream(&s.cover, line)?,
                 snapshot: self.message(&self.snapshot, &s.snapshot, line)?,
             },
             Record::Position(p) => ImportRow::Position {
-                stream: self.message(&self.cover, &p.cover, line)?,
+                stream: self.stream(&p.cover, line)?,
                 handler: p.handler.clone(),
                 next: p.next.0,
             },
             Record::ReactorState(r) => ImportRow::ReactorState {
-                stream: self.message(&self.cover, &r.cover, line)?,
+                stream: self.stream(&r.cover, line)?,
                 reactor: r.reactor.clone(),
                 state: self.message(&self.snapshot, &r.state, line)?,
             },
@@ -325,7 +343,7 @@ impl<'p> Decoder<'p> {
             id: LetterId(d.id.0),
             handler: d.handler.clone(),
             handler_kind: kind,
-            stream: self.cover(&d.cover, line)?,
+            stream: self.stream(&d.cover, line)?,
             event: self.message(&self.page, &d.event, line)?,
             failures: d.failures,
             first: self.failure(&d.first, line)?,
@@ -345,21 +363,23 @@ impl<'p> Decoder<'p> {
     }
 
     /// A suspension of a whole aggregate, or of the whole handler where that is
-    /// empty, where the record names neither a root nor an edition, else of the stream it names, which must be one.
+    /// empty, where the record names no root, else of the stream it names, which
+    /// must be one.
     fn suspension(&self, s: &SuspensionRecord, line: u64) -> Result<Suspension, ImportError> {
-        if s.root.is_none() && s.edition.is_none() {
-            Ok(Suspension::of_aggregate(&s.aggregate, &s.component))
-        } else {
-            let cover = Cover {
-                aggregate: s.aggregate.clone(),
-                root: (s.root.as_ref())
-                    .map(|root| self.message(&self.uuid, root, line))
-                    .transpose()?,
-                edition: s.edition.clone(),
-            };
-            let stream = StreamRef::try_from(&cover)?;
-            Ok(Suspension::of_stream(stream, &s.component))
+        let root = (s.root.as_ref())
+            .map(|root| self.message(&self.uuid, root, line))
+            .transpose()?;
+        let named = Cover {
+            aggregate: s.aggregate.clone(),
+            root,
+            edition: s.edition.clone(),
+        };
+        let cover = known(named, line)?;
+        if cover.root.is_none() {
+            return Ok(Suspension::of_aggregate(&s.aggregate, &s.component));
         }
+        let stream = StreamRef::try_from(&cover)?;
+        Ok(Suspension::of_stream(stream, &s.component))
     }
 
     /// `json`, a message of `descriptor` in proto3 JSON, as the build's

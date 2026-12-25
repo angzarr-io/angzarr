@@ -31,6 +31,17 @@ pub(crate) struct Projected {
     pub(crate) fails_on: Option<String>,
     /// The sequence every run holding it fails on, if any.
     pub(crate) fails_at: Option<u64>,
+    /// Its next run waits in the middle of it, if set.
+    pub(crate) pauses: Arc<Mutex<Option<Arc<Midway>>>>,
+}
+
+/// A run stopped in the middle of what it was handed.
+#[derive(Default)]
+pub(crate) struct Midway {
+    /// Told once the run is there.
+    pub(crate) reached: tokio::sync::Notify,
+    /// What the run waits for.
+    pub(crate) goes_on: tokio::sync::Notify,
 }
 
 impl Projected {
@@ -41,6 +52,7 @@ impl Projected {
             down: Arc::clone(&self.down),
             fails_on: self.fails_on.clone(),
             fails_at: self.fails_at,
+            pauses: Arc::clone(&self.pauses),
         }
     }
 }
@@ -51,6 +63,7 @@ pub(crate) struct Recording {
     down: Arc<Mutex<Option<CodedError>>>,
     fails_on: Option<String>,
     fails_at: Option<u64>,
+    pauses: Arc<Mutex<Option<Arc<Midway>>>>,
 }
 
 impl ProjectorService for Recording {
@@ -68,6 +81,11 @@ impl ProjectorService for Recording {
         Box::pin(async move {
             let book = request.events.clone().unwrap_or_default();
             self.books.lock().unwrap().push(book.clone());
+            let pause = self.pauses.lock().unwrap().take();
+            if let Some(midway) = pause {
+                midway.reached.notify_one();
+                midway.goes_on.notified().await;
+            }
             if let Some(error) = self.down.lock().unwrap().clone() {
                 return Err(error);
             }
