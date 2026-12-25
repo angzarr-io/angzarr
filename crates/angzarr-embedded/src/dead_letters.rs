@@ -5,25 +5,28 @@
 //!
 //! [`Kernel::put_back`] has the handler of each letter it is asked for given
 //! what it missed on that stream, the failed event first, through the running
-//! handler ([`EventHandlers`](crate::EventHandlers)), one event at a time to the
-//! stream's head. It answers a [`PutBack`], which tells of each letter as it
-//! ends ([`PutBack::next`]): handled, failed again and why, or suspended. What
-//! became of it is read from the store: the handler's position is past the
-//! event, or the letter is still there. One whose event was deleted meanwhile
-//! is told as failed again, for a letter that is not found. It writes nothing of its own: the
-//! handler's own step moves the position, and takes the letter off with it.
+//! handler ([`EventHandlers`](crate::EventHandlers)), to the stream's end, as
+//! whatever tells of the stream would. It answers a [`PutBack`], which tells of
+//! each letter as its event ends ([`PutBack::next`]): handled, failed again and
+//! why, or suspended. What became of it is read from the store: the handler's
+//! position is past the event, or the letter is still there. One whose event
+//! was deleted meanwhile is told as failed again, for a letter that is not
+//! found. It writes nothing of its own: the handler's own step moves the
+//! position, and takes the letter off with it.
 //!
 //! The letters are those kept as the call begins, in the order they were first
 //! kept: one that a stream has only since is not put back. A caller that
-//! leaves, dropping the [`PutBack`], ends the call after the event in hand. It is
-//! an operator's act: one line of the log says what it came to
-//! ([`crate::log::ACTS`]).
+//! leaves, dropping the [`PutBack`], has no further letter put back; the stream
+//! of the one in hand is handled to its end (C-1159). It is an operator's act:
+//! one line of the log says what it came to ([`crate::log::ACTS`]).
 
 use std::collections::VecDeque;
 use std::ops::Deref;
+use std::sync::{Mutex, PoisonError};
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_coordinator_base::Refusal;
+use angzarr_ports::BoxFuture;
 use angzarr_proto::v1::{
     dead_letter_failure::Why, reason_args as args, AngzarrReason, ComponentKind, Cover,
     DeadLetterFailure,
@@ -35,7 +38,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 
 use crate::error::cover_text;
-use crate::handle::catch_up::{handed, stopped};
+use crate::handle::catch_up::{ended, stopped};
 use crate::log;
 use crate::route::spec_coded;
 use crate::{
@@ -202,6 +205,7 @@ impl Kernel {
                     kernel: self.clone(),
                     store,
                     letters,
+                    following: None,
                     act,
                 })
             }
@@ -221,15 +225,26 @@ pub fn put_back_unopened(which: Option<&Which>, cause: StoreError) -> CodedError
     refused
 }
 
+/// What follows the event of a letter that `handler` went past, waited for: how
+/// its turns on the later events ended.
+struct Following {
+    handler: String,
+    /// Locked by nobody: a host shares the [`PutBack`] between threads, which a
+    /// bare future is not made for.
+    turned: Mutex<BoxFuture<'static, Turned>>,
+}
+
 /// Dead letters being put back ([`Kernel::put_back`]), one by one. No task runs
-/// it: a letter's stream is handled while [`PutBack::next`] is polled. Dropped,
-/// it ends after the event in hand, and what was handed stays handled.
+/// it: a letter is put back while [`PutBack::next`] is polled. Dropped, no
+/// further letter is; the stream of the one in hand is handled to its end.
 #[must_use = "a dead letter is put back only while `next` is polled"]
 pub struct PutBack<P> {
     kernel: Kernel,
     store: P,
     /// What is left, the first the one in hand.
     letters: VecDeque<Named>,
+    /// Handled with the last letter, and waited for before the next.
+    following: Option<Following>,
     act: log::Act,
 }
 
@@ -238,67 +253,91 @@ where
     P: Deref,
     P::Target: Store + DeadLetterStore + Sized,
 {
-    /// What became of the next letter, once it has ended; none, once each has.
+    /// What became of the next letter, once its event has ended, and what
+    /// followed the last one's before; none, once each has.
     /// An error is the call's, and ends it: what the handler needs is away, or
     /// its process stops or has stopped.
     pub async fn next(&mut self) -> Option<Result<ReplayedDeadLetter, CodedError>> {
+        if let Err(error) = self.followed().await {
+            return Some(Err(self.ends(error)));
+        }
         let Some(letter) = self.letters.front() else {
             self.act.end();
             return None;
         };
-        let (id, ended) = (letter.id.0, self.tried(letter).await);
+        let id = letter.id.0;
+        let (outcome, following) = match self.tried(letter).await {
+            Ok(tried) => tried,
+            Err(error) => return Some(Err(self.ends(error))),
+        };
+        self.following = following;
         self.letters.pop_front();
-        match &ended {
-            Ok(Outcome::Handled(_)) => self.act.one("handled"),
-            Ok(Outcome::FailedAgain(_)) => self.act.one("failed_again"),
-            Ok(Outcome::Suspended(_)) => self.act.one("suspended"),
-            Err(error) => {
-                self.act.failed(&error.key);
-                self.letters.clear();
-            }
-        }
-        Some(ended.map(|outcome| ReplayedDeadLetter {
+        self.act.one(match outcome {
+            Outcome::Handled(_) => "handled",
+            Outcome::FailedAgain(_) => "failed_again",
+            Outcome::Suspended(_) => "suspended",
+        });
+        Some(Ok(ReplayedDeadLetter {
             id: i64::try_from(id).unwrap_or(i64::MAX),
             outcome: Some(outcome),
         }))
     }
 
-    /// `letter`'s handler given what it missed on the stream, from the event
-    /// on: what became of the event.
-    async fn tried(&self, letter: &Named) -> Result<Outcome, CodedError> {
+    /// The call ends for `error`.
+    fn ends(&mut self, error: CodedError) -> CodedError {
+        self.act.failed(&error.key);
+        self.letters.clear();
+        error
+    }
+
+    /// Wait for what follows the last letter's event. It is handled whether or
+    /// not anybody waits: an event of it that fails has a letter of its own.
+    async fn followed(&mut self) -> Result<(), CodedError> {
+        let Some(following) = self.following.take() else {
+            return Ok(());
+        };
+        let turned = following.turned.into_inner();
+        let turned = turned.unwrap_or_else(PoisonError::into_inner).await;
+        ended(&following.handler, turned).map(drop)
+    }
+
+    /// `letter`'s handler told of the event: what became of it, and what
+    /// follows it, if the handler went past it.
+    async fn tried(&self, letter: &Named) -> Result<(Outcome, Option<Following>), CodedError> {
         let name = &letter.handler;
         let Some(runs) = self.kernel.memory().on_tasks(name) else {
             return match self.kernel.handler_named(name) {
                 Ok(()) => Err(stopped(name)),
-                Err(_) => Ok(self.unknown(letter)),
+                Err(_) => Ok((self.unknown(letter), None)),
             };
         };
         let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
         let mut port = self.kernel.port(&*self.store);
-        let from = port.position(name, &letter.stream).await;
-        let from = from.map_err(unavailable)?;
         let head = port.head(&letter.stream).await.map_err(unavailable)?;
-        // The event first, and what became of it, before what followed it.
         let past = letter.sequence + 1;
-        let turned = handed((&*runs, name), &stream, (from, past)).await?;
-        let reached = match &turned {
-            None => from,
-            Some(Turned::To { next }) => *next,
-            Some(_) => {
+        // Both now: asked for once the event has ended, the later ones would
+        // have a second round of tries where one of them has failed since.
+        let (event, later) = (runs.tell(&stream, past), runs.tell(&stream, head));
+        let reached = match ended(name, event.await)? {
+            Turned::To { next } => next,
+            turned => {
                 // A letter that is gone by the write that moved the position
                 // finds it moved.
                 let kept = self.kept(letter, &stream).await?;
                 let position = port.position(name, &letter.stream).await;
                 let position = position.map_err(unavailable)?;
                 if position < past {
-                    return Ok(self.stood(letter, turned.as_ref(), kept));
+                    return Ok((self.stood(letter, &turned, kept), None));
                 }
                 position
             }
         };
         let became = self.passed(letter, &stream, reached).await?;
-        handed((&*runs, name), &stream, (reached, head)).await?;
-        Ok(became)
+        let following = Following {
+            handler: name.clone(),
+            turned: Mutex::new(later),
+        };
+        Ok((became, Some(following)))
     }
 
     /// `letter`, if the store has it still.
@@ -312,12 +351,12 @@ where
 
     /// What became of `letter`, `kept` or not, its handler not past its event
     /// once a turn ended so.
-    fn stood(&self, letter: &Named, turned: Option<&Turned>, kept: Option<Letter>) -> Outcome {
+    fn stood(&self, letter: &Named, turned: &Turned, kept: Option<Letter>) -> Outcome {
         match (kept, turned) {
             // It went with its event, which was deleted meanwhile.
             (None, _) => self.gone(letter),
-            (Some(_), Some(Turned::Paused)) => Outcome::Suspended(Suspended {}),
-            (Some(_), Some(Turned::Unread)) => self.unknown(letter),
+            (Some(_), Turned::Paused) => Outcome::Suspended(Suspended {}),
+            (Some(_), Turned::Unread) => self.unknown(letter),
             (Some(kept), _) => Outcome::FailedAgain(kept.latest.into()),
         }
     }

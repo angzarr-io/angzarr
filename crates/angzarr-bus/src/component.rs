@@ -31,11 +31,11 @@
 //!   it. A stream told of while an instance has it always gets one more turn,
 //!   which may find nothing: what it was told for may have come after the
 //!   step last looked.
-//! - **What a stream was told of stays owed.** A step is given the highest head
-//!   that its stream was told of, with a call as with a book ([`Asked::head`],
-//!   [`Behind::head`]), and its outcome answers for that head and for what its
-//!   call asked beyond it. A call that ends short of it says so, or has no
-//!   outcome.
+//! - **What a stream was told of stays owed.** A call tells of its stream as a
+//!   notice does ([`Step::owes`]). A step is given the highest head told of,
+//!   with a call as with a book ([`Asked::head`], [`Behind::head`]), and its
+//!   outcome answers for that head. A call that ends short of it says so, or
+//!   has no outcome.
 //! - **Calls first, then the longest waiting.** A stream with a call waiting
 //!   goes before every stream with books alone, and calls go in the order
 //!   they were made: one waits for the turns in hand and the calls before it,
@@ -140,6 +140,14 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
     /// [`Asked::cancellation`]).
     fn call(&self, asked: Asked<Self::Request>) -> BoxFuture<'_, Answered<Self::Response>>;
 
+    /// The head that a call with `request` tells its stream of, as a notice
+    /// would: what it asked for is owed though its caller leaves or its step
+    /// panics. None, it tells nothing: a component that is only called.
+    fn owes(&self, request: &Self::Request) -> Option<u64> {
+        let _ = request;
+        None
+    }
+
     /// What `request`, a call that waited while a step came to
     /// [`Outcome::Stopped`], is answered by that step; none, it has a step of
     /// its own.
@@ -195,14 +203,10 @@ pub enum Outcome {
         /// was told of.
         more: bool,
     },
-    /// A failure that may pass: tried again once `after` has passed. The stream
-    /// is owed up to `head`, or further if it was told of more: who called may
-    /// be the only one to have told of it.
-    Held {
-        after: Duration,
-        error: CodedError,
-        head: u64,
-    },
+    /// A failure that may pass: what is owed on the stream is tried again once
+    /// `after` has passed. Nothing is, where nobody told of it: a call that owes
+    /// nothing ([`Step::owes`]) is not tried again.
+    Held { after: Duration, error: CodedError },
     /// Forgotten here until something tells of the stream again.
     Parked,
     /// Forgotten the same way, for `error`, by a step that saw the stream's

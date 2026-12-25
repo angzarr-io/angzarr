@@ -318,31 +318,42 @@ impl Kernel {
     }
 }
 
-/// The running handler `runs`, `name`, told of `stream`'s events from `from` on,
-/// below `head`, one at a time, and waited for: its turns on the stream are the
+/// The running handler `runs`, `name`, asked for `stream`'s events from `from`
+/// on, below `head`, one at a time, and no more: its turns on the stream are the
 /// ones an event of it brings, so it is handed nothing beside them. How the last
 /// turn ended; none, there was none to hand.
 ///
 /// # Errors
 ///
 /// What the handler needs is away, or its process stops.
-pub(crate) async fn handed(
+async fn handed(
     (runs, name): (&dyn Runs, &str),
     stream: &StreamKey,
     (from, head): (u64, u64),
 ) -> Result<Option<Turned>, CodedError> {
     let (mut at, mut last) = (from, None);
     while at < head {
-        let turned = runs.tell(stream, at + 1).await;
-        let next = match turned {
-            Turned::To { next } => next,
-            Turned::Away(error) => return Err(error),
-            Turned::HubStopped => return Err(stopped(name)),
-            turned => return Ok(Some(turned)),
+        let turned = runs.backfill(stream, at + 1).await?.turned;
+        let turned = ended(name, turned)?;
+        let Turned::To { next } = turned else {
+            return Ok(Some(turned));
         };
         (at, last) = (next, Some(turned));
     }
     Ok(last)
+}
+
+/// How a turn of the handler `name` ended, for an operator's call.
+///
+/// # Errors
+///
+/// What the handler needs is away, or its process stops: no event's failure.
+pub(crate) fn ended(name: &str, turned: Turned) -> Result<Turned, CodedError> {
+    match turned {
+        Turned::Away(error) => Err(error),
+        Turned::HubStopped => Err(stopped(name)),
+        turned => Ok(turned),
+    }
 }
 
 /// A catch-up asked for ([`Kernel::catch_up`]), stream by stream. No task runs

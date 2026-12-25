@@ -52,6 +52,13 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
         deadline: Deadline,
     ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
+    /// [`Hub::backfill`].
+    fn backfill(
+        &self,
+        stream: &StreamKey,
+        head: u64,
+    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>>;
+
     /// [`Hub::tell`].
     fn tell(&self, stream: &StreamKey, head: u64) -> BoxFuture<'static, Turned>;
 
@@ -84,6 +91,14 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
     Box::pin(std::future::ready(value))
 }
 
+/// What is asked of a hub that was stopped.
+fn unanswered() -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
+    now(Ok(Called {
+        turned: Turned::HubStopped,
+        answer: None,
+    }))
+}
+
 impl<S: Store + 'static> Runs for Running<S> {
     fn call(
         &self,
@@ -91,9 +106,15 @@ impl<S: Store + 'static> Runs for Running<S> {
         head: u64,
         deadline: Deadline,
     ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
-        let (turned, answer) = (Turned::HubStopped, None);
-        let stopped = now(Ok(Called { turned, answer }));
-        self.hub(|hub| hub.call(stream, head, deadline), stopped)
+        self.hub(|hub| hub.call(stream, head, deadline), unanswered())
+    }
+
+    fn backfill(
+        &self,
+        stream: &StreamKey,
+        head: u64,
+    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
+        self.hub(|hub| hub.backfill(stream, head), unanswered())
     }
 
     fn tell(&self, stream: &StreamKey, head: u64) -> BoxFuture<'static, Turned> {

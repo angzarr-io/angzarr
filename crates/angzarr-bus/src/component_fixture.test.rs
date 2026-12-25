@@ -48,7 +48,6 @@ pub(crate) fn held(after: Duration) -> Outcome {
     Outcome::Held {
         after,
         error: unreachable_target(),
-        head: 0,
     }
 }
 
@@ -253,6 +252,11 @@ impl Step for Gated {
                 }
             }
         })
+    }
+
+    /// A call that is to leave its stream somewhere tells of it.
+    fn owes(&self, id: &u32) -> Option<u64> {
+        locked(&self.leaving).contains_key(id).then_some(0)
     }
 
     fn call(&self, asked: Asked<u32>) -> BoxFuture<'_, Answered<u32>> {

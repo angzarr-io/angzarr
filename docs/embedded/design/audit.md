@@ -1163,8 +1163,9 @@ the handler's event.
   that removes the event.
 - An operator lists them by pages (`list_dead_letters`), and has one, or every
   one of a handler or of a stream, put back (`Kernel::put_back`): the running
-  handler is given what it missed on that stream, one event at a time to the
-  head, and he is told of each letter as it ends (`PutBack::next`). It is judged
+  handler is given what it missed on that stream, to its end, and he is told of
+  each letter as its event ends (`PutBack::next`). If he leaves, no further one
+  is put back, and that stream is handled to its end all the same. It is judged
   by the store, the handler's position or the letter itself, and nothing but the
   handler's own step moves the one or removes the other.
   One whose event was deleted meanwhile is told as failed again, with

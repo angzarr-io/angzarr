@@ -447,7 +447,9 @@ finished and dropped, and whose books come to what the test scripts),
   - `Step`: the component's own code, `wants` for the streams it reads,
     `hand` for a stream's next book and `call` for a request. `hand` answers
     where it left the stream (`Outcome`), and `call` may, or leaves it as it
-    was; `Outcome::At` says whether something is left to read. Two methods,
+    was; `Outcome::At` says whether something is left to read. `owes` says
+    what a call tells its stream of, as a notice would, so that what it asked
+    for is owed though its caller leaves. Two methods,
     not one over both: a call's answer is part of what `call` returns, so a
     step cannot forget it;
   - `Running::{client, notices, lost, stop}`; `stop` answers `Stopped`, the

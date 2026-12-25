@@ -182,10 +182,12 @@ impl<C> Lanes<C> {
         self.settle(&stream);
     }
 
-    /// `call` made to `stream`, after the calls already waiting there. A
-    /// hold does not keep it: it is tried at once.
-    pub(super) fn call(&mut self, stream: Cover, call: C) {
+    /// `call` made to `stream`, after the calls already waiting there, which
+    /// `owes` it to be told of up to there, if it does. A hold does not keep
+    /// it: it is tried at once.
+    pub(super) fn call(&mut self, stream: Cover, owes: Option<u64>, call: C) {
         let lane = self.lanes.entry(stream.clone()).or_default();
+        lane.owed = merged(lane.owed.take(), owes.map(Owed::to));
         self.turns += 1;
         lane.calls.push_back((self.turns, call));
         self.waiting += 1;
@@ -280,14 +282,14 @@ impl<C> Lanes<C> {
             }
             Outcome::At { more: false, .. } | Outcome::Parked => since,
             Outcome::Stopped { seen, .. } => since.filter(|owed| owed.head > seen),
-            Outcome::Held { error, head, .. } => Some(Owed {
-                hold: Some(Hold {
-                    failures: failures(before.as_ref()).saturating_add(1),
-                    error,
-                }),
-                held: true,
-                head: merged(before, since).map_or(head, |owed| owed.head.max(head)),
-            }),
+            Outcome::Held { error, .. } => {
+                let failures = failures(before.as_ref()).saturating_add(1);
+                merged(before, since).map(|owed| Owed {
+                    hold: Some(Hold { failures, error }),
+                    held: true,
+                    head: owed.head,
+                })
+            }
         };
         self.owe(stream, owed);
     }

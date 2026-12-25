@@ -11,7 +11,10 @@
 //! - **the host itself** ([`Hub::tell`], [`Hub::call`]).
 //!
 //! Nothing is looked for at a start: a stream is taken up when it is told of,
-//! from the handler's position on it.
+//! from the handler's position on it, and is owed to the end of what the store
+//! has, whoever told of it and at whatever head. A head says two things only:
+//! that the store must have as much, and when who told of it is answered. The
+//! one exception is an operator's backfill ([`Hub::backfill`]).
 //!
 //! A free instance takes the stream waiting longest, one that a caller waits
 //! for before all others, and gives it one turn:
@@ -327,8 +330,8 @@ impl<H: Handler> Hub<H> {
     /// Tell the handler of `stream`, whose head is `head`, whoever else did,
     /// and answer how its turns ended: once every event below `head` is
     /// handled, or at the first turn after this that fails or finds the
-    /// handler paused. No book is begun at or past the highest head told:
-    /// whoever commits more tells of it.
+    /// handler paused. What the store has past `head` is owed as well, and is
+    /// handled after the answer.
     ///
     /// The stream is told of now, and is handled whether or not the future is
     /// kept. One that is held keeps its delay, and is answered at the end of
@@ -366,7 +369,8 @@ impl<H: Handler> Hub<H> {
     /// `head` is answered by that turn: the event has one round of tries. One a
     /// suspension keeps the handler from is answered [`Turned::Paused`] at once. A caller that
     /// leaves, or whose `deadline` passes, cuts the step short unless its
-    /// write has begun; the events stay owed.
+    /// write has begun; the events stay owed, and so does what the store has
+    /// past them.
     ///
     /// # Errors
     ///
@@ -380,13 +384,40 @@ impl<H: Handler> Hub<H> {
         head: u64,
         deadline: Deadline,
     ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
+        self.ask(stream, Through { head, only: false }, deadline)
+    }
+
+    /// [`Hub::call`] for an operator who catches a handler up: it is handed the
+    /// events of `stream` below `head`, one at a time, and nothing is owed for
+    /// it. So an operator who leaves ends his backfill with the event in hand,
+    /// which is finished, and one whose handler needs what is away hears so and
+    /// asks again. Whatever else told of the stream has it handled to its end
+    /// all the same.
+    ///
+    /// # Errors
+    ///
+    /// As of [`Hub::call`].
+    pub fn backfill(
+        &self,
+        stream: &StreamKey,
+        head: u64,
+    ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
+        self.ask(stream, Through { head, only: true }, Deadline::NONE)
+    }
+
+    fn ask(
+        &self,
+        stream: &StreamKey,
+        request: Through,
+        deadline: Deadline,
+    ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
         if !self.handler.wants(stream.cover()) {
             let turned = Turned::Unread;
             let answer = None;
             return Box::pin(std::future::ready(Ok(Called { turned, answer })));
         }
         let client = self.running.client();
-        client.call(stream.cover().clone(), Through(head), deadline)
+        client.call(stream.cover().clone(), request, deadline)
     }
 
     /// Wait until the handler owes nothing on any stream it was told of: none

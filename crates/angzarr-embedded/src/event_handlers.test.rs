@@ -164,6 +164,26 @@ async fn a_sync_call_on_a_projector_that_fails_says_so_and_the_event_is_handled_
     assert_eq!(world.position(PROJECTOR), 2);
 }
 
+/// Why (C-1159): the caller of a command whose projection failed is told to send
+/// it again. That has the failed event handled, and its letter with it was all
+/// that said the later events are owed.
+#[tokio::test(start_paused = true)]
+async fn a_command_sent_again_has_all_that_followed_its_event_handled() {
+    let view = Scripted::failing(std::iter::repeat_n(crate::event_handler::tests::bug(), 3));
+    let world = World::projecting(&view);
+    let handlers = world.running().await;
+    assert!(world.commit_sync(1).await.is_err());
+    for n in [2, 3] {
+        world.commit(n).await;
+        handlers.quiet().await;
+    }
+    assert_eq!(view.handed(), [0, 0, 0]);
+    world.commit_sync(1).await.expect("projected");
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 0, 0, 0, 1, 2]);
+    assert_eq!(world.letters(), []);
+}
+
 /// Why (C-1485): the caller's commit tells the projector of the event too, and
 /// the two are one round: three tries, one letter that counts them, one alert.
 /// Two rounds tell a person of two failures where there was one.
