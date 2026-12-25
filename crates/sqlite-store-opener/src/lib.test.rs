@@ -1142,15 +1142,13 @@ fn written_by_82f01b8(home: &Home, path: &Path) {
 }
 
 /// Migrations 0008 and 0010 were rewritten in place after 82f01b8, so a
-/// store 82f01b8 wrote is one no open of this build reads or migrates:
-/// the way across is to export it with the build that wrote it and
-/// import the file into a fresh store with this one
-/// (angzarr-store-transfer). Every open, to write or to read, through the
+/// store 82f01b8 wrote is one no open of this build reads or migrates
+/// (ruling 415: only a fresh store helps). Every open, to write or to read, through the
 /// opener or `connect` with migrations refused, must say that under a
 /// stable code naming the lowest migration that differs, never with sqlx's
 /// own checksum error, and leave the file as it was.
 #[test]
-fn test_a_store_an_older_generation_wrote_is_refused_naming_the_crossing() {
+fn test_a_store_an_older_generation_wrote_is_refused_naming_the_migration() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     written_by_82f01b8(&home, &path);
@@ -1191,11 +1189,10 @@ fn test_a_store_an_older_generation_wrote_is_refused_naming_the_crossing() {
     assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
 }
 
-/// What the refusal tells a person is the crossing: the en-US message of
-/// a changed migration names the export with the old build and the import
-/// into a fresh store.
+/// What the refusal tells a person is the one thing that helps, a fresh
+/// store: nothing carries an older store's data over (ruling 415).
 #[test]
-fn test_a_changed_migrations_message_names_the_export_and_import() {
+fn test_a_changed_migrations_message_names_the_fresh_store() {
     let changed = StoreError::MigrationChanged {
         version: 8,
         name: "editions".to_string(),
@@ -1206,13 +1203,7 @@ fn test_a_changed_migrations_message_names_the_export_and_import() {
         .lines()
         .find(|line| line.starts_with(&id))
         .expect("the code in the en-US catalog");
-    for named in [
-        "export",
-        "import",
-        "fresh store",
-        "{ $version }",
-        "{ $name }",
-    ] {
+    for named in ["fresh store", "{ $version }", "{ $name }"] {
         assert!(message.contains(named), "{named}: {message}");
     }
 }

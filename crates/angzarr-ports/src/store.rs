@@ -1481,9 +1481,7 @@ pub trait Export: MaybeSend + MaybeSync {
 // ================================================================= import
 
 /// One row an import lands: a typed row of the current proto generation,
-/// which the store encodes and stamps as its own build writes any row. An
-/// exported row's bytes are not an import's: an older export is brought to
-/// the current generation first (angzarr-store-transfer).
+/// which the store encodes and stamps as its own build writes any row.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ImportRow {
     /// One of a stream's own pages, landing at its own sequence with its

@@ -268,7 +268,6 @@ dependencies = [
  "angzarr-proto-transport-distributed",
  "angzarr-router",
  "angzarr-store-sqlite",
- "angzarr-store-transfer",
  "coded-diagnostic",
  "file-system",
  "os",
@@ -572,7 +571,6 @@ dependencies = [
  "prost-types",
  "serde",
  "serde_json",
- "tidemark",
  "tokio",
 ]
 

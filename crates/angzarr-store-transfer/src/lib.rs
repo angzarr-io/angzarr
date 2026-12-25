@@ -1,8 +1,7 @@
 //! A store carried across a proto generation: every row a store keeps,
 //! written as JSONL in proto3's JSON mapping, so a build whose protos are
 //! renumbered can read it back by name (decision 14.130, ruling A17). A
-//! file of an older version is brought to the current one in memory, by
-//! tidemark's version steps ([`generations`]).
+//! file of any version but this build's is refused.
 //!
 //! # The format (a Rust contract, D7: not yet a spec document)
 //!
@@ -71,12 +70,9 @@
 //!   suspended its handlers. It is no stream's, so the `end` counts it
 //!   among its `records` alone. An import of one into a store that keeps
 //!   no runtime state is refused, never dropped.
-//! - **`schema_version`** is the file's one version, [`SCHEMA_VERSION`]
-//!   for a file this build writes: an integer that grows with every change
-//!   of the records' JSON, each change a step in [`generations`]. A file
-//!   written before it carried one says its version by its `generation`
-//!   (the table in [`generations`]); a header with neither is of the
-//!   oldest version, 1.
+//! - **`schema_version`** is the file's one version, [`SCHEMA_VERSION`]: an
+//!   integer that grows with every change of the records' JSON. A file whose
+//!   header says another, or none, is refused before any record is parsed.
 //! - **`end`** holds the counts as the store reported them, so a
 //!   truncated file is told from a whole one; `records` counts the lines
 //!   between the header and it.
@@ -92,29 +88,20 @@
 //! writes a header, `{"header": {"format": "angzarr-fold-digest",
 //! "schema_version": N}}`, then one line per stream, `{"cover": Cover,
 //! "head": "h", "state": Any}` ([`record::DigestLine`]), in the same JSON
-//! mapping, keys sorted. The two digests are not the same bytes across a
-//! crossing (a version 1 cover says `domain`, the current one
-//! `aggregate`): [`compare_digests`] steps the old one as its export is
-//! stepped, decodes both through the descriptors, and compares them
-//! stream by stream ([`DigestVerdict`]). A digest written before digests
-//! had a header is read at its export's version. An aggregate that takes
+//! mapping, keys sorted. [`compare_digests`] decodes both through the
+//! descriptors and compares them stream by stream ([`DigestVerdict`]); it
+//! refuses a digest of another version. An aggregate that takes
 //! no snapshot (a marked-up aggregate with no `snapshot = ..`) has no form
 //! of its state to show: its lines hold its cover and head alone, so its
 //! fold is not compared, and never counted as equal.
 //!
-//! # Import, check and upgrade
+//! # Import and check
 //!
-//! [`check`] reads a file whole and lands nothing: its version told from
-//! its header before any record is parsed, each record parsed by the
-//! frozen code of its version ([`generations`]), stepped to
-//! [`SCHEMA_VERSION`], held to its `end`, decoded through the descriptors,
-//! and judged as a store judges an import. [`import`] checks, then lands
-//! the rows into an empty store of this build's ledger at once
-//! (angzarr-ports' `Import`). [`upgrade`] is the one write-back: an older
-//! file written again at the current version; the host names both files.
-//! What an older version holds with no counterpart now (dead letters of
-//! kinds the spec dropped) is left out and named by its line
-//! ([`generations::LeftOut`]), never a refusal.
+//! [`check`] reads a file whole and lands nothing: its version judged from
+//! its header before any record is parsed, each record parsed, held to its
+//! `end`, decoded through the descriptors, and judged as a store judges an
+//! import. [`import`] checks, then lands the rows into an empty store of
+//! this build's ledger at once (angzarr-ports' `Import`).
 //!
 //! # Refused, nothing written
 //!
@@ -132,7 +119,6 @@
 mod digest;
 mod error;
 mod export;
-pub mod generations;
 mod import;
 mod raw;
 pub mod record;
@@ -140,7 +126,7 @@ pub mod record;
 pub use digest::{compare_digests, DigestVerdict, DIGEST_FORMAT};
 pub use error::{ExportError, ImportError, RowAt};
 pub use export::{check_ledger, descriptor_pool, export, write_digest, Digested};
-pub use import::{check, import, upgrade, ImportReport, Loaded, Upgraded};
+pub use import::{check, import, Loaded};
 
 /// The ports and their wire types, as this crate uses them.
 pub use angzarr_ports;
@@ -150,14 +136,9 @@ pub use prost_reflect::DescriptorPool;
 /// What the file is: a header's `format`.
 pub const FORMAT: &str = "angzarr-store-jsonl";
 
-/// The version of the records' JSON this build writes, and every older
-/// one it reads is stepped to: a header's `schema_version`. Version 8:
-/// version 3's records (the 2026-12-10 spec draft's messages, whose events
-/// are identified by a `Sequence` and whose streams name their aggregate,
-/// `Cover.aggregate`), the runtime's suspensions, each dead letter's id
-/// and replays, the park marks, each reactor's state, what each
-/// handler waits on, and the edition of the stream a suspension holds.
-pub const SCHEMA_VERSION: tidemark::Version = 8;
+/// The version of the records' JSON this build writes and reads: a header's
+/// `schema_version`.
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).
@@ -172,26 +153,16 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
     include!(concat!(env!("OUT_DIR"), "/locales.rs")),
 );
 
-/// One value of every error variant and every left-out reason, each
-/// once, for the catalog parity test.
+/// One value of every error variant, each once, for the catalog parity
+/// test.
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    let errors = (error::samples().into_iter())
+    (error::samples().into_iter())
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>)
         .chain(
             (error::import_samples().into_iter())
                 .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>),
-        );
-    let left_out = [
-        generations::Omission::RejectedFact,
-        generations::Omission::ReactionFact,
-        generations::Omission::EditionRemoval,
-        generations::Omission::PresenceNotices,
-    ]
-    .into_iter()
-    .map(|why| {
-        Box::new(generations::LeftOut { line: 2, why }) as Box<dyn coded_diagnostic::Diagnostic>
-    });
-    errors.chain(left_out).collect()
+        )
+        .collect()
 }
 
 #[cfg(test)]

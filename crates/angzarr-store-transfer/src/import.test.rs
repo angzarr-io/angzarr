@@ -4,26 +4,8 @@ use serde_json::json;
 
 use super::*;
 
-fn lined(line: u64, record: Value) -> Lined<v8::Record> {
-    Lined {
-        line,
-        record: serde_json::from_value(record).unwrap(),
-    }
-}
-
-/// WHY: a step leaves out a letter and uncounts it, but the stream it was
-/// about stays in the end with nothing counted. That stream is no stream,
-/// not a stream whose records are missing, or every such file would be
-/// refused.
-#[test]
-fn a_stream_the_end_counts_nothing_of_is_no_stream() {
-    let cover = json!({"aggregate": "tasks"});
-    let records = [lined(
-        2,
-        json!({"end": {"records": "0", "streams": [{"cover": cover, "pages": "0",
-            "head": "0", "positions": "0", "reactorStates": "0", "deadLetters": "0"}]}}),
-    )];
-    assert_eq!(held_to_end(&records), Ok(()));
+fn lined(line: u64, record: Value) -> (u64, Record) {
+    (line, serde_json::from_value(record).unwrap())
 }
 
 /// WHY: an end before the last line is a file cut and joined to another.
@@ -67,7 +49,7 @@ fn each_outcome_name_decodes_to_its_outcome() {
     let pool = crate::descriptor_pool(&[]).unwrap();
     let decoder = Decoder::new(&pool).unwrap();
     for outcome in angzarr_ports::ReplayOutcome::ALL {
-        let replay: v8::Replay = serde_json::from_value(
+        let replay: ReplayRecord = serde_json::from_value(
             json!({"replayedAt": "1970-01-01T00:00:01Z", "outcome": outcome.name()}),
         )
         .unwrap();
@@ -87,7 +69,7 @@ fn a_replays_warning_preview_and_hold_decode_to_its_own() {
     let pool = crate::descriptor_pool(&[]).unwrap();
     let decoder = Decoder::new(&pool).unwrap();
     let warning = angzarr_ports::ReplayWarning::Resequenced;
-    let replay: v8::Replay = serde_json::from_value(json!({
+    let replay: ReplayRecord = serde_json::from_value(json!({
         "replayedAt": "1970-01-01T00:00:01Z",
         "outcome": "REPLAY_OUTCOME_PENDING",
         "warnings": [warning.name()],
@@ -98,4 +80,45 @@ fn a_replays_warning_preview_and_hold_decode_to_its_own() {
     assert_eq!(decoded.warnings, vec![warning]);
     assert_eq!(decoded.held_by, Some(LetterId(4)));
     assert_eq!(decoded.preview, None);
+}
+
+/// WHY: what a replay came to is one thing, spelled by a name this build
+/// knows: a file saying two whys, or an outcome or a warning of no such
+/// name, is refused by its line, never landed as one of them guessed.
+#[test]
+fn a_replay_with_two_whys_or_an_unknown_name_is_refused() {
+    let pool = crate::descriptor_pool(&[]).unwrap();
+    let decoder = Decoder::new(&pool).unwrap();
+    let refusal = json!({"@type": "/io.angzarr.v1.FactOrigin"});
+    for (key, value) in [
+        ("refusal", refusal),
+        ("outcome", json!("REPLAY_OUTCOME_GUESSED")),
+        ("warnings", json!(["REPLAY_WARNING_GUESSED"])),
+    ] {
+        let mut replay = json!({"replayedAt": "1970-01-01T00:00:01Z",
+            "outcome": "REPLAY_OUTCOME_FAILED", "reason": {}});
+        let sound: ReplayRecord = serde_json::from_value(replay.clone()).unwrap();
+        decoder.replay(&sound, 2).unwrap();
+        replay[key] = value;
+        let replay: ReplayRecord = serde_json::from_value(replay).unwrap();
+        let refused = decoder.replay(&replay, 2);
+        assert!(
+            matches!(refused, Err(ImportError::Unparsable { line: 2, .. })),
+            "{key}: {refused:?}"
+        );
+    }
+}
+
+/// WHY: a header after the first line is one file joined to another: it is
+/// no stream's record, and must not be passed over.
+#[test]
+fn a_second_header_is_refused_by_its_line() {
+    let header = json!({"header": {"format": FORMAT, "schema_version": SCHEMA_VERSION,
+        "store": "s", "ledger": []}});
+    let end = json!({"end": {"records": "1", "streams": []}});
+    let refused = held_to_end(&[lined(2, header), lined(3, end)]);
+    assert!(
+        matches!(refused, Err(ImportError::Unparsable { line: 2, .. })),
+        "{refused:?}"
+    );
 }
