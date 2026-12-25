@@ -28,6 +28,8 @@ enum How {
     Bug,
     /// A failure that may pass, tried again as often as the kernel says.
     Retryable,
+    /// It answers a message to publish, which nothing here does.
+    Publishes,
 }
 
 /// A projector failing every book of the streams it is told to, as
@@ -72,12 +74,18 @@ impl crate::angzarr_router::cpb::ProjectorService for Fails {
             let book = request.events.clone().unwrap_or_default();
             let stream = book.cover.clone().unwrap_or_default();
             if self.failing.lock().unwrap().contains(&stream) {
-                return Err(match self.how {
-                    How::Bug => CodedError::bug("toy-view-down", []),
-                    How::Retryable => {
-                        CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-view-away", [])
-                    }
-                });
+                return match self.how {
+                    How::Bug => Err(CodedError::bug("toy-view-down", [])),
+                    How::Retryable => Err(CodedError::retryable_bug(
+                        RetryableStatus::Unavailable,
+                        "toy-view-away",
+                        [],
+                    )),
+                    How::Publishes => Ok(cpb::ProjectResponse {
+                        publish: vec![AccountEvent::Deposited(1).to_any()],
+                        ..Default::default()
+                    }),
+                };
             }
             let mut seen = self.seen.lock().unwrap();
             for page in &book.pages {
@@ -132,6 +140,22 @@ fn after_account_1_fails(how: How) -> (Fails, MemoryStore) {
         .handle::<Account, _>(&store, deposit(1, 6, 4), &at(22))
         .ready();
     (projector, store)
+}
+
+/// Why (review finding 6): nothing here publishes for a projector. A message it
+/// answers would be dropped without a word, and its event counted as handled.
+/// It is the projector's error, naming what it answered.
+#[test]
+fn a_projector_that_answers_a_message_to_publish_has_failed() {
+    let (_, store) = after_account_1_fails(How::Publishes);
+    let letter = one_letter(&store);
+    assert_eq!(
+        (&*letter.handler, &letter.stream),
+        ("summary", &cover("account", 1))
+    );
+    let said = format!("{:?}", letter.latest);
+    assert!(said.contains("ANGZARR_REASON_UNDECLARED_OUTPUT"), "{said}");
+    assert!(said.contains("Deposited"), "{said}");
 }
 
 /// The registry with no projector: what opens the accounts before the

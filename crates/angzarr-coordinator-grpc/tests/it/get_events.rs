@@ -106,6 +106,26 @@ async fn the_selections_reach_the_engine_as_asked() {
     );
 }
 
+/// Why: a caller that asks for a stream as of a point in time and leaves the
+/// point out has made a mistake. The whole stream in answer would pass for the
+/// state at the point it believes it named.
+#[tokio::test]
+async fn a_temporal_query_with_no_point_is_refused() {
+    let (_dir, _harness, channel) = seeded("events-no-point", 2).await;
+    let no_point = Query {
+        cover: Some(cover(1)),
+        selection: Some(query::Selection::Temporal(TemporalQuery {
+            point_in_time: None,
+        })),
+    };
+    let status = events(&channel, WRITER, no_point).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        from_status(&status).key,
+        "angzarr-coordinator-grpc-temporal-query-no-point"
+    );
+}
+
 /// Why: an aggregate the caller may not reach is indistinguishable from a
 /// stream that has no events: the same empty book at 0, not an error to
 /// probe; and Handle answers it exactly as it answers an aggregate not served.

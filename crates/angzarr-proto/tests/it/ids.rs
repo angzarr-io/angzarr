@@ -257,8 +257,18 @@ fn a_move_and_a_refusal_of_one_command_share_no_id() {
         "685fdc28-6549-560d-b19e-6fe98793cd3f"
     );
     assert_ne!(id(SentBack::Moved), id(SentBack::Refused));
-    let key = |back| callback_key(&came_back, back, "reminders").unwrap();
-    assert_ne!(key(SentBack::Moved), key(SentBack::Refused));
+}
+
+/// Why (reactors.md): a reactor answers a key it knows as it answered before.
+/// Each move of its target is another question, told apart by where the target
+/// was found; the same one asked again is the same key.
+#[test]
+fn a_moves_key_names_the_sequence_its_target_was_found_at() {
+    let key = |at| callback_key(&command(), at, "reminders").unwrap();
+    let name = "36:873812ef-90f2-55d2-af5f-5382ea3aaacc,9:reminders,5:moved,1:7,";
+    assert_eq!(key(Some(7)), v5(name));
+    assert_ne!(key(Some(7)), key(Some(8)));
+    assert_ne!(key(Some(7)), key(None), "a move is no refusal");
 }
 
 /// Why: a reactor hands the stable key of an event, or of a command that came
@@ -269,12 +279,12 @@ fn a_reactors_key_is_its_output_name_without_the_output() {
     let id = trigger_key(&trigger(), "reminders").unwrap();
     let name = "4:list,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,9:reminders,";
     assert_eq!(id, v5(name));
-    let refusal = callback_key(&command(), SentBack::Refused, "reminders").unwrap();
+    let refusal = callback_key(&command(), None, "reminders").unwrap();
     let name = "36:873812ef-90f2-55d2-af5f-5382ea3aaacc,9:reminders,";
     assert_eq!(refusal, v5(name));
     assert_eq!(trigger_key(&trigger(), ""), Err(UuidError::EmptyComponent));
     assert_eq!(
-        callback_key(&command(), SentBack::Refused, ""),
+        callback_key(&command(), None, ""),
         Err(UuidError::EmptyComponent)
     );
 }

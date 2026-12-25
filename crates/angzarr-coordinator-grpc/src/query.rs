@@ -2,14 +2,18 @@
 //! filter) through the gate onto the reads engine; `GetEventBook` is
 //! UNIMPLEMENTED with a typed status.
 
+use std::fmt;
 use std::pin::Pin;
 
 use angzarr_coordinator::{Gate, Queries};
+use angzarr_coordinator_base::{Code, CodedError};
 use angzarr_proto::v1::{EventBook, Sequence};
+use angzarr_proto_status::to_status;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
 use angzarr_proto_transport_distributed::v1::{query, ListStreamsRequest, Query, StreamHead};
 use angzarr_reads::{Query as ReadQuery, Select};
+use coded_diagnostic::{code, Arg, Diagnostic};
 use tonic::{Request, Response, Status};
 
 use crate::edge::{unimplemented, Presented};
@@ -26,9 +30,35 @@ fn plain(at: Option<Sequence>) -> u64 {
     at.map_or(0, |at| at.sequence)
 }
 
+/// A temporal query that names no point in time: malformed, INVALID_ARGUMENT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TemporalNoPoint;
+
+impl fmt::Display for TemporalNoPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for TemporalNoPoint {
+    fn code(&self) -> &str {
+        code!("temporal-query-no-point")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        Vec::new()
+    }
+}
+
+impl From<TemporalNoPoint> for Status {
+    fn from(error: TemporalNoPoint) -> Status {
+        to_status(&CodedError::new(Code::InvalidArgument, error.code(), []))
+    }
+}
+
 /// The wire query as the reads engine's: which pages of the stream. An
-/// unset selection is every page. One from a time is UNIMPLEMENTED, never
-/// answered whole.
+/// unset selection is every page. One from a time is UNIMPLEMENTED, and one as
+/// of no point INVALID_ARGUMENT ([`TemporalNoPoint`]), never answered whole.
 fn read_query(query: Query) -> Result<ReadQuery, Status> {
     let select = match query.selection {
         None => Select::All,
@@ -44,7 +74,7 @@ fn read_query(query: Query) -> Result<ReadQuery, Status> {
                 Select::AsOfSequence(plain(Some(sequence)))
             }
             Some(PointInTime::AsOfTime(time)) => Select::AsOfTime(time),
-            None => Select::All,
+            None => return Err(TemporalNoPoint.into()),
         },
         Some(query::Selection::FromTime(_)) => return Err(unimplemented("get_events_from_time")),
     };

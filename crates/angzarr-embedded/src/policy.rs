@@ -42,7 +42,7 @@ use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
     EventBook, EventMeta, EventRef, FactPage, Produced, ReferenceBook, RefusedCommand, Sequence,
-    Uuid,
+    StreamDeleted, StreamEnded, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
@@ -52,7 +52,7 @@ use angzarr_router::EventMetaExt as _;
 
 use super::aggregate::Aggregate;
 use super::catalog::Catalog;
-use super::check::{check, Arm, Checked, Input, Malformed};
+use super::check::{check, Arm, Checked, Identified, Input, Malformed};
 use super::hatch::policy_of;
 use super::markup::{DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
@@ -153,9 +153,8 @@ pub(crate) struct Declared<'a> {
 ///   naming the destination aggregate and the output's type; decision
 ///   14.36, as amended);
 /// - **declared**: its type one the handler lists in its `sends`
-///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`; decision 14.126). A payload
-///   naming no type is not the declaration's to judge: its destination
-///   refuses it as one no handler takes (C-1076);
+///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`; decision 14.126), so never one
+///   whose payload names no type (C-0992);
 /// - **aggregate**: one is known
 ///   (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`).
 ///
@@ -212,10 +211,8 @@ fn address(
         let aggregate = (args::AGGREGATE, aggregate);
         return Err(refused(AngzarrReason::PolicyCommandNoRoot, aggregate));
     };
-    if !output_type.is_empty() {
-        angzarr_coordinator_base::rules::output(declared.name, declared.sends, &output_type)
-            .map_err(super::route::verdict)?;
-    }
+    angzarr_coordinator_base::rules::output(declared.name, declared.sends, &output_type)
+        .map_err(super::route::verdict)?;
     if aggregate.is_empty() {
         let reason = AngzarrReason::PolicyCommandUnknownAggregate;
         return Err(refused(reason, (args::AGGREGATE, aggregate)));
@@ -591,8 +588,8 @@ pub trait Policy: Send + Sync + 'static {
     /// The aggregates whose events it reads ([`EventSources`]): one
     /// [`EventSource`] (an aggregate here, by its own type, or a child-hosted
     /// one's event set) or several, as a tuple. Each event of each is handed
-    /// to [`Policy::on_event`], which answers `None` for one it does not
-    /// handle; a refusal's fact goes to the stream of the event that caused
+    /// to [`Policy::on_event`], and the delete and the end of its streams; it
+    /// answers `None` for one it does not handle; a refusal's fact goes to the stream of the event that caused
     /// the refused command.
     type Sources: EventSources;
     /// The commands and facts this policy sends for `event` (an event of
@@ -600,7 +597,8 @@ pub trait Policy: Send + Sync + 'static {
     /// Q3), each a Cover and a payload in the arm its type declares, to any
     /// aggregate its `sends` lists ([`Commands::into_outputs`] and
     /// [`Outputs::into_outputs`](super::outputs::Outputs::into_outputs)
-    /// answer them); `None` for an event it does not handle; or why it cannot answer the event, a bug (an event that
+    /// answer them); `None` for an event it does not handle, which for a
+    /// stream's delete or its end fails unimplemented (ruling 421); or why it cannot answer the event, a bug (an event that
     /// cannot happen, or one of a type it handles that does not decode):
     /// its event is dead-lettered for a handler's bug (its reason
     /// `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the error's code and args
@@ -620,7 +618,10 @@ pub trait Policy: Send + Sync + 'static {
     /// its type declares, possibly none, to any aggregate its `sends` lists (a
     /// compensation to its source among them), which the kernel addresses by
     /// the declaration of each one's type and identifies from the refused
-    /// command's id (decision 14.145). There is no pass-through: by default a
+    /// command's id (decision 14.145). To a target that moved, the first of the
+    /// command's own type to its own stream is that command sent again, and
+    /// every other one is a message of its own: the callback answers for the
+    /// command that came back, not for what else its event led to. There is no pass-through: by default a
     /// policy translates nothing, a bug ([`no_refusal_handler`],
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
@@ -641,9 +642,9 @@ pub trait Policy: Send + Sync + 'static {
 pub struct Order {
     pub(crate) input: Input,
     pub(crate) trigger: EventRef,
-    /// The first command of the chain it is in, where it is of what its sender
-    /// answered to a target that had moved ([`moved_answered`]).
-    pub(crate) chain: Option<Uuid>,
+    /// Of an answer to a move: what the ids of an answer to a move of its own
+    /// are made of ([`callback_output_id`]'s `command`).
+    pub(crate) cause: Option<Uuid>,
 }
 
 impl Order {
@@ -708,7 +709,8 @@ fn stamped(
     outputs: Vec<(Cover, OutputBody)>,
     id: impl Fn(Placed<'_>) -> Option<Uuid>,
 ) -> Vec<Order> {
-    let correlation_id = trigger_meta.correlation_id.clone().unwrap_or_default();
+    // Absent of a trigger with no meta, a purge's: the message's own id then.
+    let correlation_id = &trigger_meta.correlation_id;
     let produced = Produced {
         causation: Some(trigger.clone()),
         component: policy.to_string(),
@@ -718,7 +720,7 @@ fn stamped(
     (outputs.into_iter())
         .map(|(cover, body)| {
             let id = places.next(&cover, &body, &id);
-            let correlation_id = Some(correlation_id.clone());
+            let correlation_id = correlation_id.clone();
             let input = match body {
                 OutputBody::Command(payload, expected_sequence) => Input::Command(CommandBook {
                     cover: Some(cover),
@@ -743,7 +745,7 @@ fn stamped(
             Order {
                 input,
                 trigger: trigger.clone(),
-                chain: None,
+                cause: None,
             }
         })
         .collect()
@@ -797,35 +799,50 @@ pub(crate) fn refusal_answered(
     stamped(component, (trigger, trigger_meta), outputs, id)
 }
 
-/// [`refusal_answered`], for a command whose target had moved past the
-/// sequence it expected: `first` is the first command of its chain, the one
-/// that was not itself of an answer to a move. How often a target moves
-/// differs each time the event is handed, so no id depends on it (C-1495):
-/// every one comes from the first command, and every output, whatever its
-/// place, stays in the chain. So a command sent again, and a fact beside it,
-/// has one id in every round.
+/// [`refusal_answered`], for the command `moved` whose target had moved past
+/// the sequence it expected, its [`Order::cause`] `cause`: the ids, and the
+/// cause of each order, as [`callback_output_id`] says.
 pub(crate) fn moved_answered(
     component: &str,
-    first: &Uuid,
+    (moved, cause): (&Identified, Option<&Uuid>),
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
-    let id =
-        |placed: Placed<'_>| callback_output_id(first, SentBack::Moved, component, placed).ok();
+    let of_moved = Placed {
+        aggregate: moved.aggregate(),
+        root: moved.root(),
+        type_name: type_name(&moved.payload().type_url),
+        place: 0,
+    };
+    let of = cause.unwrap_or(moved.command_id());
+    let id = |placed: Placed<'_>| match cause {
+        Some(_) if placed == of_moved => Some(moved.command_id().clone()),
+        _ => callback_output_id(of, SentBack::Moved, component, placed).ok(),
+    };
+    let again = id(of_moved);
     let orders = stamped(component, (trigger, trigger_meta), outputs, id);
-    let chained = orders.into_iter().map(|order| Order {
-        chain: Some(first.clone()),
-        ..order
+    let caused = orders.into_iter().map(|order| {
+        let own = order.input.id();
+        let cause = match own == again.as_ref() {
+            true => Some(of.clone()),
+            false => own.cloned(),
+        };
+        Order { cause, ..order }
     });
-    chained.collect()
+    caused.collect()
 }
 
-/// The aggregate and full name of each event of each of `P`'s sources.
+/// The aggregate and full name of each event a policy is handed of each of
+/// `P`'s sources: those the source records, and the delete and the end of its
+/// streams, which every handler is told of (ruling 421).
 fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
+    use prost::Name;
+    let ends = || [StreamDeleted::full_name(), StreamEnded::full_name()];
     let sources = <P::Sources as EventSources>::sources();
-    let every = sources
-        .into_iter()
-        .flat_map(|(aggregate, events)| events.into_iter().map(move |event| (aggregate, event)));
+    let every = sources.into_iter().flat_map(|(aggregate, events)| {
+        let handed = events.into_iter().chain(ends());
+        handed.map(move |event| (aggregate, event))
+    });
     every.collect()
 }
 
@@ -856,7 +873,8 @@ pub(crate) fn described<P: Policy>(
 /// `policy` as angzarr-router's table: each event of its sources, with
 /// the aggregate recording it ([`sourced_events`]), runs
 /// [`Policy::on_event`] with the trigger's place and its whole metadata,
-/// each output for the stream its Cover names; and its one
+/// each output for the stream its Cover names; `None` for a stream's delete or
+/// its end fails unimplemented ([`angzarr_router::unwritten`]); and its one
 /// HandleRefusal callback runs [`Policy::on_refused`]. Either's error is
 /// carried as a handler's bug (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`,
 /// its code and args the cause; `on_event`'s under its status when it is
@@ -879,9 +897,12 @@ fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
             let typed = super::route::handed(&page.sequence, &event.type_url);
             let outputs = policy
                 .on_event(&Received::of(event, typed), &ctx)
-                .map_err(angzarr_router::error::HandlerError::from)?
-                .unwrap_or_default();
-            Ok(outputs)
+                .map_err(angzarr_router::error::HandlerError::from)?;
+            match (outputs, angzarr_router::unwritten(event)) {
+                (Some(outputs), _) => Ok(outputs),
+                (None, Some(unwritten)) => Err(unwritten.into()),
+                (None, None) => Ok(Vec::new()),
+            }
         });
     }
     let translating = Arc::clone(&policy);

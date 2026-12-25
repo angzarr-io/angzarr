@@ -31,14 +31,15 @@ use crate::App;
 
 const VIEW: &str = "projector-seating-view";
 
-/// A projector of the table and the player keeping the type of each event
-/// it is handed, failing every book, as one whose database is away, while
+/// A projector of the table and the player keeping the type and the sequence of
+/// each event it is handed, failing every book, as one whose database is away, while
 /// `failing` holds, and at its work until `busy` lets it go.
 #[derive(Clone, Default)]
 struct View {
     failing: Arc<AtomicBool>,
     busy: Option<Arc<Notify>>,
     seen: Arc<Mutex<Vec<String>>>,
+    sequences: Arc<Mutex<Vec<u64>>>,
 }
 
 impl View {
@@ -55,6 +56,8 @@ impl ProjectorService for View {
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
             let pages = request.events.clone().unwrap_or_default().pages;
+            let sequences = pages.iter().map(|page| page.plain_sequence());
+            self.sequences.lock().unwrap().extend(sequences);
             let types = pages.iter().filter_map(|page| {
                 let event = angzarr_embedded::angzarr_router::page_event(page)?;
                 Some(event.type_url.trim_start_matches('/').to_string())
@@ -349,6 +352,52 @@ async fn a_stop_cuts_off_the_step_that_runs_and_its_event_is_handed_again() {
     seat(&app, 3).await;
     app.quiet().await;
     assert_eq!(view.seen(), [SEATED, SEATED, SEATED]);
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// C-1193: a store lost while a handler works leaves its event as a crash
+/// leaves it. The host is told by the runtime's condition, which asks for a
+/// restart, and no letter blames the handler; once restarted, the handler is
+/// handed that event again with the stream's next, before it. Guards an event
+/// skipped because its handler had answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_lost_at_a_handlers_work_has_its_event_handed_again_after_a_restart() {
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let busy = Arc::new(Notify::new());
+    let view = View {
+        busy: Some(Arc::clone(&busy)),
+        ..View::default()
+    };
+    let app = App::builder(Arc::new(faulty.clone()), viewed(&view))
+        .spawn_on(current())
+        .retry_on(SOON)
+        .start()
+        .await
+        .expect("it starts");
+    let at = sampled(1);
+    let first = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    first.await.expect("recorded");
+    begun(&view, 1).await;
+    let cause = Cause::new("x-moved", []);
+    faulty.refuse_writes(Some(StoreError::Lost { cause }));
+    busy.notify_one();
+    let conditions = app.runtime_conditions();
+    let lost = async {
+        while !conditions.holds(RuntimeCondition::StoreLost) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let lost = tokio::time::timeout(Duration::from_secs(20), lost).await;
+    lost.expect("the host is told that its store is lost");
+    app.shutdown(Duration::ZERO).await;
+    assert_eq!(letters(&store).await, []);
+
+    let view = View::default();
+    let app = running(&store, viewed(&view), current()).await;
+    seat(&app, 2).await;
+    app.quiet().await;
+    assert_eq!(*view.sequences.lock().unwrap(), [0, 1]);
     app.shutdown(Duration::ZERO).await;
 }
 

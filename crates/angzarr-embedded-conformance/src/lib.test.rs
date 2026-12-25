@@ -42,6 +42,8 @@ mod conflict;
 pub(crate) mod dead_letter_queue;
 #[path = "steps/dead_letters.test.rs"]
 mod dead_letters;
+#[path = "steps/deletes.test.rs"]
+mod deletes;
 #[path = "steps/deliveries.test.rs"]
 mod deliveries;
 #[path = "steps/delivery_configurations.test.rs"]
@@ -136,6 +138,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         conflict::STEPS,
         dead_letter_queue::STEPS,
         dead_letters::STEPS,
+        deletes::STEPS,
         deliveries::STEPS,
         delivery_configurations::STEPS,
         nothing_written::STEPS,

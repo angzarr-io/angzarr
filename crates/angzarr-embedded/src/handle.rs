@@ -902,8 +902,8 @@ struct Turn<'a> {
     tries: &'a Attempts<'a>,
 }
 
-/// One message a handler's event led to, sound ([`Run::sound`]): and the first
-/// command of the chain it is in ([`Order::chain`]).
+/// One message a handler's event led to, sound ([`Run::sound`]), and its
+/// [`Order::cause`].
 type Due = (Checked, Option<Uuid>);
 
 impl<'k> Run<'k> {
@@ -1052,10 +1052,9 @@ impl<'k> Run<'k> {
 
     /// `due`, the messages of `turn`'s event, each sent as a step of its own
     /// ([`Run::output`]) whatever came of the others: the messages of one
-    /// answer have no order among them. What a refusal callback answers a
-    /// command that came back is sent after them, and so on until nothing more
-    /// is answered. A message that already waits under its id is not queued
-    /// again: what is held stays bounded however often a target moves.
+    /// answer have no order among them (ruling 409). What a refusal callback
+    /// answers a command that came back is sent after them, and so on until
+    /// nothing more is answered.
     ///
     /// # Errors
     ///
@@ -1076,13 +1075,7 @@ impl<'k> Run<'k> {
                         // whatever else has this thread, gets its turn.
                         Yielded::default().await;
                     }
-                    for (message, chain) in answered {
-                        let waits =
-                            |(waiting, _): &Due| waiting.command_id() == message.command_id();
-                        if !due.iter().any(waits) {
-                            due.push_back((message, chain));
-                        }
-                    }
+                    due.extend(answered);
                 }
                 Err(met) => {
                     failed = Some(match failed {
@@ -1103,7 +1096,7 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
-        (checked, chain): Due,
+        (checked, cause): Due,
     ) -> Result<Vec<Due>, Ended> {
         let delivered = checked.identify(self.sampled);
         let mut tries = turn.tries.sending();
@@ -1114,7 +1107,7 @@ impl<'k> Run<'k> {
                 Err(error) => tries.again(error).await?,
             }
         };
-        self.handle_refusal(turn, (&returned, &delivered, chain.as_ref()))
+        self.handle_refusal(turn, (&returned, &delivered, cause.as_ref()))
             .await
     }
 
@@ -1183,24 +1176,24 @@ impl<'k> Run<'k> {
     }
 
     /// The refusal callback of `turn`'s policy (decision 46 #5, the one
-    /// refusal path) for `delivered`, sent for its event, of the chain `chain`
-    /// ([`Order::chain`]), and sent back with `returned`, tried a few times:
+    /// refusal path) for `delivered`, sent for its event, its [`Order::cause`]
+    /// `cause`, and sent back with `returned`, tried a few times:
     /// its outputs, checked and addressed ([`addressed`]) and stamped as
-    /// React's, their ids the refused command's (decision 14.145;
-    /// [`refusal_answered`]), or those of the chain where its target moved
+    /// React's, their ids made of the refused command's (decision 14.145;
+    /// [`refusal_answered`]), or as an answer to a move has them
     /// ([`moved_answered`]). Its failure is the event's, as React's is, and so
     /// is an answer its checks refuse (its cause another event among
     /// them): the letter holds the trigger, never the refusal (C-1521).
     async fn handle_refusal(
         &self,
         turn: Turn<'_>,
-        (returned, delivered, chain): (&SentBack, &Identified, Option<&Uuid>),
+        (returned, delivered, cause): (&SentBack, &Identified, Option<&Uuid>),
     ) -> Result<Vec<Due>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &refusal_request(returned, event, delivered.to_command());
         let refused = || async move {
             let answer = policy.handle_refusal(request).await.map_err(handlers_own)?;
-            let orders = self.refusal_orders(policy, event, (returned, delivered, chain), answer);
+            let orders = self.refusal_orders(policy, event, (returned, delivered, cause), answer);
             self.sound(orders.map_err(KernelError::Router)?)
         };
         turn.tries.trying(refused).await
@@ -1213,7 +1206,7 @@ impl<'k> Run<'k> {
         let sound = orders.into_iter().map(|order| {
             let checked = order.check(catalog);
             let checked = checked.map_err(|malformed| malformed_output(&order.input, malformed))?;
-            Ok((checked, order.chain))
+            Ok((checked, order.cause))
         });
         sound.collect()
     }
@@ -1222,23 +1215,25 @@ impl<'k> Run<'k> {
     /// orders: each output checked and addressed
     /// ([`addressed`]), its trigger the event that
     /// caused the refused command, stamped with ids from the refused
-    /// command ([`refusal_answered`]), or from the first of its chain where its
-    /// target moved ([`moved_answered`]).
+    /// command ([`refusal_answered`]), or as an answer to a move has them
+    /// ([`moved_answered`]).
     fn refusal_orders(
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
-        (returned, delivered, chain): (&SentBack, &Identified, Option<&Uuid>),
+        (returned, delivered, cause): (&SentBack, &Identified, Option<&Uuid>),
         answer: cpb::HandleRefusalResponse,
     ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
         let (trigger, meta) = trigger_of(event);
         let catalog = self.kernel.registry().catalog();
         let addressed = addressed(policy.declared(), catalog, &trigger, answer.outputs)?;
-        let (id, trigger) = (delivered.command_id(), (&trigger, &meta));
+        let trigger = (&trigger, &meta);
         Ok(match returned {
-            SentBack::Refusal(_) => refusal_answered(policy.name(), id, trigger, addressed),
+            SentBack::Refusal(_) => {
+                refusal_answered(policy.name(), delivered.command_id(), trigger, addressed)
+            }
             SentBack::Moved(_) => {
-                moved_answered(policy.name(), chain.unwrap_or(id), trigger, addressed)
+                moved_answered(policy.name(), (delivered, cause), trigger, addressed)
             }
         })
     }

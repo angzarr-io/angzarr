@@ -293,6 +293,23 @@ fn another_kinds_descriptor_registers_no_aggregate() {
     );
 }
 
+/// Why: a component is not always named as its aggregate. An operator reads the
+/// refusal's `component` to find what described itself wrongly, and an
+/// aggregate's name there points at nothing that runs.
+#[test]
+fn another_aggregates_description_is_refused_under_the_components_name() {
+    let greeter = |aggregate: &str| named("greeter", aggregate_of(aggregate, Some(base_state())));
+    let mut registry = crate::Registry::new();
+    let description = registry.described_handler("hello", Hello, greeter("hello"));
+    assert_eq!(
+        description.unwrap().replace(greeter("elsewhere")),
+        Err(Misconfigured::DescriptorNotItsComponent {
+            component: "greeter".to_string(),
+            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        })
+    );
+}
+
 /// C-0563: an aggregate registered by its descriptor is described again
 /// through its [`Description`](crate::Description): the new
 /// descriptor replaces the old whole (its rules version, its state), and

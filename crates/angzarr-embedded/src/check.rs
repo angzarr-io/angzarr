@@ -79,6 +79,14 @@ impl Input {
         }
     }
 
+    /// Its id, as sent.
+    pub(crate) fn id(&self) -> Option<&Uuid> {
+        match self {
+            Input::Command(book) => book.page.as_ref()?.command_id.as_ref(),
+            Input::Fact(book) => book.page.as_ref()?.fact_id.as_ref(),
+        }
+    }
+
     /// The input's arm.
     pub fn arm(&self) -> Arm {
         match self {

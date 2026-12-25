@@ -2,7 +2,8 @@
 //! decides it (decision 14.65, the owner's ruling on decision 21 of the
 //! 2026-10-31 run): an aggregate, policy or projector registered in Rust and a
 //! child's descriptor are held to the same rules, each refusal under a spec
-//! key, verbatim, with that key's args (decision 14.60).
+//! key, verbatim, with that key's args (decision 14.60), but for what is not
+//! built here ([`Misconfigured::ReactorStateNotKept`]).
 
 use std::fmt;
 
@@ -107,6 +108,10 @@ pub enum Misconfigured {
         component: String,
         output_type: String,
     },
+    /// A reactor, `component`, that declares a state: none is kept yet, and it
+    /// would be handed none and what it returned dropped. The spec has no key
+    /// for it.
+    ReactorStateNotKept { component: String },
     /// An application started with no spawner ([`Spawn`](super::Spawn)):
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
@@ -125,6 +130,9 @@ impl Diagnostic for Misconfigured {
     fn code(&self) -> &str {
         use Misconfigured as M;
         let key = match self {
+            M::ReactorStateNotKept { .. } => {
+                return coded_diagnostic::code!("reactor-state-not-kept")
+            }
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
             M::UpcasterForAnotherAggregate { .. } => AngzarrReason::UpcasterOtherAggregate,
@@ -166,7 +174,9 @@ impl Diagnostic for Misconfigured {
                     text(args::UPCASTER, upcaster),
                 ]
             }
-            M::MissingRulesVersion { component } | M::DescriptorNoKind { component } => {
+            M::MissingRulesVersion { component }
+            | M::DescriptorNoKind { component }
+            | M::ReactorStateNotKept { component } => {
                 vec![text(args::COMPONENT, component)]
             }
             M::DescriptorNoAggregate { component, kind }

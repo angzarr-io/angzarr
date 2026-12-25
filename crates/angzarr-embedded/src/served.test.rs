@@ -694,7 +694,7 @@ fn stored_letters(store: &MemoryStore) -> Vec<String> {
 
 /// A policy of the account's events answering each of account 1's with a
 /// fact to account 2 of a type the account's router takes in no fact
-/// handler: the policy's bad output (C-1068, C-1076).
+/// handler: the policy's bad output (C-1068).
 struct BadFact;
 
 impl angzarr_router::cpb::PolicyService for BadFact {
@@ -744,7 +744,7 @@ impl crate::toys::Named for BadFact {
 }
 
 /// C-1167: a policy's fact its destination takes in no handler is the policy's
-/// bad output, never a fact to send again (C-1068, C-1076): its trigger is
+/// bad output, never a fact to send again (C-1068): its trigger is
 /// dead-lettered, and the position stays at it. Guards the bad fact sent again
 /// for ever.
 #[tokio::test]

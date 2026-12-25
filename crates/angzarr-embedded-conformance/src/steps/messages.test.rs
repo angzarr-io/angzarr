@@ -27,7 +27,7 @@ use crate::tests::world::{package, Coordinator};
 #[derive(Default)]
 pub(crate) struct Said {
     /// The message, to be sent or sent again.
-    message: Option<Input>,
+    pub(crate) message: Option<Input>,
     /// The copies being decided at one moment.
     copies: Vec<Input>,
     /// What the message, the query or the subscription was refused with.
@@ -1007,7 +1007,12 @@ fn refusal(words: &str) -> angzarr_embedded::Any {
 /// The message `words` says, to `cover`, a command stating the sequence
 /// `stated`: a client's, an outside system's, or one that a policy or a
 /// reactor produced.
-fn message(w: &mut Coordinator, words: &str, cover: &Cover, stated: Option<u64>) -> Input {
+pub(crate) fn message(
+    w: &mut Coordinator,
+    words: &str,
+    cover: &Cover,
+    stated: Option<u64>,
+) -> Input {
     let of = Regex::new(r"([A-Z]\w+) (command|fact)").unwrap();
     let of = of.captures(words).expect("a message");
     let (name, is_fact) = (of[1].to_string(), &of[2] == "fact");
@@ -1113,7 +1118,7 @@ fn aggregate(message: &Input) -> String {
 }
 
 /// What the world holds before `message` is sent, kept to compare with.
-fn marked(w: &mut Coordinator, message: &Input) {
+pub(crate) fn marked(w: &mut Coordinator, message: &Input) {
     w.begin();
     w.said.message = Some(message.clone());
     let cover = message.cover().cloned().unwrap_or_default();
@@ -1139,7 +1144,7 @@ async fn sends_in_an_edition(w: &mut Coordinator, words: &str, cover: Cover) {
 }
 
 /// `message`, sent and answered.
-async fn sends(w: &mut Coordinator, message: Input) {
+pub(crate) async fn sends(w: &mut Coordinator, message: Input) {
     marked(w, &message);
     w.handle(message).await;
 }
@@ -1245,6 +1250,10 @@ fn troubled(w: &mut Coordinator, trouble: Option<&str>) {
         }
         Some("business logic fails, saying that it may pass, with its own code LEDGER_OFFLINE") => {
             Some(own("LEDGER_OFFLINE"))
+        }
+        Some("business logic has not yet answered a client's AddItem command for it") => {
+            w.business("order").every(|answer| answer.stall = true);
+            return;
         }
         Some("the upcaster of \"order\" cannot be reached") => {
             w.sidecar("order").down = true;
@@ -1366,7 +1375,7 @@ fn named(page: &angzarr_embedded::v1::EventPage) -> Option<String> {
 
 /// The events of the message's stream since it was sent, by type and
 /// sequence.
-fn since_sent(w: &Coordinator) -> Vec<(String, u64)> {
+pub(crate) fn since_sent(w: &Coordinator) -> Vec<(String, u64)> {
     let cover = w.said.message.as_ref().and_then(Input::cover);
     (w.pages(cover.expect("a stream")).iter())
         .skip(w.said.held)
@@ -1376,7 +1385,7 @@ fn since_sent(w: &Coordinator) -> Vec<(String, u64)> {
 
 /// No stream of any aggregate holds what the message would have recorded,
 /// nor anything else.
-fn nothing_recorded(w: &mut Coordinator) {
+pub(crate) fn nothing_recorded(w: &mut Coordinator) {
     let message = w.said.message.as_ref().expect("a message");
     if w.aggregates.contains_key(&aggregate(message)) {
         assert_eq!(since_sent(w), []);

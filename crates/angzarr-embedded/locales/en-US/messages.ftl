@@ -42,6 +42,7 @@ malformed-misplaced-expected-sequence = the command names a client as its sender
 
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
+reactor-state-not-kept = reactor { $component } declares a state, and no reactor's state is kept yet: declare none
 policy-output-no-body = an output holds neither a command nor a fact
 fact-output-expects-sequence = a fact output of type { $output_type } expects a sequence, which only a command may
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }

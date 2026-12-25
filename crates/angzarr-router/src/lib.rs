@@ -121,7 +121,7 @@ pub fn stream_event(page: &pb::EventPage) -> Option<&Any> {
 /// `angzarr-router-answer-unwritten` naming its type (event-receivers.md §2.2:
 /// it is never passed over in silence). `None` for any other event, which a
 /// handler that does not name it has nothing to do for.
-pub(crate) fn unwritten(event: &Any) -> Option<error::CodedError> {
+pub fn unwritten(event: &Any) -> Option<error::CodedError> {
     use prost::Name;
     let name = type_name_from_url(&event.type_url);
     let ends = [pb::StreamDeleted::full_name(), pb::StreamEnded::full_name()];

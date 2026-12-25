@@ -192,7 +192,8 @@ impl Description {
     /// ([`Misconfigured::IngesterSendsCommand`], C-1301), as registering
     /// the aggregate would be.
     pub fn replace(&self, descriptor: ComponentDescriptor) -> Result<(), Misconfigured> {
-        let described = described(&self.aggregate, descriptor)?;
+        let component = self.shared.described().name.clone();
+        let described = described(&component, &self.aggregate, descriptor)?;
         // Held until the new one is listed: an ingester registered
         // meanwhile is checked against it.
         let sending = self.ingesters.read();
@@ -216,10 +217,14 @@ impl Description {
     }
 }
 
-/// What `descriptor` says of `aggregate`, refused as
-/// [`validate_descriptor`] refuses it, and when it describes another kind
-/// or another aggregate.
-fn described(aggregate: &str, descriptor: ComponentDescriptor) -> Result<Described, Misconfigured> {
+/// What `descriptor` says of `aggregate`, the one that `component` is
+/// registered for, refused as [`validate_descriptor`] refuses it, and when it
+/// describes another kind or another aggregate.
+fn described(
+    component: &str,
+    aggregate: &str,
+    descriptor: ComponentDescriptor,
+) -> Result<Described, Misconfigured> {
     validate_descriptor(&descriptor)?;
     use component_descriptor::Kind;
     let Some(Kind::Aggregate(aggregates)) = descriptor.kind else {
@@ -229,7 +234,7 @@ fn described(aggregate: &str, descriptor: ComponentDescriptor) -> Result<Describ
     };
     if aggregates.aggregate != aggregate {
         return Err(Misconfigured::DescriptorNotItsComponent {
-            component: aggregate.to_string(),
+            component: component.to_string(),
             kind: ComponentKind::Aggregate.as_str_name().to_string(),
         });
     }
@@ -422,7 +427,8 @@ impl Catalog {
             })?
             .to_string();
         self.free(&aggregate)?;
-        let mut described = described(&aggregate, descriptor)?;
+        let component = descriptor.name.clone();
+        let mut described = described(&component, &aggregate, descriptor)?;
         described.current.extend(current);
         let shared = ListedShared {
             described: Arc::new(RwLock::new(described)),
