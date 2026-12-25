@@ -53,7 +53,7 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::{
     CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook, Sequence,
-    TargetMoved,
+    TargetMoved, Uuid,
 };
 use angzarr_router::cpb;
 
@@ -902,6 +902,48 @@ struct Turn<'a> {
     tries: &'a Attempts<'a>,
 }
 
+/// One message that answers a handler's event, and what it led to
+/// ([`Run::deliver`]).
+struct Line {
+    /// What is still to be sent, the next one last. A command sent again has
+    /// the failures there were when it was answered.
+    waiting: Vec<(Checked, Option<usize>)>,
+    /// How many of its messages have failed.
+    failures: usize,
+}
+
+impl Line {
+    fn of(message: Checked) -> Line {
+        Line {
+            waiting: vec![(message, None)],
+            failures: 0,
+        }
+    }
+
+    /// The next message to send. A command sent again is not, once something
+    /// answered beside it has failed.
+    fn next(&mut self) -> Option<Checked> {
+        while let Some((message, before)) = self.waiting.pop() {
+            if before.is_none_or(|before| before == self.failures) {
+                return Some(message);
+            }
+        }
+        None
+    }
+
+    /// `answered`, what `sent` was answered with when it came back: the command
+    /// sent again under its id, if there is one, after all the others and what
+    /// they lead to.
+    fn led_to(&mut self, sent: Option<&Uuid>, answered: Vec<Checked>) {
+        let (again, beside): (Vec<_>, Vec<_>) =
+            (answered.into_iter()).partition(|message| message.command_id() == sent);
+        let again = again.into_iter().map(|one| (one, Some(self.failures)));
+        self.waiting.extend(again);
+        let beside = beside.into_iter().rev().map(|one| (one, None));
+        self.waiting.extend(beside);
+    }
+}
+
 impl<'k> Run<'k> {
     fn new(kernel: &'k Kernel, sampled: &'k Sampled) -> Run<'k> {
         Run {
@@ -1048,10 +1090,13 @@ impl<'k> Run<'k> {
 
     /// `due`, the messages of `turn`'s event, each sent as a step of its own
     /// ([`Run::output`]) whatever came of the others: the messages of one
-    /// answer have no order among them. What a refusal callback answers a
-    /// command that came back is sent after them, and so on until nothing more
-    /// is answered. A message that already waits under its id is not queued
-    /// again: what is held stays bounded however often a target moves.
+    /// answer have no order among them, and they take turns, each with what it
+    /// leads to ([`Line`]), until nothing more is answered.
+    ///
+    /// One alone waits for others: a command sent again to a target that moved,
+    /// under its own id, for all that its handler answered beside it. Once its
+    /// target has it, the event handed again finds it recorded, and the
+    /// handler is not asked for the others any more.
     ///
     /// # Errors
     ///
@@ -1062,9 +1107,13 @@ impl<'k> Run<'k> {
         turn: Turn<'_>,
         due: Vec<Checked>,
     ) -> Result<(), Ended> {
-        let mut due = VecDeque::from(due);
+        let mut lines: VecDeque<Line> = due.into_iter().map(Line::of).collect();
         let mut failed: Option<Ended> = None;
-        while let Some(message) = due.pop_front() {
+        while let Some(mut line) = lines.pop_front() {
+            let Some(message) = line.next() else {
+                continue;
+            };
+            let sent = message.command_id().cloned();
             match self.output(port, turn, message).await {
                 Ok(answered) => {
                     if !answered.is_empty() {
@@ -1072,21 +1121,17 @@ impl<'k> Run<'k> {
                         // whatever else has this thread, gets its turn.
                         Yielded::default().await;
                     }
-                    for message in answered {
-                        let waits =
-                            |waiting: &Checked| waiting.command_id() == message.command_id();
-                        if !due.iter().any(waits) {
-                            due.push_back(message);
-                        }
-                    }
+                    line.led_to(sent.as_ref(), answered);
                 }
                 Err(met) => {
+                    line.failures += 1;
                     failed = Some(match failed {
                         None => met,
                         Some(before) => before.and(met),
                     });
                 }
             }
+            lines.push_back(line);
         }
         failed.map_or(Ok(()), Err)
     }

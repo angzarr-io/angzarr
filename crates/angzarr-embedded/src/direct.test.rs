@@ -1106,6 +1106,39 @@ async fn a_fact_beside_a_command_sent_again_is_recorded_once_whatever_the_moves(
     assert_eq!(world.stands_at(1), 2);
 }
 
+/// Why (C-1495, ruling 439): what a policy answers a move beside the command
+/// sent again is asked for only while that command is not recorded: the target
+/// that has it answers so, and the policy is not told of a move. Were the
+/// command recorded first, and the fact beside it then failed or cut off by a
+/// crash, the event handed again would be handled without the fact, and nobody
+/// told.
+#[tokio::test(start_paused = true)]
+async fn what_stands_beside_a_command_sent_again_is_never_lost() {
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    for cut in [Does::Away, Does::Hangs] {
+        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+            10 => vec![hold(9)],
+            _ => Vec::new(),
+        });
+        let rule = rule.refused(move |refused| vec![hold(told(refused).1), notes("stock", 8, 99)]);
+        let world = World::of([rule]);
+        world.desk.answers(&cover("stock", 8), [cut]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
+        assert_eq!(world.recorded("stock", 8), [], "{cut:?}");
+        assert_eq!(world.stands_at(1), 0, "{cut:?}");
+        live.crash().await;
+
+        let live = world.started().await;
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 8), [99], "{cut:?}");
+        assert_eq!(world.recorded("stock", 7), [10], "{cut:?}");
+        assert_eq!(world.stands_at(1), 2, "{cut:?}");
+    }
+}
+
 /// Why (rulings 248 and 439): in one round a policy answers with a fact first,
 /// in the next with a command in that place, to the same stream. Were an id
 /// made of the place in the answer, the command would be dropped as a repeat

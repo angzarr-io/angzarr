@@ -621,7 +621,12 @@ pub trait Policy: Send + Sync + 'static {
     /// its type declares, possibly none, to any aggregate its `sends` lists (a
     /// compensation to its source among them), which the kernel addresses by
     /// the declaration of each one's type and identifies from the refused
-    /// command's id (decision 14.145). There is no pass-through: by default a
+    /// command's id (decision 14.145). To a target that moved, the first of the
+    /// command's own type to its own stream is that command sent again, under
+    /// its id (ruling 439), and is sent once the others are answered: once it
+    /// is recorded, the callback is not asked for them again. Every other one
+    /// is a message of its own, so the callback answers for the command that
+    /// came back, not for what else its event led to. There is no pass-through: by default a
     /// policy translates nothing, a bug ([`no_refusal_handler`],
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
