@@ -63,6 +63,8 @@ enum Does {
     Away,
     /// It never answers.
     Hangs,
+    /// It takes the message once another target has one to take so too.
+    Meets,
     /// It fails with this status and key: no refusal its command lists.
     Fails(Code, &'static str),
 }
@@ -81,6 +83,17 @@ struct Reached {
 struct Desk {
     script: Mutex<HashMap<String, VecDeque<Does>>>,
     reached: Mutex<Vec<Reached>>,
+    /// Where two targets meet ([`Does::Meets`]).
+    both: Meeting,
+}
+
+/// Lets nobody on before two are here.
+struct Meeting(tokio::sync::Barrier);
+
+impl Default for Meeting {
+    fn default() -> Meeting {
+        Meeting(tokio::sync::Barrier::new(2))
+    }
 }
 
 impl Desk {
@@ -111,8 +124,11 @@ impl Desk {
         let value = value_of(value);
         let id = id.expect("an id");
         (self.reached.lock().unwrap()).push(Reached { stream, value, id });
+        if does == Does::Meets {
+            self.both.0.wait().await;
+        }
         match does {
-            Does::Takes => Ok(Decision::Accepted(cpb::Accepted {
+            Does::Takes | Does::Meets => Ok(Decision::Accepted(cpb::Accepted {
                 events: vec![message(&aggregate, "Done", value)],
                 state: None,
             })),
@@ -404,6 +420,14 @@ impl World {
 
     /// A process started over the store, as a host starts one.
     async fn started(&self) -> Live {
+        self.started_over(&self.store).await
+    }
+
+    /// [`World::started`] over a store that is not the world's.
+    async fn started_over<S>(&self, store: &Arc<S>) -> Live
+    where
+        S: crate::Store + crate::CommitNotify + 'static,
+    {
         let process = Process::default();
         let on = OnTasks {
             spawn: &process,
@@ -411,16 +435,26 @@ impl World {
             conditions: &RuntimeConditions::new(),
             told: Arc::new(|_: &angzarr_bus::Report<'_>| {}),
         };
-        let handlers = EventHandlers::start(&self.kernel, &self.store, &on);
+        let handlers = EventHandlers::start(&self.kernel, store, &on);
         handlers.take_up().await.expect("the marks are read");
         Live { handlers, process }
     }
 
     /// A client's `Do` of `value` to `aggregate`'s stream `n`, accepted.
     async fn records(&self, aggregate: &str, n: u128, value: u64) {
+        self.records_in(&*self.store, (aggregate, n), value).await;
+    }
+
+    /// [`World::records`] in a store that is not the world's.
+    async fn records_in<S: crate::Store>(
+        &self,
+        store: &S,
+        (aggregate, n): (&str, u128),
+        value: u64,
+    ) {
         let book = CommandBook::command(cover(aggregate, n), message(aggregate, "Do", value));
         let when = at(1000 + value as i64 + 100 * n as i64);
-        let handled = self.kernel.handle_any(&*self.store, book, &when).await;
+        let handled = self.kernel.handle_any(store, book, &when).await;
         crate::toys::accepted(handled.expect("handled"));
     }
 
@@ -920,9 +954,57 @@ fn to_and_fro() -> [Rule; 2] {
 }
 
 /// Why (code-plan F): a message is sent within its event's step. If anything
-/// of that step were held while the target is called, a chain that comes back
-/// to where it began would wait for itself. Two chains cross on each root, on
-/// more roots than a handler works on at once, and callers wait.
+/// of that step were held while the target is called, the source's stream or
+/// the store itself, a chain that comes back to where it began would wait for
+/// itself. Two chains cross: each is inside the other's stream, waiting for the
+/// other to be there too, before either target answers.
+async fn chains_that_cross_end<S>(store: Arc<S>)
+where
+    S: crate::Store + crate::CommitNotify + 'static,
+{
+    let world = World::of(to_and_fro());
+    let streams = [cover("order", 1), cover("stock", 1)];
+    for stream in &streams {
+        // The client's, then the other chain's.
+        world.desk.answers(stream, [Does::Takes, Does::Meets]);
+    }
+    let live = world.started_over(&store).await;
+    for aggregate in ["order", "stock"] {
+        world.records_in(&*store, (aggregate, 1), 1).await;
+    }
+    live.quiet().await;
+    for stream in &streams {
+        let read = store.read(sref(stream), 0, None).await.expect("read");
+        let values: Vec<u64> = read.pages.iter().map(event_value).collect();
+        assert_eq!(values, [1, 0], "{}: each step, once", stream.aggregate);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn chains_that_cross_inside_their_targets_end() {
+    chains_that_cross_end(Arc::new(MemoryStore::new())).await;
+}
+
+/// Over a file, whose one writer a step could keep waiting; its steps on
+/// threads of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chains_that_cross_inside_their_targets_end_over_sqlite() {
+    let path = test_dir::TestFile::new(
+        concat!(env!("CARGO_PKG_NAME"), "-chains-on-sqlite"),
+        "state.db",
+    );
+    let options = Default::default();
+    let open = angzarr_store_sqlite::connect::to_write(&path, &options);
+    let store = angzarr_store_sqlite::SqliteStore::over(open.await.expect("open"));
+    let crossed = chains_that_cross_end(Arc::new(store));
+    let crossed = tokio::time::timeout(Duration::from_secs(60), crossed).await;
+    crossed.expect("neither waits for the other");
+}
+
+/// Why (code-plan F): a chain that comes back to where it began has its own
+/// stream's next event to handle, and so has the other chain on that root. On
+/// more roots than a handler works on at once, with callers waiting, each step
+/// of each still happens, once.
 #[tokio::test(start_paused = true)]
 async fn chains_that_come_back_and_cross_end_while_callers_wait() {
     const ROOTS: u128 = 20;
