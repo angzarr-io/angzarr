@@ -46,6 +46,8 @@ pub(super) struct Pages {
     /// The stream's end, as far as was read or told: a store can be behind
     /// what told of the event.
     pub(super) end: u64,
+    /// The stream's end as far as was read.
+    pub(super) seen: u64,
 }
 
 impl<S> Events<S> {
@@ -81,7 +83,7 @@ impl<S: EventRead> Events<S> {
                 let cut = first.plain_sequence().saturating_add(most);
                 let run = run_from(from, read.pages);
                 let run = run.take_while(|page| page.plain_sequence() < cut);
-                return Ok(self.found(stream, from, run, told.max(end)));
+                return Ok(self.found(stream, from, run, (told, end)));
             }
             if end <= to {
                 // A purge leaves its tombstone, so an end past `from` with
@@ -97,16 +99,17 @@ impl<S: EventRead> Events<S> {
     /// [`Events::book`].
     pub(super) fn carried(&self, stream: &StreamKey, page: EventPage, told: u64) -> Read {
         let from = page.plain_sequence();
-        self.found(stream, from, std::iter::once(page), told.max(from + 1))
+        self.found(stream, from, std::iter::once(page), (told, from + 1))
     }
 
-    /// `pages`, the first at `start` or past a purge's gap, as a book.
+    /// `pages`, the first at `start` or past a purge's gap, as a book of a
+    /// stream `told` and `seen` to have events up to there.
     fn found(
         &self,
         stream: &StreamKey,
         start: u64,
         pages: impl Iterator<Item = EventPage>,
-        end: u64,
+        (told, seen): (u64, u64),
     ) -> Read {
         let mut next = start;
         let mut handed = Vec::new();
@@ -120,7 +123,8 @@ impl<S: EventRead> Events<S> {
         Read::Book(Pages {
             pages: handed,
             next,
-            end,
+            end: told.max(seen),
+            seen,
         })
     }
 }

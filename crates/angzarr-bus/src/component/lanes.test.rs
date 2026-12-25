@@ -389,6 +389,39 @@ fn a_notice_during_the_step_that_parks_is_not_lost() {
     assert_eq!(next(&mut lanes), book(1, 3));
 }
 
+/// Why (C-1485, C-1158): a commit told of beside the call that hands its event
+/// is nothing new to a step that saw the event and gave it up: another round of
+/// tries would count one failure twice. An event past what the step saw is new,
+/// and has the failed one handed again.
+#[test]
+fn what_a_stopped_step_saw_starts_no_other_and_a_later_event_does() {
+    for (head, then) in [(3, Next::Nothing), (4, book(1, 4))] {
+        let mut lanes = Lanes::new();
+        lanes.notice(wrote(1, 3));
+        assert_eq!(next(&mut lanes), book(1, 3));
+        lanes.notice(wrote(1, head));
+        let error = unreachable_target();
+        lanes.finished(&ledger(1), Outcome::Stopped { seen: 3, error });
+        assert_eq!(next(&mut lanes), then);
+    }
+}
+
+/// Why: a call answered by the step it waited for waits no more, and is no
+/// longer counted as waiting: else the component is busy for ever. The others
+/// keep their order.
+#[test]
+fn a_call_sifted_out_is_gone_and_the_others_keep_their_order() {
+    let mut lanes = Lanes::new();
+    for name in ['a', 'b', 'c'] {
+        lanes.call(ledger(1), name);
+    }
+    lanes.sift(&ledger(1), |call| (call != 'b').then_some(call));
+    assert_eq!(lanes.waiting(), 2);
+    assert_eq!(next(&mut lanes), call(1, 'a'));
+    lanes.finished(&ledger(1), ended(0));
+    assert_eq!(next(&mut lanes), call(1, 'c'));
+}
+
 /// Why: an instance dropped in the middle of a book has handled nothing for
 /// sure; the book is owed as before, with what came since.
 #[test]

@@ -141,7 +141,9 @@ impl Attended {
         };
         let time = Arc::new(Held(Arc::clone(self.kernel.settings().time())));
         // Told of each commit by whoever waits for it ([`Handlers::told`]), and
-        // by nothing beside it: an event given up would else have two turns.
+        // by nothing beside it: a turn that nobody waits for, a later event's
+        // on a stream given up, would be cut off by the end of the call or not
+        // by how often the call yields.
         let quiet = CommitSignal::new();
         let store = Arc::new(store.clone());
         let running = EventHandlers::told_by(&self.kernel, &store, (&on, time), &|| quiet.follow());

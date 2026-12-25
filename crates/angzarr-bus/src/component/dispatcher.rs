@@ -256,11 +256,27 @@ impl<S: Step> Dispatcher<S> {
         }
     }
 
-    fn finished(&mut self, stream: Cover, how: Outcome) {
+    fn finished(&mut self, stream: Cover, mut how: Outcome) {
+        if let Outcome::Stopped { seen, error } = &how {
+            let step = &self.step;
+            self.lanes.sift(&stream, |call| {
+                let Some(answer) = step.stopped(&call.request, *seen, error) else {
+                    return Some(call);
+                };
+                // Refused only when the caller has left.
+                let _ = call.reply.send(Ok(answer));
+                None
+            });
+            if step.awaited(&stream) {
+                how = Outcome::Parked;
+            }
+        }
         self.lanes.finished(&stream, how.clone());
         match how {
             Outcome::Held { after, .. } => self.holds.hold(stream, after),
-            Outcome::At { .. } | Outcome::Parked => self.holds.end(&stream),
+            Outcome::At { .. } | Outcome::Parked | Outcome::Stopped { .. } => {
+                self.holds.end(&stream);
+            }
         }
     }
 

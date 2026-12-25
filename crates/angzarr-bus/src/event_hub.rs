@@ -358,7 +358,9 @@ impl<H: Handler> Hub<H> {
     /// calling can keep those waiting.
     ///
     /// A stream that is held is tried at once, as is one whose event was given
-    /// up, and that attempt's failure is the call's answer. One a
+    /// up, and that attempt's failure is the call's answer. A call that waits
+    /// while a turn gives up an event of a stream that turn read as far as
+    /// `head` is answered by that turn: the event has one round of tries. One a
     /// suspension keeps the handler from is answered [`Turned::Paused`] at once. A caller that
     /// leaves, or whose `deadline` passes, cuts the step short unless its
     /// write has begun; the events stay owed.

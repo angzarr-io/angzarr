@@ -238,6 +238,28 @@ fn a_message_that_comes_during_a_turn_waits_for_the_next() {
     assert_eq!(broker.unanswered(), []);
 }
 
+/// Why: an event sent a second time while a step gives it up is nothing new,
+/// but its message waits for a turn of its own. With none it is never answered,
+/// and holds a place in the broker's window.
+#[test]
+fn a_message_sent_again_while_its_event_is_given_up_is_answered() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    // Told of at two heads, so that the second has a ticket of its own.
+    world.disk.commit(1, 2);
+    broker.publish(1, 1);
+    world.run();
+    broker.publish(1, 0);
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(broker.unanswered(), []);
+}
+
 /// Why: the review's third finding. A message comes as a step ends: after the
 /// hub has answered what it had, before the stream is given back. It is merged
 /// into a stream whose position already covers it. It must still be answered,

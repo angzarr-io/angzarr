@@ -439,6 +439,25 @@ fn an_event_that_comes_while_another_is_given_up_has_it_handed_again() {
     assert_eq!(world.disk.letter(1), None);
 }
 
+/// Why: who asks for a stream may not know its head, and names one that is far
+/// enough. What the turn saw is what it read, not what it was told: else an
+/// event committed while it ran would be taken for one it saw.
+#[test]
+fn a_head_told_of_past_the_stream_hides_no_later_event() {
+    let mut world = World::new();
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    world.disk.commit(1, 1);
+    let hub = world.start(1);
+    drop(hub.tell(&key(1), u64::MAX));
+    world.run();
+    world.disk.commit(1, 1);
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [events(0, 1), events(0, 2)]);
+}
+
 /// Why (C-1477): a start looks for nothing: an event a crash left unhandled
 /// waits for its stream's next one, which hands both.
 #[test]

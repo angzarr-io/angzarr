@@ -462,7 +462,8 @@ finished and dropped, and whose books come to what the test scripts),
   - too many calls waiting: `COMPONENT_BUSY` (Q4), but not for a call that
     can start at once; a notice is never refused, it merges into its stream's
     one entry;
-  - a stream told of while an instance has it gets one more turn; else the
+  - a stream told of while an instance has it gets one more turn (none for
+    events that a turn which gave one up has read: C-1485); else the
     step alone says whether there is more to read, not the head told;
   - one stream on one instance at a time, its calls in order, its calls and
     books in turns; different streams in parallel, one with a call waiting

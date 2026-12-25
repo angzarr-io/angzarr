@@ -95,8 +95,9 @@ pub(super) enum Ended {
     /// The position is `next`, and nothing holds the stream. `more`: there is
     /// something past it, or may be.
     At { next: u64, more: bool },
-    /// The handler gave the event up, its letter kept, for this.
-    Stopped(CodedError),
+    /// The handler gave the event up, its letter kept, for this. The stream had
+    /// events up to `seen`.
+    Stopped { seen: u64, error: CodedError },
     /// The handler is paused there.
     Paused,
     /// Nothing of it is in the store. It is tried again after this.
@@ -107,7 +108,8 @@ impl Ended {
     fn outcome(&self) -> Outcome {
         match self.clone() {
             Ended::At { next, more } => Outcome::At { next, more },
-            Ended::Stopped(_) | Ended::Paused => Outcome::Parked,
+            Ended::Stopped { seen, error } => Outcome::Stopped { seen, error },
+            Ended::Paused => Outcome::Parked,
             Ended::Away { after, error } => Outcome::Held { after, error },
         }
     }
@@ -116,7 +118,7 @@ impl Ended {
     pub(super) fn turned(&self) -> Turned {
         match self.clone() {
             Ended::At { next, .. } => Turned::To { next },
-            Ended::Stopped(error) => Turned::Stopped(error),
+            Ended::Stopped { error, .. } => Turned::Stopped(error),
             Ended::Paused => Turned::Paused,
             Ended::Away { error, .. } => Turned::Away(error),
         }
@@ -126,7 +128,7 @@ impl Ended {
     pub(super) fn answer(&self) -> Answer {
         match self {
             Ended::Away { after, .. } => Answer::Again(*after),
-            Ended::At { .. } | Ended::Stopped(_) | Ended::Paused => Answer::Done,
+            Ended::At { .. } | Ended::Stopped { .. } | Ended::Paused => Answer::Done,
         }
     }
 }
@@ -199,7 +201,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         task: &Task,
         pages: Pages,
     ) -> Result<Stepped<H::Answer>, CodedError> {
-        let Pages { pages, next, end } = pages;
+        let Pages {
+            pages,
+            next,
+            end,
+            seen,
+        } = pages;
         let whole = next;
         let book = Book {
             stream: stream.clone(),
@@ -222,7 +229,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 Ok((Ended::At { next, more }, None))
             }
             Handled::Away(error) => Err(error),
-            Handled::Stopped(error) => Ok((Ended::Stopped(error), None)),
+            Handled::Stopped(error) => Ok((Ended::Stopped { seen, error }, None)),
         }
     }
 
@@ -345,5 +352,26 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 outcome: Some(outcome),
             }
         })
+    }
+
+    /// The one round of tries is the answer of everybody who asked for an event
+    /// it saw.
+    fn stopped(
+        &self,
+        &Through(head): &Through,
+        seen: u64,
+        error: &CodedError,
+    ) -> Option<Called<H::Answer>> {
+        (head <= seen).then(|| Called {
+            turned: Turned::Stopped(error.clone()),
+            answer: None,
+        })
+    }
+
+    /// A message is kept before the stream is told of for it, so one that this
+    /// does not find is told of after.
+    fn awaited(&self, stream: &Cover) -> bool {
+        let stream = StreamKey::try_from(stream);
+        stream.is_ok_and(|stream| locked(&self.mail).awaited(&stream))
     }
 }
