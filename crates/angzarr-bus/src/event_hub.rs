@@ -327,8 +327,8 @@ impl<H: Handler> Hub<H> {
     /// Tell the handler of `stream`, whose head is `head`, whoever else did,
     /// and answer how its turns ended: once every event below `head` is
     /// handled, or at the first turn after this that fails or finds the
-    /// handler paused. Nothing past the highest head told is handed: whoever
-    /// commits more tells of it.
+    /// handler paused. No book is begun at or past the highest head told:
+    /// whoever commits more tells of it.
     ///
     /// The stream is told of now, and is handled whether or not the future is
     /// kept. One that is held keeps its delay, and is answered at the end of

@@ -167,6 +167,149 @@ fn a_call_about_a_stream_the_handler_does_not_read_is_answered_at_once() {
     assert_eq!(answer(&called).turned, Turned::Unread);
 }
 
+// ------------------------------------- what else its stream was told of
+
+/// A call for the first event of the ledger of root 1, waiting beside `told`,
+/// which tells of the second: the first is handed meanwhile, so the call finds
+/// it done and takes the turn that `told` was waiting for.
+fn a_call_finds_its_event_handled<T>(
+    start: impl FnOnce(&World) -> Hub<Ledger>,
+    told: impl FnOnce(&World, &Hub<Ledger>) -> T,
+) -> (World, Hub<Ledger>, T) {
+    let mut world = World::new();
+    let hub = start(&world);
+    let open = world.ledger.waits_on(1);
+    world.disk.commit(1, 1);
+    drop(hub.tell(&key(1), 1));
+    world.run();
+    let told = told(&world, &hub);
+    world.run();
+    let called = call(&world, &hub, 1, 1);
+    world.run();
+    drop(open);
+    world.run();
+    let nothing_more = Called {
+        turned: Turned::To { next: 1 },
+        answer: None,
+    };
+    assert_eq!(answer(&called), nothing_more, "it asked for no more");
+    (world, hub, told)
+}
+
+/// Why (MANAGE-BACKFILL-001): a call for less than its stream was told of says
+/// nothing of the rest. Forgotten with the call, an event that was committed and
+/// told of would wait for the stream's next one, with no letter and no alert.
+#[test]
+fn a_call_leaves_the_event_a_commit_told_of_owed() {
+    let (world, _hub, ()) =
+        a_call_finds_its_event_handled(|world| world.start(1), |world, _| world.disk.commit(1, 1));
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1]]);
+}
+
+/// Why: the same, of an event that an operator's backfill waits for: his call
+/// would never end.
+#[test]
+fn a_call_leaves_the_event_a_backfill_waits_for_owed() {
+    let (world, _hub, told) = a_call_finds_its_event_handled(
+        // Its commits tell it nothing: the backfill alone does.
+        |world| world.start_fed(1),
+        |world, hub| {
+            world.disk.commit(1, 1);
+            world.pool.spawn_watched(hub.tell(&key(1), 2))
+        },
+    );
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1]]);
+    assert_eq!(told.take(), Some(Turned::To { next: 2 }));
+}
+
+/// Why: a call can be handed the event that a message carried, with no look at
+/// the store, so nothing but what the stream was told of says that it goes on.
+/// The later event's message would never be answered.
+#[test]
+fn a_call_leaves_the_event_a_message_told_of_owed() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    let gate = world.ledger.waits_on(2);
+    world.disk.commit(2, 1);
+    broker.publish(2, 0);
+    world.run();
+    world.disk.commit(1, 2);
+    broker.publish_whole(1, 0);
+    broker.publish(1, 1);
+    let called = call(&world, &hub, 1, 1);
+    world.run();
+    drop(gate);
+    world.run();
+    assert!(called.take().is_some_and(|called| called.is_ok()));
+    assert_eq!(world.ledger.books_of(1).concat(), [0, 1]);
+    assert_eq!(broker.unanswered(), []);
+}
+
+/// Why: a call for events already handled has learned nothing of the failure
+/// its stream is held for. Were it to end the hold, a host that asks again and
+/// again would send every time at a target that is away.
+#[test]
+fn a_call_for_what_is_handled_leaves_a_hold_as_it_was() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    for _ in 0..2 {
+        world.ledger.next_on(1, Does::Away("busy"));
+    }
+    world.disk.commit(1, 1);
+    world.run();
+
+    let called = call(&world, &hub, 1, 1);
+    world.run();
+    assert_eq!(answer(&called).turned, Turned::To { next: 1 });
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1]], "still held");
+
+    world.pass(Duration::from_secs(1));
+    let failures: Vec<u32> = (world.ledger.held().iter())
+        .map(|(_, _, failures)| *failures)
+        .collect();
+    assert_eq!(failures, [1, 2], "and its failures are counted on");
+    world.pass(Duration::from_secs(2));
+    assert_eq!(world.disk.position(1), 2);
+}
+
+/// Why: a call can be the only one to tell of events: a resent command, after a
+/// crash. Held for a failure, its stream is owed what the call asked for, and
+/// not its first event alone: the rest would wait for the stream's next one.
+#[test]
+fn a_stream_held_by_a_call_is_owed_all_it_asked_for() {
+    let mut world = World::one_a_call();
+    world.disk.commit(1, 3);
+    let hub = world.start(1);
+    world.ledger.next_on(1, Does::Away("busy"));
+    let failed = call(&world, &hub, 1, 3);
+    world.run();
+    assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
+
+    world.pass(Duration::from_secs(1));
+
+    assert_eq!(world.disk.position(1), 3);
+}
+
+/// Why: the same, where it is the handler's position that cannot be read.
+#[test]
+fn a_stream_whose_position_a_call_cannot_read_is_owed_all_it_asked_for() {
+    let mut world = World::one_a_call();
+    world.disk.commit(1, 3);
+    let hub = world.start(1);
+    world.disk.hide_positions(1);
+    let failed = call(&world, &hub, 1, 3);
+    world.run();
+    assert!(matches!(answer(&failed).turned, Turned::Away(_)));
+
+    world.pass(Duration::from_secs(1));
+
+    assert_eq!(world.disk.position(1), 3);
+}
+
 // ------------------------------------------------------ held and paused
 
 /// Why: a caller must not sit out the delay of a failure that is over. It is
