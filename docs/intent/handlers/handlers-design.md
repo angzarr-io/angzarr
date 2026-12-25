@@ -56,8 +56,8 @@ target stream has ended or was deleted; that raises an alert, and the event coun
 rejected fact, one that needs a new value for a shredded subject; the event that led to it goes on the DLQ (Sealing).
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
-logic is asked: *is this already done?* It answers "not yet", and is told to act; or "already done", perhaps with messages
-and a new entry. Without an answer nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
+logic is asked for a **verdict**: is this already done? It answers *deliver*, and is told to act; or *skip*, already done,
+perhaps with messages and a new entry. Without a verdict nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
 may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
 So the act is handed a key, the same for every try of one event, by which the outside can recognise it.
 
@@ -69,7 +69,7 @@ given up though the outside may still be working. So the reactor starts the work
 work ends, its result comes in as a fact, sent by whatever part of the application the outside reports to. An alarm
 (Scheduler) covers the case that nothing ever comes.
 
-**"Already done" must bring all that is still owed:** the entry, and every message of the act that may not have arrived. One
+**A skip must bring all that is still owed:** the entry, and every message of the act that may not have arrived. One
 that had arrived does no harm. After a crash between the act and its messages, only this answer still brings them.
 
 ## Joining several aggregates
@@ -121,8 +121,7 @@ there the platform chooses, and the logic is the same:
 
 **The position is not part of the entry.** It is always saved in the store, also for a projector whose entries are only in
 memory, and for a reactor that has none. So a reactor always knows which sequences it has finished, and no restart, replay or
-catch-up makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this already
-done?* is asked first. A reactor without an entry has to ask the outside, or be idempotent.
+catch-up makes it act on them again. Only an event whose handling a crash cut off comes back, and then its verdict is asked for first. A reactor without an entry has to ask the outside, or be idempotent.
 
 **Loading.** A projector's missing entry is made by giving it the stream again from where it began. Its position does not go back. If it fails on the way, nothing of the load is kept. The
 lookup that asked for it gets the error, with an alert. An event that needed it has failed, like any other: its dead letter's
