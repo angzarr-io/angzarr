@@ -84,7 +84,7 @@ pub async fn to_end<P>(
 ) -> Result<Vec<crate::angzarr_proto_transport_distributed::v1::StreamCatchUp>, crate::CatchUpError>
 where
     P: std::ops::Deref,
-    P::Target: crate::Store + crate::Processed + Sized,
+    P::Target: crate::Store + crate::Processed + crate::DeadLetterStore + Sized,
 {
     let mut caught = asked.await?;
     let mut answers = Vec::new();

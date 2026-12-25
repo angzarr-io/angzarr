@@ -84,7 +84,11 @@ struct Readiness<R: Stores> {
 }
 
 #[tonic::async_trait]
-impl<R: Stores<Key = ()> + 'static> ReadinessAdminService for Readiness<R> {
+impl<R> ReadinessAdminService for Readiness<R>
+where
+    R: Stores<Key = ()> + 'static,
+    R::Store: DeadLetterStore,
+{
     async fn list_component_readiness(
         &self,
         request: Request<ListComponentReadinessRequest>,

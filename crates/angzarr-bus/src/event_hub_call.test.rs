@@ -443,6 +443,55 @@ fn at_once<T>(future: &mut BoxFuture<'_, T>) -> Option<T> {
     }
 }
 
+/// Why: a caller's own event is handled, and a later one of its stream, which
+/// is another's, fails in the turn it waits for. Told of that failure, it takes
+/// its read model for stale and sends its command again; an operator asks again
+/// for a dead letter that is gone. Who asked for the later one hears of it.
+#[test]
+fn a_later_events_failure_is_not_told_to_who_asked_for_less() {
+    let went = || Some(Turned::To { next: 1 });
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    world.disk.commit(1, 1);
+    world.run();
+    let mine = call(&world, &hub, 1, 1);
+    let theirs = call(&world, &hub, 1, 2);
+    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(answer(&mine).turned, Turned::To { next: 1 });
+    assert_eq!(answer(&theirs).turned, stopped());
+    assert_eq!(told.map(|told| told.take()), [went(), Some(stopped())]);
+
+    // The same where what the later one needs is away, and in a suspension.
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    for _ in 0..2 {
+        world.ledger.next_on(1, Does::Away("busy"));
+    }
+    world.disk.commit(1, 1);
+    world.run();
+    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
+    world.pass(Duration::from_secs(1));
+    let busy = Some(Turned::Away(failure("busy")));
+    assert_eq!(told.map(|told| told.take()), [went(), busy]);
+
+    world.ledger.pause(1, true);
+    let told = [1, 2].map(|head| world.pool.spawn_watched(hub.tell(&key(1), head)));
+    world.pass(Duration::from_secs(2));
+    assert_eq!(told.map(|told| told.take()), [went(), Some(Turned::Paused)]);
+    let mine = call(&world, &hub, 1, 1);
+    world.run();
+    assert_eq!(answer(&mine).turned, Turned::To { next: 1 });
+}
+
 /// How a turn ends that gives the event up.
 fn stopped() -> Turned {
     Turned::Stopped(failure("bad-event"))
@@ -567,11 +616,11 @@ fn a_backfill_ends_with_its_operator_after_the_event_in_hand() {
         let hub = world.start_fed(1);
         world.disk.commit(1, 4);
         let open = world.ledger.waits_on(1);
-        let mut leaves = hub.backfill(&key(1), 1);
+        let mut leaves = hub.backfill(&key(1), 0);
         assert!(at_once(&mut leaves).is_none());
         world.run();
         // Another who asks for the same event while it is handled.
-        let same = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+        let same = world.pool.spawn_watched(hub.backfill(&key(1), 0));
         drop(leaves);
         world.run();
         drop(open);
@@ -580,10 +629,32 @@ fn a_backfill_ends_with_its_operator_after_the_event_in_hand() {
         assert_eq!(world.disk.position(1), 1, "it counts as handled");
         assert_eq!(answer(&same).turned, Turned::To { next: 1 });
 
-        let more = world.finish(hub.backfill(&key(1), 3));
-        assert_eq!(more.map(|called| called.turned), Ok(Turned::To { next: 3 }));
+        for (sequence, next) in [(1, 2), (2, 3)] {
+            let more = world.finish(hub.backfill(&key(1), sequence));
+            assert_eq!(more.map(|called| called.turned), Ok(Turned::To { next }));
+        }
         assert_eq!(world.ledger.books_of(1), [vec![0], vec![1], vec![2]]);
     }
+}
+
+/// Why: a call is one event of the handler's, wherever that is. One that ran on
+/// to an event far ahead would go on for nobody once its operator has left, and
+/// a stop would wait for it.
+#[test]
+fn a_backfill_hands_one_event_however_far_the_one_asked_for() {
+    let mut world = World::one_a_call();
+    let hub = world.start_fed(1);
+    world.disk.commit(1, 4);
+    let went = world.finish(hub.backfill(&key(1), 3));
+    assert_eq!(went.map(|called| called.turned), Ok(Turned::To { next: 1 }));
+    let open = world.ledger.waits_on(1);
+    let mut leaves = hub.backfill(&key(1), 3);
+    assert!(at_once(&mut leaves).is_none());
+    world.run();
+    drop(leaves);
+    drop(open);
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1]]);
 }
 
 /// Why: the bound is the operator's own. A commit, or whoever else tells of the
@@ -602,7 +673,7 @@ fn a_backfill_bounds_nobody_else() {
             drop(hub.tell(&key(1), 1));
         }
         let open = world.ledger.waits_on(1);
-        let asked = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+        let asked = world.pool.spawn_watched(hub.backfill(&key(1), 0));
         world.run();
         drop(shut);
         world.run();
@@ -625,9 +696,11 @@ fn a_backfill_that_finds_what_it_needs_away_leaves_nothing_owed() {
     let hub = world.start_fed(1);
     world.disk.commit(1, 2);
     world.ledger.next_on(1, Does::Away("busy"));
-    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 0));
     world.run();
     assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
+    let busy = (Some(0), "busy".to_string(), 1);
+    assert_eq!(world.ledger.held(), [busy], "the host hears of it too");
     world.pass(Duration::from_secs(100));
     assert_eq!(world.ledger.books_of(1), [vec![0]]);
 }
@@ -644,12 +717,15 @@ fn a_backfill_that_finds_what_it_needs_away_holds_what_others_are_owed() {
     world.run();
     world.ledger.next_on(1, Does::Away("busy"));
     world.disk.commit(1, 2);
-    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 0));
     world.run();
     drop(shut);
     world.run();
     assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
     assert_eq!(world.ledger.books_of(1), [vec![0]]);
+    // Its delay is the longer for it, which the host could not explain.
+    let busy = (Some(0), "busy".to_string(), 1);
+    assert_eq!(world.ledger.held(), [busy], "the host hears of it");
     world.pass(Duration::from_secs(1));
     assert_eq!(world.ledger.books_of(1), [vec![0], vec![0], vec![1]]);
 }

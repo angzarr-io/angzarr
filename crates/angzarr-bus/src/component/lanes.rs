@@ -281,7 +281,7 @@ impl<C> Lanes<C> {
                 Some(Owed::to(head.max(next)))
             }
             Outcome::At { more: false, .. } | Outcome::Parked => since,
-            Outcome::Stopped { seen, .. } => since.filter(|owed| owed.head > seen),
+            Outcome::Stopped { saw, .. } => since.filter(|owed| owed.head > saw.end),
             Outcome::Held { error, .. } => {
                 let failures = failures(before.as_ref()).saturating_add(1);
                 merged(before, since).map(|owed| Owed {

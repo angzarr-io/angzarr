@@ -91,6 +91,7 @@ mod local;
 
 use std::future::Future;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -154,10 +155,10 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
     fn stopped(
         &self,
         request: &Self::Request,
-        seen: u64,
+        saw: &Range<u64>,
         error: &CodedError,
     ) -> Option<Self::Response> {
-        let _ = (request, seen, error);
+        let _ = (request, saw, error);
         None
     }
 
@@ -210,11 +211,11 @@ pub enum Outcome {
     /// Forgotten here until something tells of the stream again.
     Parked,
     /// Forgotten the same way, for `error`, by a step that saw the stream's
-    /// events below `seen`: what was told of them while it ran is told of
-    /// nothing new, and starts no other step, unless something waits for one
-    /// ([`Step::awaited`]). A call that waited is asked about
-    /// ([`Step::stopped`]).
-    Stopped { seen: u64, error: CodedError },
+    /// events `saw`, the component's position the first of them: what was told
+    /// of them while it ran is told of nothing new, and starts no other step,
+    /// unless something waits for one ([`Step::awaited`]). A call that waited
+    /// is asked about ([`Step::stopped`]).
+    Stopped { saw: Range<u64>, error: CodedError },
 }
 
 /// One call, as the step is given it.

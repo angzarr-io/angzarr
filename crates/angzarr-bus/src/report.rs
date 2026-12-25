@@ -8,7 +8,8 @@ use coded_diagnostic::Report as Cause;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// Held: what the handler needs is away. It is handed again by itself,
-    /// after a delay, and nothing after it is handed meanwhile. `alert`: the
+    /// after a delay, and nothing after it is handed meanwhile; one that an
+    /// operator's catch-up alone asked for, once he asks again. `alert`: the
     /// few quick tries are spent, and an operator is to hear of each failure
     /// from here on.
     Held { alert: bool },

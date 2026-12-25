@@ -248,7 +248,10 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         component: &str,
         scope: impl Into<Option<Scope>>,
-    ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError> {
+    ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError>
+    where
+        R::Store: DeadLetterStore,
+    {
         let scope = scope.into();
         let open = self.open_in(key).await;
         let open = open.map_err(|cause| catch_up_unopened(component, scope.as_ref(), cause))?;

@@ -142,8 +142,9 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
     /// missing. `next` is where the handler stands on it, none where that is
     /// what could not be read; `failures` how many attempts failed in a row
-    /// before this one, and the tries of this one. Told once an attempt, for the handler's host;
-    /// nothing is done here.
+    /// before this one, and the tries of this one. Told once an attempt, an operator's
+    /// ([`Hub::backfill`]) among them, for the handler's host; nothing is done
+    /// here.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
     }
@@ -330,7 +331,7 @@ impl<H: Handler> Hub<H> {
     /// Tell the handler of `stream`, whose head is `head`, whoever else did,
     /// and answer how its turns ended: once every event below `head` is
     /// handled, or at the first turn after this that fails or finds the
-    /// handler paused. What the store has past `head` is owed as well, and is
+    /// handler paused before one of them. What the store has past `head` is owed as well, and is
     /// handled after the answer.
     ///
     /// The stream is told of now, and is handled whether or not the future is
@@ -387,12 +388,13 @@ impl<H: Handler> Hub<H> {
         self.ask(stream, Through { head, only: false }, deadline)
     }
 
-    /// [`Hub::call`] for an operator who catches a handler up: it is handed the
-    /// events of `stream` below `head`, one at a time, and nothing is owed for
-    /// it. So an operator who leaves ends his backfill with the event in hand,
-    /// which is finished, and one whose handler needs what is away hears so and
-    /// asks again. Whatever else told of the stream has it handled to its end
-    /// all the same.
+    /// [`Hub::call`] for an operator who catches a handler up: it is handed one
+    /// event of `stream`, the one at its position, unless it is past the one at
+    /// `sequence`, and nothing is owed for it. [`Turned::To`] says where it is
+    /// then, and he asks again until that is far enough. So an operator who
+    /// leaves ends his backfill with the event in hand, which is finished, and
+    /// one whose handler needs what is away hears so and asks again. Whatever
+    /// else told of the stream has it handled to its end all the same.
     ///
     /// # Errors
     ///
@@ -400,8 +402,9 @@ impl<H: Handler> Hub<H> {
     pub fn backfill(
         &self,
         stream: &StreamKey,
-        head: u64,
+        sequence: u64,
     ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
+        let head = sequence.saturating_add(1);
         self.ask(stream, Through { head, only: true }, Deadline::NONE)
     }
 

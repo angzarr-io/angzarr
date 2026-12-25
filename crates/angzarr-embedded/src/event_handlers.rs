@@ -57,7 +57,7 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     fn backfill(
         &self,
         stream: &StreamKey,
-        head: u64,
+        sequence: u64,
     ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
     /// [`Hub::tell`].
@@ -113,9 +113,9 @@ impl<S: Store + Purge + 'static> Runs for Running<S> {
     fn backfill(
         &self,
         stream: &StreamKey,
-        head: u64,
+        sequence: u64,
     ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
-        self.hub(|hub| hub.backfill(stream, head), unanswered())
+        self.hub(|hub| hub.backfill(stream, sequence), unanswered())
     }
 
     fn tell(&self, stream: &StreamKey, head: u64) -> BoxFuture<'static, Turned> {
