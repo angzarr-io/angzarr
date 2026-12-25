@@ -263,7 +263,7 @@ pub use handle::{
     hasher_draw, Kernel, OnRetryable, DEFAULT_METRICS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::{GeneratedDescriptors, Projector};
-pub use ingester::{Ingest, Ingested, Ingesting};
+pub use ingester::{Ingest, Ingesting};
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};

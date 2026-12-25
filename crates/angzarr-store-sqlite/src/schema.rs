@@ -98,18 +98,6 @@ pub(crate) enum ParkMarks {
     Root,
 }
 
-/// The feed park marks (migration 0018): a row per letter in an
-/// ingester's mark on a feed.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum FeedParkMarks {
-    Table,
-    Letter,
-    Component,
-    Feed,
-    Held,
-    Past,
-}
-
 /// The runtime's operational state (migrations 0013 and 0020): a row per
 /// record, its kind first. A suspension's row:
 /// edition `''` for main, and `x''` for the whole aggregate, its edition

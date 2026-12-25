@@ -55,6 +55,14 @@ const PENDING_DLQ_ADMIN: Tag = Tag {
     why: "no administration of dead letters is served; the operations on a handler's failures (rulings 396, 401) are not built yet",
 };
 
+/// An ingester's fact that fails is reported and stops its feed until the
+/// next serve, the ingester's position left before the record: nothing is
+/// kept of it, neither a dead letter nor a park mark (ruling 430).
+const NO_INGESTER_LETTER: Tag = Tag {
+    name: "divergence_no_ingester_letter",
+    why: "no fact has a dead letter and no feed a park mark (ruling 430): a fact that fails is reported and stops its feed until the next serve, held by angzarr-embedded's ingester.test.rs",
+};
+
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
 const NO_CLOUDEVENTS: Tag = Tag {
     name: "unsupported_cloudevents",
@@ -546,6 +554,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1183", UNBOUND_SUSPENSION),
     ("C-1210", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
+    // ingester_delivery.feature
+    ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
     ("C-1317", PENDING_PURGE),
     ("C-1728", PENDING_PURGE),

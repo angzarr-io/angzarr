@@ -35,11 +35,11 @@ use angzarr_ports::import::ImportPlan;
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
-    DeadLetterStore, EventStore, Export, ExportRow, FeedParkMark, Follower, Head, Import,
-    ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, ParkMark, Position, PositionKey, PositionStore, Processed, ReactorState,
-    ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError,
-    StreamRef, Suspension, Touched, Uuid, Waiting, Watch, WireStamp, Write, Written,
+    DeadLetterStore, EventStore, Export, ExportRow, Follower, Head, Import, ImportRow, Imported,
+    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
+    PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime,
+    RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Suspension, Touched,
+    Uuid, Waiting, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -1179,8 +1179,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(parks)
     }
 
-    /// Put `write`'s parks, on streams and on feeds, each by its letter as
-    /// kept (keep-first).
+    /// Put `write`'s parks, each by its letter as kept (keep-first).
     async fn put_parks(&mut self, write: &Write<'_>) -> Result<(), StoreError> {
         for park in write.parks {
             let Some(id) = self.kept_id(write.dead_letters.get(park.letter)).await? else {
@@ -1188,13 +1187,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             };
             let put = statements::put_park(id, write.owner, park.stream);
             self.execute(put).await?;
-        }
-        for park in write.feed_parks {
-            let Some(id) = self.kept_id(write.dead_letters.get(park.letter)).await? else {
-                continue;
-            };
-            self.execute(statements::put_feed_park(id, write.owner, park))
-                .await?;
         }
         Ok(())
     }
@@ -1639,30 +1631,6 @@ impl DeadLetterStore for SqliteStore {
                 Some(mark) if mark.stream == stream => mark.letters.push(id),
                 _ => marks.push(ParkMark {
                     stream,
-                    letters: vec![id],
-                }),
-            }
-        }
-        Ok(marks)
-    }
-
-    async fn feed_park_marks(&self, owner: &str) -> Result<Vec<FeedParkMark>, StoreError> {
-        let found = self
-            .conn
-            .moment(async |moment| moment.rows(statements::feed_park_marks(owner)).await)
-            .await?;
-        let mut marks: Vec<FeedParkMark> = Vec::new();
-        for row in &found {
-            let feed: String = row.try_get(0).map_err(unavailable)?;
-            let id: i64 = row.try_get(3).map_err(unavailable)?;
-            let id = LetterId(id.unsigned_abs());
-            match marks.last_mut() {
-                Some(mark) if mark.feed == feed => mark.letters.push(id),
-                // By id, ascending: a mark's positions are its first letter's.
-                _ => marks.push(FeedParkMark {
-                    feed,
-                    held: row.try_get(1).map_err(unavailable)?,
-                    past: row.try_get(2).map_err(unavailable)?,
                     letters: vec![id],
                 }),
             }

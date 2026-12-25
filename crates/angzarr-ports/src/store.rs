@@ -103,14 +103,6 @@ pub struct Write<'a> {
     /// dead letters keeps no park mark either, and drops these with the
     /// letters.
     pub parks: &'a [Park<'a>],
-    /// The feeds the step parks (decision 14.173: an ingester's PARK and
-    /// HALT), each by one of its own `dead_letters`: the letter is added
-    /// to the owner's park mark on the feed, with where the owner holds
-    /// the feed and the position past the record that failed (the letter
-    /// kept under its key when one is kept already, keep-first). A store
-    /// that keeps no dead letters keeps no feed park mark either, and
-    /// drops these with the letters.
-    pub feed_parks: &'a [FeedPark<'a>],
     /// The owner's state (a reactor's) on a stream it reacts to, as the
     /// step leaves it: it replaces the one kept for the owner on that
     /// stream ([`SnapshotStore::read_reactor_state`]), landing with the
@@ -164,31 +156,6 @@ pub struct ReactorState {
 pub struct Park<'a> {
     pub stream: StreamRef<'a>,
     pub letter: usize,
-}
-
-/// A feed a write's owner (an ingester) parks, by one of the write's
-/// letters: its index in [`Write::dead_letters`]. `held` is where the
-/// owner holds the feed (`None`: it has read none of it), `past` the
-/// position past the record the letter is about (`None`: the feed gave
-/// none), each the feed's own bytes, kept and read back exactly.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct FeedPark<'a> {
-    pub feed: &'a str,
-    pub held: Option<&'a [u8]>,
-    pub past: Option<&'a [u8]>,
-    pub letter: usize,
-}
-
-/// One owner's park mark on one feed (decision 14.173): the letters that
-/// park it, by id, ascending, and the positions its first letter parked
-/// it at ([`FeedPark`]). A feed is parked exactly when its mark names a
-/// letter.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct FeedParkMark {
-    pub feed: String,
-    pub held: Option<Vec<u8>>,
-    pub past: Option<Vec<u8>>,
-    pub letters: Vec<LetterId>,
 }
 
 /// One owner's park mark on one stream (event-receivers.md §1, §5): the
@@ -259,7 +226,6 @@ impl<'a> Write<'a> {
             claimed: &[],
             dead_letters: &[],
             parks: &[],
-            feed_parks: &[],
             reactor_state: None,
         }
     }
@@ -1029,15 +995,6 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         &self,
         owner: &str,
     ) -> impl Future<Output = Result<Vec<ParkMark>, StoreError>> + MaybeSend;
-
-    /// Every feed `owner` has parked ([`Write::feed_parks`]), each with
-    /// its mark, by feed name: what a restart of the owner's serve holds
-    /// its parked feeds by, and its park bound counts. A letter leaves the
-    /// mark when it is removed, drained or purged.
-    fn feed_park_marks(
-        &self,
-        owner: &str,
-    ) -> impl Future<Output = Result<Vec<FeedParkMark>, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1424,13 +1381,6 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         owner: &str,
     ) -> impl Future<Output = Result<Vec<ParkMark>, StoreError>> + MaybeSend {
         (**self).park_marks(owner)
-    }
-
-    fn feed_park_marks(
-        &self,
-        owner: &str,
-    ) -> impl Future<Output = Result<Vec<FeedParkMark>, StoreError>> + MaybeSend {
-        (**self).feed_park_marks(owner)
     }
 }
 

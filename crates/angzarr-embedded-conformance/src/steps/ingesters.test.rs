@@ -5,9 +5,8 @@
 //! the scenario's store and kernel. Its own store is [`Db`]: where it
 //! holds each feed, and every call it was asked. A serve ends when the
 //! feed has nothing more to read (the ingester fires its stop, as a host
-//! stops a serve that has caught up), when the ingester has been asked
-//! twice for a position it cannot answer, or when it reports its feed
-//! parked, as an operator would find it.
+//! stops a serve that has caught up), or when the ingester has been asked
+//! twice for a position it cannot answer.
 
 use std::sync::{Arc, Mutex};
 
@@ -19,10 +18,7 @@ use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::v1::{
-    angzarr_dead_letter::Payload, component_descriptor, fact_page, ComponentDescriptor, Cover,
-    IngesterDescriptor,
-};
+use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, Cover, IngesterDescriptor};
 use angzarr_embedded::{EventStore as _, Ingest, Ingesting, Misconfigured};
 
 use crate::tests::answer::status;
@@ -66,13 +62,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         locked(&the_feed(w).db).closed = true;
         done()
     }),
-    given(
-        r#"^"(\w+)" turns "(\w+)" into a fact with no root$"#,
-        |w, c| {
-            rootless(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
     given(
         r#"^an ingester declaration whose sends name the command "(\w+)"$"#,
         |w, c| {
@@ -142,22 +131,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the fact of "(\w+)" is dead-lettered and alerted$"#,
-        |w, c| {
-            lettered(w, c.arg(0));
-            done()
-        },
-    ),
-    then(
-        r#"^feed "([\w-]+)" is parked for "(\w+)" past "(\w+)", and "(\w+)" is not recorded$"#,
-        |w, c| {
-            Box::pin(async move {
-                let (feed, name, past, unrecorded) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-                parked(w, feed, name, past, unrecorded).await;
-            })
-        },
-    ),
-    then(
         r#"^it is refused with (ANGZARR_REASON_\w+) naming "(\w+)"$"#,
         |w, c| {
             refused(w, c.arg(0), c.arg(1));
@@ -198,9 +171,6 @@ enum Seen {
     Unanswered(CodedError),
     Recorded(String),
     Duplicate(String),
-    Lettered(String),
-    Parked(String),
-    Halted,
     Other,
 }
 
@@ -212,9 +182,6 @@ impl Seen {
             }
             Ingesting::Recorded { external_id, .. } => Seen::Recorded(external_id.to_string()),
             Ingesting::Duplicate { external_id, .. } => Seen::Duplicate(external_id.to_string()),
-            Ingesting::Lettered { external_id, .. } => Seen::Lettered(external_id.to_string()),
-            Ingesting::Parked { feed } => Seen::Parked(feed.to_string()),
-            Ingesting::Halted => Seen::Halted,
             _ => Seen::Other,
         }
     }
@@ -240,8 +207,6 @@ struct Db {
     held: Option<u64>,
     /// Its store cannot be opened: every ask of its position fails.
     closed: bool,
-    /// The record it turns into a fact with no root: its bug.
-    rootless: Option<String>,
     /// Every call it was asked, in order: `positions`, `read <n>` (the
     /// records it read past) and `advance <n>`.
     calls: Vec<String>,
@@ -308,7 +273,7 @@ impl IngesterService for PaymentFeed {
             let facts: Vec<cpb::IngestedFact> = left
                 .map(|(id, n)| cpb::IngestedFact {
                     cover: Some(angzarr_embedded::v1::Cover {
-                        root: (db.rootless.as_ref() != Some(id)).then(|| root(id)),
+                        root: Some(root(id)),
                         ..Default::default()
                     }),
                     fact: Some(payload(&self.aggregate, &self.fact)),
@@ -473,12 +438,6 @@ async fn recorded_before(w: &mut Coordinator, record: String, feed: String) {
     w.ingesters.reports.clear();
 }
 
-fn rootless(w: &mut Coordinator, name: String, record: String) {
-    named(w, &name);
-    nth(w, &record);
-    locked(&the_feed(w).db).rootless = Some(record);
-}
-
 /// A declaration of another ingester, recording on the scenario's
 /// ingester's aggregate, whose sends name `command`, a command that
 /// aggregate takes.
@@ -528,7 +487,7 @@ async fn serve(w: &Coordinator) -> Vec<Seen> {
     };
     let name = feed.name.clone();
     let (handle, stop) = angzarr_embedded::angzarr_bus::stop();
-    locked(&feed.db).stop = Some(handle.clone());
+    locked(&feed.db).stop = Some(handle);
     let mut registry = w.registry();
     let sends = vec![format!("{}{}", package(&feed.aggregate), feed.fact)];
     let registered = registry.described_ingester(descriptor(&name, sends), ingester);
@@ -536,11 +495,7 @@ async fn serve(w: &Coordinator) -> Vec<Seen> {
     let registry = Arc::new(registry);
     let seen = Mutex::new(Vec::new());
     let report = |report: &Ingesting<'_>| {
-        let one = Seen::of(report);
-        if matches!(one, Seen::Parked(_)) {
-            handle.fire();
-        }
-        locked(&seen).push(one);
+        locked(&seen).push(Seen::of(report));
     };
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
@@ -662,49 +617,6 @@ fn degraded(w: &mut Coordinator, name: String, code: String, reason: String) {
     let error = unanswered.unwrap_or_else(|| panic!("unanswered: {:?}", w.ingesters.reports));
     assert_eq!(error.key, reason, "{error:?}");
     assert_eq!(error.code, status(&code), "{error:?}");
-}
-
-fn lettered(w: &mut Coordinator, record: String) {
-    let name = the_feed(w).name.clone();
-    let letters = w.log.letters();
-    let of_record = letters.iter().find(|letter| {
-        let Some(Payload::RejectedFact(fact)) = &letter.payload else {
-            return false;
-        };
-        let provenance = fact.page.as_ref().and_then(|page| page.provenance.as_ref());
-        let origin = match provenance {
-            Some(fact_page::Provenance::External(origin)) => origin.external_id.as_str(),
-            _ => "",
-        };
-        letter.source_component == name && origin == record
-    });
-    assert!(of_record.is_some(), "{record}'s letter: {letters:?}");
-    assert!(!w.alerts().is_empty(), "an alert");
-    let reported = (w.ingesters.reports.iter())
-        .any(|seen| matches!(seen, Seen::Lettered(id) if *id == record));
-    assert!(reported, "{:?}", w.ingesters.reports);
-}
-
-/// `feed` parked for `name` past `past`: the ingester holds it there, the
-/// store keeps its park mark, the serve reported it parked, and
-/// `unrecorded` was never recorded.
-async fn parked(w: &mut Coordinator, feed: String, name: String, past: String, unrecorded: String) {
-    named(w, &name);
-    feed_named(w, &feed);
-    let n = nth(w, &past);
-    assert_eq!(locked(&the_feed(w).db).held, Some(n), "held past {past}");
-    let reads = w.store.letter_reads().expect("the store keeps letters");
-    let marks = reads.feed_park_marks(&name).await.expect("read");
-    let parked: Vec<&str> = marks.iter().map(|mark| mark.feed.as_str()).collect();
-    assert_eq!(parked, [feed.as_str()], "its park mark");
-    let reported =
-        (w.ingesters.reports.iter()).any(|seen| matches!(seen, Seen::Parked(at) if *at == feed));
-    assert!(reported, "{:?}", w.ingesters.reports);
-    assert_eq!(
-        recorded(w, &unrecorded),
-        Vec::<String>::new(),
-        "{unrecorded}"
-    );
 }
 
 fn refused(w: &mut Coordinator, reason: String, command: String) {

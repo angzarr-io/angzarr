@@ -122,10 +122,9 @@ use crate::runtime_store::Suspension;
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
-    ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId,
-    ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore, Processed,
-    ReactorState, ReadStore, ReadUnit, ReadUntilTime, StateWrite, Store, Waiting, Watch, Write,
-    Written, NO_ORIGIN,
+    ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
+    OutboxEntry, Park, ParkMark, Position, PositionStore, Processed, ReactorState, ReadStore,
+    ReadUnit, ReadUntilTime, StateWrite, Store, Waiting, Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -4118,111 +4117,6 @@ fn feed_letter(owner: &str, n: u8) -> DeadLetter {
     dead_letter(NO_ORIGIN, DeadLetterAt::Command(command(n)), owner, n)
 }
 
-/// A write of `owner`'s keeping `letters` and parking `feed` by each, held
-/// at `held`, the failing record's position `past`.
-async fn feed_park_by<S: EventStore>(
-    store: &S,
-    owner: &str,
-    (feed, held, past): (&str, Option<&[u8]>, Option<&[u8]>),
-    letters: &[DeadLetter],
-) {
-    let parks: Vec<FeedPark<'_>> = (0..letters.len())
-        .map(|letter| FeedPark {
-            feed,
-            held,
-            past,
-            letter,
-        })
-        .collect();
-    store
-        .write(Write {
-            dead_letters: letters,
-            feed_parks: &parks,
-            ..Write::by(owner)
-        })
-        .await
-        .unwrap();
-}
-
-/// Why: an ingester's PARK is state the coordinator writes at the failure,
-/// the letter and the feed's park mark in one write (decision 14.173), so
-/// a restart holds the feed where it was parked and a delete of the
-/// letter can move the ingester past its record: the mark holds the
-/// letter, where the ingester holds the feed and the position past the
-/// record, each the feed's bytes exactly (or none). A mark is its owner's
-/// alone and parks no stream; a letter written with no feed park parks no
-/// feed; a letter raised again under a key already kept parks by the
-/// letter kept (keep-first), once; marks are listed by feed.
-pub async fn a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let owner = "ingester-payments";
-    put_dead_letters(&store, &[feed_letter(owner, 1)]).await;
-    let first = feed_letter(owner, 2);
-    let (held, past): (&[u8], &[u8]) = (&[0, 7], &[0, 8]);
-    let at = ("payments-1", Some(held), Some(past));
-    feed_park_by(&store, owner, at, std::slice::from_ref(&first)).await;
-    let ids = ids_of(&every_kept(&store).await);
-    let (unparked, parked) = (ids[0], ids[1]);
-    let marked = FeedParkMark {
-        feed: "payments-1".to_string(),
-        held: Some(held.to_vec()),
-        past: Some(past.to_vec()),
-        letters: vec![parked],
-    };
-    assert_eq!(store.feed_park_marks(owner).await, Ok(vec![marked.clone()]));
-    assert_eq!(
-        store.feed_park_marks("auditor").await,
-        Ok(vec![]),
-        "owner's"
-    );
-    assert_eq!(store.park_marks(owner).await, Ok(vec![]), "no stream");
-    assert_eq!(kept_of(&store, parked).await.parks, None);
-    assert_eq!(kept_of(&store, unparked).await.parks, None);
-    feed_park_by(&store, owner, at, std::slice::from_ref(&first)).await;
-    let unread = ("payments-0", None, None);
-    feed_park_by(&store, owner, unread, &[feed_letter(owner, 3)]).await;
-    let kept = ids_of(&every_kept(&store).await);
-    assert_eq!(kept.len(), 3, "the first kept once: {kept:?}");
-    let never_read = FeedParkMark {
-        feed: "payments-0".to_string(),
-        held: None,
-        past: None,
-        letters: vec![kept[2]],
-    };
-    assert_eq!(
-        store.feed_park_marks(owner).await,
-        Ok(vec![never_read, marked]),
-        "every feed parked, by feed, each letter once"
-    );
-}
-
-/// Why: a feed's mark empties when its letter is let go of, which is what
-/// lets its ingester read the feed again (decision 14.173): a removal
-/// and a drain each take their letter out, in the same
-/// commit, and the mark is gone with its last letter.
-pub async fn a_removal_takes_its_letter_out_of_its_feed_mark<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let owner = "ingester-payments";
-    let letters = [1, 2].map(|n| feed_letter(owner, n));
-    let at = ("payments-1", None, Some(&[1_u8][..]));
-    feed_park_by(&store, owner, at, &letters).await;
-    let ids = ids_of(&every_kept(&store).await);
-    let mark = async || match store.feed_park_marks(owner).await.unwrap().as_slice() {
-        [] => Vec::new(),
-        [mark] => mark.letters.clone(),
-        more => panic!("one feed parked, not {more:?}"),
-    };
-    let by_key = [letters[0].key().unwrap()];
-    store.remove_dead_letters(&by_key).await.unwrap();
-    assert_eq!(mark().await, ids[1..].to_vec(), "removed");
-    store.drain_dead_letters(NO_ORIGIN).await.unwrap();
-    assert_eq!(store.feed_park_marks(owner).await, Ok(vec![]), "drained");
-}
-
 /// A write of `owner`'s parking `key`'s stream by `letters` and saying so
 /// in its mark, as a park does: one write.
 async fn park_marked<S: EventStore>(
@@ -6741,8 +6635,6 @@ macro_rules! store_contract {
             a_stream_is_released_whatever_parks_its_root_elsewhere,
             a_released_park_needs_no_edition_the_store_holds,
             a_mark_holds_no_content_of_the_event,
-            a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
-            a_removal_takes_its_letter_out_of_its_feed_mark,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {

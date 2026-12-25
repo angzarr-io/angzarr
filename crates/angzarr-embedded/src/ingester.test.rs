@@ -20,10 +20,7 @@ use crate::toys::account;
 use crate::toys::prelude::*;
 use crate::toys::{cover, no_retries, payloads, registry, stored, AccountEvent};
 use crate::v1::{component_descriptor, ComponentDescriptor, Cover, IngesterDescriptor};
-use crate::{
-    FailureSetting, HandlerFailures, Ingest, Ingested, Ingesting, Kernel, MemoryDeadLetters,
-    Misconfigured, OnHandlerFailure, Registry,
-};
+use crate::{Ingest, Ingesting, Kernel, MemoryDeadLetters, Misconfigured, Registry};
 
 /// The ingester's name.
 const INGESTER: &str = "ingester-payments";
@@ -76,6 +73,8 @@ struct Db {
     stop: Option<StopHandle>,
     /// The record it turns into a fact with no root: its bug.
     rootless: Option<u64>,
+    /// The payments the account that is down was asked to record, in order.
+    refused: Vec<crate::Any>,
     /// The store the facts are recorded in, read at each advance it is
     /// asked: what had been recorded by then.
     watched: Option<MemoryStore>,
@@ -305,8 +304,10 @@ fn with_payments(db: &Arc<Mutex<Db>>) -> Registry {
 fn with_account_down(db: &Arc<Mutex<Db>>) -> Registry {
     let mut registry = Registry::new();
     let upcaster = crate::Upcaster::new("account-upcaster", "account");
-    let down = |table: crate::angzarr_router::aggregate::AggregateDispatch<_>| {
-        table.on_fact(&payment_received(), |_, _, _| {
+    let asked = db.clone();
+    let down = move |table: crate::angzarr_router::aggregate::AggregateDispatch<_>| {
+        table.on_fact(&payment_received(), move |fact, _, _| {
+            asked.lock().unwrap().refused.push(fact.clone());
             let status = RetryableStatus::Unavailable;
             Err(crate::angzarr_router::error::Bug::retryable(
                 status,
@@ -341,89 +342,41 @@ fn served(
     store: &MemoryStore,
     registry: &Arc<Registry>,
     db: &Arc<Mutex<Db>>,
-) -> (Result<Ingested, Misconfigured>, Vec<String>) {
-    let served = served_under(
-        store,
-        registry,
-        db,
-        (OnHandlerFailure::default(), no_retries()),
-    );
+) -> (Result<(), Misconfigured>, Vec<String>) {
+    let served = served_under(store, registry, db, no_retries());
     (served.ended, served.reports)
 }
 
 /// What a serve came to: how it ended, its reports (each one's debug
 /// line), and the dead letters it raised.
 struct Served {
-    ended: Result<Ingested, Misconfigured>,
+    ended: Result<(), Misconfigured>,
     reports: Vec<String>,
     letters: Vec<crate::v1::AngzarrDeadLetter>,
 }
 
-/// [`served`], [`INGESTER`] following `mode` once its own failure is
-/// dead-lettered, a retryable failure retried as `retry` says. A feed parked is read no more: the serve is stopped when
-/// it reports one parked, as an operator would find it.
+/// [`served`], a retryable failure retried as `retry` says.
 fn served_under(
     store: &MemoryStore,
     registry: &Arc<Registry>,
     db: &Arc<Mutex<Db>>,
-    under: (OnHandlerFailure, crate::OnRetryable),
-) -> Served {
-    serve_on(store, registry, db, under).ready()
-}
-
-/// [`served_under`] over any store.
-async fn serve_on<S: crate::Store>(
-    store: &S,
-    registry: &Arc<Registry>,
-    db: &Arc<Mutex<Db>>,
-    under: (OnHandlerFailure, crate::OnRetryable),
-) -> Served {
-    serve_until(store, registry, db, (under, true)).await
-}
-
-/// [`serve_on`], the serve stopped when it reports a feed parked only if
-/// `stop_at_park`: else when a feed it reads has nothing left.
-async fn serve_until<S: crate::Store>(
-    store: &S,
-    registry: &Arc<Registry>,
-    db: &Arc<Mutex<Db>>,
-    ((mode, retry), stop_at_park): ((OnHandlerFailure, crate::OnRetryable), bool),
+    retry: crate::OnRetryable,
 ) -> Served {
     let (handle, stop) = angzarr_bus::stop();
-    db.lock().unwrap().stop = Some(handle.clone());
-    let failures = failures(mode);
+    db.lock().unwrap().stop = Some(handle);
     let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(
-        Settings::new(registry.clone())
-            .on_retryable(retry)
-            .handler_failures(failures.clone())
-            .log_with(log.clone()),
-    );
+    let settings = Settings::new(registry.clone()).on_retryable(retry);
+    let kernel = Kernel::new(settings.log_with(log.clone()));
     let reports = Mutex::new(Vec::new());
-    let report = |seen: &Ingesting<'_>| {
-        let line = format!("{seen:?}");
-        if stop_at_park && line.starts_with("Parked") {
-            handle.fire();
-        }
-        reports.lock().unwrap().push(line);
-    };
+    let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
     let ended = Ingest::new(store, &kernel)
         .serve(INGESTER, stop, report)
-        .await;
+        .ready();
     Served {
         ended,
         reports: reports.into_inner().unwrap(),
         letters: log.letters(),
     }
-}
-
-/// [`INGESTER`] following `mode` once its own failure is dead-lettered.
-fn failures(mode: OnHandlerFailure) -> HandlerFailures {
-    let setting = FailureSetting {
-        mode,
-        ..FailureSetting::default()
-    };
-    HandlerFailures::new().component(INGESTER, setting)
 }
 
 /// WHY: a serve names its ingester; one never registered is the host's
@@ -456,7 +409,7 @@ fn an_ingester_resumes_from_its_own_position() {
 
     let (ended, _) = served(&store, &registry, &db);
 
-    assert_eq!(ended, Ok(Ingested::Stopped));
+    assert_eq!(ended, Ok(()));
     let calls = db.lock().unwrap().calls.clone();
     assert_eq!(calls.first().map(String::as_str), Some("positions"));
     assert_eq!(calls.get(1).map(String::as_str), Some("read 3"));
@@ -477,7 +430,7 @@ fn a_record_read_again_is_recorded_once() {
     let store = MemoryStore::new();
     let registry = Arc::new(with_payments(&db));
     let (first, _) = served(&store, &registry, &db);
-    assert_eq!(first, Ok(Ingested::Stopped));
+    assert_eq!(first, Ok(()));
     assert_eq!(recorded(&store), ["pi_4"]);
     // Its advance lost: it still holds the feed past pi_3.
     db.lock().unwrap().held = Some(3);
@@ -510,7 +463,7 @@ fn an_ingester_that_cannot_say_where_it_is_reads_nothing() {
 
     let (ended, reports) = served(&store, &registry, &db);
 
-    assert_eq!(ended, Ok(Ingested::Stopped));
+    assert_eq!(ended, Ok(()));
     assert_eq!(db.lock().unwrap().calls, ["positions", "positions"]);
     assert!(recorded(&store).is_empty());
     assert!(
@@ -521,76 +474,144 @@ fn an_ingester_that_cannot_say_where_it_is_reads_nothing() {
     );
 }
 
-/// A serve of [`Payments`] holding the feed past pi_2, turning pi_3 into a
-/// fact with no root, following `mode`.
-fn rootless_pi_3(mode: OnHandlerFailure) -> (Served, MemoryStore, Arc<Mutex<Db>>) {
+/// A serve of [`Payments`] holding the feed past pi_1, turning pi_3 into a
+/// fact with no root.
+fn rootless_pi_3() -> (Served, MemoryStore, Arc<Mutex<Db>>) {
     let db = Arc::new(Mutex::new(Db {
-        held: Some(2),
+        held: Some(1),
         rootless: Some(3),
         ..Db::default()
     }));
     let store = MemoryStore::new();
     let registry = Arc::new(with_payments(&db));
-    let served = served_under(&store, &registry, &db, (mode, no_retries()));
+    let served = served_under(&store, &registry, &db, no_retries());
     (served, store, db)
 }
 
-/// The one letter `served` raised: the ingester's, about pi_3's fact.
+/// That `served` reported the fact of record `external_id` failed, once,
+/// for `why`, and that nothing kept a letter of it: neither the log nor
+/// `store`.
 #[track_caller]
-fn lettered_pi_3(served: &Served) {
-    let [letter] = served.letters.as_slice() else {
-        panic!("one letter, not {:?}", served.letters);
+fn failed_alone(served: &Served, store: &MemoryStore, external_id: &str, why: &str) {
+    use crate::DeadLetterStore as _;
+    let failed: Vec<&String> = (served.reports.iter())
+        .filter(|report| report.starts_with("Failed"))
+        .collect();
+    let [failed] = failed.as_slice() else {
+        panic!("one failure, not {:?}", served.reports);
     };
-    assert_eq!(letter.source_component, INGESTER);
-    assert_eq!(
-        letter.source_component_kind,
-        crate::v1::ComponentKind::Ingester as i32
-    );
-    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedFact(fact)) = &letter.payload else {
-        panic!("a rejected fact, not {letter:?}");
-    };
-    let origin = match fact.page.as_ref().and_then(|page| page.provenance.as_ref()) {
-        Some(crate::v1::fact_page::Provenance::External(origin)) => origin,
-        other => panic!("an external fact, not {other:?}"),
-    };
-    assert_eq!(origin.external_id, "pi_3");
+    assert!(failed.contains(external_id), "{failed}");
+    assert!(failed.contains(why), "{failed}");
+    assert_eq!(served.letters, []);
+    assert_eq!(store.kept_letters(None, usize::MAX).ready(), Ok(vec![]));
 }
 
-/// C-1300. WHY: an ingester's failure setting is every handler's (decision
-/// 14.173): its bug (a fact with no root) is dead-lettered and alerted, and
-/// under PARK, the default, the feed is advanced to the
-/// record before the failing one and parked there: nothing after it is
-/// read or recorded, the ingester holding the feed past pi_2.
+/// WHY: a record passed without its fact recorded is lost, and nothing keeps
+/// it for later (ruling 430): a fact the ingester got wrong (one with no
+/// root) is reported and stops its feed there, the ingester's position left
+/// where it was. The fact before it is recorded, none after it is.
 #[test]
-fn a_fact_the_ingester_got_wrong_parks_its_feed_under_park() {
-    let (served, store, db) = rootless_pi_3(OnHandlerFailure::Park);
+fn a_fact_the_ingester_got_wrong_stops_its_feed_where_it_was() {
+    let (served, store, db) = rootless_pi_3();
 
-    assert_eq!(served.ended, Ok(Ingested::Stopped));
-    lettered_pi_3(&served);
-    assert!(recorded(&store).is_empty());
-    assert!(
-        served
-            .reports
-            .iter()
-            .any(|report| report.starts_with("Parked")),
-        "{:?}",
-        served.reports
-    );
+    assert_eq!(served.ended, Ok(()));
+    failed_alone(&served, &store, "pi_3", "NoRoot");
+    assert_eq!(recorded(&store), ["pi_2"]);
     let db = db.lock().unwrap();
-    assert_eq!(db.calls, ["positions", "read 2"]);
+    assert_eq!(db.calls, ["positions", "read 1"], "no advance");
+    assert_eq!(db.held, Some(1));
+}
+
+/// WHY: a feed stopped by a fact stays where the ingester holds it, so what
+/// starts it again is the next serve: once the ingester is mended the fact
+/// that failed is recorded, and the one before it, read again, once.
+#[test]
+fn the_next_serve_reads_a_stopped_feed_again() {
+    let (_, store, db) = rootless_pi_3();
+    db.lock().unwrap().rootless = None;
+
+    let (ended, _) = served(&store, &Arc::new(with_payments(&db)), &db);
+
+    assert_eq!(ended, Ok(()));
+    assert_eq!(recorded(&store), ["pi_2", "pi_3", "pi_4"]);
+    assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
+/// WHY: a fact its destination fails to record (unreachable, a lost race) is
+/// tried again under the retry policy; its tries spent, it is still recorded
+/// nowhere, so its feed stops there as for any fact that failed, and the
+/// record after it is not read past it.
+#[test]
+fn a_fact_its_destination_cannot_record_is_retried_then_stops_its_feed() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = Arc::new(with_account_down(&db));
+    let retry = crate::OnRetryable {
+        max_retries: 2,
+        ..crate::OnRetryable::default()
+    };
+
+    let served = served_under(&store, &registry, &db, retry);
+
+    assert_eq!(served.ended, Ok(()));
+    failed_alone(&served, &store, "pi_3", "toy-account-down");
+    assert!(recorded(&store).is_empty());
+    let db = db.lock().unwrap();
+    let pi_3 = crate::pack(&account::fact::PaymentReceived { cents: 300 });
+    assert!(db.refused.len() > 1, "tried again: {:?}", db.refused);
+    assert!(db.refused.iter().all(|asked| *asked == pi_3), "pi_4 never");
     assert_eq!(db.held, Some(2));
 }
 
-/// WHY: under HALT the feed is parked as under PARK and the whole
-/// ingester stops: its serve ends halted, of its own accord.
+/// WHY: an ingester's sends are the whole set of facts it may record
+/// (decision 14.126's rule, an ingester's by decision 14.173): one its
+/// sends do not list is its bug, ANGZARR_REASON_UNDECLARED_OUTPUT, never
+/// recorded, and stops its feed.
 #[test]
-fn a_fact_the_ingester_got_wrong_halts_it_under_halt() {
-    let (served, store, db) = rootless_pi_3(OnHandlerFailure::Halt);
+fn a_fact_its_sends_do_not_list_is_the_ingesters_bug() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let mut registry = registry();
+    let ingester = Payments { db: db.clone() };
+    let sends_nothing = ingester_descriptor(INGESTER, &[]);
+    registry
+        .described_ingester(sends_nothing, ingester)
+        .unwrap();
 
-    assert_eq!(format!("{:?}", served.ended), "Ok(Halted)");
-    lettered_pi_3(&served);
+    let served = served_under(&store, &Arc::new(registry), &db, no_retries());
+
+    let undeclared = "ANGZARR_REASON_UNDECLARED_OUTPUT";
+    failed_alone(&served, &store, "pi_4", undeclared);
     assert!(recorded(&store).is_empty());
-    assert_eq!(db.lock().unwrap().held, Some(2));
+    assert_eq!(db.lock().unwrap().held, Some(3));
+}
+
+/// WHY: a fact that fails stops its own feed and no other: the ingester's
+/// other feed is read and recorded to its end.
+#[test]
+fn a_fact_that_fails_stops_its_own_feed_alone() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        rootless: Some(3),
+        second: Some(None),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = Arc::new(with_payments(&db));
+
+    let served = served_under(&store, &registry, &db, no_retries());
+
+    failed_alone(&served, &store, "pi_3", "NoRoot");
+    let second: Vec<String> = RECORDS.iter().map(|id| format!("{SECOND}/{id}")).collect();
+    assert_eq!(recorded(&store), second);
+    let db = db.lock().unwrap();
+    assert_eq!((db.held, db.second), (Some(2), Some(Some(4))));
 }
 
 /// C-1301. WHY: an ingester records facts only (decision 14.173): what an
@@ -722,7 +743,7 @@ fn an_ingester_is_advanced_only_after_its_facts_are_recorded() {
 
     let (ended, _) = served(&store, &registry, &db);
 
-    assert_eq!(ended, Ok(Ingested::Stopped));
+    assert_eq!(ended, Ok(()));
     let db = db.lock().unwrap();
     assert_eq!(
         db.calls,
@@ -730,83 +751,6 @@ fn an_ingester_is_advanced_only_after_its_facts_are_recorded() {
     );
     assert_eq!(db.at_advance, [RECORDS.to_vec()]);
     assert_eq!(db.held, Some(4));
-}
-
-/// WHY: a fact its destination fails to record (unreachable, a lost race)
-/// is the destination's failure, not the ingester's (ingesters.md §4): it
-/// is retried under the retry policy, then dead-lettered at its
-/// destination (rejected_fact, the account its component, its retries
-/// counted) and passed, the feed moving on; the ingester's failure setting
-/// is never consulted.
-#[test]
-fn a_fact_its_destination_cannot_record_is_retried_then_lettered_and_passed() {
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(2),
-        ..Db::default()
-    }));
-    let store = MemoryStore::new();
-    let registry = Arc::new(with_account_down(&db));
-    let retry = crate::OnRetryable {
-        max_retries: 2,
-        ..crate::OnRetryable::default()
-    };
-
-    let served = served_under(&store, &registry, &db, (OnHandlerFailure::Halt, retry));
-
-    assert_eq!(served.ended, Ok(Ingested::Stopped));
-    let lettered: Vec<(&str, i32, u32)> = (served.letters.iter())
-        .map(|l| {
-            (
-                l.source_component.as_str(),
-                l.source_component_kind,
-                l.retry_count,
-            )
-        })
-        .collect();
-    let aggregate = crate::v1::ComponentKind::Aggregate as i32;
-    assert_eq!(
-        lettered,
-        [("account", aggregate, 2), ("account", aggregate, 2)]
-    );
-    assert!(recorded(&store).is_empty());
-    assert_eq!(db.lock().unwrap().held, Some(4));
-}
-
-/// WHY: an ingester's sends are the whole set of facts it may record
-/// (decision 14.126's rule, an ingester's by decision 14.173): one its
-/// sends do not list is its bug, ANGZARR_REASON_UNDECLARED_OUTPUT,
-/// dead-lettered and never recorded.
-#[test]
-fn a_fact_its_sends_do_not_list_is_the_ingesters_bug() {
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(3),
-        ..Db::default()
-    }));
-    let store = MemoryStore::new();
-    let mut registry = registry();
-    let ingester = Payments { db: db.clone() };
-    let sends_nothing = ingester_descriptor(INGESTER, &[]);
-    registry
-        .described_ingester(sends_nothing, ingester)
-        .unwrap();
-    let registry = Arc::new(registry);
-
-    let served = served_under(
-        &store,
-        &registry,
-        &db,
-        (OnHandlerFailure::Park, no_retries()),
-    );
-
-    let [letter] = served.letters.as_slice() else {
-        panic!("one letter, not {:?}", served.letters);
-    };
-    let Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) = &letter.why else {
-        panic!("a reason, not {letter:?}");
-    };
-    assert_eq!(reason.code, "ANGZARR_REASON_UNDECLARED_OUTPUT");
-    assert!(recorded(&store).is_empty());
-    assert_eq!(db.lock().unwrap().held, Some(3), "parked");
 }
 
 /// WHY: a Read that fails (the feed unreachable) holds the feed: it is
@@ -822,14 +766,9 @@ fn a_read_that_fails_holds_the_feed_and_reads_it_again() {
     let store = MemoryStore::new();
     let registry = Arc::new(with_payments(&db));
 
-    let served = served_under(
-        &store,
-        &registry,
-        &db,
-        (OnHandlerFailure::Halt, no_retries()),
-    );
+    let served = served_under(&store, &registry, &db, no_retries());
 
-    assert_eq!(served.ended, Ok(Ingested::Stopped));
+    assert_eq!(served.ended, Ok(()));
     assert!(served.letters.is_empty());
     assert!(
         served
@@ -868,7 +807,7 @@ fn an_advance_refused_as_moved_asks_where_the_ingester_is() {
 
     let (ended, _) = served(&store, &registry, &db);
 
-    assert_eq!(ended, Ok(Ingested::Stopped));
+    assert_eq!(ended, Ok(()));
     let db = db.lock().unwrap();
     let calls = [
         "positions",
@@ -900,153 +839,7 @@ fn every_ask_carries_the_stores_identity() {
     let ingest = Ingest::new(&store, &kernel).identified(Some(identity));
     let ended = ingest.serve(INGESTER, stop, |_: &Ingesting<'_>| {}).ready();
 
-    assert_eq!(ended, Ok(Ingested::Stopped));
+    assert_eq!(ended, Ok(()));
     let stamp = Some(crate::v1::Uuid::from_bytes([9; 16]));
     assert_eq!(db.lock().unwrap().stamped, [stamp.clone(), stamp]);
-}
-
-/// The letters `store` keeps, store-wide, each its letter as kept.
-async fn kept_letters<S: crate::DeadLetterStore>(store: &S) -> Vec<crate::v1::AngzarrDeadLetter> {
-    let kept = store.kept_letters(None, usize::MAX).await.unwrap();
-    kept.into_iter().map(|kept| kept.letter.letter).collect()
-}
-
-/// WHY: the ingester's bug is dead-lettered (decision 14.173), and a
-/// letter only the log holds cannot be listed, deleted or replayed by the
-/// DLQ admin, nor hold a park across a restart. A fact with no root names
-/// no stream and its serve no trigger, so it is kept at the no-origin
-/// place, by its fact id: the store keeps the letter the log raised.
-#[test]
-fn the_letter_of_a_fact_with_no_root_is_kept_in_the_store() {
-    let (served, store, _) = rootless_pi_3(OnHandlerFailure::Park);
-
-    lettered_pi_3(&served);
-    assert_eq!(kept_letters(&store).ready(), served.letters);
-}
-
-/// WHY: escalation 2 of the ingester's build: SQLite keeps a letter about a
-/// fact with no root as the memory store does, at the no-origin place; a
-/// store that refused it would leave the ingester's bug in the log alone.
-#[tokio::test]
-async fn sqlite_keeps_the_letter_of_a_fact_with_no_root() {
-    let store = angzarr_store_sqlite::SqliteStore::over(
-        angzarr_store_sqlite::connect::in_memory(&Default::default())
-            .await
-            .unwrap(),
-    );
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(2),
-        rootless: Some(3),
-        ..Db::default()
-    }));
-    let registry = Arc::new(with_payments(&db));
-    let under = (OnHandlerFailure::Park, no_retries());
-
-    let served = serve_on(&store, &registry, &db, under).await;
-
-    lettered_pi_3(&served);
-    assert_eq!(kept_letters(&store).await, served.letters);
-}
-
-/// `future` polled until it is ready, at most a few times, with no
-/// runtime: a serve whose feeds wait on one another (one parked, woken by
-/// another's stop) settles in a poll more, since nothing here wakes it.
-/// Panics if it does not settle.
-fn settled<F: std::future::Future>(future: F) -> F::Output {
-    use std::task::{Context, Poll, Waker};
-    let mut future = std::pin::pin!(future);
-    let mut cx = Context::from_waker(Waker::noop());
-    for _ in 0..4 {
-        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
-            return out;
-        }
-    }
-    panic!("not settled: a feed waits on nothing that fires")
-}
-
-/// The calls `db`'s ingester was asked since `from` of them.
-fn calls_since(db: &Arc<Mutex<Db>>, from: usize) -> Vec<String> {
-    db.lock().unwrap().calls[from..].to_vec()
-}
-
-/// C-1300, PARK made durable. WHY: a park is state written with its
-/// letter (decision 14.173, the Captain's ruling: per-feed park marks), so
-/// a serve started again over the same store, after a restart, reads none
-/// of the parked feed: it reports it parked, and the record that failed is
-/// not read again, even where the ingester would now answer it well.
-#[test]
-fn a_parked_feed_stays_parked_across_a_restart() {
-    let (first, store, db) = rootless_pi_3(OnHandlerFailure::Park);
-    lettered_pi_3(&first);
-    db.lock().unwrap().rootless = None;
-    let asked = db.lock().unwrap().calls.len();
-
-    let again = served_under(
-        &store,
-        &Arc::new(with_payments(&db)),
-        &db,
-        (OnHandlerFailure::Park, no_retries()),
-    );
-
-    assert_eq!(again.ended, Ok(Ingested::Stopped));
-    assert!(again.letters.is_empty(), "{:?}", again.letters);
-    let parked = format!("{:?}", Ingesting::Parked { feed: FEED });
-    assert!(again.reports.contains(&parked), "{:?}", again.reports);
-    let since = calls_since(&db, asked);
-    assert!(
-        !since.iter().any(|call| call.starts_with("read")),
-        "{since:?}"
-    );
-    assert!(recorded(&store).is_empty());
-    assert_eq!(db.lock().unwrap().held, Some(2));
-}
-
-/// WHY: a halt is re-derived from the park marks at a restart (decision
-/// 14.165's rule, an ingester's by decision 14.173): under HALT, a serve
-/// started over a store holding the ingester's parked feed halts at once,
-/// asking the ingester nothing.
-#[test]
-fn a_halted_ingester_halts_again_at_a_restart() {
-    let (first, store, db) = rootless_pi_3(OnHandlerFailure::Halt);
-    assert_eq!(first.ended, Ok(Ingested::Halted));
-    let asked = db.lock().unwrap().calls.len();
-
-    let again = served_under(
-        &store,
-        &Arc::new(with_payments(&db)),
-        &db,
-        (OnHandlerFailure::Halt, no_retries()),
-    );
-
-    assert_eq!(again.ended, Ok(Ingested::Halted));
-    assert!(
-        calls_since(&db, asked).is_empty(),
-        "{:?}",
-        db.lock().unwrap().calls
-    );
-}
-
-/// WHY: the Captain's ruling for relays, an ingester's feeds alike: a park
-/// holds only its own target. One feed parked by the ingester's bug, the
-/// ingester's other feed is read and recorded to its end.
-#[test]
-fn a_parked_feed_holds_only_itself() {
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(2),
-        rootless: Some(3),
-        second: Some(None),
-        ..Db::default()
-    }));
-    let store = MemoryStore::new();
-    let registry = Arc::new(with_payments(&db));
-    let under = ((OnHandlerFailure::Park, no_retries()), false);
-
-    let served = settled(serve_until(&store, &registry, &db, under));
-
-    assert_eq!(served.ended, Ok(Ingested::Stopped));
-    lettered_pi_3(&served);
-    let second: Vec<String> = RECORDS.iter().map(|id| format!("{SECOND}/{id}")).collect();
-    assert_eq!(recorded(&store), second);
-    let db = db.lock().unwrap();
-    assert_eq!((db.held, db.second), (Some(2), Some(Some(4))));
 }

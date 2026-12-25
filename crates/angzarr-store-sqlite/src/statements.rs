@@ -14,8 +14,8 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    DeadLetter, DeadLetterKey, FeedPark, KeptLetter, LetterId, Mark, OutboxEntry, Position,
-    PositionKey, StoreError, StreamRef, Suspension, Uuid, Waiting, WireVersion,
+    DeadLetter, DeadLetterKey, KeptLetter, LetterId, Mark, OutboxEntry, Position, PositionKey,
+    StoreError, StreamRef, Suspension, Uuid, Waiting, WireVersion,
 };
 use prost::Message;
 #[cfg(feature = "purge")]
@@ -32,9 +32,9 @@ use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, DeadLetters, Events, FeedParkMarks, KeepsSnapshots, Keyed, Outbox,
-    ParkMarks, Positions, PragmaDataVersion, PragmaIntegrityCheck, ReactorStates, RuntimeState,
-    Snapshots, SqliteMaster, SqlxMigrations, StoreIdentity, WireStamp,
+    Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, Outbox, ParkMarks, Positions,
+    PragmaDataVersion, PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster,
+    SqlxMigrations, StoreIdentity, WireStamp,
 };
 use crate::Dialect;
 
@@ -586,55 +586,6 @@ pub(crate) fn put_park(id: LetterId, owner: &str, stream: StreamRef<'_>) -> Inse
                 .update_columns([ParkMarks::Domain, ParkMarks::Edition, ParkMarks::Root])
                 .to_owned(),
         )
-        .to_owned()
-}
-
-/// Put the letter of id `id`, `owner`'s, in `owner`'s park mark on
-/// `park`'s feed, with where `owner` holds it and the position past the
-/// letter's record.
-pub(crate) fn put_feed_park(id: LetterId, owner: &str, park: &FeedPark<'_>) -> InsertStatement {
-    Query::insert()
-        .into_table(FeedParkMarks::Table)
-        .columns([
-            FeedParkMarks::Letter,
-            FeedParkMarks::Component,
-            FeedParkMarks::Feed,
-            FeedParkMarks::Held,
-            FeedParkMarks::Past,
-        ])
-        .values_panic([
-            stored_id(id).into(),
-            owner.into(),
-            park.feed.into(),
-            park.held.map(<[u8]>::to_vec).into(),
-            park.past.map(<[u8]>::to_vec).into(),
-        ])
-        .on_conflict(
-            OnConflict::column(FeedParkMarks::Letter)
-                .update_columns([
-                    FeedParkMarks::Feed,
-                    FeedParkMarks::Held,
-                    FeedParkMarks::Past,
-                ])
-                .to_owned(),
-        )
-        .to_owned()
-}
-
-/// Rows `(feed, held, past, letter)`: every feed park mark of `owner`'s,
-/// by feed, each by id.
-pub(crate) fn feed_park_marks(owner: &str) -> SelectStatement {
-    Query::select()
-        .columns([
-            FeedParkMarks::Feed,
-            FeedParkMarks::Held,
-            FeedParkMarks::Past,
-            FeedParkMarks::Letter,
-        ])
-        .from(FeedParkMarks::Table)
-        .cond_where(Expr::col(FeedParkMarks::Component).eq(owner))
-        .order_by(FeedParkMarks::Feed, Order::Asc)
-        .order_by(FeedParkMarks::Letter, Order::Asc)
         .to_owned()
 }
 

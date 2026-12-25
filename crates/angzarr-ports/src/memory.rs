@@ -39,9 +39,9 @@ use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, M
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
 use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
-    ExportRow, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark,
-    Outbox, OutboxEntry, ParkMark, Position, PositionStore, Processed, ReadStore, ReadUnit,
-    ReadUntilTime, SnapshotStore, Waiting, Watch, Write, Written,
+    ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
+    OutboxEntry, ParkMark, Position, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime,
+    SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -205,24 +205,11 @@ struct Data {
     /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
     /// them: by stream, then place, then component; each with its id.
     dead_letters: Arc<BTreeMap<LetterPlace, KeptLetter>>,
-    /// The feeds the letters park (decision 14.173), by letter id: a
-    /// letter parks its feed while it is kept here.
-    feed_parks: Arc<BTreeMap<LetterId, FeedParked>>,
     /// The last letter id given: the next letter kept takes the one after,
     /// so no id is ever given twice, a removed letter's included.
     last_letter: u64,
     /// Commits of anything: the change token.
     commits: u64,
-}
-
-/// The feed a letter parks, for its owner, and the positions it parked it
-/// at ([`crate::FeedPark`]).
-#[derive(Clone)]
-struct FeedParked {
-    owner: String,
-    feed: String,
-    held: Option<Vec<u8>>,
-    past: Option<Vec<u8>>,
 }
 
 impl Data {
@@ -336,31 +323,14 @@ impl Data {
         Arc::make_mut(&mut self.dead_letters).insert(place, kept);
     }
 
-    /// `owner`'s parks, each by its letter as kept at its place in
-    /// `places`: into its stream's mark, or its feed's.
-    fn park(
-        &mut self,
-        owner: &str,
-        places: &[LetterPlace],
-        (streams, feeds): (&[crate::Park<'_>], &[crate::FeedPark<'_>]),
-    ) {
-        for park in streams {
+    /// `parks`, each by its letter as kept at its place in
+    /// `places`, into its stream's mark.
+    fn park(&mut self, places: &[LetterPlace], parks: &[crate::Park<'_>]) {
+        for park in parks {
             let kept = (places.get(park.letter))
                 .and_then(|place| Arc::make_mut(&mut self.dead_letters).get_mut(place));
             if let Some(kept) = kept {
                 kept.parks = Some(park.stream.to_cover());
-            }
-        }
-        for park in feeds {
-            let kept = (places.get(park.letter)).and_then(|place| self.dead_letters.get(place));
-            if let Some(id) = kept.map(|kept| kept.id) {
-                let parked = FeedParked {
-                    owner: owner.to_string(),
-                    feed: park.feed.to_string(),
-                    held: park.held.map(<[u8]>::to_vec),
-                    past: park.past.map(<[u8]>::to_vec),
-                };
-                Arc::make_mut(&mut self.feed_parks).insert(id, parked);
             }
         }
     }
@@ -770,7 +740,7 @@ impl EventStore for MemoryStore {
         for (place, letter) in letters {
             data.keep_letter(place, letter);
         }
-        data.park(write.owner, &places, (write.parks, write.feed_parks));
+        data.park(&places, write.parks);
         let cleared = |kept: &OutboxEntry| {
             kept.origin == write.owner
                 && (write.cleared.contains(&kept.id) || write.claimed.contains(&kept.id))
@@ -1177,27 +1147,6 @@ impl DeadLetterStore for MemoryStore {
                 mark
             })
             .collect())
-    }
-
-    async fn feed_park_marks(&self, owner: &str) -> Result<Vec<FeedParkMark>, StoreError> {
-        let state = self.lock();
-        let kept: BTreeSet<LetterId> = (state.data.dead_letters.values())
-            .map(|kept| kept.id)
-            .collect();
-        let mut marks: BTreeMap<&str, FeedParkMark> = BTreeMap::new();
-        let parking = (state.data.feed_parks.iter())
-            .filter(|(id, parked)| parked.owner == owner && kept.contains(id));
-        // By id, ascending: a mark's positions are its first letter's.
-        for (id, parked) in parking {
-            let mark = marks.entry(&parked.feed).or_insert_with(|| FeedParkMark {
-                feed: parked.feed.clone(),
-                held: parked.held.clone(),
-                past: parked.past.clone(),
-                letters: Vec::new(),
-            });
-            mark.letters.push(*id);
-        }
-        Ok(marks.into_values().collect())
     }
 }
 

@@ -350,9 +350,6 @@ enum Bug {
     IdsArePositions,
     /// A write's parks are dropped: its letters kept, parking nothing.
     ParkDropped,
-    /// A write's feed parks are dropped: its letters kept, parking no
-    /// feed.
-    FeedParkDropped,
     /// A write's claims are cleared as its clears are, the write landing
     /// whether or not they were pending.
     ClaimUnchecked,
@@ -613,7 +610,6 @@ struct Bent<'a> {
     claimed: Vec<angzarr_ports::Uuid>,
     letters: Vec<DeadLetter>,
     parks: Vec<angzarr_ports::Park<'a>>,
-    feed_parks: Vec<angzarr_ports::FeedPark<'a>>,
     snapshot: Option<&'a Snapshot>,
     reactor_state: Option<StateWrite<'a>>,
 }
@@ -635,7 +631,6 @@ impl Bent<'_> {
             claimed: &self.claimed,
             dead_letters: &self.letters,
             parks: &self.parks,
-            feed_parks: &self.feed_parks,
             reactor_state: self.reactor_state,
         }
     }
@@ -1221,11 +1216,6 @@ impl EventStore for Broken {
             true => Vec::new(),
             false => write.parks.to_vec(),
         };
-        let feed_parks =
-            match self.is(Bug::FeedParkDropped) || letters.len() != write.dead_letters.len() {
-                true => Vec::new(),
-                false => write.feed_parks.to_vec(),
-            };
         let (outbox, letters) = match self.bug {
             Bug::ForeignRowsTaken => (
                 (outbox.into_iter()).filter(|e| e.origin == owner).collect(),
@@ -1246,7 +1236,6 @@ impl EventStore for Broken {
             claimed,
             letters,
             parks,
-            feed_parks,
             snapshot: self.bent_snapshot(&write).await?,
             reactor_state: self.bent_state(&write).await?,
         };
@@ -2034,13 +2023,6 @@ impl DeadLetterStore for Broken {
 
     async fn park_marks(&self, owner: &str) -> Result<Vec<angzarr_ports::ParkMark>, StoreError> {
         self.inner.park_marks(owner).await
-    }
-
-    async fn feed_park_marks(
-        &self,
-        owner: &str,
-    ) -> Result<Vec<angzarr_ports::FeedParkMark>, StoreError> {
-        self.inner.feed_park_marks(owner).await
     }
 
     async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
@@ -3574,8 +3556,6 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
         a_park_lands_its_letter_in_its_owners_mark_with_its_write,
         a_removal_takes_its_letter_out_of_its_mark,
-        a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
-        a_removal_takes_its_letter_out_of_its_feed_mark,
         an_import_keeps_each_letters_id_and_new_ids_are_above_them,
     );
 }
@@ -4432,16 +4412,6 @@ fn the_letter_id_and_park_checks_catch_their_bugs() {
         a_removal_takes_its_letter_out_of_its_mark,
         broken,
         ParkDropped,
-    );
-    catches!(
-        a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
-        broken,
-        FeedParkDropped,
-    );
-    catches!(
-        a_removal_takes_its_letter_out_of_its_feed_mark,
-        broken,
-        FeedParkDropped,
     );
     catches!(
         a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
