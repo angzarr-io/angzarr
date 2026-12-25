@@ -273,6 +273,28 @@ fn a_down_upcaster_fails_the_read_unavailable_with_its_key() {
     assert_eq!(coded.args["aggregate"], "player");
 }
 
+/// Why (ruling 442): events that are at hand are answered as a read answers them,
+/// upcast and cut within the limits, and the store is asked for none: a follower
+/// told of a commit would else be sent other events than one that reads it.
+#[test]
+fn events_at_hand_are_answered_as_a_read_answers_them() {
+    let handle = player(5);
+    let all = query(cover("player", 1), Select::All);
+    let stored = block_on(reads_over(&handle).event_book(&all))
+        .unwrap()
+        .pages;
+    let upcast = |handle| {
+        reads_over(handle)
+            .with_upcast(Upcaster::new(false))
+            .with_limits(pages_per_book(2))
+    };
+    let read = block_on(upcast(&handle).events(&all)).unwrap();
+    let empty = Handle::new();
+    let (reads, stream) = (upcast(&empty), cover("player", 1));
+    let written = reads.written(&stream, stored, 5);
+    assert_eq!(block_on(written).unwrap(), read);
+}
+
 /// No page, no request: an absent stream asks the upcaster nothing, so a
 /// down one does not fail it.
 #[test]

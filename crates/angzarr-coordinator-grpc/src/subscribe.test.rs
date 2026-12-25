@@ -165,7 +165,7 @@ fn every_order() -> SubscribeRequest {
     }
 }
 
-/// A commit that wrote `written` on `stream`.
+/// A commit that wrote `written` on `stream`, its events dropped on the way.
 fn wrote(stream: Cover, written: std::ops::Range<u64>) -> Touched {
     Touched {
         stream,
@@ -348,6 +348,21 @@ impl Queries for Paged {
 impl Follows for Paged {
     fn follow(&self) -> Follower {
         self.commits.follow()
+    }
+
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        let written = EventBook {
+            cover: Some(stream.clone()),
+            pages,
+            next_sequence: Some(Sequence::at(head)),
+            ..EventBook::default()
+        };
+        Box::pin(async move { Ok(vec![written]) })
     }
 }
 
@@ -582,6 +597,33 @@ async fn what_commits_while_a_subscriber_is_busy_is_sent_whole_and_once() {
     let (books, _) = subscriber.takes_all();
     let sent: Vec<u64> = books.iter().flat_map(sequences).collect();
     assert_eq!(sent, [3, 4, 5, 6, 7, 8]);
+}
+
+/// Why (ruling 442): events that the store had no room for are missing among those
+/// it told of. They alone are read, and what is sent is whole and in order: a
+/// subscriber skips no event and is sent none twice.
+#[tokio::test]
+async fn the_events_dropped_on_the_way_are_read_and_no_others() {
+    let mut commit = wrote(order(1), 2..9);
+    for kept in [3..5, 7..8] {
+        let kept = book(&kept.collect::<Vec<_>>());
+        commit
+            .pages
+            .extend(Touched::wrote(order(1), &kept.pages).pages);
+    }
+    let reads = Paged::new(vec![(order(1), 12)]);
+    let mut subscriber = subscribed(reads, angzarr_coordinator::Trusted, every_order()).await;
+    subscriber.commits.wrote(&[commit]);
+    let mut sent = Vec::new();
+    loop {
+        run_until_it_waits(&mut subscriber.task);
+        match taken(&mut subscriber.stream) {
+            Some(book) => sent.push(sequences(&book)),
+            None => break,
+        }
+    }
+    assert_eq!(sent, [vec![2], vec![3, 4], vec![5, 6], vec![7], vec![8]]);
+    assert_eq!(subscriber.books(), 3, "2, then 5 and 6, then 8");
 }
 
 /// Why: a letter's release tells of its stream again, for the handlers of the

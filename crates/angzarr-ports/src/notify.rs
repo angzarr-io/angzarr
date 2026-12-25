@@ -48,7 +48,8 @@ const KEPT: usize = 1 << 20;
 ///
 /// `pages` are the events written, in order, each shared by whoever is told.
 /// One that is not among them, written `from` to `head` all the same, was
-/// dropped on the way, and is read from the store.
+/// dropped on the way, for want of room or because a purge deleted it, and is
+/// read from the store.
 ///
 /// A follower with a place of its own on the stream reads from there to the
 /// first of these; one that keeps none reads what is missing of them.
@@ -144,6 +145,12 @@ impl Following {
             let written = behind.written.clone();
             behind.written = written.start.min(*from)..written.end.max(*head);
             for page in pages {
+                if page.is_tombstone() {
+                    // What it deleted is told of to nobody any more.
+                    let after = behind.pages.split_off(&page.plain_sequence());
+                    let deleted = std::mem::replace(&mut behind.pages, after);
+                    self.kept -= deleted.values().map(|page| page.size()).sum::<usize>();
+                }
                 let size = page.size();
                 if self.kept + size <= KEPT {
                     self.kept += size;

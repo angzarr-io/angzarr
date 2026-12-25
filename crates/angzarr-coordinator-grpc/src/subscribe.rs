@@ -2,10 +2,11 @@
 //! every stream of one aggregate (`AggregateFrom`, decision 14.128) through the
 //! gate as a subscribe read. A subscription is sent what the store's commits
 //! write once it is open, and nothing older: the store tells of each commit's
-//! streams and of the events it wrote there
-//! (`angzarr_ports::CommitNotify::follow`), and those are read through the
-//! GetEvents read path, a window at a time, into the subscriber's buffer. It
-//! keeps nothing of where its subscriber is. The crate's header has the
+//! streams, with the events it wrote there
+//! (`angzarr_ports::CommitNotify::follow`), and those are sent, a window at a
+//! time, into the subscriber's buffer, through the upcaster and the limits that
+//! GetEvents answers by. Only the events that the store dropped on the way are
+//! read. It keeps nothing of where its subscriber is. The crate's header has the
 //! behaviour.
 
 use std::convert::Infallible;
@@ -17,9 +18,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
-use angzarr_ports::{CommitNotify, Follower, MaybeSend, MaybeSync, Time, Touched};
+use angzarr_ports::{
+    BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Opaque, Time, Touched,
+};
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EventBook, Sequence};
+use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, subscribe_response, AggregateFrom, Connected, DistributedReason,
@@ -41,6 +44,16 @@ pub trait Follows: Queries {
     /// The streams the store's commits write, from this call on. Only the
     /// commits of this process are told of.
     fn follow(&self) -> Follower;
+
+    /// The books of `pages`, events that a commit wrote to `stream`, whose head
+    /// is then `head`: as [`Queries::events`] answers them, with no read of the
+    /// store.
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>>;
 }
 
 impl<S> Follows for ServedReads<S>
@@ -49,6 +62,15 @@ where
 {
     fn follow(&self) -> Follower {
         self.reads().store().follow()
+    }
+
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        Box::pin(self.reads().written(stream, pages, head))
     }
 }
 
@@ -108,11 +130,12 @@ pub(crate) fn followed_cover(cover: Option<Cover>) -> Result<Cover, Invalid> {
     Ok(cover)
 }
 
-/// How many sequences of one stream a subscription reads at a time: one
+/// How many sequences of one stream a subscription reads or sends at a time: one
 /// book under the reads engine's default limits. A subscription holds for
-/// its subscriber the books in its buffer and at most one such read not
+/// its subscriber the books in its buffer and at most one such book not
 /// yet handed on, however much a commit wrote (queries-and-subscriptions.md
-/// §5: a bounded number of books unsent for each subscriber).
+/// §5: a bounded number of books unsent for each subscriber), beside the events
+/// that the store told it of, which a limit of bytes bounds.
 pub(crate) const WINDOW: u64 = angzarr_reads::Limits::DEFAULT.max_pages as u64;
 
 /// What a subscription is sent the commits of: one stream, or every stream of
@@ -147,6 +170,19 @@ impl Target {
             Target::Aggregate(_) => &[],
         }
     }
+}
+
+/// The events that `told` carries from the sequence `from` on, each following the
+/// one before it, up to `limit`, as the wire has them. One that has no bytes of
+/// its own ends them: it is read.
+fn carried(told: &Touched, from: u64, limit: u64) -> Vec<EventPage> {
+    let ahead = told
+        .pages
+        .partition_point(|page| page.plain_sequence() < from);
+    let run = (from..limit).zip(&told.pages[ahead..]);
+    let run = run.take_while(|(next, page)| page.plain_sequence() == *next);
+    run.map_while(|(_, page)| page.encoded(&Opaque).ok())
+        .collect()
 }
 
 /// The read of `stream`'s events in `span`.
@@ -270,21 +306,20 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
         }
     }
 
-    /// The events `told` says were written to its stream, a [`WINDOW`] read and
-    /// sent at a time, the next read made only once the last is in the
+    /// The events `told` says were written to its stream, a [`WINDOW`] of them
+    /// sent at a time, the next taken up only once the last is in the
     /// subscriber's buffer: one that takes nothing holds the subscription at one
     /// read.
     ///
-    /// A read shows what was committed at any moment up to it, and a book read
-    /// can wait long for room. So the caller is judged again before each is
+    /// A read shows what was committed at any moment up to it, and a book can
+    /// wait long for room. So the caller is judged again before each is
     /// sent, once there is room for it. Of a stream it may not have then, it is
     /// sent no more.
     async fn deliver(&self, target: &Target, told: Touched) -> Result<(), Ending> {
         let stream = &told.stream;
         let mut from = told.from;
         while from < told.head && self.may_have(target, stream)? {
-            let to = from.saturating_add(WINDOW).min(told.head);
-            let books = match self.reads.events(&read_of(stream, from..to)).await {
+            let (to, books) = match self.next(&told, from).await {
                 Err(ReadError::Upcast(_)) => {
                     let untold = unreadable(stream, told.head);
                     return self.send(target, stream, untold).await.map(drop);
@@ -299,6 +334,24 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
             from = to;
         }
         Ok(())
+    }
+
+    /// The books of the events `told` of that come next, from `from` on, at most
+    /// a [`WINDOW`], and where they end: those it carries, or the ones missing
+    /// before the next that it carries, read.
+    async fn next(&self, told: &Touched, from: u64) -> Result<(u64, Vec<EventBook>), ReadError> {
+        let (stream, limit) = (&told.stream, from.saturating_add(WINDOW).min(told.head));
+        let pages = carried(told, from, limit);
+        if !pages.is_empty() {
+            let to = from + pages.len() as u64;
+            let books = self.reads.written(stream, pages, told.head).await?;
+            return Ok((to, books));
+        }
+        let mut sequences = told.pages.iter().map(|page| page.plain_sequence());
+        let next = sequences.find(|sequence| *sequence > from);
+        let to = next.map_or(limit, |next| next.min(limit));
+        let books = self.reads.events(&read_of(stream, from..to)).await?;
+        Ok((to, books))
     }
 
     /// `book`, of `stream`, sent if the caller may have it now; whether it may.

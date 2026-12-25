@@ -29,16 +29,16 @@
 //!   every stream of one aggregate (`AggregateFrom`), served by
 //!   [`Server::add_event_stream`] for a read half that [`Follows`].
 //!   - **It is live only.** A subscriber is told first that it is connected,
-//!     then sent what commits once its call is answered, and nothing older: connecting asks the store for nothing,
-//!     and no request names a place to begin at. History is `GetEvents`'. A
+//!     then sent what commits once its call is answered, and nothing older:
+//!     connecting asks the store for nothing, and no request names a place to begin at. History is `GetEvents`'. A
 //!     subscriber that was away finds a stream's events past its own position
 //!     when that stream is next written, and reads what it missed of it; one
 //!     never written again, a purge missed among them, is management's
 //!     backfill's to bring.
-//!   - The store tells of each commit which streams it wrote and which events
-//!     (`angzarr_ports::CommitNotify::follow`); each subscription reads those
-//!     alone, through the GetEvents read path, and sends them under their
-//!     stream's cover. A commit of another process is not told of: the
+//!   - The store tells of each commit which streams it wrote, with the events
+//!     (`angzarr_ports::CommitNotify::follow`); each subscription sends those
+//!     alone under their stream's cover, upcast and cut as GetEvents answers
+//!     them, and reads only those that the store dropped on the way. A commit of another process is not told of: the
 //!     store is served by the process that writes it.
 //!   - An event that cannot be upcast is told of without it: a book of its
 //!     stream's cover and `next_sequence`, with no pages. The subscriber's own
@@ -58,9 +58,9 @@
 //!   - Each subscriber's server-side buffer holds at most [`Follow::buffer`]
 //!     books, bounded in number and not in size (one is up to 3 MiB, or a
 //!     single larger event), beside one read of up to 1000 events; when it is
-//!     full the subscription reads no further until the subscriber takes one
+//!     full the subscription goes no further until the subscriber takes one
 //!     (backpressure; what the store tells meanwhile is one entry for each
-//!     stream written, however many commits). A buffer that stays full for
+//!     stream written, however many commits, and its events up to a limit). A buffer that stays full for
 //!     [`Follow::patience`] drops the subscriber: its stream ends
 //!     RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW` after the
 //!     books it holds (C-0956; EventStoreDB drops a slow subscriber the same

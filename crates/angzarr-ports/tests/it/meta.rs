@@ -2645,6 +2645,11 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
     catches!(a_purge_is_handed_over, broken, HandsOverNothing);
     #[cfg(feature = "purge")]
     catches!(
+        a_purges_tombstone_is_handed_as_it_is_stored,
+        broken,
+        HandsOverNothing
+    );
+    catches!(
         what_a_follower_is_handed_is_what_is_stored,
         broken,
         HandsOverBareEvents

@@ -426,3 +426,21 @@ fn a_follower_that_left_is_kept_by_nobody() {
     signal.wrote(&[touched(1, 1)]);
     assert_eq!(counting.0.load(Ordering::SeqCst), 0, "nobody to wake");
 }
+
+/// Why: a purge deletes. An event that waits for a follower who has not taken it
+/// yet is among what it deletes: handed on all the same, it would be sent out
+/// after it was forgotten. The tombstone stands for it, and it leaves its room.
+#[test]
+fn a_tombstone_takes_the_events_told_of_before_it() {
+    let signal = CommitSignal::new();
+    let mut follower = signal.follow();
+    let large = KEPT / 2;
+    signal.wrote(&[Touched::wrote(stream(1), &[event(3, large)])]);
+    let tombstone = crate::tombstone::page(4, Default::default());
+    signal.wrote(&[Touched::wrote(stream(1), &[tombstone])]);
+    signal.wrote(&[Touched::wrote(stream(1), &[event(5, large)])]);
+    assert_eq!(
+        taken(&mut follower),
+        Some(vec![(stream(1), 3..6, vec![4, 5])])
+    );
+}

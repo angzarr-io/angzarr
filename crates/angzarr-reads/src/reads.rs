@@ -77,6 +77,22 @@ impl<S: ReadPorts> Reads<S> {
         Ok(self.books(self.stream(query).await?))
     }
 
+    /// The books of `pages`, events that a commit wrote to `stream`, whose head
+    /// is then `head`: as [`events`](Self::events) answers them, with no read of
+    /// the store.
+    pub async fn written(
+        &self,
+        stream: &Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> Result<Vec<EventBook>, ReadError> {
+        Ok(self.books(Stream {
+            pages: self.upcast(&stream.aggregate, pages).await?,
+            cover: stream.clone(),
+            next_sequence: head,
+        }))
+    }
+
     /// GetEventBook: the one book `query` selects. A read that needs more
     /// than one book is RESOURCE_EXHAUSTED (a unary answer cannot chunk).
     pub async fn event_book(&self, query: &Query) -> Result<EventBook, ReadError> {
@@ -175,7 +191,8 @@ impl<S: ReadPorts> Reads<S> {
     }
 }
 
-/// One stream as read: its pages as selected and upcast, and its head.
+/// One stream as read, or as written: its pages as selected and upcast, and its
+/// head.
 struct Stream {
     cover: Cover,
     pages: Vec<EventPage>,

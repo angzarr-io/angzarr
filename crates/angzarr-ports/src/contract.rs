@@ -114,7 +114,7 @@ use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
-use crate::notify::{CommitNotify, Follower};
+use crate::notify::{CommitNotify, Follower, Touched};
 use crate::page::Page;
 use crate::runtime_store::Suspended;
 use crate::store::Purge;
@@ -2693,20 +2693,25 @@ where
 
 // -------------------------------------------------------- follow (opt-in)
 
-/// Require `follower` to have exactly the streams of `want` to take now,
-/// each once, from the first event written to its head, with every event of
-/// it, in any order; none to
-/// take if `want` is empty. Polled once (no runtime needed): a call that answered has told it.
-fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, Range<u64>)], what: &str) {
+/// What `follower` has to take now, of `what`. Polled once (no runtime needed):
+/// a call that answered has told it.
+fn handed(follower: &mut Follower, what: &str) -> Vec<Touched> {
     use std::task::{Context, Poll, Waker};
     let mut next = std::pin::pin!(follower.next());
-    let handed = match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(handed) => {
             assert!(!handed.is_empty(), "{what}: woken with no stream");
             handed
         }
         Poll::Pending => Vec::new(),
-    };
+    }
+}
+
+/// Require `follower` to have exactly the streams of `want` to take now, each
+/// once, from the first event written to its head, with every event of it, in
+/// any order; none to take if `want` is empty.
+fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, Range<u64>)], what: &str) {
+    let handed = handed(follower, what);
     let sequences = |pages: &[Arc<Page>]| -> Vec<u64> {
         pages.iter().map(|page| page.plain_sequence()).collect()
     };
@@ -2724,29 +2729,33 @@ fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, Range<u64>)], 
     assert!(same, "{what}: handed {handed:?}, not {want:?}");
 }
 
+/// The next that `follower` is handed is the events of `s` that `store` has, as
+/// they are stored: `what` was.
+async fn assert_handed_as_stored<S: Store>(
+    follower: &mut Follower,
+    (store, s): (&S, StreamRef<'_>),
+    what: &str,
+) {
+    let told = handed(follower, what);
+    let pages = told.iter().flat_map(|told| &told.pages);
+    let handed = pages.map(|page| page.encoded(&crate::Opaque).expect("its own bytes"));
+    let handed: Vec<EventPage> = handed.collect();
+    assert_eq!(handed, pages_read(store, s).await, "{what}");
+}
+
 /// Why (BUS-FEED-004, ruling 442): a handler is given the event that its commit
 /// brought, never the store's own copy of it. One that differs, in its bytes or
-/// its metadata, would have a handler do now what a replay does not; and a
-/// purge's tombstone that is not the one stored is no delete.
+/// its metadata, would have a handler do now what a replay does not.
 pub async fn what_a_follower_is_handed_is_what_is_stored<S>(store: S)
 where
-    S: Store + CommitNotify + Purge,
+    S: Store + CommitNotify,
 {
     let s = main_stream("account", 1);
     let mut follower = store.follow();
-    let mut handed = async || -> Vec<EventPage> {
-        let told = follower.next().await;
-        let pages = told.iter().flat_map(|told| &told.pages);
-        pages
-            .map(|page| page.encoded(&crate::Opaque).expect("its own bytes"))
-            .collect()
-    };
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    assert_eq!(handed().await, pages_read(&store, s).await, "a commit's");
-    store.purge(s, 2, &deleting()).await.unwrap();
-    assert_eq!(handed().await, pages_read(&store, s).await, "a purge's");
+    assert_handed_as_stored(&mut follower, (&store, s), "a commit").await;
 }
 
 /// Why: a follower attaches, reads what is stored, then waits. A commit
@@ -2843,6 +2852,19 @@ where
     );
     assert_eq!(store.purge(main, 3, &deleting()).await, Ok(0));
     assert_handed(&mut follower, &[], "a purge that deleted no event");
+}
+
+/// Why (ruling 442): a purge's tombstone that is not the one stored is no delete
+/// to the handler it comes to.
+pub async fn a_purges_tombstone_is_handed_as_it_is_stored<S>(store: S)
+where
+    S: Store + CommitNotify + Purge,
+{
+    let s = main_stream("account", 1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    let mut follower = store.follow();
+    store.purge(s, 1, &deleting()).await.unwrap();
+    assert_handed_as_stored(&mut follower, (&store, s), "a purge").await;
 }
 
 /// Why (ruling 423, C-1477): nothing tries a failed event by itself. Were its
@@ -4998,6 +5020,7 @@ macro_rules! store_contract {
     (follow, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_follower_misses_no_commit_after_it_attached,
+            what_a_follower_is_handed_is_what_is_stored,
             a_slow_follower_costs_one_entry_for_each_stream_behind,
             a_refused_write_is_handed_to_nobody,
             a_position_saved_is_handed_to_nobody,
@@ -5006,7 +5029,7 @@ macro_rules! store_contract {
     (follow_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_purge_is_handed_over,
-            what_a_follower_is_handed_is_what_is_stored,
+            a_purges_tombstone_is_handed_as_it_is_stored,
         );
     };
     (follow_letters, $(#[$t:meta])+, $f:expr) => {

@@ -104,6 +104,15 @@ impl<R: Follows> Follows for Failing<R> {
     fn follow(&self) -> Follower {
         self.reads.follow()
     }
+
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        self.reads.written(stream, pages, head)
+    }
 }
 
 /// What a read half was asked: each stream read, in order, and how many
@@ -156,6 +165,15 @@ impl<R: Follows> Follows for Recorded<R> {
     fn follow(&self) -> Follower {
         self.reads.follow()
     }
+
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        self.reads.written(stream, pages, head)
+    }
 }
 
 /// A read half told of commits by the test's own signal, never the store's:
@@ -189,6 +207,15 @@ impl<R: Queries> Queries for Signalled<R> {
 impl<R: Follows> Follows for Signalled<R> {
     fn follow(&self) -> Follower {
         self.signal.upgrade().unwrap_or_default().follow()
+    }
+
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        self.reads.written(stream, pages, head)
     }
 }
 
@@ -688,8 +715,9 @@ async fn an_unknown_credential_cannot_subscribe() {
     assert_eq!(status.code(), Code::Unauthenticated);
 }
 
-/// A read half whose reads wait at a door, the first `free` of them aside: the
-/// test does what it will between the asking and the read.
+/// A read half whose books wait at a door, read or as they were written, the
+/// first `free` of them aside: the test does what it will between the asking and
+/// the answer.
 struct Doored<R> {
     reads: R,
     free: AtomicUsize,
@@ -698,7 +726,7 @@ struct Doored<R> {
 
 #[derive(Clone)]
 struct Door {
-    /// One for each read that has come to it.
+    /// One for each that has come to it.
     come: Arc<Semaphore>,
     /// One for each it lets through.
     open: Arc<Semaphore>,
@@ -707,6 +735,17 @@ struct Door {
 impl<R: Served> Served for Doored<R> {
     fn exposure(&self) -> &Exposure {
         self.reads.exposure()
+    }
+}
+
+impl<R> Doored<R> {
+    /// The door passed, or one of the free gone through.
+    async fn passes(&self) {
+        let (order, one_less) = (Ordering::SeqCst, |free: usize| free.checked_sub(1));
+        if self.free.fetch_update(order, order, one_less).is_err() {
+            self.door.come.add_permits(1);
+            self.door.open.acquire().await.unwrap().forget();
+        }
     }
 }
 
@@ -720,11 +759,7 @@ impl<R: Queries> Queries for Doored<R> {
 
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         Box::pin(async move {
-            let (order, one_less) = (Ordering::SeqCst, |free: usize| free.checked_sub(1));
-            if self.free.fetch_update(order, order, one_less).is_err() {
-                self.door.come.add_permits(1);
-                self.door.open.acquire().await.unwrap().forget();
-            }
+            self.passes().await;
             self.reads.events(query).await
         })
     }
@@ -734,9 +769,21 @@ impl<R: Follows> Follows for Doored<R> {
     fn follow(&self) -> Follower {
         self.reads.follow()
     }
+
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        Box::pin(async move {
+            self.passes().await;
+            self.reads.written(stream, pages, head).await
+        })
+    }
 }
 
-/// The counter served, its reads after the first `free` at a door.
+/// The counter served, its books after the first `free` at a door.
 async fn serve_doored(name: &str, free: usize) -> (Following, Door) {
     let door = Door {
         come: Arc::new(Semaphore::new(0)),
@@ -1093,7 +1140,8 @@ async fn a_read_that_fails_live_ends_the_stream_with_its_status() {
     served.write(1, 1, "read").await;
     assert_eq!(sequences(&mut books, 1).await, vec![0]);
     failing.store(true, Ordering::SeqCst);
-    served.write(1, 1, "unread").await;
+    // Too large to be told of: it is to be read.
+    served.write(1, 1, &"x".repeat(1 << 20)).await;
     let status = ended_with(&mut books).await;
     assert_ne!(status.code(), Code::Ok);
     let ended = tokio::time::timeout(PATIENCE, books.message()).await;
@@ -1101,6 +1149,12 @@ async fn a_read_that_fails_live_ends_the_stream_with_its_status() {
         matches!(ended, Ok(Ok(None))),
         "and nothing after: {ended:?}"
     );
+}
+
+/// What the upcaster can make nothing of.
+fn untranslated<T: Send + 'static>() -> BoxFuture<'static, Result<T, ReadError>> {
+    let failure = CodedError::new(WireCode::Internal, "application-no-upcaster", []);
+    Box::pin(async move { Err(ReadError::Upcast(failure)) })
 }
 
 /// A read half whose upcaster can make nothing of stream 1's events.
@@ -1122,8 +1176,7 @@ impl<R: Queries> Queries for Untranslatable<R> {
 
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         if query.cover == cover(1) {
-            let failure = CodedError::new(WireCode::Internal, "application-no-upcaster", []);
-            return Box::pin(async move { Err(ReadError::Upcast(failure)) });
+            return untranslated();
         }
         self.0.events(query)
     }
@@ -1132,6 +1185,18 @@ impl<R: Queries> Queries for Untranslatable<R> {
 impl<R: Follows> Follows for Untranslatable<R> {
     fn follow(&self) -> Follower {
         self.0.follow()
+    }
+
+    fn written<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: Vec<EventPage>,
+        head: u64,
+    ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        if *stream == cover(1) {
+            return untranslated();
+        }
+        self.0.written(stream, pages, head)
     }
 }
 
