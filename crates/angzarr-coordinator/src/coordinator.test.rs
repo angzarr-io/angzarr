@@ -212,7 +212,7 @@ fn a_request_naming_a_mix_of_owned_and_unowned_covers_is_refused_never_partially
     // A principal that may read, owning roots 1 and 2 only.
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     let mixed: Vec<Cover> = vec![cover("table", 1), cover("table", 3), cover("table", 2)];
-    let result = session.authorize_streams(ReadOp::Correlated, &mixed);
+    let result = session.authorize_streams(ReadOp::Events, &mixed);
     assert_eq!(
         result,
         Err(Denied::NotOwner {
@@ -223,7 +223,7 @@ fn a_request_naming_a_mix_of_owned_and_unowned_covers_is_refused_never_partially
     assert_eq!(sink.reasons(), ["not_owner"]);
     // And the owned ones alone are fine: the refusal was the third stream's.
     assert_eq!(
-        session.authorize_streams(ReadOp::Correlated, &[cover("table", 1), cover("table", 2)]),
+        session.authorize_streams(ReadOp::Events, &[cover("table", 1), cover("table", 2)]),
         Ok(())
     );
 }

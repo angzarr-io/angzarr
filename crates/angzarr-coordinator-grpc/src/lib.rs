@@ -90,8 +90,8 @@
 //!   takes liveness down last; [`Running::health`] lets the composition set
 //!   any other name's status while it runs.
 //! - [`RuntimeReadiness`]: `ReadinessAdminService`'s `GetRuntimeReadiness`
-//!   and `WatchRuntimeReadiness` over the same conditions, for the host to
-//!   add as a service; a component's readiness is UNIMPLEMENTED there. [`Server::bind`] gives a
+//!   over the same conditions, for the host to add as a service; a
+//!   component's readiness and the watches are UNIMPLEMENTED there. [`Server::bind`] gives a
 //!   [`Running`] server, its [`Bound`] endpoints reported, stopped by
 //!   [`Running::shutdown`] (graceful, unbounded), by
 //!   [`Running::shutdown_within`] (graceful for a grace, then every

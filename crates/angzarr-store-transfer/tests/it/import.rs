@@ -1,12 +1,10 @@
-//! The import half: a file read, stepped to the current version, held to
-//! its end, decoded and landed into an empty store, or refused with
-//! nothing landed; `check` as a dry run, `upgrade` as the one write-back.
+//! The import half: a file read, held to its end, decoded and landed into
+//! an empty store, or refused with nothing landed; `check` as a dry run.
 
 use std::io::Write as _;
 
 use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
 use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
-use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
 use angzarr_ports::angzarr_proto::v1::{
     AngzarrDeadLetter, Cover, Diagnostic, EventMeta, EventPage, FactOrigin, FactPage,
@@ -17,18 +15,16 @@ use angzarr_ports::contract::put_snapshot;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
-    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park, Position,
+    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park,
     PositionKey, PositionStore, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, StoreError,
     StreamRef, Suspension, Uuid, Waiting, Write, NO_ORIGIN,
 };
-use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{
-    check, descriptor_pool, export, import, upgrade, DescriptorPool, ImportError, SCHEMA_VERSION,
+    check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
 };
 use prost::Message;
 use prost_types::Timestamp;
 use serde_json::{json, Value};
-use tidemark::MigrateError;
 
 fn uuid(n: u8) -> Uuid {
     Uuid::from_bytes([n; 16])
@@ -160,13 +156,9 @@ async fn empty(store: &MemoryStore) -> bool {
 async fn an_export_imports_and_exports_back_to_its_own_bytes() {
     let original = exported(&source().await).await;
     let target = MemoryStore::new();
-    let report = import(&target, &pool(), original.as_slice()).await.unwrap();
+    let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
     assert_eq!(
-        (report.from, report.to, report.applied.as_slice()),
-        (SCHEMA_VERSION, SCHEMA_VERSION, &[][..])
-    );
-    assert_eq!(
-        report.imported,
+        imported,
         Imported {
             streams: 1,
             pages: 3,
@@ -177,7 +169,6 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
             suspensions: 0,
         }
     );
-    assert_eq!(report.left_out, []);
     assert_eq!(
         target.read(stream(), 0, None).await.unwrap().pages,
         [page(0), page(1), page(2)]
@@ -209,146 +200,36 @@ async fn a_file_whose_reactors_states_differ_from_its_end_is_refused() {
     );
 }
 
-/// WHY: a file already exported at version 6 is somebody's store: it holds
-/// no reactor's state, and must still land, whole, in this build.
+/// WHY: no build carries a file across versions (ruling 415). One written
+/// at another version, older or newer, or by a build that wrote none, is
+/// refused naming both versions before any record is parsed, lands nothing,
+/// and tells its reader the one thing that helps, a fresh store.
 #[tokio::test]
-async fn a_version_6_file_imports_with_no_reactors_state() {
-    let whole = before_reactors_states(6, lines(&exported(&source().await).await));
-    let target = MemoryStore::new();
-    let report = import(&target, &pool(), file(&whole).as_slice())
-        .await
-        .unwrap();
-    assert_eq!((report.from, report.applied.as_slice()), (6, &[6, 7][..]));
-    let landed = report.imported;
-    assert_eq!(
-        (landed.pages, landed.snapshots, landed.positions),
-        (3, 1, 1)
-    );
-    assert_eq!((landed.reactor_states, landed.dead_letters), (0, 1));
-}
-
-/// `lines`, a current file, as a file of `version` (6 or below) spells it:
-/// its header's version, and no reactor's state, held or counted.
-fn before_reactors_states(version: u32, mut lines: Vec<Value>) -> Vec<Value> {
-    lines[0]["header"]["schema_version"] = json!(version);
-    lines.retain(|line| line.get("reactorState").is_none());
-    let records = lines.len() - 2;
-    let end = &mut lines.last_mut().unwrap()["end"];
-    end["records"] = json!(records.to_string());
-    for stream in end["streams"].as_array_mut().unwrap() {
-        stream.as_object_mut().unwrap().remove("reactorStates");
-    }
-    lines
-}
-
-/// The version 1 file of a store at angzarr `82f01b8`: a page at 0 (no
-/// `sequence`), a fact-caused page, and a failed edition removal, which
-/// version 2 has no counterpart for.
-fn version_1() -> Vec<Value> {
-    let root = json!({"value": "AQEBAQEBAQEBAQEBAQEBAQ=="});
-    let cover = json!({"domain": "tasks", "root": root});
-    let event = |id: &str| json!({"@type": "/io.angzarr.v1.FactOrigin", "externalId": id});
-    vec![
-        json!({"header": {"format": "angzarr-store-jsonl", "formatVersion": 1,
-            "generation": "20261019", "store": "angzarr-store-sqlite", "ledger": [1, 2]}}),
-        json!({"page": {"cover": cover, "page": {"event": event("e0"),
-            "meta": {"rulesVersion": "r1"}}}}),
-        json!({"page": {"cover": cover, "page": {"event": event("e1"), "sequence": "1",
-            "meta": {"fact": {"commandId": {"value": "8PDw8PDw8PDw8PDw8PDw8A=="},
-                "origin": {"externalId": "pi_1"}}, "rulesVersion": "r1"}}}}),
-        json!({"deadLetter": {"cover": cover, "at": {"sequence": "1"},
-            "letter": {"failedEditionRemoval": cover, "sourceComponent": "c"}}}),
-        json!({"end": {"records": "3", "streams": [{"cover": cover, "pages": "2", "head": "2",
-            "positions": "0", "deadLetters": "1"}]}}),
-    ]
-}
-
-/// WHY: a store written at `82f01b8` must cross to this build with every
-/// row where it was; a letter with no counterpart is left out and named
-/// by its line, never a refusal (ruling of 2026-12-11).
-#[tokio::test]
-async fn a_version_1_file_imports_stepped_with_what_has_no_counterpart_left_out() {
-    let target = MemoryStore::new();
-    let report = import(&target, &pool(), file(&version_1()).as_slice())
-        .await
-        .unwrap();
-    assert_eq!(
-        (report.from, report.to, report.applied.as_slice()),
-        (1, SCHEMA_VERSION, &[1, 2, 3, 4, 5, 6, 7][..])
-    );
-    assert_eq!(
-        report.left_out,
-        [LeftOut {
-            line: 4,
-            why: Omission::EditionRemoval
-        }]
-    );
-    assert_eq!(report.imported.pages, 2);
-    assert_eq!(report.imported.dead_letters, 0);
-    let pages = target.read(stream(), 0, None).await.unwrap().pages;
-    assert_eq!(
-        pages[0].sequence,
-        Some(Sequence::at(0)),
-        "the omitted 0, made present"
-    );
-    let Some(Causation::Fact(cause)) = pages[1].meta.as_ref().and_then(|m| m.causation.clone())
-    else {
-        panic!("a fact cause: {:?}", pages[1].meta);
-    };
-    assert_eq!(
-        cause.fact_id,
-        Some(uuid(0xF0).into()),
-        "commandId became factId"
-    );
-}
-
-/// WHY: a header with no version is of the oldest version (the
-/// persisted-format rule): a version 1 file without its `generation`
-/// imports through every step.
-#[tokio::test]
-async fn a_file_whose_header_names_no_version_imports_as_version_1() {
-    let mut lines = version_1();
-    let header = lines[0]["header"].as_object_mut().unwrap();
-    header.remove("generation");
-    header.remove("formatVersion");
-    let report = check(file(&lines).as_slice(), &pool()).unwrap();
-    assert_eq!(
-        (report.from, report.applied.as_slice()),
-        (1, &[1, 2, 3, 4, 5, 6, 7][..])
-    );
-}
-
-/// WHY: read as version 1, a file that is no version 1 file is the
-/// version 1 decoder's to refuse, naming its line, never guessed at.
-#[tokio::test]
-async fn a_current_file_whose_header_names_no_version_is_refused_by_the_version_1_decoder() {
-    let mut lines = lines(&exported(&source().await).await);
-    lines[0]["header"]
-        .as_object_mut()
-        .unwrap()
-        .remove("schema_version");
-    let refused = check(file(&lines).as_slice(), &pool());
-    assert!(
-        matches!(refused, Err(ImportError::Unparsable { line: 2, .. })),
-        "{refused:?}"
-    );
-}
-
-/// WHY: a newer file is refused naming both versions before any record
-/// is parsed, never as a record this build cannot read.
-#[tokio::test]
-async fn a_newer_file_is_refused_naming_both_versions_before_any_record() {
-    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":9}}\n{\"garbage\":1}\n";
-    assert_eq!(
-        check(&newer[..], &pool()),
-        Err(ImportError::Migrate {
-            line: 1,
-            cause: MigrateError::TooNew {
-                found: 9,
+async fn a_file_of_another_version_is_refused_naming_both_and_a_fresh_store() {
+    for (said, found) in [
+        (r#""schema_version":7"#, "7"),
+        (r#""schema_version":9"#, "9"),
+        (r#""generation":"20261019""#, "null"),
+    ] {
+        let other = format!(
+            "{{\"header\":{{\"format\":\"angzarr-store-jsonl\",{said}}}}}\n{{\"garbage\":1}}\n"
+        );
+        let target = MemoryStore::new();
+        let refused = import(&target, &pool(), other.as_bytes()).await;
+        assert_eq!(
+            refused,
+            Err(ImportError::OtherVersion {
+                found: found.to_string(),
                 current: SCHEMA_VERSION
-            }
-        })
-    );
+            })
+        );
+        assert!(empty(&target).await, "nothing landed");
+    }
+    let (_, messages) = angzarr_store_transfer::EN_US;
+    let message = (messages.lines())
+        .find(|line| line.contains("import-other-version ="))
+        .expect("the refusal's message");
+    assert!(message.contains("start with a fresh store"), "{message}");
 }
 
 /// WHY: a partial file must never become a partial store: without its
@@ -415,61 +296,6 @@ async fn a_stream_with_a_hole_is_refused_by_the_dry_run() {
         ),
         "{refused:?}"
     );
-}
-
-/// WHY: an upgrade is the one write-back: the older file written at the
-/// current version, which then imports with no step to run; reading it
-/// changed nothing.
-#[tokio::test]
-async fn an_upgraded_file_is_current_and_reimports_with_no_step() {
-    let old = file(&version_1());
-    let before = old.clone();
-    let mut out = Vec::new();
-    let upgraded = upgrade(old.as_slice(), &pool(), &mut out).unwrap();
-    assert_eq!(
-        (upgraded.from, upgraded.applied.as_slice()),
-        (1, &[1, 2, 3, 4, 5, 6, 7][..])
-    );
-    assert_eq!(old, before, "the input is read, never written");
-    let header = &lines(&out)[0]["header"];
-    assert_eq!(header["schema_version"], json!(SCHEMA_VERSION));
-    assert_eq!(
-        header["store"],
-        json!("angzarr-store-sqlite"),
-        "the source, as it was"
-    );
-    let reloaded = check(out.as_slice(), &pool()).unwrap();
-    assert!(reloaded.applied.is_empty(), "{:?}", reloaded.applied);
-    let mut again = Vec::new();
-    upgrade(out.as_slice(), &pool(), &mut again).unwrap();
-    assert_eq!(again, out, "a current file upgrades to itself");
-}
-
-/// WHY: a version 3 file written before the spec held the tombstone
-/// names angzarr-ports' type; it is read as the spec's, so a purged
-/// stream exported then still crosses.
-#[tokio::test]
-async fn a_tombstone_of_the_ports_type_in_a_version_3_file_is_read_as_the_specs() {
-    let target = MemoryStore::new();
-    target
-        .import(&[ImportRow::Page {
-            stream: stream().to_cover(),
-            page: Box::new(angzarr_ports::tombstone::page(4)),
-        }])
-        .await
-        .unwrap();
-    let mut whole = lines(&exported(&target).await);
-    assert_eq!(
-        whole[1]["page"]["page"]["event"]["@type"],
-        json!("/io.angzarr.v1.StreamClosed")
-    );
-    whole = before_reactors_states(3, whole);
-    whole[1]["page"]["page"]["event"]["@type"] = json!("/angzarr.ports.v1.StreamClosed");
-    let loaded = check(file(&whole).as_slice(), &pool()).unwrap();
-    let ImportRow::Page { page, .. } = &loaded.rows[0] else {
-        panic!("a page: {:?}", loaded.rows);
-    };
-    assert!(angzarr_ports::tombstone::is(page), "{page:?}");
 }
 
 /// A store whose build and ledger a test chooses.
@@ -635,18 +461,20 @@ impl Migrations for Suspended {
     }
 }
 
-/// `source()`'s rows, and a suspension of one stream for one handler, one
-/// of its root in an edition, and one of a whole aggregate for every
-/// handler.
+/// `source()`'s rows, and a handler's suspensions: of one stream, of its
+/// root in an edition, and of a whole aggregate.
 async fn suspended_source() -> Suspended {
     let store = Suspended {
         inner: source().await,
         ..Suspended::default()
     };
     store.suspensions.lock().unwrap().extend([
-        Suspension::of_stream(StreamRef::main("tasks", uuid(1))).for_component("projector"),
-        Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(1))),
-        Suspension::of_aggregate("payments"),
+        Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
+        Suspension::of_stream(
+            StreamRef::in_edition("tasks", "what-if", uuid(1)),
+            "projector",
+        ),
+        Suspension::of_aggregate("payments", "projector"),
     ]);
     store
 }
@@ -654,9 +482,8 @@ async fn suspended_source() -> Suspended {
 /// WHY: decision 14.165: an export carries the suspensions and an import
 /// restores them, so a store moved keeps what suspended its handlers; the
 /// file says each by its aggregate, its stream's root (a UUID in proto3
-/// JSON) and edition, and its component, each absent where the suspension
-/// names none, and the
-/// store exports back to the same bytes.
+/// JSON) and edition, each absent where the suspension names none, and its
+/// component; and the store exports back to the same bytes.
 #[tokio::test]
 async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes() {
     let original = exported(&suspended_source().await).await;
@@ -684,8 +511,8 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
     );
     assert_eq!(
         records[8],
-        json!({"suspension": {"aggregate": "payments"}}),
-        "every root, every handler: neither named; in their order"
+        json!({"suspension": {"aggregate": "payments", "component": "projector"}}),
+        "every root: none named; in their order"
     );
     let named = &records[9]["suspension"];
     assert_eq!(named["aggregate"], json!("tasks"));
@@ -694,7 +521,7 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
     assert_eq!(named.get("edition"), None, "main is no edition");
     assert_eq!(
         records[10],
-        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if"}})
+        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if", "component": "projector"}})
     );
     assert_eq!(
         records[11]["end"]["records"],
@@ -702,15 +529,18 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
         "counted as records"
     );
     let target = Suspended::default();
-    let report = import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(report.imported.suspensions, 3);
-    assert_eq!(report.imported.streams, 1, "a suspension is no stream");
+    let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
+    assert_eq!(imported.suspensions, 3);
+    assert_eq!(imported.streams, 1, "a suspension is no stream");
     assert_eq!(
         *target.suspensions.lock().unwrap(),
         [
-            Suspension::of_aggregate("payments"),
-            Suspension::of_stream(StreamRef::main("tasks", uuid(1))).for_component("projector"),
-            Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(1))),
+            Suspension::of_aggregate("payments", "projector"),
+            Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
+            Suspension::of_stream(
+                StreamRef::in_edition("tasks", "what-if", uuid(1)),
+                "projector"
+            ),
         ]
     );
     assert_eq!(exported(&target).await, original);
@@ -755,38 +585,6 @@ async fn a_suspension_into_a_store_keeping_none_is_refused_and_lands_nothing() {
         }))
     );
     assert!(empty(&target).await);
-}
-
-/// WHY: a version 3 file holds no suspension and no letter id, and steps
-/// to the current version, so a store exported before suspensions and ids
-/// were carried still crosses whole.
-#[tokio::test]
-async fn a_version_3_file_imports_through_its_steps() {
-    let whole = written_at(3, lines(&exported(&source().await).await));
-    let target = MemoryStore::new();
-    let report = import(&target, &pool(), file(&whole).as_slice())
-        .await
-        .unwrap();
-    assert_eq!(
-        (report.from, report.to, report.applied.as_slice()),
-        (3, SCHEMA_VERSION, &[3, 4, 5, 6, 7][..])
-    );
-    assert_eq!(report.imported.pages, 3);
-    assert_eq!(report.imported.dead_letters, 1);
-}
-
-/// `lines`, a current file, as a file of `version` (4 or below) spells
-/// what this test holds: its header's version, and no letter's id or
-/// replays.
-fn written_at(version: u32, mut lines: Vec<Value>) -> Vec<Value> {
-    lines = before_reactors_states(version, lines);
-    for line in &mut lines {
-        if let Some(letter) = line.get_mut("deadLetter").and_then(Value::as_object_mut) {
-            letter.remove("id");
-            letter.remove("replays");
-        }
-    }
-    lines
 }
 
 fn at(seconds: i64) -> Timestamp {
@@ -929,8 +727,8 @@ async fn a_letters_id_and_replays_cross_with_the_store() {
     );
     assert!(letters[1].get("replays").is_none(), "none: absent");
     let target = MemoryStore::new();
-    let report = import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(report.imported.dead_letters, 2);
+    let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
+    assert_eq!(imported.dead_letters, 2);
     for letter in &before {
         assert_eq!(
             target.kept_letter(letter.id).await,
@@ -1074,81 +872,6 @@ async fn what_a_handler_waits_on_crosses_with_its_position() {
     assert_eq!(exported(&target).await, original);
 }
 
-/// WHY: a file written before positions said what their handlers wait on
-/// says a stream is parked by its letters alone. Landed as it is, the
-/// stream would be lost when the last of them went; the step marks each, as
-/// an upgraded store's migration does, once however many letters park it,
-/// its handler's position at 0 where the file holds none, and the file
-/// written again is the export of the store it lands as.
-#[tokio::test]
-async fn a_version_7_file_marks_the_streams_its_letters_park() {
-    let source = source().await;
-    let elsewhere = StreamRef::main("wallet", uuid(2));
-    for (owner, parked, n) in [
-        ("projector", stream(), 1),
-        ("projector", stream(), 2),
-        ("auditor", elsewhere, 0),
-    ] {
-        let letter = letter_on(stream(), n, owner);
-        let parks = [Park {
-            stream: parked,
-            letter: 0,
-        }];
-        let parking = Write {
-            dead_letters: std::slice::from_ref(&letter),
-            parks: &parks,
-            ..Write::by(owner)
-        };
-        source.write(parking).await.unwrap();
-    }
-    let mut whole = lines(&exported(&source).await);
-    whole[0]["header"]["schema_version"] = json!(7);
-    let target = MemoryStore::new();
-    let report = import(&target, &pool(), file(&whole).as_slice())
-        .await
-        .unwrap();
-    assert_eq!((report.from, report.applied.as_slice()), (7, &[7][..]));
-    assert_eq!(report.imported.positions, 2, "one there, one new");
-    let parked = |next| Position {
-        next,
-        waiting: Some(Waiting::Failed("dead-lettered".to_string())),
-    };
-    let ids: Vec<LetterId> = kept(&target).await.iter().map(|k| k.id).collect();
-    assert_eq!(
-        target.waiting("projector").await,
-        Ok(vec![(stream().to_cover(), parked(2), ids[..2].to_vec())])
-    );
-    assert_eq!(
-        target.waiting("auditor").await,
-        Ok(vec![(elsewhere.to_cover(), parked(0), ids[2..].to_vec())])
-    );
-    let mut upgraded = Vec::new();
-    upgrade(file(&whole).as_slice(), &pool(), &mut upgraded).unwrap();
-    assert_eq!(
-        lines(&upgraded)[1..],
-        lines(&exported(&target).await)[1..],
-        "every record, in the order a store exports it"
-    );
-}
-
-/// WHY: version 7 never wrote what a position waits on: a file that says it
-/// is version 7 and holds one is refused, as a key that version did not
-/// write, never taken as version 8's on a guess.
-#[tokio::test]
-async fn a_wait_in_a_version_7_file_is_refused() {
-    let mut whole = lines(&exported(&source().await).await);
-    whole[0]["header"]["schema_version"] = json!(7);
-    let at = whole.iter().position(|r| r.get("position").is_some());
-    let line = at.unwrap();
-    whole[line]["position"]["waiting"] = json!("");
-    let refused = check(file(&whole).as_slice(), &pool()).unwrap_err();
-    let named = u64::try_from(line).unwrap() + 1;
-    assert!(
-        matches!(&refused, ImportError::Unparsable { line, .. } if *line == named),
-        "{refused:?}"
-    );
-}
-
 /// WHY: a target is whose failure stopped the handler. A file that names one
 /// beside no failure says nothing a store can keep: it is refused, the line
 /// named, never landed with the name dropped.
@@ -1215,12 +938,9 @@ async fn a_letter_about_no_stream_crosses_with_the_store() {
     );
     assert_eq!(letter["letter"]["sourceComponent"], json!("carrier"));
     let target = MemoryStore::new();
-    let report = import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(report.imported.dead_letters, 1);
-    assert_eq!(
-        report.imported.streams, 0,
-        "the no-origin place is no stream"
-    );
+    let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
+    assert_eq!(imported.dead_letters, 1);
+    assert_eq!(imported.streams, 0, "the no-origin place is no stream");
     let before = kept(&source).await;
     assert_eq!(kept(&target).await, before);
     assert_eq!(
@@ -1228,38 +948,6 @@ async fn a_letter_about_no_stream_crosses_with_the_store() {
         Ok(vec![no_origin_letter()])
     );
     assert_eq!(exported(&target).await, original);
-}
-
-/// WHY: a version 4 file holds no letter ids: its letters are given ids in
-/// the order the file lists them, 1, 2, ..., and no replay (the v4 to v5
-/// step), so a store exported before ids were carried still crosses, its
-/// letters addressable, and a letter kept after the import is given an id
-/// above theirs.
-#[tokio::test]
-async fn a_version_4_files_letters_import_with_ids_in_file_order() {
-    let whole = written_at(4, lines(&exported(&replayed_source().await).await));
-    let in_file: Vec<Value> = (whole.iter())
-        .filter_map(|r| r.get("deadLetter").map(|d| d["cover"].clone()))
-        .collect();
-    let target = MemoryStore::new();
-    let report = import(&target, &pool(), file(&whole).as_slice())
-        .await
-        .unwrap();
-    assert_eq!(
-        (report.from, report.applied.as_slice()),
-        (4, &[4, 5, 6, 7][..])
-    );
-    let landed = kept(&target).await;
-    assert_eq!(
-        landed.iter().map(|k| k.id).collect::<Vec<_>>(),
-        [LetterId(1), LetterId(2)]
-    );
-    assert_eq!(landed[0].letter.stream.aggregate, "tasks");
-    assert_eq!(landed[1].letter.stream.aggregate, "wallet");
-    assert_eq!(in_file.len(), 2);
-    assert!(landed.iter().all(|k| k.replays.is_empty()), "no replay");
-    keep(&target, &[letter_on(stream(), 2, "projector")]).await;
-    assert_eq!(kept(&target).await[2].id, LetterId(3), "above the imported");
 }
 
 /// WHY: a letter's id names one letter: a file whose letters repeat an id

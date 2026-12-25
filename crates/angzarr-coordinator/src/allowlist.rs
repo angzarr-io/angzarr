@@ -33,18 +33,15 @@ impl BodyKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReadOp {
     Events,
-    Correlated,
     ListStreams,
     Subscribe,
 }
 
 impl ReadOp {
-    /// As an arg: `"events"`, `"correlated"`, `"list_streams"` or
-    /// `"subscribe"`.
+    /// As an arg: `"events"`, `"list_streams"` or `"subscribe"`.
     pub fn as_str(&self) -> &'static str {
         match self {
             ReadOp::Events => "events",
-            ReadOp::Correlated => "correlated",
             ReadOp::ListStreams => "list_streams",
             ReadOp::Subscribe => "subscribe",
         }

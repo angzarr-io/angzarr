@@ -1,5 +1,5 @@
 # angzarr-reads: the coordinators' read engine (GetEvents, GetEventBook,
-# correlated reads, ListStreams), transport-free and linking NO command code:
+# ListStreams), transport-free and linking NO command code:
 # base, ports, proto and diagnostic only, no tonic, no tokio. A read-only
 # container links this crate alone. A member of the angzarr workspace:
 # every recipe names this package, and --locked means the workspace's

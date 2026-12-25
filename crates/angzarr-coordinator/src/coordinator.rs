@@ -204,8 +204,7 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
     }
 
     /// Whether `cover`'s stream stays in a listing for `op` (ListStreams,
-    /// the streams an aggregate subscription is sent, the streams a root-less
-    /// read by correlation finds): what
+    /// the streams an aggregate subscription is sent): what
     /// [`authorize_streams`](Session::authorize_streams) would allow of a
     /// request naming it alone, and nothing told to the audit sink. A
     /// listing is a filter, not a request: a stream it leaves out was never
@@ -246,20 +245,14 @@ mod reads {
     use crate::{Gate, Queries, ReadOp};
 
     impl<C, R: Queries, G: Gate> Session<'_, C, R, G> {
-        /// The books of `query`, through the gate. A query naming a stream
-        /// (a root) is asked of the gate as a whole: a stream the caller
-        /// may not read is PERMISSION_DENIED, one beyond the arrival's
-        /// reach is answered as one with no events, empty at 0. A query
-        /// naming none (a read by correlation) names no stream, so the
-        /// operation alone is asked, and only the books of the streams the
-        /// caller may see ([`Session::may_see`]) are answered.
+        /// The books of `query`, through the gate: a stream the caller may
+        /// not read is PERMISSION_DENIED, one beyond the arrival's reach is
+        /// answered as one with no events, empty at 0.
         pub async fn events(&self, query: &Query) -> Result<Vec<EventBook>, CodedError> {
             self.ensure_valid().await?;
-            if query.cover.root.is_none() {
-                return self.events_of_no_stream(query).await;
-            }
             if self.may_read(ReadOp::Events, from_ref(&query.cover))? {
-                return self.books(query).await;
+                let books = self.coordinator.reads.events(query).await;
+                return books.map_err(|failure| failure.coded());
             }
             Ok(vec![EventBook {
                 cover: Some(query.cover.clone()),
@@ -284,23 +277,6 @@ mod reads {
             let mut streams = streams.map_err(|failure| failure.coded())?;
             streams.retain(|(cover, _)| self.may_see(ReadOp::ListStreams, cover));
             Ok(streams)
-        }
-
-        async fn events_of_no_stream(&self, query: &Query) -> Result<Vec<EventBook>, CodedError> {
-            if !self.may_read(ReadOp::Events, &[])? {
-                return Ok(Vec::new());
-            }
-            let mut books = self.books(query).await?;
-            books.retain(|book| {
-                let cover = book.cover.as_ref();
-                cover.is_some_and(|cover| self.may_see(ReadOp::Events, cover))
-            });
-            Ok(books)
-        }
-
-        async fn books(&self, query: &Query) -> Result<Vec<EventBook>, CodedError> {
-            let books = self.coordinator.reads.events(query).await;
-            books.map_err(|failure| failure.coded())
         }
     }
 }

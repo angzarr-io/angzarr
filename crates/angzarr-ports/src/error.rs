@@ -228,7 +228,7 @@ pub enum StoreError {
     PurgeNotEnabled,
     /// A lift of a suspension that is not in place
     /// ([`RuntimeStore::resume_suspension`](crate::RuntimeStore::resume_suspension)):
-    /// none of its aggregate, root and component (or every handler) is
+    /// none of its aggregate, root and component is
     /// kept (NOT_FOUND `ANGZARR_REASON_SUSPENSION_NOT_FOUND`). Nothing was
     /// changed.
     SuspensionNotFound {
@@ -798,15 +798,12 @@ impl StoreError {
     }
 
     /// The args of the runtime store's refusals: a suspension named by
-    /// its component, aggregate and stream ([`stream_text`]), each empty where
-    /// it names none.
+    /// its component, aggregate and stream ([`stream_text`]), the stream empty
+    /// for the whole aggregate.
     fn runtime_args(&self) -> Vec<(&'static str, Arg)> {
         match self {
             StoreError::SuspensionNotFound { suspension } => vec![
-                (
-                    "component",
-                    Arg::Str(suspension.component.clone().unwrap_or_default()),
-                ),
+                ("component", Arg::Str(suspension.component.clone())),
                 ("aggregate", Arg::Str(suspension.aggregate.clone())),
                 (
                     "stream",
@@ -1031,11 +1028,10 @@ pub fn store_error_samples() -> Vec<StoreError> {
             dead_letters: 1,
         },
         StoreError::PurgeNotEnabled,
-        crate::runtime_store::Suspension::of_stream(crate::stream::StreamRef::main(
-            "order",
-            Uuid::from_bytes([7; 16]),
-        ))
-        .for_component("order-summary")
+        crate::runtime_store::Suspension::of_stream(
+            crate::stream::StreamRef::main("order", Uuid::from_bytes([7; 16])),
+            "order-summary",
+        )
         .not_found(),
         StoreError::ImportUnkeptRow {
             kind: "suspension".to_string(),

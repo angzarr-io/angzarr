@@ -156,10 +156,6 @@ mod wire;
 #[path = "toys.test.rs"]
 pub(crate) mod toys;
 
-#[cfg(test)]
-#[path = "crossing.test.rs"]
-mod crossing;
-
 // An aggregate and a policy written by hand, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.
 #[cfg(test)]
@@ -221,11 +217,9 @@ pub use angzarr_proto::{CodedError, Deadline};
 /// its services' messages, so an application names the copy the kernel is
 /// built on.
 pub use angzarr_proto_transport_distributed;
-/// The coordinators' services, generated from the spec: what
+/// An aggregate's coordinator's service, generated from the spec: what
 /// [`Registry::remote`] is given, and what [`local::Local`] calls.
-pub use angzarr_proto_transport_distributed::v1::{
-    CommandHandlerCoordinatorService, ProjectorCoordinatorService,
-};
+pub use angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService;
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
 /// A component's service, by its kind, generated from the spec: what one
@@ -287,8 +281,8 @@ pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
     DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position,
-    PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
-    Slice, SnapshotStore, Store, StoreError, StreamRef, Waiting, Watch, Write, Written,
+    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice,
+    SnapshotStore, Store, StoreError, StreamRef, Waiting, Watch, Write, Written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;

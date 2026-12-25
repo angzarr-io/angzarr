@@ -222,7 +222,6 @@ fn read_of(stream: &Cover, span: &Range<u64>) -> Query {
             from: span.start,
             to: Some(span.end),
         },
-        correlation: None,
     }
 }
 

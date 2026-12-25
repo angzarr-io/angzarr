@@ -38,13 +38,13 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// No correlation read is served. angzarr-coordinator-grpc's edge answers
+/// Nothing reads or follows a correlation (ruling 352): it stays on each
+/// event and in the log. angzarr-coordinator-grpc's edge answers
 /// GetCorrelatedEvents and a Subscribe naming a correlation
-/// (`CorrelationFrom`) UNIMPLEMENTED, malformed or not: neither the query
-/// nor the subscription of a correlation's streams exists to drive.
+/// (`CorrelationFrom`) UNIMPLEMENTED, malformed or not.
 const NO_CORRELATION_READS: Tag = Tag {
     name: "unsupported_correlation_reads",
-    why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
+    why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are dropped (ruling 352) and answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
 };
 
 /// The DLQ admin in process: angzarr-embedded answers its calls as the
@@ -243,6 +243,22 @@ const UNBOUND_SUSPENSION: Tag = Tag {
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
     why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
+};
+
+/// A suspension names its handler: none holds every handler at once (ruling
+/// 403), so `angzarr_ports::Suspension` always has a component.
+const NO_SUSPENSION_OF_EVERY_HANDLER: Tag = Tag {
+    name: "unsupported_suspension_of_every_handler",
+    why: "suspending every handler with one call is dropped (ruling 403): a suspension names its handler",
+};
+
+/// No feed of how a handler or the runtime stands is served (ruling 403):
+/// WatchComponentReadiness and WatchRuntimeReadiness are answered
+/// UNIMPLEMENTED; readiness is asked for, and `grpc.health.v1`'s own watch
+/// is served.
+const NO_READINESS_WATCH: Tag = Tag {
+    name: "unsupported_readiness_watch",
+    why: "WatchComponentReadiness and WatchRuntimeReadiness are dropped (ruling 403) and answered UNIMPLEMENTED by angzarr-coordinator-grpc; readiness is asked for",
 };
 
 /// Decision 14.167's admin application: a component's registration with
@@ -541,7 +557,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1177", UNBOUND_SUSPENSION),
     ("C-1179", UNBOUND_SUSPENSION),
     ("C-1180", UNBOUND_SUSPENSION),
-    ("C-1182", UNBOUND_SUSPENSION),
+    ("C-1182", NO_SUSPENSION_OF_EVERY_HANDLER),
     ("C-1183", UNBOUND_SUSPENSION),
     ("C-1210", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
@@ -632,8 +648,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1150", UNBOUND_READINESS_ADMIN),
     ("C-1528", UNBOUND_READINESS_ADMIN),
     ("C-1529", UNBOUND_READINESS_ADMIN),
-    ("C-1151", UNBOUND_READINESS_ADMIN),
-    ("C-1152", UNBOUND_READINESS_ADMIN),
+    ("C-1151", NO_READINESS_WATCH),
+    ("C-1152#1", UNBOUND_READINESS_ADMIN),
+    ("C-1152#2", NO_READINESS_WATCH),
     // rules_version.feature
     ("C-0554#1", NO_QUERY_SNAPSHOT),
     ("C-0555#1", NO_QUERY_SNAPSHOT),
@@ -659,7 +676,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1199", UNBOUND_RUNTIME_HEALTH),
-    ("C-1200", UNBOUND_RUNTIME_HEALTH),
+    ("C-1200", NO_READINESS_WATCH),
     ("C-1504", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1539", PENDING_UNFINISHED),
     ("C-1541", PENDING_UNFINISHED),

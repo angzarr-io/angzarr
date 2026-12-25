@@ -134,7 +134,7 @@ pub struct ReplayRecord {
 
 /// A suspension: its aggregate, its stream's root (a `UUID` in proto3 JSON)
 /// and edition (absent for main) unless it holds every stream of the
-/// aggregate, and its component unless it holds every event handler.
+/// aggregate, and its component.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SuspensionRecord {
@@ -143,8 +143,7 @@ pub struct SuspensionRecord {
     pub root: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edition: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub component: Option<String>,
+    pub component: String,
 }
 
 /// Where on its stream a dead letter is: `{"sequence": "N"}` or

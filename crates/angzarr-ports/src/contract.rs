@@ -48,7 +48,6 @@
 //! | `follow_letters` | [`CommitNotify`], [`DeadLetterStore`] | a store |
 //! | `follow_import` | [`CommitNotify`], [`Import`] | a store |
 //! | `until_time` | [`ReadUntilTime`] | a store |
-//! | `correlation` | [`ReadByCorrelation`] | a store |
 //! | `list_streams` | [`ListStreams`] | a store |
 //! | `processed` | [`Processed`] | a store |
 //! | `processed_purge` | [`Processed`], [`Purge`], [`ListStreams`] | a store |
@@ -140,8 +139,8 @@ use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
     ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId,
     ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore, Processed,
-    ReactorState, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
-    ReplayWarning, StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
+    ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning,
+    StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -3945,133 +3944,6 @@ where
     );
 }
 
-pub async fn read_by_correlation_gives_one_book_per_stream<S>(store: S)
-where
-    S: Store + ReadByCorrelation,
-{
-    let (a1, a2, l1) = (
-        main_stream("account", 1),
-        main_stream("account", 2),
-        main_stream("ledger", 1),
-    );
-    let (fork1, fork3) = (
-        edition_stream("account", 1, "what-if"),
-        edition_stream("account", 3, "what-if"),
-    );
-    append(
-        &store,
-        a1,
-        0,
-        &[
-            correlated(0, 1, 7),
-            correlated(1, 2, 8),
-            correlated(2, 3, 7),
-        ],
-    )
-    .await
-    .unwrap();
-    append(&store, a2, 0, &[correlated(0, 4, 8)]).await.unwrap();
-    append(&store, l1, 0, &[correlated(0, 5, 7)]).await.unwrap();
-    fork(&store, fork1).await;
-    append(&store, fork1, 4, &[correlated(4, 9, 7)])
-        .await
-        .unwrap();
-    fork(&store, fork3).await;
-    append(&store, fork3, 1, &[correlated(1, 6, 7)])
-        .await
-        .unwrap();
-    let book = |s: StreamRef<'_>, pages: Vec<EventPage>, next| EventBook {
-        cover: Some(s.to_cover()),
-        pages,
-        next_sequence: Some(Sequence::at(next)),
-        ..EventBook::default()
-    };
-    assert_eq!(
-        store.read_by_correlation(None, None, command(7)).await,
-        Ok(vec![
-            book(a1, vec![correlated(0, 1, 7), correlated(2, 3, 7)], 3),
-            book(l1, vec![correlated(0, 5, 7)], 1),
-        ]),
-        "every aggregate, main only, its pages only, in stream order"
-    );
-    assert_eq!(
-        store
-            .read_by_correlation(Some("ledger"), None, command(7))
-            .await,
-        Ok(vec![book(l1, vec![correlated(0, 5, 7)], 1)])
-    );
-    let ledger_in_what_if = edition_stream("ledger", 1, "what-if");
-    assert_eq!(
-        store
-            .read_by_correlation(None, Some("what-if"), command(7))
-            .await,
-        Ok(vec![
-            book(
-                fork1,
-                vec![
-                    correlated(0, 1, 7),
-                    correlated(2, 3, 7),
-                    correlated(4, 9, 7)
-                ],
-                5
-            ),
-            book(fork3, vec![correlated(1, 6, 7)], 2),
-            book(ledger_in_what_if, vec![correlated(0, 5, 7)], 1),
-        ]),
-        "the edition's timeline: each stream as `read` reads it in the edition, \
-         its created streams with their history, an uncreated one as main's"
-    );
-    assert_eq!(
-        store.read_by_correlation(None, None, command(9)).await,
-        Ok(vec![])
-    );
-}
-
-/// Decision 14.142: a correlation read in an edition forked from an
-/// edition reads each stream as the edition reads it, so a correlated event
-/// that lies in the parent edition's rows, below the stream's own fork,
-/// is the edition's too; the parent's correlated event above the fork is
-/// not, nor is anything in an edition the stream was never forked from.
-pub async fn read_by_correlation_walks_an_editions_ancestors<S>(store: S)
-where
-    S: Store + ReadByCorrelation,
-{
-    let main = main_stream("account", 1);
-    let what_if = edition_stream("account", 1, "what-if");
-    let deeper = edition_stream("account", 1, "deeper");
-    let other = edition_stream("account", 1, "other");
-    append(&store, main, 0, &[correlated(0, 1, 8)])
-        .await
-        .unwrap();
-    assert_eq!(fork(&store, what_if).await, 1);
-    append(&store, what_if, 2, &[correlated(2, 2, 7)])
-        .await
-        .unwrap();
-    append(&store, deeper, 3, &[created_from(3, "what-if")])
-        .await
-        .unwrap();
-    append(&store, what_if, 3, &[correlated(3, 3, 7)])
-        .await
-        .unwrap();
-    assert_eq!(fork(&store, other).await, 1);
-    append(&store, other, 2, &[correlated(2, 4, 7)])
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .read_by_correlation(None, Some("deeper"), command(7))
-            .await,
-        Ok(vec![EventBook {
-            cover: Some(deeper.to_cover()),
-            pages: vec![correlated(2, 2, 7)],
-            next_sequence: Some(Sequence::at(4)),
-            ..EventBook::default()
-        }]),
-        "the parent's correlated event below the fork, never its later one \
-         nor another edition's"
-    );
-}
-
 pub async fn list_streams_is_every_aggregates_covers_in_order<S>(store: S)
 where
     S: Store + ListStreams,
@@ -7442,9 +7314,7 @@ where
     );
     let s = main_stream("order", 1);
     let mut rows = page_rows(s, &[page(0, 1)]);
-    rows.push(ImportRow::Suspension(
-        Suspension::of_stream(s).for_component("summary"),
-    ));
+    rows.push(ImportRow::Suspension(Suspension::of_stream(s, "summary")));
     assert_eq!(
         store.import(&rows).await,
         Err(StoreError::ImportUnkeptRow {
@@ -8256,12 +8126,6 @@ macro_rules! store_contract {
     (until_time, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             read_until_time_is_the_prefix_recorded_by_then,
-        );
-    };
-    (correlation, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            read_by_correlation_gives_one_book_per_stream,
-            read_by_correlation_walks_an_editions_ancestors,
         );
     };
     (list_streams, $(#[$t:meta])+, $f:expr) => {

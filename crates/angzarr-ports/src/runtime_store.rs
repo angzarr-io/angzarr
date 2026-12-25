@@ -8,7 +8,7 @@
 //! [`ImportRow::Suspension`](crate::ImportRow::Suspension)).
 //!
 //! It holds one kind of state, a [`Suspension`]: an operator's command
-//! that one event handler, or every handler reading the scope, is handed
+//! that one event handler is handed
 //! nothing of one stream or of a whole aggregate until the suspension is
 //! lifted (`bus-interface.md` §6.1). Each kind of state is a typed record
 //! of its own with its own operations on [`RuntimeStore`], never a key and
@@ -30,13 +30,12 @@ use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::StreamRef;
 
 /// One suspension: the aggregate whose streams it holds, one stream of it or
-/// all of them, for one event handler or for every handler reading the
-/// aggregate. `SuspendStream(component?, stream)` and
-/// `SuspendAggregate(component?, aggregate)`, as a store keeps them.
+/// all of them, for one event handler. `SuspendStream(component, stream)` and
+/// `SuspendAggregate(component, aggregate)`, as a store keeps them.
 ///
 /// Ordered by aggregate, then the whole aggregate before each stream (main
 /// before each edition by name, then by root, as [`StreamRef`] orders them),
-/// then every handler before each component by name: the order a store lists
+/// then by component: the order a store lists
 /// suspensions in.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Suspension {
@@ -46,8 +45,8 @@ pub struct Suspension {
     /// `None`, every stream of the aggregate, in main and in every edition.
     pub stream: Option<SuspendedStream>,
     /// The one event handler it holds, by its component name (never
-    /// empty); `None`, every event handler reading the aggregate.
-    pub component: Option<String>,
+    /// empty).
+    pub component: String,
 }
 
 /// The stream of its aggregate a [`Suspension`] holds.
@@ -60,32 +59,24 @@ pub struct SuspendedStream {
 }
 
 impl Suspension {
-    /// `stream`, in its edition alone, for every event handler.
-    pub fn of_stream(stream: StreamRef<'_>) -> Suspension {
+    /// `stream`, in its edition alone, for `component`.
+    pub fn of_stream(stream: StreamRef<'_>, component: &str) -> Suspension {
         Suspension {
             aggregate: stream.aggregate.to_string(),
             stream: Some(SuspendedStream {
                 edition: stream.edition.map(str::to_string),
                 root: stream.root,
             }),
-            component: None,
+            component: component.to_string(),
         }
     }
 
-    /// Every stream of `aggregate`, for every event handler.
-    pub fn of_aggregate(aggregate: &str) -> Suspension {
+    /// Every stream of `aggregate`, for `component`.
+    pub fn of_aggregate(aggregate: &str, component: &str) -> Suspension {
         Suspension {
             aggregate: aggregate.to_string(),
             stream: None,
-            component: None,
-        }
-    }
-
-    /// The same scope, for `component` alone.
-    pub fn for_component(self, component: &str) -> Suspension {
-        Suspension {
-            component: Some(component.to_string()),
-            ..self
+            component: component.to_string(),
         }
     }
 
@@ -110,11 +101,11 @@ impl Suspension {
         )
     }
 
-    /// Whether it holds `component` on `stream`: its component, or every
-    /// handler; its stream, in its edition, or any of the whole aggregate,
+    /// Whether it holds `component` on `stream`: its component; its
+    /// stream, in its edition, or any of the whole aggregate,
     /// in whatever edition.
     pub fn covers(&self, component: &str, stream: StreamRef<'_>) -> bool {
-        self.component.as_deref().is_none_or(|c| c == component)
+        self.component == component
             && self.aggregate == stream.aggregate
             && self.stream().is_none_or(|held| held == stream)
     }
@@ -133,7 +124,7 @@ impl Suspension {
 /// own; none is part of a handling step's [`Write`](crate::Write).
 pub trait RuntimeStore: MaybeSend + MaybeSync {
     /// Put `suspension` in place, durably. One already in place (the same
-    /// aggregate, stream and component, or every handler) is no error, and
+    /// aggregate, stream and component) is no error, and
     /// is left as it is.
     fn suspend(
         &self,
@@ -141,18 +132,15 @@ pub trait RuntimeStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
 
     /// Lift exactly `suspension`, and nothing else: another suspension
-    /// covering the same streams (of the whole aggregate, for every
-    /// handler) stays in place. One not in place is refused
-    /// [`StoreError::SuspensionNotFound`], and nothing is changed.
+    /// covering the same streams (of the whole aggregate) stays in place.
+    /// One not in place is refused [`StoreError::SuspensionNotFound`], and
+    /// nothing is changed.
     fn resume_suspension(
         &self,
         suspension: &Suspension,
     ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
 
-    /// `component`'s suspensions, in their order ([`Suspension`]): every
-    /// one naming it and every one for every handler. Which aggregates
-    /// the component reads is the runtime's to know, not the store's, so
-    /// one for every handler is listed whatever its aggregate.
+    /// `component`'s suspensions, in their order ([`Suspension`]).
     fn suspensions(
         &self,
         component: &str,

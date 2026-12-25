@@ -1128,7 +1128,7 @@ replay is the kernel's `KernelError::Unreadable`; the store's
 | `sequence` | `EventPage.sequence` |
 | `page` | the `EventPage` bytes as written |
 | `command_id` | `EventMeta.causation`'s command id, on either arm |
-| `correlation_id`, `recorded_at` | the rest of `EventMeta`, for `ReadByCorrelation` and `ReadUntilTime` |
+| `correlation_id`, `recorded_at` | the rest of `EventMeta`, `recorded_at` for `ReadUntilTime` |
 
 Unique on (`aggregate`, `edition`, `root`, `sequence`); a **non-unique index on
 (`aggregate`, `edition`, `root`, `command_id`)** for `find_command`. There is no
@@ -1161,7 +1161,7 @@ build, so a default build folds a store a purge build wrote), `ReadStore` (a rea
 all see the moment it began, so a reader listing `covers` and reading each
 stream never mixes two moments), `Watch` (a change token: equal tokens
 from one handle mean nothing was committed between), `ReadUntilTime`,
-`ReadByCorrelation`, `ListStreams`, `Processed` (one handler's record,
+`ListStreams`, `Processed` (one handler's record,
 its positions per stream, which a purge never touches: what a driver
 compares with the store's listing to find a stream gone), `Editions`,
 `DeadLetterStore` and the `Outbox`.

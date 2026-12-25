@@ -33,7 +33,7 @@ store-edition-ended = stream { $stream } has ended in its edition: an ended stre
 edition-not-found = edition { $name } does not exist: no stream is forked in it
 store-newer-than-build = the store was migrated by a newer build, to level { $applied }; this build knows up to { $build }, so it neither reads nor migrates it
 store-migration-failed = migration { $version } failed part way in this store, which is left as it is: repair it, or restore a backup
-store-migration-changed = migration { $version } ({ $name }) of this store is not this build's: the store was migrated by a build whose migration { $version } differs, so this build neither reads nor migrates it. Carry it across by exporting it with the build that wrote it, then importing the export into a fresh store with this build
+store-migration-changed = migration { $version } ({ $name }) of this store is not this build's: the store was migrated by a build whose migration { $version } differs, so this build neither reads nor migrates it, and nothing brings it over: start with a fresh store
 store-migration-missing = migration { $version } was applied to this store, but this build no longer has it
 store-migration-unknown = { $version } is not a migration of this build
 store-migration-irreversible = migration { $version } has no down, so the store cannot be migrated back past it; nothing was changed
@@ -46,7 +46,7 @@ store-import-target-not-empty = nothing was imported: an import lands only into 
 store-import-duplicate-row = nothing was imported: it holds a second { $kind } of stream { $stream } { $place }, so the file is not one store's
 store-import-snapshot-past-head = nothing was imported: its snapshot of stream { $stream } is at { $sequence }, at or past the stream's head { $head }
 store-purge-not-enabled = nothing was purged: purge is not enabled in this build, which keeps all history; build with the `purge` feature to purge
-store-suspension-not-found = nothing was resumed: no suspension of aggregate { $aggregate }, stream { $stream }, component { $component } is in place (an empty stream is the whole aggregate, an empty component every handler)
+store-suspension-not-found = nothing was resumed: no suspension of aggregate { $aggregate }, stream { $stream }, component { $component } is in place (an empty stream is the whole aggregate)
 store-import-unkept-row = nothing was imported: it holds a { $kind } row, which this store does not keep, so it would be lost
 store-cascade = the store failed, then failed again in its wake; every failure, in order, the first the cause: { $errors }
 
