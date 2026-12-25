@@ -27,8 +27,7 @@
 //!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
-//!   every stream of one aggregate (`AggregateFrom`) in every edition, or,
-//!   with `OneEdition`, on that one timeline (decision 14.142), served by
+//!   every stream of one aggregate (`AggregateFrom`), served by
 //!   [`Server::add_event_stream`] for a read half that [`Follows`].
 //!   `CorrelationFrom` is UNIMPLEMENTED.
 //!   - **It is live only.** A subscriber is sent what commits once its call
@@ -41,9 +40,7 @@
 //!   - The store tells of each commit which streams it wrote and which events
 //!     (`angzarr_ports::CommitNotify::follow`); each subscription reads those
 //!     alone, through the GetEvents read path, and sends them under their
-//!     stream's cover (an edition's from its fork on). A stream named in an
-//!     edition it is not forked into reads as main's, and is sent main's
-//!     commits until it is. A commit of another process is not told of: the
+//!     stream's cover. A commit of another process is not told of: the
 //!     store is served by the process that writes it.
 //!   - An event that cannot be upcast is told of without it: a book of its
 //!     stream's cover and `next_sequence`, with no pages. The subscriber's own

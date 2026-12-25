@@ -52,10 +52,6 @@ impl Queries for Counted {
         self.reads.streams(aggregate)
     }
 
-    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.reads.edition_known(name)
-    }
-
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         Box::pin(async move {
             let read = self.reads.events(query).await;

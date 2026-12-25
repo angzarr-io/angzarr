@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use angzarr_coordinator_base::UpcastPages;
 use angzarr_ports::dyn_store::DynReadUntilTime;
-use angzarr_ports::{EditionKnown, EventRead, ListStreams, StoreError, StreamRef};
+use angzarr_ports::{EventRead, ListStreams, StreamRef};
 use angzarr_proto::uuid::Uuid as StreamUuid;
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 
@@ -13,9 +13,9 @@ use crate::{Invalid, Limits, ReadError, Select};
 /// What the engine needs of a store, and no write: every
 /// [`EventStore`](angzarr_ports::EventStore) with the opt-in reads is one,
 /// and so is a handle that can only read.
-pub trait ReadPorts: EventRead + ListStreams + EditionKnown {}
+pub trait ReadPorts: EventRead + ListStreams {}
 
-impl<T: EventRead + ListStreams + EditionKnown> ReadPorts for T {}
+impl<T: EventRead + ListStreams> ReadPorts for T {}
 
 /// A query (`Query`, without its transport): the cover names the stream
 /// (aggregate and root required), `select` which of its pages.
@@ -95,7 +95,7 @@ impl<S: ReadPorts> Reads<S> {
         Ok(books.remove(0))
     }
 
-    /// ListStreams: one cover per stream, every edition's, of every
+    /// ListStreams: one cover per stream, of every
     /// aggregate or of `aggregate` alone (decision 14.128), each with its
     /// head, the sequence its next event takes (decision 14.166).
     pub async fn list_streams(
@@ -114,17 +114,10 @@ impl<S: ReadPorts> Reads<S> {
         }
         let root = cover.root.as_ref().ok_or(Invalid::NoTarget)?;
         let root = StreamUuid::try_from(root).map_err(|_| Invalid::BadRoot)?;
-        if cover.edition.as_deref() == Some("") {
-            return Err(Invalid::EmptyEdition.into());
-        }
-        let stream = StreamRef {
-            aggregate: &cover.aggregate,
-            edition: cover.edition.as_deref(),
-            root,
-        };
+        Invalid::known_edition(cover)?;
+        let stream = StreamRef::main(&cover.aggregate, root);
         let select = &query.select;
         let cover = stream.to_cover();
-        self.known(stream.edition, &cover).await?;
         let slice = match (select, &self.time) {
             (Select::AsOfTime(time), Some(port)) => port.read_until_time(stream, time).await?,
             _ => {
@@ -139,16 +132,6 @@ impl<S: ReadPorts> Reads<S> {
             cover,
             next_sequence: slice.next_sequence,
         })
-    }
-
-    /// An edition no fork of exists is NOT_FOUND; main is never asked.
-    async fn known(&self, edition: Option<&str>, asked: &Cover) -> Result<(), ReadError> {
-        match edition {
-            Some(name) if !EditionKnown::edition_known(&self.store, name).await? => {
-                Err(StoreError::unknown_edition(asked.clone()).into())
-            }
-            _ => Ok(()),
-        }
     }
 
     /// `pages` of `aggregate`, through the upcaster when there is one (and

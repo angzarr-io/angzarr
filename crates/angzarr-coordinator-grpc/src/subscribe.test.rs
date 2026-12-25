@@ -44,16 +44,11 @@ fn sequences(book: &EventBook) -> Vec<u64> {
 // ------------------------------------------------------------- the cover
 
 /// Why: a subscription names one stream: an aggregate, a root of 16 bytes,
-/// and an edition unset or named; each lack is the reads engine's own
+/// and no edition (C-2291); each lack is the reads engine's own
 /// refusal, so it is keyed as GetEvents keys it.
 #[test]
 fn a_followed_cover_is_one_whole_stream() {
     assert_eq!(followed_cover(Some(cover())), Ok(cover()));
-    let edition = Cover {
-        edition: Some("what-if".to_string()),
-        ..cover()
-    };
-    assert_eq!(followed_cover(Some(edition.clone())), Ok(edition));
     assert_eq!(followed_cover(None), Err(Invalid::NoAggregate));
     let no_aggregate = Cover {
         aggregate: String::new(),
@@ -75,14 +70,14 @@ fn a_followed_cover_is_one_whole_stream() {
         ..cover()
     };
     assert_eq!(followed_cover(Some(short_root)), Err(Invalid::BadRoot));
-    let empty_edition = Cover {
-        edition: Some(String::new()),
+    let edition = Cover {
+        edition: Some("what-if".to_string()),
         ..cover()
     };
-    assert_eq!(
-        followed_cover(Some(empty_edition)),
-        Err(Invalid::EmptyEdition)
-    );
+    let unknown = Invalid::UnknownEdition {
+        edition: "what-if".to_string(),
+    };
+    assert_eq!(followed_cover(Some(edition)), Err(unknown));
 }
 
 // ------------------------------------------------------------ the policy
@@ -161,7 +156,7 @@ fn order(root: u8) -> Cover {
     }
 }
 
-/// A subscription to every stream of the orders, in every edition.
+/// A subscription to every stream of the orders.
 fn every_order() -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
@@ -347,10 +342,6 @@ impl Queries for Paged {
             .filter(|(cover, _)| aggregate.is_none_or(|a| a == cover.aggregate))
             .collect();
         Box::pin(async move { Ok(covers) })
-    }
-
-    fn edition_known<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        Box::pin(async { Ok(true) })
     }
 }
 
@@ -546,7 +537,7 @@ async fn a_long_commit_holds_a_subscriber_its_buffer_and_one_read() {
     );
 }
 
-/// Why: the same of a commit to many streams, an edition's end or an import:
+/// Why: the same of a commit to many streams, an import:
 /// they are read one by one.
 #[tokio::test]
 async fn a_commit_to_many_streams_holds_a_subscriber_its_buffer_and_one_read() {

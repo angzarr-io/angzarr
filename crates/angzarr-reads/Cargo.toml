@@ -17,7 +17,7 @@ publish = false
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # Every error is a Diagnostic; the catalog's parity test is its.
 coded-diagnostic = { workspace = true }
-# The store's read ports (EventRead, ListStreams, EditionKnown,
+# The store's read ports (EventRead, ListStreams,
 # ReadUntilTime's dyn twin).
 angzarr-ports = { path = "../angzarr-ports" }
 # The wire types (Cover, EventBook, EventPage, UUID).

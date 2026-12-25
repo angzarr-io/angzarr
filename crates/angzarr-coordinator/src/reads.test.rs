@@ -65,11 +65,6 @@ impl Queries for Shelf {
                 .collect())
         })
     }
-
-    fn edition_known<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
-        self.ask("edition_known");
-        Box::pin(async { Ok(true) })
-    }
 }
 
 fn coordinator() -> (Coordinator<(), Shelf, TestGate>, std::sync::Arc<Sink>) {
