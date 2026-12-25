@@ -496,22 +496,33 @@ fn a_step_whose_stream_the_hub_heard_deleted_saves_nothing() {
 }
 
 /// Why: a delete leaves the tombstone of an earlier one, which is handled as any
-/// event is. Refused as what was deleted is, it would be given for ever.
+/// event is. Refused as what was deleted is, it would be given for ever to a handler
+/// that a person put back before it.
 #[test]
-fn a_tombstone_counts_as_handled_though_the_stream_is_deleted_again() {
+fn a_tombstone_counts_as_handled_though_the_stream_was_deleted_again() {
     let mut world = World::one_a_call();
     let (open, gate) = oneshot::channel();
+    let (goes_on, last) = oneshot::channel();
     let _hub = standing(&world, 5);
-    world.ledger.next_on(1, Does::Waits(gate));
+    for does in [Does::Waits(gate), Does::StopsAt(8), Does::Waits(last)] {
+        world.ledger.next_on(1, does);
+    }
     world.disk.delete(1);
     world.run();
     world.disk.commit(1, 1);
     world.disk.delete(1);
+    world.disk.commit(1, 2);
     world.run();
     open.send(()).expect("it waits");
     world.run();
-    assert_eq!(world.ledger.books_of(1), [[5], [7]]);
-    assert_eq!(world.disk.position(1), 8);
+    world.disk.put(1, 5);
+    goes_on.send(()).expect("it waits");
+    world.run();
+    assert_eq!(
+        world.ledger.books_of(1),
+        [[5], [7], [8], [5], [7], [8], [9]]
+    );
+    assert_eq!(world.disk.position(1), 10);
 }
 
 /// Why: the streams share the memory and nothing else. One that is held keeps
