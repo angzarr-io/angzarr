@@ -633,9 +633,11 @@ impl Broker {
     }
 
     /// The one promise: a message answered done is behind the position, or a
-    /// letter landed on its stream since it was sent.
+    /// letter landed on its stream since it was sent. Nobody owes a stream that
+    /// the handler does not read, or one of an edition.
     fn hold_to(&self, message: &Message) {
-        if message.stream.aggregate == UNREAD {
+        let stream = &message.stream;
+        if stream.aggregate == UNREAD || stream.unknown_edition().is_some() {
             return;
         }
         let position = position_in(self.disk.plain(), &message.stream);

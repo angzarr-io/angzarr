@@ -404,6 +404,26 @@ fn a_message_of_a_stream_the_handler_does_not_read_is_answered() {
     assert!(world.disk.reads().is_empty());
 }
 
+/// Why (ruling 417): nobody knows an edition, so no store has such a stream.
+/// Taken, its event is missing for ever: the stream is held, its message comes
+/// again and again, and it keeps its place in the broker's window.
+#[test]
+fn a_message_that_names_an_edition_is_answered_and_not_taken() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    let what_if = Cover {
+        edition: Some("what-if".to_string()),
+        ..ledger(1)
+    };
+    broker.send(&what_if, 0, None);
+    world.run();
+    assert_eq!(broker.answers(), [(0, Answer::Done)]);
+    assert!(world.disk.reads().is_empty());
+    assert_eq!(world.ledger.held(), []);
+}
+
 /// Why: a message may say no more than that its stream is worth a look, for its
 /// feed could not read which event it is of. Answered with the stream not read
 /// to its end, it is gone, and the events wait for the stream's next one. A

@@ -263,28 +263,36 @@ async fn an_undecodable_event_stops_its_root_like_any_failure() {
 }
 
 /// Why: another writer's message on the feed's own subjects names no stream of
-/// ours, so there is nothing to hold and nobody to tell but the operator. Left
+/// ours, nor does one that names an edition (ruling 417), so there is nothing to hold and nobody to tell but the operator. Left
 /// unanswered it would come again for ever, and hold a place in the window.
 #[tokio::test]
 async fn a_message_that_names_no_stream_is_terminated_and_logged() {
     let world = World::new(Settings::default()).await;
     let mut acks = Acks::of(&world).await;
     // A root of one byte is no stream's.
-    let subject = format!("angzarr.~{LEDGER}._.~07");
-    let sent = world.operator().publish(subject.clone(), "?".into()).await;
-    sent.expect("sent").await.expect("stored");
+    let malformed = format!("angzarr.~{LEDGER}._.~07");
+    let edition = format!("angzarr.~{LEDGER}.~what-if.~{}", "01".repeat(16));
+    let subjects = [malformed, edition];
+    for subject in &subjects {
+        let sent = world.operator().publish(subject.clone(), "?".into()).await;
+        sent.expect("sent").await.expect("stored");
+    }
     world.write(1, 1).await;
     let feed = world.feed().await;
     let logged = angzarr_embedded::testing::Logged::new();
     let told = logged.during(soon(feed.next())).await.expect("told");
     assert_eq!(told.stream.cover(), &ledger(1), "the message after it");
-    assert_eq!(acks.next().await, (1, "+TERM".to_string()));
+    for sequence in [1, 2] {
+        assert_eq!(acks.next().await, (sequence, "+TERM".to_string()));
+    }
     let terminated = logged.of(angzarr_bus_nats::TERMINATED);
-    assert_eq!(terminated.len(), 1, "{terminated:?}");
-    assert_eq!(terminated[0].level.to_string(), "WARN");
-    assert_eq!(terminated[0].field("subject"), Some(subject.as_str()));
+    assert_eq!(terminated.len(), 2, "{terminated:?}");
     let stream = &world.transport.settings().stream;
-    assert_eq!(terminated[0].field("stream"), Some(stream.as_str()));
+    for (event, subject) in terminated.iter().zip(&subjects) {
+        assert_eq!(event.level.to_string(), "WARN");
+        assert_eq!(event.field("subject"), Some(subject.as_str()));
+        assert_eq!(event.field("stream"), Some(stream.as_str()));
+    }
 }
 
 /// Why: ruling 43. What was published while a handler was away is kept for it

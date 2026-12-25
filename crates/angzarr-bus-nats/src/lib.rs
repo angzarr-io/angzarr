@@ -30,9 +30,10 @@
 //! **What it cannot read.** A message whose body is no event page still names
 //! its stream and sequence, by its subject and its id, so the hub is told of
 //! the event and reads it from the store. One whose subject this adapter does
-//! not write names nothing: it is terminated, never told, and logged at warn
-//! under [`TERMINATED`], naming its subject (`subject`) and the JetStream
-//! stream (`stream`).
+//! not write names nothing, and one that names an edition a stream that nobody
+//! knows: such a message is terminated, never told, and logged at warn under
+//! [`TERMINATED`], naming its subject (`subject`) and the JetStream stream
+//! (`stream`).
 //!
 //! # What a handler can miss
 //!
