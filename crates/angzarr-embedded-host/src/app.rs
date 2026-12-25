@@ -39,7 +39,7 @@
 //!     .metrics(meter)
 //!     .time_with(timer)
 //!     .start()
-//!     .await?;                                  // the store resumed; a handler refused fails it
+//!     .await?;                                  // the store open; a handler refused fails it
 //! app.handle(book, &sampled).await;
 //! let stopped = app.shutdown(within).await;     // handlers, children: never the host's store
 //! store.close().await?;                         // the host closes what it opened
@@ -60,7 +60,7 @@
 //! every call answers the letters it wrote; and a log the application
 //! supplies ([`AppBuilder::dead_letter_log`]) also gets each as its line.
 //! The host writes to no terminal: what it would say goes back to its
-//! caller ([`App::resumed`]), and its children's output goes
+//! caller, and its children's output goes
 //! where the application routes it ([`crate::ChildOutput`]).
 //!
 //! The App has no runtime and no thread of its own, and is given the host's
@@ -88,8 +88,8 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::CatchUpError;
 use angzarr_embedded::{
-    known_edition, EventStore, Failure, Handled, Kernel, KernelError, Recorded, Registry, Sampled,
-    Settings, StateCache, StoreError, StreamRef,
+    known_edition, EventStore, Failure, Handled, Kernel, KernelError, Registry, Sampled, Settings,
+    StateCache, StoreError, StreamRef,
 };
 use angzarr_embedded::{Answer, HandledSync, Pending};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
@@ -125,8 +125,6 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     pub(crate) stores: R,
     /// Who may reach each aggregate from outside.
     pub(crate) exposure: Exposure,
-    /// The resumes at start that failed, by store.
-    pub(crate) resumed: Vec<(R::Key, Failure<Infallible>)>,
     /// Its stores by key, each opened once ([`App::open_in`]).
     pub(crate) opened: Opened<R>,
 }
@@ -149,7 +147,6 @@ impl<R: Stores> App<R> {
             spawn: None,
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
-            at_start: None,
         }
     }
 
@@ -164,21 +161,20 @@ impl<R: Stores> App<R> {
 impl<R: Stores> App<R> {
     /// A sample of the host's time ([`AppBuilder::time_with`]) for one
     /// input and its chain: its now, and a UUIDv7 of it from its draws
-    /// ([`Sampled::at`]). What the App samples for itself (a resume at
-    /// start), and what a caller samples a call with when it holds no
-    /// sample of its own.
+    /// ([`Sampled::at`]): what a caller samples a call with when it holds
+    /// no sample of its own.
     pub fn sample(&self) -> Sampled {
         Sampled::at(&**self.opening.settings.time())
     }
 
-    /// Every store of `keys` (those the start resumes), opened, in their
+    /// Every store [`Stores::at_start`] names, opened, in their
     /// order: the first refusal, whatever its class (decision 14.164;
     /// `health.md` §5: refused at open, the start fails). A refusal here is
     /// never retried, so it never sets UNWRITABLE: a file the store may not
     /// open is the operator's to fix, as migrations pending are.
-    pub(crate) async fn opened_at_start(&self, keys: &[R::Key]) -> Result<(), StoreError> {
-        for key in keys {
-            self.open_in(key).await?;
+    pub(crate) async fn opened_at_start(&self) -> Result<(), StoreError> {
+        for key in self.stores.at_start() {
+            self.open_in(&key).await?;
         }
         Ok(())
     }
@@ -209,10 +205,8 @@ impl<R: Stores> App<R> {
             let store = self.stores.store(key).await?;
             let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
             let open = self.opening.open(&name, kernel, store);
-            // What its handlers were left waiting on, they go on with, and
-            // what a crash kept them from sending is sent.
+            // What its handlers were left waiting on, they go on with.
             open.handlers.take_up().await?;
-            open.handlers.send_owed().await;
             Ok(Arc::new(open))
         });
         opened.await.map(Arc::clone)
@@ -232,20 +226,6 @@ impl<R: Stores> App<R> {
     /// conditions and their failures.
     pub fn runtime_readiness(&self) -> RuntimeReadiness {
         self.opening.conditions.readiness()
-    }
-
-    /// Sends the outbox entries a crash left unsent in the store of `key`
-    /// ([`Kernel::resume`]), at `sampled`: what the application runs for a
-    /// store it opens after start. It lists no stream and reads no history
-    /// (decision 14.166). What the sends recorded, and the dead letters
-    /// they wrote.
-    pub async fn resume_in(
-        &self,
-        key: &R::Key,
-        sampled: &Sampled,
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let open = self.open_in(key).await.map_err(unopened)?;
-        off_worker(self.may_block, open.kernel.resume(&*open.store, sampled)).await
     }
 
     /// Wait until no event handler of any open store owes anything: every
@@ -280,12 +260,6 @@ impl<R: Stores> App<R> {
             .kernel
             .catch_up(&*open.store, component, scope, sampled);
         off_worker(self.may_block, caught).await
-    }
-
-    /// The resumes at start that failed, by the key of their store
-    /// ([`AppBuilder::start`]).
-    pub fn resumed(&self) -> &[(R::Key, Failure<Infallible>)] {
-        &self.resumed
     }
 
     /// Where the application's streams are kept.
@@ -674,7 +648,6 @@ where
         + angzarr_embedded::CommitNotify
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams
-        + angzarr_embedded::Outbox
         + Send
         + Sync
         + 'static,

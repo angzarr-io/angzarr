@@ -139,8 +139,8 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
 /// commit stands. What the callback was handed is dead-lettered whole, as
 /// rejected_refusal (decision 14.151; C-1108): the trigger's book, the
 /// refused command as it was sent and the refusal, so a redrive re-runs
-/// that callback, never the command; the policy's position moved past
-/// the trigger with its outbox write, and nothing runs it again: a retry of
+/// that callback, never the command; the policy's stream is parked at
+/// the trigger, and nothing runs it again: a retry of
 /// the command is a duplicate, and owes nothing.
 #[test]
 fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is_dead_lettered() {
@@ -211,8 +211,8 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
     assert_eq!(letter.source_component, "bookkeeping");
     assert_eq!(
         position(&store, "bookkeeping", &cover("account", 1)),
-        before + 1,
-        "past the refused trigger"
+        before,
+        "at the refused trigger"
     );
 
     let retried = kernel
@@ -904,8 +904,6 @@ fn handle_is_a_send_future_over_a_send_store() {
         .unwrap();
     assert_eq!(accepted(handled).books().len(), 1, "the call's own");
     assert_eq!(pages(&store, &ledger_cover()).len(), 3, "its reactions'");
-    let resumed = send(kernel.resume(&store, &at(31))).ready().unwrap();
-    assert!(resumed.books().is_empty(), "nothing owed");
 }
 
 /// The account stream as stored.
@@ -1108,15 +1106,6 @@ fn under_park_a_policys_error_parks_its_stream() {
         position(&store, "unlucky", &cover("account", 1)),
         held,
         "the position stays"
-    );
-
-    let resumed = kernel.resume(&store, &at(31)).ready();
-    assert!(resumed.is_ok(), "parked, not run: {:?}", resumed.err());
-    assert_eq!(log.lines().len(), 1, "never dead-lettered again");
-    assert_eq!(
-        position(&store, "unlucky", &cover("account", 1)),
-        held,
-        "still parked"
     );
 }
 
@@ -1419,10 +1408,8 @@ fn a_kernels_halt_follows_its_setting_and_bound() {
 /// Under [`OnHandlerFailure::Park`], a policy's refusal answer that fails is
 /// still dead-lettered as the policy's bug, and its letter, keyed by the
 /// refused command's id, parks the trigger's stream all the same (decision
-/// 14.168: PARK is state, never read from how a letter is keyed). The
-/// policy's position moved past the trigger with its outbox write, before
-/// the command was sent and refused (decision 14.118): the park mark, not
-/// the position, holds the stream.
+/// 14.168: PARK is state, never read from how a letter is keyed), its
+/// position at the trigger.
 #[test]
 fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
     let plain = Arc::new(registry());
@@ -1453,8 +1440,8 @@ fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
     assert_eq!(log.lines().len(), 1, "dead-lettered: {:?}", log.lines());
     assert_eq!(
         position(&store, "unanswering-bookkeeping", &cover("account", 1)),
-        held + 1,
-        "moved with the outbox write"
+        held,
+        "at the trigger"
     );
     let account = cover("account", 1);
     let mark = crate::DeadLetterStore::park_mark(&store, "unanswering-bookkeeping", sref(&account));
@@ -1642,19 +1629,19 @@ fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
         store.landed()[2..],
         [
             Some(cover("account", 1)),
-            None,
             Some(ledger_cover()),
             None,
             Some(ledger_cover()),
             None,
             Some(ledger_cover()),
+            None,
             Some(cover("account", 1)),
-            None,
             Some(ledger_cover()),
+            None,
         ],
         "after the two opening commands: the first deposit, then the three \
-         ledger steps it owes (the opening's two, its own), each after the \
-         policy's own write of its position and its outbox entry; the \
+         ledger steps it owes (the opening's two, its own), each before the \
+         policy's own write of its position; the \
          second deposit, then its one"
     );
 }
@@ -1732,8 +1719,7 @@ fn a_triggers_commands_are_indexed_in_target_order() {
 /// aggregate, through the builder, each run for every event of that aggregate, in
 /// the order they were registered (per event, every policy; per policy,
 /// every target), each as its own committed step, after the command's own;
-/// each policy's position in its own write, with its outbox entries,
-/// before its targets' (decision 14.118).
+/// each policy's position in its own write, after its targets'.
 #[test]
 fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() {
     let mut registry = registry();
@@ -1754,11 +1740,11 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
     }
     let per_event = [
         Some(cover("account", 1)),
-        None,
         Some(two_ledgers(0)),
         Some(two_ledgers(1)),
         None,
         Some(ledger_cover()),
+        None,
     ];
     assert_eq!(
         store.landed(),
@@ -1783,13 +1769,12 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
 
 /// A policy's position is its own (the store's owner-scoped write): its
 /// targets' writes put none, and the position moves past the trigger in
-/// the policy's own write, from the mark it was read at, its outputs
-/// written to the outbox in it, before its targets' writes (decision
-/// 14.118). A crash between them leaves the entries pending, sent when the
-/// policy is next served, and the policy is never run again for that
-/// trigger; targets that landed are deduplicated by the outputs' ids.
+/// the policy's own write, from the mark it was read at, after its targets'
+/// writes: before them, a crash between would lose what was not yet sent.
+/// After one, the policy is handed the
+/// trigger again; targets that landed are deduplicated by the outputs' ids.
 #[test]
-fn a_policy_step_moves_its_position_in_its_own_write_before_its_events() {
+fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
@@ -1808,7 +1793,7 @@ fn a_policy_step_moves_its_position_in_its_own_write_before_its_events() {
         .unwrap();
     let writes = store.writes();
     let account = cover("account", 1);
-    let [command, two, first, last, booked, bookkeeping] = &writes[writes.len() - 6..] else {
+    let [command, first, last, two, bookkeeping, booked] = &writes[writes.len() - 6..] else {
         panic!("six writes for the deposit: {writes:?}");
     };
     assert_eq!(command.wrote, Some((account.clone(), 1)));
@@ -1832,13 +1817,13 @@ fn a_policy_step_moves_its_position_in_its_own_write_before_its_events() {
     assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
 }
 
-/// A step the store fails (here, the policy's write of its position and
-/// its outbox) keeps every write before it, and writes nothing more: its
+/// A step the store fails (here, its message's write, the target's) keeps
+/// every write before it, and writes nothing more: its
 /// policy's position stays where the last committed step put it. The
 /// account is opened with the policy registered, so the position past the
 /// opening is an ordinary step's. The call is answered its own decision;
 /// the store's failure is the bus's report, UNAVAILABLE, the work owed
-/// (decision 14.171). A resume runs nothing of it (decision 14.166): the
+/// (decision 14.171). The
 /// stream's next commit catches the policy up from its position first,
 /// the owed step, then the new event's. Only the mark that it waits is
 /// written after the failure.
@@ -1850,7 +1835,9 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told());
     let store = Recording::default();
@@ -1898,15 +1885,11 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
             .collect::<Vec<_>>(),
         [
             (Some((account.clone(), 1)), true),
-            (None, false),
+            (Some((ledger_cover(), 1)), false),
             (None, true)
         ],
-        "the command's write, the policy's failed one, and the mark that it waits"
+        "the command's write, the ledger's failed one, and the mark that it waits"
     );
-    assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
-
-    let resumed = kernel.resume(&store, &at(31)).ready().unwrap();
-    assert!(resumed.books().is_empty(), "a start runs no owed step");
     assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
     (kernel
         .handle::<Account, _>(&store, deposit(4, 5), &at(32))
@@ -2011,9 +1994,6 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
          position alone"
     );
     assert_eq!(position(store.inner(), "sweep-nine", &account), 1);
-    let resumed = kernel.resume(&store, &at(31)).ready().unwrap();
-    assert!(resumed.books().is_empty(), "nothing owed");
-    assert_eq!(store.writes().len(), 2, "and nothing run again");
 }
 
 /// The refusals a policy was handed, each as its HandleRefusal callback reads
@@ -2233,8 +2213,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
 /// A policy's refusal answer that fails is a bug: the step is reported as
 /// the policy's, a defect, INTERNAL, is dead-lettered by the error's
 /// code and args with no English, writes no refusal fact, and parks the
-/// trigger's stream, the policy's position past the trigger with its outbox
-/// write.
+/// trigger's stream, the policy's position at the trigger.
 #[test]
 fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     let plain = Arc::new(registry());
@@ -2300,8 +2279,8 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     assert!(!lines[0].contains("cannot happen"), "{}", lines[0]);
     assert_eq!(
         position(&store, "unanswering-bookkeeping", &cover("account", 1)),
-        before + 1,
-        "past the trigger"
+        before,
+        "at the trigger"
     );
 
     kernel
@@ -2310,7 +2289,7 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
         .expect("the account's own command is taken");
     assert_eq!(
         position(&store, "unanswering-bookkeeping", &cover("account", 1)),
-        before + 1,
+        before,
         "parked: the next event waits"
     );
     assert_eq!(log.lines().len(), 1, "nothing more dead-lettered");
@@ -2329,7 +2308,9 @@ fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_the_next_start() {
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(crate::toys::no_retries()),
     ));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
@@ -2376,12 +2357,11 @@ fn two_hops() -> crate::Registry {
     registry
 }
 
-/// A crash after a policy step's events land and before its outbox entry
-/// is marked done (here the answer to the step's write is lost) leaves the
-/// entry owed while its events stand: the entry is sent again, finds itself
+/// A policy's message whose events land while the answer to their write is
+/// lost is sent again: it finds itself
 /// applied (a duplicate) and lands nothing twice, and the stream's own
 /// reactions run all the same, the ledger of [`DEEP`] cents written. Guards
-/// the chain stopping one hop in, and a re-sent entry booked twice (review
+/// the chain stopping one hop in, and a message sent again booked twice (review
 /// r3 F6).
 #[test]
 fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
@@ -2394,9 +2374,9 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
-    // The deposit's write, `bookkeeping`'s outbox write, then the ledger's
+    // The deposit's write, then the ledger's
     // step lands and its answer is lost.
-    store.fail(failing(2, Fault::LandsThenFails));
+    store.fail(failing(1, Fault::LandsThenFails));
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, DEEP - 1), &at(30))
         .ready();
@@ -2407,7 +2387,8 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
         1,
         "the landed hop's reactions ran"
     );
-    assert_eq!(owed(store.inner()), 0, "sent again, found applied");
+    let account = cover("account", 1);
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
     assert_eq!(position(store.inner(), "deeper", &ledger_cover()), 1);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
@@ -2418,8 +2399,7 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
 /// run, the ledger of [`DEEP`] cents written, nothing dead-lettered.
 /// Guards a chain stopped one hop in, its step counted twice or its
 /// duplicate dead-lettered (review r3 F6). `faults` from the deposit's
-/// write on: the deposit's, `bookkeeping`'s outbox write, then the
-/// ledger's step.
+/// write on: the deposit's, then the ledger's step.
 fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
     let plain = Arc::new(registry());
     let registry = Arc::new(two_hops());
@@ -2458,13 +2438,13 @@ fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
 /// The ledger's step write fails once, nothing landed.
 #[test]
 fn a_step_whose_write_failed_is_run_again_and_finishes_the_chain() {
-    a_step_found_applied_on_its_retry_finishes_the_chain(failing(2, Fault::Unavailable));
+    a_step_found_applied_on_its_retry_finishes_the_chain(failing(1, Fault::Unavailable));
 }
 
 /// The ledger's events land, and the answer to their write is lost.
 #[test]
 fn a_step_whose_answer_was_lost_is_found_applied_and_finishes_the_chain() {
-    a_step_found_applied_on_its_retry_finishes_the_chain(failing(2, Fault::LandsThenFails));
+    a_step_found_applied_on_its_retry_finishes_the_chain(failing(1, Fault::LandsThenFails));
 }
 
 /// A policy added to an aggregate with history owes it everything, and a
@@ -2485,8 +2465,6 @@ fn a_catch_up_runs_a_new_policy_over_its_sources_history() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 7);
     opened(&store, &plain, 2, 9);
-    let resumed = kernel.resume(&store, &at(39)).ready().unwrap();
-    assert!(resumed.books().is_empty(), "a start runs nothing owed");
     let caught = triggered(&kernel, &store, "bookkeeping", &at(40));
     let answered: Vec<_> = (caught.iter())
         .map(|c| (c.from_position, c.position, c.outcome(), c.done, c.total))
@@ -2603,8 +2581,8 @@ fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
     ));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
-    // The deposit's write, the policy's outbox write, then its step's.
-    store.fail(failing(2, Fault::Error(error)));
+    // The deposit's write, then the policy's step's.
+    store.fail(failing(1, Fault::Error(error)));
     kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
@@ -3339,8 +3317,8 @@ fn a_policys_fact_of_no_handlers_type_is_the_policys_bug_and_its_trigger_dead_le
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "moved with the outbox write"
+        0,
+        "at the trigger"
     );
     assert!(
         parked(&store, "unchecked", &cover("account", 1)),
@@ -3458,11 +3436,11 @@ fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
 
 /// A destination handler's own INVALID_ARGUMENT is remapped to its bug
 /// (decision 14.163: only the runtime answers INVALID_ARGUMENT), so it is
-/// the destination's failure, never the sender's: the sender moves past
-/// its trigger whatever its setting, the letter the command's. Guards a
-/// sender parked because its destination's handler blamed it.
+/// the destination's failure, never the sender's: the sender is held at
+/// its trigger whatever its setting, the letter the command's (C-1526). Guards a
+/// sender's letter raised because its destination's handler blamed it.
 #[test]
-fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
+fn a_destination_handlers_own_invalid_argument_is_not_the_senders() {
     for on_bug in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let mut registry = crate::Registry::new();
         crate::toys::register::<Account>(
@@ -3523,8 +3501,8 @@ fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
         );
         assert_eq!(
             position(&store, "unchecked", &cover("account", 1)),
-            1,
-            "past the trigger, {on_bug:?}"
+            0,
+            "at the trigger, {on_bug:?}"
         );
     }
 }
@@ -3671,7 +3649,7 @@ fn refusing_ledger() -> crate::Registry {
 /// A policy's fact its destination's business process answers with a
 /// business status, which a fact never is refused with (decision 14.72):
 /// its process's bug, never dead-lettered (decision 14.120; C-0977), so
-/// the policy's step fails and its output stays owed in the outbox, to
+/// the policy's step fails and its event is held, to
 /// send it again. Not the refusal path: no HandleRefusal, no refusal fact.
 #[test]
 fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_lettered() {
@@ -3706,8 +3684,8 @@ fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::Passed,
-        "the fact's step; its output stays owed in the outbox"
+        angzarr_bus::Outcome::Held,
+        "the fact is not answered"
     );
     assert!(
         log.letters().is_empty(),
@@ -3717,10 +3695,9 @@ fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     assert_eq!(streams(&store), [cover("account", 1)], "no refusal fact");
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "moved with its outbox write (decision 14.118)"
+        0,
+        "not past the trigger, to send it again"
     );
-    assert_eq!(owed(&store), 1, "the fact owed, to send it again");
 }
 
 /// A client's fact its business process answers with a status is that
@@ -3872,8 +3849,8 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
 /// A refusal fact its source's business process answers with a business
 /// status (decision 14.72): a bug of that process, as a failing handler
 /// is; the refusal fact is the policy's fact, never dead-lettered
-/// (decision 14.120), so the policy's step fails and its output stays owed
-/// in the outbox, to send it again.
+/// (decision 14.120), so the policy's step fails and its event is held,
+/// to send it again.
 #[test]
 fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_lettered() {
     let mut registry = crate::Registry::new();
@@ -3929,8 +3906,8 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::Passed,
-        "the refusal fact's step; its output stays owed in the outbox"
+        angzarr_bus::Outcome::Held,
+        "the refusal fact is not answered"
     );
     assert!(
         log.letters().is_empty(),
@@ -3944,10 +3921,9 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     );
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "moved with its outbox write (decision 14.118)"
+        0,
+        "not past the trigger, to send it again"
     );
-    assert_eq!(owed(&store), 1, "the fact owed, to send it again");
 }
 
 /// A step folds its stream once, the router's fold that decides it: the
@@ -4050,12 +4026,14 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told());
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
-    // The deposit's write, then the policy's outbox write fails.
+    // The deposit's write, then the ledger's fails.
     store.fail(failing(1, Fault::Unavailable));
     let failed = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
@@ -4069,7 +4047,6 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
     let _later = kernel
         .handle::<Account, _>(&store, deposit(4, 5), &at(31))
         .ready();
-    let _resumed = kernel.resume(&store, &at(32)).ready();
     let book = crate::v1::EventBook {
         pages: pages(store.inner(), &ledger_cover()),
         ..Default::default()
@@ -4298,44 +4275,10 @@ fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, Arc<Me
 
 /// Each output of a reaction is dispatched on its own (angzarr-project's
 /// policies.md §5): a handler's bug on one output is dead-lettered, and
-/// the outputs after it are still delivered before the position moves past
-/// the trigger. Else the later
-/// output is lost: neither delivered nor dead-lettered, and nothing runs it
-/// again.
+/// the outputs after it are still delivered, whatever the sender's failure
+/// setting. The position stays at the trigger: the first is not answered.
 #[test]
 fn a_faulting_output_does_not_lose_the_outputs_after_it() {
-    let (store, log) = first_of_two_outputs_faults(OnHandlerFailure::Park);
-    assert_eq!(
-        pages(&store, &two_ledgers(1)).len(),
-        1,
-        "the second output delivered"
-    );
-    assert_eq!(
-        pages(&store, &two_ledgers(0)),
-        [],
-        "the first landed nothing"
-    );
-    assert_eq!(
-        log.letters().len(),
-        1,
-        "the first dead-lettered: {:?}",
-        log.lines()
-    );
-    assert_eq!(
-        position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "past the trigger, every output settled"
-    );
-}
-
-/// A destination's own bug on an output is the destination's failure,
-/// never the sender's (decision 14.163): under [`OnHandlerFailure::Park`]
-/// and HALT too the outputs after it are delivered and the sender's
-/// position moves past the trigger, its letter the command's, for the
-/// destination's operators. Guards a sender parked by a failure that is
-/// not its own.
-#[test]
-fn a_destinations_bug_moves_the_sender_past_whatever_its_setting() {
     for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let (store, log) = first_of_two_outputs_faults(setting);
         assert_eq!(
@@ -4344,27 +4287,29 @@ fn a_destinations_bug_moves_the_sender_past_whatever_its_setting() {
             "the second output delivered, {setting:?}"
         );
         assert_eq!(
-            position(&store, "unchecked", &cover("account", 1)),
-            1,
-            "past the trigger, {setting:?}"
+            pages(&store, &two_ledgers(0)),
+            [],
+            "the first landed nothing"
         );
-        let letter = crate::toys::one_letter(log.letters());
-        assert!(
-            matches!(
-                letter.payload,
-                Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
-            ),
-            "the command's letter, {setting:?}: {letter:?}"
+        assert_eq!(
+            log.letters().len(),
+            1,
+            "the first dead-lettered: {:?}",
+            log.lines()
+        );
+        assert_eq!(
+            position(&store, "unchecked", &cover("account", 1)),
+            0,
+            "at the trigger"
         );
     }
 }
 
-/// A failure that holds an output (the store's, with retries off) leaves
-/// that output owed in the outbox, the policy's position past the trigger
-/// with the outbox write (decision 14.118): the outputs after it are still
-/// delivered, and the owed one alone is sent again, never the reaction.
+/// An output that fails (the store's failure, with retries off) holds its
+/// event, the position not past it: the outputs after it are still
+/// delivered (ruling 409).
 #[test]
-fn a_held_output_stays_owed_and_the_rest_are_delivered() {
+fn an_output_that_fails_holds_its_event_and_the_rest_are_delivered() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
@@ -4380,9 +4325,8 @@ fn a_held_output_stays_owed_and_the_rest_are_delivered() {
     let account = cover("account", 1);
     crate::toys::caught_up(&store, &registry, &account);
     let before = position(store.inner(), "two-ledgers", &account);
-    // The command's write and the policy's outbox write land, the first
-    // ledger's fails.
-    store.fail(failing(2, Fault::Unavailable));
+    // The command's write lands, the first ledger's fails.
+    store.fail(failing(1, Fault::Unavailable));
     let failed = kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready();
@@ -4399,10 +4343,9 @@ fn a_held_output_stays_owed_and_the_rest_are_delivered() {
     );
     assert_eq!(
         position(store.inner(), "two-ledgers", &account),
-        before + 1,
-        "past the trigger with the outbox write"
+        before,
+        "not past the trigger"
     );
-    assert_eq!(owed(store.inner()), 1, "the first output is still owed");
 }
 
 /// Of a reaction's outputs, a store failure is the step's answer whatever
@@ -4410,8 +4353,7 @@ fn a_held_output_stays_owed_and_the_rest_are_delivered() {
 /// here the first output's step fails on its own (its ledger down, retries
 /// off) and the second's write meets the store's failure. Guards the
 /// store's failure lost behind the first output's, the call answering a
-/// step's failure as if the store were sound. Both outputs stay owed in
-/// the outbox (decision 14.118).
+/// step's failure as if the store were sound.
 #[test]
 fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     /// The ledger down for now (UNAVAILABLE): retryable.
@@ -4433,9 +4375,9 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     let account = cover("account", 1);
     crate::toys::caught_up(&store, &registry, &account);
     let before = position(store.inner(), "two-ledgers", &account);
-    // The command's write and the policy's outbox write land; the first
+    // The command's write lands; the first
     // output fails before writing; the second's write fails.
-    store.fail(failing(2, Fault::Unavailable));
+    store.fail(failing(1, Fault::Unavailable));
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready();
@@ -4445,10 +4387,11 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
         "angzarr-ports-store-unavailable",
         "the store's failure answered: {failed:?}"
     );
-    let last = store.writes().last().cloned().expect("written");
+    let writes = store.writes();
+    let refused = writes.iter().find(|write| !write.landed).expect("one");
     assert_eq!(
-        (last.wrote.map(|(stream, _)| stream), last.landed),
-        (Some(two_ledgers(1)), false),
+        refused.wrote.clone().map(|(stream, _)| stream),
+        Some(two_ledgers(1)),
         "at the output the store failed"
     );
     assert_eq!(
@@ -4459,10 +4402,9 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     assert_eq!(pages(store.inner(), &two_ledgers(1)), [], "the second too");
     assert_eq!(
         position(store.inner(), "two-ledgers", &account),
-        before + 1,
-        "past the trigger with the outbox write"
+        before,
+        "not past the trigger"
     );
-    assert_eq!(owed(store.inner()), 2, "both outputs still owed");
 }
 
 /// A store failure keeping a policy step's dead letters is the step's
@@ -4503,61 +4445,6 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     assert_eq!(position(store.inner(), "unlucky", &account), held, "held");
 }
 
-/// Every output of a reaction failing in a way that moves the position (a
-/// handler's bug on each, dead-lettered) moves it past the trigger once every output
-/// is dispatched: the last output's write never carried it, an output
-/// before it having failed. Guards the position decided by the last
-/// failing output in place of the first, which leaves it held, so resume
-/// would run the reaction, and dead-letter its outputs, again.
-#[test]
-fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
-    /// The ledger's handler faulting (INTERNAL): its bug.
-    fn faults() -> crate::angzarr_router::error::HandlerError {
-        CodedError {
-            errors: Vec::new(),
-            key: "toy-ledger-fault".to_string(),
-            args: Default::default(),
-            code: crate::angzarr_router::error::Code::Internal,
-        }
-        .into()
-    }
-    let plain = Arc::new(registry());
-    let mut registry = crate::toys::failing_ledger(faults);
-    registry.declared_policy(TwoLedgers).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 0);
-    let account = cover("account", 1);
-    crate::toys::caught_up(&store, &registry, &account);
-    let trigger = position(&store, "two-ledgers", &account);
-    let failed = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
-        .ready();
-    let failed = reported(failed, &reports, "two-ledgers");
-    assert_eq!(
-        failed.status,
-        Some(angzarr_proto::google::rpc::Code::Internal),
-        "the outputs' bugs: {failed:?}"
-    );
-    assert_eq!(
-        log.letters().len(),
-        2,
-        "each dead-lettered: {:?}",
-        log.lines()
-    );
-    assert_eq!(
-        position(&store, "two-ledgers", &account),
-        trigger + 1,
-        "past the trigger, every output settled"
-    );
-}
-
 /// Why: an answer shows in a failed assertion or a log line by its arm,
 /// an accepted one without what it recorded (every page of the chain), a
 /// refused one with its refusal: an accepted answer that showed as
@@ -4570,14 +4457,14 @@ fn an_answer_shows_its_arm() {
     assert_eq!(format!("{accepted:?}"), "Accepted(..)");
 }
 
-/// Which failure a walk over a step's outputs or owed outbox entries
+/// Which failure a walk over a step's outputs
 /// answers (owner's rulings, 2026-12-12, "store wins everywhere"): a store
 /// failure wins over a step's own whatever failed before it; otherwise the
 /// first met stands. Guards the store's failure lost behind an earlier
 /// step's, a later step's own failure displacing the store's, and a later
 /// failure of either kind displacing the first.
 #[test]
-fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
+fn a_store_failure_wins_the_walks_answer_else_the_first_stands() {
     let store = |code: &'static str| {
         let down = crate::StoreError::transient(angzarr_ports::Cause::new(code, []));
         (Vec::new(), StepError::Kernel(KernelError::Store(down)))
@@ -4604,7 +4491,7 @@ fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
 /// A call's failure is weighed as a step's (owner's ruling "store wins
 /// everywhere", 2026-12-12): a store failure, the kernel's own or one met
 /// down the chain, wins over any other; otherwise the first stands. Guards
-/// a call's store failure (a served step's unkept letters', a resume's)
+/// a call's store failure (a served step's unkept letters')
 /// lost behind a step's own failure, and a first store failure of either
 /// shape displaced by a later one.
 #[test]
@@ -4635,15 +4522,6 @@ fn a_store_failure_wins_a_calls_answer_else_the_first_stands() {
     assert_eq!(kept(own("a"), chain(down("s"))), shown(chain(down("s"))));
     assert_eq!(kept(chain(down("s")), kernel("t")), shown(chain(down("s"))));
     assert_eq!(kept(kernel("s"), chain(down("t"))), shown(kernel("s")));
-}
-
-/// How many outputs the policies owe: written to the outbox with their
-/// position, not yet delivered (decision 14.118).
-fn owed(store: &MemoryStore) -> usize {
-    crate::Outbox::pending(store, usize::MAX)
-        .ready()
-        .unwrap()
-        .len()
 }
 
 /// Whether `handler`'s park mark holds `stream` (decision 14.168).

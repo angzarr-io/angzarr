@@ -47,10 +47,6 @@ pub struct AppBuilder<R: Stores> {
     /// The wedge bound's multiple of the store's lock wait
     /// ([`AppBuilder::wedged_write_factor`]).
     pub(crate) wedged_write_factor: u32,
-    /// The keys whose stores the start opens and resumes
-    /// ([`AppBuilder::resume_at_start`]): `None`, those its [`Stores`]
-    /// names ([`Stores::at_start`]).
-    pub(crate) at_start: Option<Vec<R::Key>>,
 }
 
 impl<R: Stores> AppBuilder<R> {
@@ -217,34 +213,16 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// The keys whose stores [`AppBuilder::start`] opens and resumes, in
-    /// their order: by default those its [`Stores`] names
-    /// ([`Stores::at_start`]: an `Arc` of one store, its `()`). None
-    /// (`[]`) for a host that resumes nothing at start, a one-shot command
-    /// line, say: its start then opens and reads no store, and what a crash
-    /// left owed waits for [`App::resume_in`] or a later start.
-    pub fn resume_at_start(mut self, keys: impl IntoIterator<Item = R::Key>) -> AppBuilder<R> {
-        self.at_start = Some(keys.into_iter().collect());
-        self
-    }
-
     /// The application, started. Refused ([`HostError::Register`], its
     /// cause [`Misconfigured::NoSpawner`]) when it was given no spawner ([`AppBuilder::spawn_on`]), before
     /// anything of it runs: its host's children stopped and its stores
-    /// closed again first ([`App::shutdown`]). Then each store it resumes
-    /// at start ([`AppBuilder::resume_at_start`], by default those
-    /// [`Stores::at_start`] names) is opened: one that refuses its open
+    /// closed again first ([`App::shutdown`]). Then each store
+    /// [`Stores::at_start`] names is opened: one that refuses its open
     /// (migrations pending, a backup it cannot create, damage, a file it
     /// may not open: any [`StoreError`](angzarr_embedded::StoreError)) fails the start with
     /// [`HostError::Store`], carrying the refusal, never
     /// retried, the host's children stopped and its stores closed again
-    /// first (decision 14.164, C-1194). Then the outbox entries a crash
-    /// left unsent in each of those stores are sent
-    /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)) sampled from the host's time
-    /// ([`App::sample`]), listing no stream and
-    /// reading no history (decision 14.166). A send that fails does not stop the start: the
-    /// entry stays owed, and the failure is the application's to read
-    /// ([`App::resumed`]).
+    /// first (decision 14.164, C-1194).
     ///
     /// Its event handlers run on tasks of their own beside each store from
     /// its opening, fed by its commits, each stream in order; no call waits
@@ -264,10 +242,6 @@ impl<R: Stores> AppBuilder<R> {
     /// STARTING until all of that is done, and are cleared of it only
     /// then: an application refused at start never reports ready.
     pub async fn start(self) -> Result<App<R>, HostError> {
-        let at_start = match self.at_start {
-            Some(keys) => keys,
-            None => self.stores.at_start(),
-        };
         let Some(spawn) = self.spawn else {
             self.conditions.set(RuntimeCondition::Stopping, None);
             self.host.shutdown().await;
@@ -276,7 +250,7 @@ impl<R: Stores> AppBuilder<R> {
                 cause: Report::of(&Misconfigured::NoSpawner),
             });
         };
-        let mut app = App {
+        let app = App {
             host: self.host,
             may_block: self.may_block,
             serve_report: Arc::clone(&self.serve_report),
@@ -292,7 +266,6 @@ impl<R: Stores> AppBuilder<R> {
             },
             stores: self.stores,
             exposure: self.exposure,
-            resumed: Vec::new(),
             opened: Mutex::new(Vec::new()),
         };
         if let Err(refused) = EventHandlers::admitted(app.registry()) {
@@ -301,20 +274,12 @@ impl<R: Stores> AppBuilder<R> {
                 cause: Report::of(&refused),
             });
         }
-        if let Err(cause) = app.opened_at_start(&at_start).await {
+        if let Err(cause) = app.opened_at_start().await {
             app.shutdown(Duration::ZERO).await;
             return Err(HostError::Store {
                 cause: Report::of(&cause),
             });
         }
-        let sampled = app.sample();
-        let mut failed = Vec::new();
-        for key in &at_start {
-            if let Err(failure) = app.resume_in(key, &sampled).await {
-                failed.push((key.clone(), failure));
-            }
-        }
-        app.resumed = failed;
         app.opening.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
     }
@@ -336,7 +301,7 @@ impl<R: Stores> AppBuilder<R> {
     /// host hands its server's health before it binds
     /// (angzarr-coordinator-grpc's `Server::runtime`), so the runtime's
     /// names are registered, readiness NOT_SERVING (STARTING) and liveness
-    /// SERVING, while [`AppBuilder::start`] opens and resumes. The started
+    /// SERVING, while [`AppBuilder::start`] opens its stores. The started
     /// [`App`] sets and clears the same conditions
     /// ([`App::runtime_conditions`]).
     pub fn runtime_conditions(&self) -> RuntimeConditions {

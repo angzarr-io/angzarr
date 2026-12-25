@@ -906,11 +906,7 @@ impl Coordinator {
     /// [`Coordinator::handle`], the kernel's store `store`.
     pub(crate) async fn handle_over<S>(&mut self, store: &S, input: impl Into<Input>)
     where
-        S: angzarr_embedded::Store
-            + angzarr_embedded::Outbox
-            + angzarr_embedded::CommitNotify
-            + Clone
-            + 'static,
+        S: angzarr_embedded::Store + angzarr_embedded::CommitNotify + Clone + 'static,
     {
         let input = input.into();
         let registry = Arc::new(self.registry());

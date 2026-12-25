@@ -20,7 +20,7 @@
 //! reads snapshots, streams and positions, looks commands up, and writes,
 //! a step's dead letters in its write (kept by a store that is a
 //! [`DeadLetterStore`], dropped by one that is not).
-//! The rest (purge, read units, watch, the outbox) is the
+//! The rest (purge, read units, watch) is the
 //! application's, through the store directly.
 //!
 //! **Opaque.** A store keeps angzarr's pages as written and never decodes a
@@ -51,9 +51,9 @@ use super::state_cache::StateCache;
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position,
-    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, Store, StoreError, StreamRef, Waiting, Watch, Write, Written,
+    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Position, PositionKey,
+    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store,
+    StoreError, StreamRef, Waiting, Watch, Write, Written,
 };
 
 /// The purge port, in every build; without the `purge` feature every
@@ -116,13 +116,12 @@ pub(crate) enum Stepped {
     Landed,
     /// Another instance moved the position to the write's next or past
     /// ([`StoreError::covers_mark`]): it did the step. Nothing of the
-    /// write landed but its dead letters, and its outputs are owed to no
-    /// one: the caller relays none of them.
+    /// write landed but its dead letters.
     Covered,
 }
 
-/// A reader's step write (a policy's or an inline projector's: its marks, its
-/// outbox entries, its dead letters, all `write.owner`'s), with the one rule
+/// A reader's step write (a policy's or an inline projector's: its marks and
+/// its dead letters, all `write.owner`'s), with the one rule
 /// for a refused mark:
 ///
 /// - landed: [`Stepped::Landed`];
@@ -181,7 +180,7 @@ pub(crate) async fn write_parking_letters<S: EventStore>(
     for run in letters.chunk_by(|a, b| component(a) == component(b)) {
         let owner = run[0].letter.source_component.as_str();
         let parks = parks_of(run.len(), owner, park)?;
-        let mark = (park.filter(|park| park.handler == owner)).and_then(|park| park.mark());
+        let mark = (park.filter(|park| park.handler == owner)).map(|park| park.mark());
         let marks: Vec<Mark<'_>> = mark.transpose()?.into_iter().collect();
         let write = Write {
             dead_letters: run,
@@ -208,38 +207,28 @@ pub(crate) async fn write_parking_letters<S: EventStore>(
     Ok(())
 }
 
-/// A handler's stream to park, by the letters its failure raised.
+/// A handler's stream to park, by the letters its failure raised: it stays
+/// from `held`, the position its step read, to
+/// `next`, its trigger (past framework pages before it), waiting there for
+/// the failure `code`, its stable code alone, saved beside its position in
+/// the write that parks it.
 #[derive(Clone, Copy)]
 pub(crate) struct Parking<'p> {
     pub(crate) handler: &'p str,
     pub(crate) stream: &'p Cover,
-    /// Where it stays, and why, saved beside its position in the write that
-    /// parks it ([`Halt`]); none for a failure found once its position is
-    /// past the trigger: the stream is marked when its next event finds it
-    /// parked.
-    pub(crate) at: Option<Halt<'p>>,
-}
-
-/// Where a parked handler stays: from `held`, the position its step read, to
-/// `next`, its trigger (past framework pages before it), waiting there for
-/// the failure `code`, its stable code alone.
-#[derive(Clone, Copy)]
-pub(crate) struct Halt<'p> {
     pub(crate) held: u64,
     pub(crate) next: u64,
     pub(crate) code: &'p str,
 }
 
 impl<'p> Parking<'p> {
-    fn mark(&self) -> Option<Result<Mark<'p>, StoreError>> {
-        let Halt { held, next, code } = self.at?;
-        let stream = StreamRef::try_from(self.stream);
-        Some(stream.map(|stream| Mark {
-            stream,
-            expected: held,
-            next,
-            waiting: Some(Waiting::Failed(code.to_string())),
-        }))
+    fn mark(&self) -> Result<Mark<'p>, StoreError> {
+        Ok(Mark {
+            stream: StreamRef::try_from(self.stream)?,
+            expected: self.held,
+            next: self.next,
+            waiting: Some(Waiting::Failed(self.code.to_string())),
+        })
     }
 }
 
@@ -380,17 +369,6 @@ impl<'s, S> StorePort<'s, S> {
         }
     }
 
-    /// The letters a write of `positions` keeps: the step's, placed at
-    /// its trigger, when it moves a position; none otherwise.
-    fn placed(&self, positions: &[Advance<'_>]) -> Vec<DeadLetter> {
-        match positions.first() {
-            Some(advance) => self
-                .letters
-                .place(Some((advance.stream, advance.next.saturating_sub(1)))),
-            None => Vec::new(),
-        }
-    }
-
     /// `pages`, just committed on `stream`, published, when the kernel
     /// publishes ([`Publishing::committed`]: a failed publish retried as
     /// the kernel retries). The commit stands whatever the publish
@@ -430,17 +408,13 @@ impl<S: Store> StorePort<'_, S> {
     /// stored; once it lands, that state kept in the cache (never before:
     /// a refused write leaves the cache as it was) and the pages published (when the kernel
     /// publishes, [`crate::Publishes`]: retried, and reported once given
-    /// up, the write standing); then, when there are any, the
-    /// step's `positions` ((handler,
-    /// the stream it consumes, its next sequence)) as
-    /// [`StorePort::write_positions`] writes them. Answers the stream's new
+    /// up, the write standing). Answers the stream's new
     /// length.
     pub(crate) async fn write(
         &mut self,
         stream: &Cover,
         expected: u64,
         (pages, state): (&[EventPage], StepState<'_>),
-        positions: &[Advance<'_>],
     ) -> Result<u64, StoreError> {
         let write = Write {
             events: Some(Append {
@@ -457,9 +431,6 @@ impl<S: Store> StorePort<'_, S> {
         self.keep_state(stream, state.snapshot);
         // Committed: the write stands whatever the publish answers.
         self.published(stream, pages).await;
-        if !positions.is_empty() {
-            self.write_positions(positions).await?;
-        }
         Ok(written.next_sequence.unwrap_or(expected))
     }
 
@@ -470,15 +441,6 @@ impl<S: Store> StorePort<'_, S> {
     ) -> Result<Slice, StoreError> {
         self.store
             .read(StreamRef::try_from(stream)?, from, None)
-            .await
-    }
-
-    /// The one page of `stream` at `at`, if it holds one: a read bounded
-    /// to it, never the stream's rest.
-    pub(crate) async fn read_one(&mut self, stream: &Cover, at: u64) -> Result<Slice, StoreError> {
-        let to = at.saturating_add(1);
-        self.store
-            .read(StreamRef::try_from(stream)?, at, Some(to))
             .await
     }
 
@@ -522,39 +484,7 @@ impl<S: Store> StorePort<'_, S> {
             .map(|at| at.next)
     }
 
-    /// A step's positions, each handler's in a write of its own with that
-    /// handler's dead letters, each mark conditional on the position its
-    /// run holds ([`Advance::held`]); the step's other letters each in
-    /// their component's write. A mark another instance already moved to
-    /// its next or past is covered ([`StoreError::covers_mark`]): nothing
-    /// is owed, and the write is no failure. A handler's write is a step
-    /// write ([`step_write`]): covered, its letters are kept on their own.
-    pub(crate) async fn write_positions(
-        &mut self,
-        positions: &[Advance<'_>],
-    ) -> Result<(), StoreError> {
-        let mut letters = self.placed(positions);
-        for run in positions.chunk_by(|a, b| a.handler == b.handler) {
-            let handler = run[0].handler;
-            let marks = run
-                .iter()
-                .map(Advance::mark)
-                .collect::<Result<Vec<_>, StoreError>>()?;
-            let (own, others) = letters
-                .into_iter()
-                .partition(|l: &DeadLetter| l.letter.source_component == handler);
-            letters = others;
-            let write = Write {
-                marks: &marks,
-                dead_letters: &own,
-                ..Write::by(handler)
-            };
-            step_write(self.store, write).await?;
-        }
-        write_owned_letters(self.store, &letters).await
-    }
-
-    /// A projector's position moved past the events it was handed:
+    /// A handler's position moved past the events it was handed:
     /// `advance`'s mark, conditional on the position it read
     /// ([`Advance::held`]), with the dead letters its handing raised, in
     /// its one step write ([`step_write`]); the step's other letters each
@@ -566,7 +496,8 @@ impl<S: Store> StorePort<'_, S> {
     /// owed, and every letter is still the call's answer.
     pub(crate) async fn write_mark(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
         let marks = [advance.mark()?];
-        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (self.placed(&[*advance]))
+        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (self.letters)
+            .place(Some((advance.stream, advance.next.saturating_sub(1))))
             .into_iter()
             .partition(|l| l.letter.source_component == advance.handler);
         write_owned_letters(self.store, &others).await?;
@@ -662,105 +593,6 @@ impl<S: Store> StorePort<'_, S> {
         };
         let sources = sources.iter().map(String::as_str);
         angzarr_ports::held_by_marks(letters, handler, sources).await
-    }
-
-    /// A policy's step's one write: `owner`'s position moved as `mark` says
-    /// (conditional on the position its run holds) and its outputs put in
-    /// the `outbox`, all of it or none, as [`step_write`] makes it
-    /// ([`Stepped::Covered`] when another instance did the step).
-    pub(crate) async fn write_step(
-        &mut self,
-        owner: &str,
-        mark: &Advance<'_>,
-        outbox: &[OutboxEntry],
-    ) -> Result<Stepped, StoreError> {
-        let marks = [mark.mark()?];
-        let write = Write {
-            marks: &marks,
-            outbox,
-            ..Write::by(owner)
-        };
-        step_write(self.store, write).await
-    }
-
-    /// Clear `owner`'s outbox entry `id`, its step done, with the dead
-    /// letters the step raised, placed at `trigger` where a letter names no
-    /// place of its own: another component's each in its own write first,
-    /// so a crash between leaves the entry pending, never a step cleared
-    /// without its letter (a letter is keyed by its place: written again,
-    /// it is the one letter). With no letter of `owner`'s own to keep, the
-    /// clear is the store's outbox's alone ([`Outbox::clear`]); with one,
-    /// a write keeping it, so the entry is never cleared without it. A
-    /// `claim` (a refusal's record, decision 14.168) is a write
-    /// conditional on the entry still pending ([`Write::claimed`]): one
-    /// another relay cleared first writes nothing of `owner`'s, the
-    /// refusal handled there.
-    pub(crate) async fn clear_entry(
-        &mut self,
-        owner: &str,
-        id: &angzarr_ports::Uuid,
-        (trigger, park): (Option<(&Cover, u64)>, Option<&Cover>),
-        claim: bool,
-    ) -> Result<(), StoreError> {
-        let letters = self.letters.place(trigger);
-        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
-            (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
-        write_owned_letters(self.store, &others).await?;
-        let ids = std::slice::from_ref(id);
-        if let (true, false, Some(outbox)) = (own.is_empty(), claim, self.store.outbox()) {
-            return outbox.clear(owner, ids).await.map(drop);
-        }
-        let (cleared, claimed): (&[_], &[_]) = match claim {
-            true => (&[], ids),
-            false => (ids, &[]),
-        };
-        let parking = park.map(|stream| Parking {
-            handler: owner,
-            stream,
-            at: None,
-        });
-        let parks = parks_of(own.len(), owner, parking)?;
-        let write = Write {
-            cleared,
-            claimed,
-            dead_letters: &own,
-            parks: &parks,
-            ..Write::by(owner)
-        };
-        match self.store.write(write).await {
-            Err(e) if !matches!(e.first(), StoreError::NotPending { .. }) => Err(e),
-            _ => Ok(()),
-        }
-    }
-
-    /// `owner`'s outbox entry `id` replaced by `outbox`, in one write: a
-    /// refused command's entry by what its refusal callback answered,
-    /// claimed (decision 14.168: the refusal handled once): refused
-    /// [`StoreError::NotPending`] when another relay recorded it first.
-    pub(crate) async fn replace_entry(
-        &mut self,
-        owner: &str,
-        id: &angzarr_ports::Uuid,
-        outbox: &[OutboxEntry],
-    ) -> Result<(), StoreError> {
-        let write = Write {
-            outbox,
-            claimed: std::slice::from_ref(id),
-            ..Write::by(owner)
-        };
-        self.store.write(write).await.map(drop)
-    }
-
-    /// `owner`'s entries pending in the store's outbox: written, not yet
-    /// cleared. None from a store that keeps no outbox.
-    pub(crate) async fn owed(&mut self, owner: &str) -> Result<Vec<OutboxEntry>, StoreError> {
-        let Some(outbox) = self.store.outbox() else {
-            return Ok(Vec::new());
-        };
-        let pending = outbox.pending(usize::MAX).await?;
-        Ok((pending.into_iter())
-            .filter(|entry| entry.origin == owner)
-            .collect())
     }
 }
 

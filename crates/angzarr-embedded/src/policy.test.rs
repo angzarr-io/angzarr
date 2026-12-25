@@ -311,31 +311,6 @@ fn an_output_of_a_clients_event_is_one_deep() {
     assert_eq!(stamp_of(&orders[0]).0.depth, 1);
 }
 
-/// An order survives the outbox: packed as its book and unpacked, it is
-/// the same order, its trigger and component read back from its produced
-/// provenance (the served relay reads nothing else, policies.md §5).
-#[test]
-fn an_order_unpacks_as_it_was_packed() {
-    let orders = answered(
-        "bookkeeping",
-        &trigger_at(3),
-        &recorded_by(0),
-        vec![
-            (ledger_in(None), OutputBody::Command(record(), None)),
-            (ledger_in(None), OutputBody::Fact(record())),
-        ],
-    );
-    for order in &orders {
-        let unpacked = super::Order::unpacked(&order.packed())
-            .expect("its bytes decode")
-            .expect("an order");
-        assert_eq!(unpacked.input, order.input);
-        assert_eq!(unpacked.trigger(), order.trigger());
-        assert_eq!(unpacked.component, "bookkeeping");
-        assert_eq!(unpacked.id(), order.id());
-    }
-}
-
 /// A refusal hands the policy's HandleRefusal the refused command whole, its
 /// typed refusal and the trigger, the command and the refusal each read back
 /// as its domain type: what it needs to answer the refusal fact

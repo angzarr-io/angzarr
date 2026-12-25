@@ -177,24 +177,8 @@ fn sound(store: &impl crate::toys::Fed, registry: &Arc<Registry>, book: CommandB
     assert!(reported.is_empty(), "{reported:?}");
 }
 
-/// `registry`'s resume over `store`, with no retries.
-fn resumed(
-    store: &MemoryStore,
-    registry: &Arc<Registry>,
-) -> Result<crate::Recorded, Failure<std::convert::Infallible>> {
-    let log = Arc::new(MemoryDeadLetters::new());
-    Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
-    )
-    .resume(store, &at(50))
-    .ready()
-}
-
 /// Why: a projector registered after its source has history has no
-/// position, so it starts each stream at 0: a start hands it nothing
-/// (decision 14.166), and the stream's next event hands it the whole
+/// position, so it starts each stream at 0: the stream's next event hands it the whole
 /// history first, then the event, and marks it past, or a projection
 /// added to a running system would never see what came before it.
 #[test]
@@ -206,8 +190,7 @@ fn a_projector_registered_after_history_is_handed_it_with_the_next_event() {
 
     let seen = Sequences::default();
     let ours = Arc::new(projecting(&seen));
-    resumed(&store, &ours).expect("resumed");
-    assert!(seen.books().is_empty(), "a start hands nothing");
+
     sound(&store, &ours, nth(3), 3);
     assert_eq!(
         seen.books(),
@@ -219,8 +202,7 @@ fn a_projector_registered_after_history_is_handed_it_with_the_next_event() {
 
 /// Why: a restart is a new process holding nothing in memory: it must
 /// resume each projector from its recorded mark, handing nothing below it
-/// again, and within one process an event is handed once, not again by a
-/// resume after the commit that handed it.
+/// again.
 #[test]
 fn a_restart_resumes_each_projector_from_its_mark() {
     let store = MemoryStore::new();
@@ -228,13 +210,12 @@ fn a_restart_resumes_each_projector_from_its_mark() {
     let before = Arc::new(projecting(&first));
     sound(&store, &before, nth(1), 1);
     sound(&store, &before, nth(2), 2);
-    resumed(&store, &before).expect("resumed");
+
     assert_eq!(first.books(), [vec![0], vec![1]], "each once");
 
     let restarted = Sequences::default();
     let after = Arc::new(projecting(&restarted));
-    resumed(&store, &after).expect("resumed");
-    assert!(restarted.books().is_empty(), "{:?}", restarted.books());
+
     sound(&store, &after, nth(3), 3);
     assert_eq!(restarted.books(), [vec![2]], "from its mark");
     assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
@@ -388,7 +369,7 @@ impl PositionStore for Faulted {
     }
 }
 
-/// Its commits, the outbox and what was processed are the store's underneath,
+/// Its commits and what was processed are the store's underneath,
 /// unfaulted.
 impl crate::CommitNotify for Faulted {
     fn next_commit(&self) -> angzarr_ports::CommitWait {
@@ -403,16 +384,6 @@ impl crate::CommitNotify for Faulted {
 impl angzarr_ports::Processed for Faulted {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.inner.processed(handler).await
-    }
-}
-
-impl crate::Outbox for Faulted {
-    async fn pending(&self, limit: usize) -> Result<Vec<angzarr_ports::OutboxEntry>, StoreError> {
-        self.inner.pending(limit).await
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.inner.clear(owner, ids).await
     }
 }
 

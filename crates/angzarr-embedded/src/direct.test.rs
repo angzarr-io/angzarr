@@ -337,8 +337,9 @@ impl Live {
     /// nothing is saved at its end.
     async fn crash(self) {
         let tasks = std::mem::take(&mut *self.process.0.lock().unwrap());
+        // All at once, or a task still up goes on with another's stream.
+        tasks.iter().for_each(|task| task.abort());
         for task in tasks {
-            task.abort();
             let _ended = task.await;
         }
     }

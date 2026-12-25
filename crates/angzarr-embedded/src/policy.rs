@@ -525,9 +525,8 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// again with capped backoff ([`OnRetryable`](super::OnRetryable)), and at the
 /// cap dead-lettered the same way. A fact is recorded by its target and never
 /// refused: one that fails holds the policy's position, whatever the failure
-/// setting, so it is sent again (decision 14.120); one its destination's own bug keeps from being
-/// recorded is retried to the cap, then parked there as rejected_fact, and the
-/// position moves on (decision 14.147); one its destination refuses as
+/// setting, so it is sent again (decision 14.120), and so does a command its
+/// target cannot answer; one its destination refuses as
 /// malformed is the policy's bad output, its trigger dead-lettered and its
 /// position moved as the bug setting says. Each command is decided by its
 /// target and may be refused with a typed refusal: the policy's ONE
@@ -536,16 +535,13 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// them; a policy that does not answer one answers a bug, and the event is
 /// dead-lettered (rejected_events), so a replay runs the whole step again.
 ///
-/// **Each output commits on its own, holding only its target.**
-/// A policy's outputs for one event are dispatched in the order it answers them, each a step of
-/// its own. One whose step fails past the kernel's retries and is held
-/// to send again (a fact not recorded) stays owed in the outbox, never
-/// dead-lettered, and holds only its own target: later outputs to that
-/// target wait behind it, unsent, so a target records them in order,
-/// while outputs to other targets, and the source stream's later events,
-/// go on. It is resent at the next step, first, when its
-/// handler is started, and at each resend the host drives on
-/// its own clock ([`Kernel::resend_owed`](crate::Kernel::resend_owed)). Code that needs one output committed
+/// **Each output commits on its own, and all hold their event.**
+/// A policy's outputs for one event have no order among them: each is a step
+/// of its own, sent whatever came of the others. The event is handled, and
+/// the policy handed the stream's next one, once each is answered: taken, or
+/// refused and the refusal answered. One that is not holds the event, which
+/// is handed again: every output is sent again under its id, and a target
+/// that has one records nothing twice. Code that needs one output committed
 /// before another chains them: it sends the first, and reacts to the
 /// event that output records by sending the second.
 ///
@@ -616,21 +612,6 @@ pub struct Order {
     pub(crate) component: String,
 }
 
-/// The produced provenance `input`'s page carries: `None` for a client's
-/// command, an external fact, or a book with no page.
-fn produced_by(input: &Input) -> Option<Produced> {
-    match input {
-        Input::Command(book) => match book.page.as_ref()?.provenance.as_ref()? {
-            command_page::Provenance::Produced(produced) => Some(produced.clone()),
-            command_page::Provenance::Client(_) => None,
-        },
-        Input::Fact(book) => match book.page.as_ref()?.provenance.as_ref()? {
-            fact_page::Provenance::Produced(produced) => Some(produced.clone()),
-            fact_page::Provenance::External(_) => None,
-        },
-    }
-}
-
 impl Order {
     /// The target's stream.
     pub fn cover(&self) -> &Cover {
@@ -649,52 +630,6 @@ impl Order {
     /// The source event: the reaction's causation.
     pub fn trigger(&self) -> &EventRef {
         &self.trigger
-    }
-
-    /// The order as an outbox entry carries it: its book, packed, a
-    /// `CommandBook` or a `ReferenceBook` by its type URL.
-    pub(crate) fn packed(&self) -> Any {
-        match &self.input {
-            Input::Command(book) => super::payload::pack(book),
-            Input::Fact(book) => super::payload::pack(book),
-        }
-    }
-
-    /// The order an outbox entry carries (`packed`), its trigger and
-    /// component its produced provenance's. `Ok(None)` for a message that
-    /// is neither book, or a book without produced provenance; for a book
-    /// whose bytes do not decode, the router's
-    /// ANGZARR_REASON_PAYLOAD_UNDECODABLE, its kind the book's (`command`
-    /// or `fact`; decision 14.160).
-    pub(crate) fn unpacked(packed: &Any) -> Result<Option<Order>, CodedError> {
-        use angzarr_router::error::PayloadKind;
-        use prost::{Message as _, Name as _};
-        let name = type_name(&packed.type_url);
-        let undecodable = |kind, error: prost::DecodeError| {
-            CodedError::undecodable(kind, &packed.type_url, name, &error.to_string())
-        };
-        let input = if name == CommandBook::full_name() {
-            let book = CommandBook::decode(packed.value.clone());
-            Input::Command(book.map_err(|e| undecodable(PayloadKind::Command, e))?)
-        } else if name == ReferenceBook::full_name() {
-            let book = ReferenceBook::decode(packed.value.clone());
-            Input::Fact(book.map_err(|e| undecodable(PayloadKind::Fact, e))?)
-        } else {
-            return Ok(None);
-        };
-        Ok(produced_by(&input).map(|produced| Order {
-            input,
-            trigger: produced.causation.unwrap_or_default(),
-            component: produced.component,
-        }))
-    }
-
-    /// Its id, the receiver's deduplication key: the derived one stamped.
-    pub(crate) fn id(&self) -> Option<&Uuid> {
-        match &self.input {
-            Input::Command(book) => book.page.as_ref()?.command_id.as_ref(),
-            Input::Fact(book) => book.page.as_ref()?.fact_id.as_ref(),
-        }
     }
 
     /// The order as the kernel checks any input. Malformed only by a bug

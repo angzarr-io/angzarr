@@ -83,13 +83,13 @@
 //! cannot be skipped or reordered.
 //!
 //! Each step is ONE atomic write to the store (no unit of work): one
-//! stream's events at the length it was loaded at, with the step's
-//! positions. Every receiver of what it wrote runs apart from the call
+//! stream's events at the length it was loaded at. Every receiver of what it wrote runs apart from the call
 //! ([`EventHandlers`]): every [`Policy`] for the source's
 //! aggregate, through its `PolicyService` (a
 //! `PolicyDispatch`, or a policy in another process), once per written
 //! event, each of its commands and facts a step of its own in its target,
-//! with the policy's position written with it; a step that fails keeps
+//! the policy's position moved past the event once every one is
+//! answered; a step that fails keeps
 //! every write before it and is reported, never the caller's, and what is
 //! owed is run by position when its stream's next event arrives, or by a
 //! catch-up an operator triggers ([`Kernel::catch_up`], decision 14.166).
@@ -280,9 +280,9 @@ pub use state_cache::StateCache;
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position,
-    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, Store, StoreError, StreamRef, Waiting, Watch, Write, Written,
+    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Position, PositionKey,
+    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store,
+    StoreError, StreamRef, Waiting, Watch, Write, Written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
