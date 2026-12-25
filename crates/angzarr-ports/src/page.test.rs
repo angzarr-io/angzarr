@@ -161,3 +161,26 @@ fn test_a_page_typed_in_memory_needs_no_decode() {
     let untyped = Page::typed(stored(known()), None);
     assert_eq!(untyped.event().and_then(Message::as_opaque), Some(&known()));
 }
+
+/// Why (C-2297): what waits in memory has a limit of bytes. The names in an
+/// event's metadata are as long as their writer made them: left out of its size,
+/// events that are little else would go past the limit with nothing saying so.
+#[test]
+fn test_a_pages_size_counts_its_metadata() {
+    let size = |length: usize| {
+        let meta = EventMeta {
+            rules_version: "v".repeat(length),
+            ..EventMeta::default()
+        };
+        let meta = Some(meta);
+        Page::typed(
+            EventPage {
+                meta,
+                ..stored(known())
+            },
+            None,
+        )
+        .size()
+    };
+    assert!(size(9000) >= size(0) + 9000);
+}

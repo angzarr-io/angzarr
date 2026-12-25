@@ -626,6 +626,39 @@ async fn the_events_dropped_on_the_way_are_read_and_no_others() {
     assert_eq!(subscriber.books(), 3, "2, then 5 and 6, then 8");
 }
 
+/// Why: each subscriber has room for the events that wait for it, and is told by
+/// every commit of its store. Were those of the streams it did not ask for kept
+/// too, a busy neighbour would have the store read for every event of its own.
+#[tokio::test]
+async fn the_events_of_streams_nobody_asked_for_take_no_room() {
+    let reads = Paged::new(vec![(order(1), 9)]);
+    let mut subscriber = subscribed(reads, angzarr_coordinator::Trusted, every_order()).await;
+    let mut large = book(&[0]);
+    large.pages[0].body = Some(angzarr_proto::v1::event_page::Body::Event(
+        angzarr_proto::Any {
+            type_url: "/t.Large".to_string(),
+            value: vec![0; 1 << 19].into(),
+        },
+    ));
+    for root in 1..=3 {
+        let stream = Cover {
+            aggregate: "stock".to_string(),
+            ..order(root)
+        };
+        subscriber
+            .commits
+            .wrote(&[Touched::wrote(stream, &large.pages)]);
+    }
+    large.pages[0].sequence = Some(Sequence::at(8));
+    subscriber
+        .commits
+        .wrote(&[Touched::wrote(order(1), &large.pages)]);
+    run_until_it_waits(&mut subscriber.task);
+    let sent = taken(&mut subscriber.stream).expect("its own");
+    assert_eq!(sequences(&sent), [8]);
+    assert_eq!(subscriber.books(), 0, "with no read");
+}
+
 /// Why: a letter's release tells of its stream again, for the handlers of the
 /// store's own process. No event was written, so a subscriber is sent none:
 /// history is a query's to answer.

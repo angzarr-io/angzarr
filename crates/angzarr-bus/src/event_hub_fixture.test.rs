@@ -177,11 +177,16 @@ impl Disk {
 
     /// One more event of `bytes` on the ledger of `root`.
     pub(crate) fn commit_large(&self, root: u8, bytes: usize) {
-        let mut page = event(self.head(root));
+        self.commit_large_to(&ledger(root), bytes);
+    }
+
+    /// The same on `stream`.
+    pub(crate) fn commit_large_to(&self, stream: &Cover, bytes: usize) {
+        let mut page = event(head_in(self.plain(), stream));
         if let Some(event_page::Body::Event(any)) = &mut page.body {
             any.value = vec![0; bytes].into();
         }
-        append_pages(self.plain(), &ledger(root), &[page]);
+        append_pages(self.plain(), stream, &[page]);
     }
 
     /// The ledger of `root` is deleted: its events go, and its tombstone is

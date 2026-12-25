@@ -444,3 +444,21 @@ fn a_tombstone_takes_the_events_told_of_before_it() {
         Some(vec![(stream(1), 3..6, vec![4, 5])])
     );
 }
+
+/// Why: an event told of twice is there once. The room of the one it takes the
+/// place of is given back: else each repeat would take some for good, until none
+/// is left for what comes.
+#[test]
+fn an_event_told_of_twice_takes_its_room_once() {
+    let signal = CommitSignal::new();
+    let mut follower = signal.follow();
+    let large = KEPT / 3;
+    for _ in 0..2 {
+        signal.wrote(&[Touched::wrote(stream(1), &[event(0, large)])]);
+    }
+    signal.wrote(&[Touched::wrote(stream(1), &[event(1, large)])]);
+    assert_eq!(
+        taken(&mut follower),
+        Some(vec![(stream(1), 0..2, vec![0, 1])])
+    );
+}

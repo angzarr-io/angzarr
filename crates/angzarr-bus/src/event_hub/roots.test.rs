@@ -133,6 +133,13 @@ fn a_turn_that_did_not_end_leaves_its_messages() {
     assert!(roots.roots.is_empty(), "nothing is kept of it");
 }
 
+impl<T> Roots<T> {
+    /// How many streams have an entry, and the bytes of the events kept.
+    pub(crate) fn holds(&self) -> (usize, usize) {
+        (self.roots.len(), self.kept)
+    }
+}
+
 /// The events at `sequences` of the ledger of `root`, as a commit tells of
 /// them.
 fn wrote(root: u8, sequences: std::ops::Range<u64>) -> Touched {
@@ -253,4 +260,39 @@ fn a_caller_that_left_is_forgotten_at_the_next_call() {
     roots.called(&key(1), 1, second);
     let callers = &roots.roots[&key(1)].callers;
     assert_eq!(callers.len(), 1);
+}
+
+/// Why: a stream that is handled is told of again only when it is written, which
+/// may be never. What its handler was given is over with the turn that gave it:
+/// kept, the events of streams at rest would take the room of all that come.
+#[test]
+fn a_stream_handled_to_its_end_leaves_nothing() {
+    let mut roots: Roots<char> = Roots::new();
+    roots.told(&key(1), &wrote(1, 0..3));
+    roots.begin(&key(1));
+    roots.waiting(&key(1), 0);
+    roots.end(&key(1), &at(2));
+    assert_eq!(run(&mut roots, 2), [2], "not handled yet");
+    roots.begin(&key(1));
+    roots.end(&key(1), &at(3));
+    assert_eq!(roots.holds(), (0, 0));
+}
+
+/// Why: two commits can tell of their events in the other order. One told of late,
+/// below events that were let go, is let go with them: no turn is owed that would
+/// take it, and it would stay for good.
+#[test]
+fn an_event_told_of_late_below_what_was_let_go_goes_with_it() {
+    let mut roots: Roots<char> = Roots::new();
+    roots.told(&key(1), &wrote(1, 0..1));
+    roots.told(&key(1), &wrote(1, 2..3));
+    roots.begin(&key(1));
+    let (_, writing) = roots.steps(&key(1));
+    writing.close();
+    let let_go = roots.let_go(&key(1));
+    roots.told(&key(1), &wrote(1, 1..2));
+    let error = CodedError::unhandled();
+    let saw = 0..1;
+    roots.end(&key(1), &Ended::Stopped { saw, let_go, error });
+    assert_eq!(roots.holds(), (0, 0));
 }
