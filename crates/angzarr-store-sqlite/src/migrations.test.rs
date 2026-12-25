@@ -800,8 +800,8 @@ async fn a_stream_held_before_parks_were_recorded_is_left_unfinished() {
 /// edition: `order` 1's stream in main and in the edition `what-if`, with a
 /// position on the latter, and a position on it in the edition `afar`, whose
 /// events another store holds,
-/// and three suspensions: `order` 1 for the ledger, `order` 9, of which the
-/// store holds nothing, for every handler, and every stream of `payment`.
+/// and three suspensions for the ledger: `order` 1, `order` 9, of which the
+/// store holds nothing, and every stream of `payment`.
 async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
     use angzarr_ports::contract::{created_page, page};
     use angzarr_ports::StreamRef;
@@ -819,15 +819,15 @@ async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
     for (stream, next) in [(forked, 2), (afar, 4)] {
         put_row(conn, sql, stream, next, LEDGER.into()).await;
     }
-    for (aggregate, root, component) in [
-        ("order", main.root.as_bytes().to_vec(), LEDGER),
-        ("order", vec![9; 16], ""),
-        ("payment", Vec::new(), ""),
+    for (aggregate, root) in [
+        ("order", main.root.as_bytes().to_vec()),
+        ("order", vec![9; 16]),
+        ("payment", Vec::new()),
     ] {
         sqlx::query("INSERT INTO runtime_state VALUES ('suspension', ?, ?, ?)")
             .bind(aggregate)
             .bind(root)
-            .bind(component)
+            .bind(LEDGER)
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -854,18 +854,16 @@ async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
         let store = crate::test_database::open(&path).await.unwrap();
         let main = root("order", 1);
         let edition = |name| StreamRef::in_edition("order", name, main.root);
-        let of = |stream| Suspension::of_stream(stream).for_component(LEDGER);
-        let every = Suspension::of_stream(root("order", 9));
-        let payment = Suspension::of_aggregate("payment");
+        let of = |stream| Suspension::of_stream(stream, LEDGER);
         let want = [
             of(main),
-            every.clone(),
+            of(root("order", 9)),
             of(edition("afar")),
             of(edition("what-if")),
-            payment.clone(),
+            Suspension::of_aggregate("payment", LEDGER),
         ];
         assert_eq!(store.suspensions(LEDGER).await.unwrap(), want, "{level}");
-        assert_eq!(store.suspensions(WALLET).await.unwrap(), [every, payment]);
+        assert_eq!(store.suspensions(WALLET).await.unwrap(), []);
         let mut follower = store.follow();
         for (stream, head) in [(edition("what-if"), 2), (main, 1)] {
             assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(true));

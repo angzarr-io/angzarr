@@ -341,8 +341,8 @@ impl<'p> Decoder<'p> {
     /// A suspension of a whole aggregate where the record names neither a
     /// root nor an edition, else of the stream it names, which must be one.
     fn suspension(&self, s: &SuspensionRecord, line: u64) -> Result<Suspension, ImportError> {
-        let held = if s.root.is_none() && s.edition.is_none() {
-            Suspension::of_aggregate(&s.aggregate)
+        if s.root.is_none() && s.edition.is_none() {
+            Ok(Suspension::of_aggregate(&s.aggregate, &s.component))
         } else {
             let cover = Cover {
                 aggregate: s.aggregate.clone(),
@@ -351,12 +351,9 @@ impl<'p> Decoder<'p> {
                     .transpose()?,
                 edition: s.edition.clone(),
             };
-            Suspension::of_stream(StreamRef::try_from(&cover)?)
-        };
-        Ok(Suspension {
-            component: s.component.clone(),
-            ..held
-        })
+            let stream = StreamRef::try_from(&cover)?;
+            Ok(Suspension::of_stream(stream, &s.component))
+        }
     }
 
     /// A letter's replay, its times and its why through the pool.

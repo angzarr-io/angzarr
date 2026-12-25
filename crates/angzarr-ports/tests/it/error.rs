@@ -119,7 +119,7 @@ fn cascades() -> Vec<(StoreError, &'static str, Recovery)> {
 fn runtime_errors() -> Vec<(StoreError, &'static str, Recovery)> {
     vec![
         (
-            Suspension::of_aggregate("order").not_found(),
+            Suspension::of_aggregate("order", "summary").not_found(),
             code!("store-suspension-not-found"),
             Recovery::Invalid,
         ),
@@ -444,13 +444,12 @@ fn args_carry_the_data_by_name() {
 }
 
 /// The spec's NOT_FOUND `ANGZARR_REASON_SUSPENSION_NOT_FOUND` names the
-/// suspension by `component`, `aggregate` and `stream`, each empty where the
-/// suspension names none: a runtime forwards these args as the reason's.
+/// suspension by `component`, `aggregate` and `stream`, the stream empty
+/// for the whole aggregate: a runtime forwards these args as the reason's.
 #[test]
 fn a_suspension_not_found_names_its_component_aggregate_and_stream() {
     let root = Uuid::from_bytes([7; 16]);
-    let named = Suspension::of_stream(StreamRef::in_edition("order", "what-if", root))
-        .for_component("summary");
+    let named = Suspension::of_stream(StreamRef::in_edition("order", "what-if", root), "summary");
     assert_eq!(
         named.not_found().args(),
         vec![
@@ -460,13 +459,15 @@ fn a_suspension_not_found_names_its_component_aggregate_and_stream() {
         ]
     );
     assert_eq!(
-        Suspension::of_aggregate("order").not_found().args(),
+        Suspension::of_aggregate("order", "summary")
+            .not_found()
+            .args(),
         vec![
-            ("component", Arg::Str(String::new())),
+            ("component", Arg::Str("summary".to_string())),
             ("aggregate", Arg::Str("order".to_string())),
             ("stream", Arg::Str(String::new())),
         ],
-        "every handler, the whole aggregate"
+        "the whole aggregate"
     );
     assert_eq!(
         StoreError::ImportUnkeptRow {

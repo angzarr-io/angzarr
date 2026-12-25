@@ -22,7 +22,7 @@
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N", "waiting": "...", "target": "..."}}`, `waiting` absent while it waits on nothing, `target` where no aggregate's failure is named | position above 0 or waiting |
 //! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
 //! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay], "parks": Cover}}`, `replays` absent with none, `parks` absent while it parks none | dead letter |
-//! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "..."}}`, `root` absent for the whole aggregate, `edition` for main, `component` for every event handler | suspension in place |
+//! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "..."}}`, `root` absent for the whole aggregate, `edition` for main | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "reactorStates": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
 //! - **The rows are in the store's [`Export`](angzarr_ports::Export) order**: one stream at a

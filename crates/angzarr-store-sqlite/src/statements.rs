@@ -1251,7 +1251,7 @@ const RUNTIME_STATE: [RuntimeState; 5] = [
 
 /// `suspension`'s row: its aggregate, its stream's edition (`''` for main)
 /// and root (its bytes), `''` and `x''` for the whole aggregate, and its
-/// component (`''` for every handler).
+/// component.
 fn suspension_row(suspension: &Suspension) -> (String, String, Vec<u8>, String) {
     let (edition, root) = (suspension.stream())
         .map(|stream| {
@@ -1259,8 +1259,12 @@ fn suspension_row(suspension: &Suspension) -> (String, String, Vec<u8>, String) 
             (edition, stream.root.as_bytes().to_vec())
         })
         .unwrap_or_default();
-    let component = suspension.component.clone().unwrap_or_default();
-    (suspension.aggregate.clone(), edition, root, component)
+    (
+        suspension.aggregate.clone(),
+        edition,
+        root,
+        suspension.component.clone(),
+    )
 }
 
 /// Whether a `runtime_state` row is a suspension.
@@ -1322,10 +1326,10 @@ fn suspension_rows(condition: Condition) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, component)`: `component`'s suspensions and every
-/// handler's, in their order.
+/// Rows `(domain, edition, root, component)`: `component`'s suspensions,
+/// in their order.
 pub(crate) fn suspensions_of(component: &str) -> SelectStatement {
-    suspension_rows(suspensions().add(Expr::col(RuntimeState::Component).is_in([component, ""])))
+    suspension_rows(suspensions().add(Expr::col(RuntimeState::Component).eq(component)))
 }
 
 /// Rows `(domain, edition, root, component)`: every suspension, in their order. An
@@ -1334,8 +1338,8 @@ pub(crate) fn export_suspensions() -> SelectStatement {
     suspension_rows(suspensions())
 }
 
-/// One row if a suspension holds `component` on `stream`: its component's
-/// or every handler's, of the stream itself or of its whole aggregate.
+/// One row if a suspension holds `component` on `stream`: its component's,
+/// of the stream itself or of its whole aggregate.
 pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStatement {
     let itself = Cond::all()
         .add(Expr::col(RuntimeState::Edition).eq(stream.edition.unwrap_or_default()))
@@ -1346,7 +1350,7 @@ pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStateme
         .from(RuntimeState::Table)
         .cond_where(
             suspensions()
-                .add(Expr::col(RuntimeState::Component).is_in([component, ""]))
+                .add(Expr::col(RuntimeState::Component).eq(component))
                 .add(Expr::col(RuntimeState::Domain).eq(stream.aggregate))
                 .add(Cond::any().add(itself).add(aggregate)),
         )

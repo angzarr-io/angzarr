@@ -182,7 +182,7 @@ fn row_at(row: &ExportRow) -> RowAt {
             return RowAt {
                 kind: "suspension",
                 stream: stream_text(&suspension.scope()),
-                place: suspension.component.clone().unwrap_or_default(),
+                place: suspension.component.clone(),
             }
         }
         ExportRow::Outbox(entry) => {

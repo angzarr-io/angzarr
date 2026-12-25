@@ -461,18 +461,20 @@ impl Migrations for Suspended {
     }
 }
 
-/// `source()`'s rows, and a suspension of one stream for one handler, one
-/// of its root in an edition, and one of a whole aggregate for every
-/// handler.
+/// `source()`'s rows, and a handler's suspensions: of one stream, of its
+/// root in an edition, and of a whole aggregate.
 async fn suspended_source() -> Suspended {
     let store = Suspended {
         inner: source().await,
         ..Suspended::default()
     };
     store.suspensions.lock().unwrap().extend([
-        Suspension::of_stream(StreamRef::main("tasks", uuid(1))).for_component("projector"),
-        Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(1))),
-        Suspension::of_aggregate("payments"),
+        Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
+        Suspension::of_stream(
+            StreamRef::in_edition("tasks", "what-if", uuid(1)),
+            "projector",
+        ),
+        Suspension::of_aggregate("payments", "projector"),
     ]);
     store
 }
@@ -480,9 +482,8 @@ async fn suspended_source() -> Suspended {
 /// WHY: decision 14.165: an export carries the suspensions and an import
 /// restores them, so a store moved keeps what suspended its handlers; the
 /// file says each by its aggregate, its stream's root (a UUID in proto3
-/// JSON) and edition, and its component, each absent where the suspension
-/// names none, and the
-/// store exports back to the same bytes.
+/// JSON) and edition, each absent where the suspension names none, and its
+/// component; and the store exports back to the same bytes.
 #[tokio::test]
 async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes() {
     let original = exported(&suspended_source().await).await;
@@ -510,8 +511,8 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
     );
     assert_eq!(
         records[8],
-        json!({"suspension": {"aggregate": "payments"}}),
-        "every root, every handler: neither named; in their order"
+        json!({"suspension": {"aggregate": "payments", "component": "projector"}}),
+        "every root: none named; in their order"
     );
     let named = &records[9]["suspension"];
     assert_eq!(named["aggregate"], json!("tasks"));
@@ -520,7 +521,7 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
     assert_eq!(named.get("edition"), None, "main is no edition");
     assert_eq!(
         records[10],
-        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if"}})
+        json!({"suspension": {"aggregate": "tasks", "root": named["root"], "edition": "what-if", "component": "projector"}})
     );
     assert_eq!(
         records[11]["end"]["records"],
@@ -534,9 +535,12 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
     assert_eq!(
         *target.suspensions.lock().unwrap(),
         [
-            Suspension::of_aggregate("payments"),
-            Suspension::of_stream(StreamRef::main("tasks", uuid(1))).for_component("projector"),
-            Suspension::of_stream(StreamRef::in_edition("tasks", "what-if", uuid(1))),
+            Suspension::of_aggregate("payments", "projector"),
+            Suspension::of_stream(StreamRef::main("tasks", uuid(1)), "projector"),
+            Suspension::of_stream(
+                StreamRef::in_edition("tasks", "what-if", uuid(1)),
+                "projector"
+            ),
         ]
     );
     assert_eq!(exported(&target).await, original);

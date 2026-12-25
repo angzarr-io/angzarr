@@ -258,9 +258,7 @@ fn purge_rows() -> Vec<Row> {
 /// naming what is not there by its declared args.
 fn runtime_rows() -> Vec<Row> {
     vec![row(
-        angzarr_ports::Suspension::of_aggregate("account")
-            .for_component("projector-account-ledger")
-            .not_found(),
+        angzarr_ports::Suspension::of_aggregate("account", "projector-account-ledger").not_found(),
         "ANGZARR_REASON_SUSPENSION_NOT_FOUND",
         Code::NotFound,
         [

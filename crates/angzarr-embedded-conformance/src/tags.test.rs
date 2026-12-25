@@ -255,6 +255,13 @@ const UNBOUND_READINESS_ADMIN: Tag = Tag {
     why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
 };
 
+/// A suspension names its handler: none holds every handler at once (ruling
+/// 403), so `angzarr_ports::Suspension` always has a component.
+const NO_SUSPENSION_OF_EVERY_HANDLER: Tag = Tag {
+    name: "unsupported_suspension_of_every_handler",
+    why: "suspending every handler with one call is dropped (ruling 403): a suspension names its handler",
+};
+
 /// No feed of how a handler or the runtime stands is served (ruling 403):
 /// WatchComponentReadiness and WatchRuntimeReadiness are answered
 /// UNIMPLEMENTED; readiness is asked for, and `grpc.health.v1`'s own watch
@@ -557,7 +564,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1177", UNBOUND_SUSPENSION),
     ("C-1179", UNBOUND_SUSPENSION),
     ("C-1180", UNBOUND_SUSPENSION),
-    ("C-1182", UNBOUND_SUSPENSION),
+    ("C-1182", NO_SUSPENSION_OF_EVERY_HANDLER),
     ("C-1183", UNBOUND_SUSPENSION),
     ("C-1210", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),

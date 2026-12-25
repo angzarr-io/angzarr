@@ -48,8 +48,6 @@ enum Bug {
     ComponentIgnored,
     /// A suspension of the whole aggregate holds no stream.
     AggregateHoldsNothing,
-    /// A suspension for every handler holds no handler.
-    EveryHoldsNone,
     /// A resume lifts every suspension of its stream, whichever handler
     /// it names.
     ResumeLiftsTheScope,
@@ -59,8 +57,6 @@ enum Bug {
     NotFoundNamesNone,
     /// A component's listing holds every component's.
     ListsOthers,
-    /// A component's listing leaves out every handler's.
-    ListOmitsEvery,
     /// A component's listing is in the order the suspensions were put.
     ListUnordered,
     /// It keeps suspensions and offers none.
@@ -123,10 +119,7 @@ impl Kept {
     /// Whether `suspension` holds `component` on `stream`, as this store
     /// (bug and all) judges it.
     fn covers(&self, suspension: &Suspension, component: &str, stream: StreamRef<'_>) -> bool {
-        let handler = match &suspension.component {
-            None => !self.is(Bug::EveryHoldsNone),
-            Some(c) => c == component || self.is(Bug::ComponentIgnored),
-        };
+        let handler = suspension.component == component || self.is(Bug::ComponentIgnored);
         let aggregate = suspension.aggregate == stream.aggregate || self.is(Bug::AggregateIgnored);
         let root = match suspension.stream() {
             None => !self.is(Bug::AggregateHoldsNothing),
@@ -152,7 +145,7 @@ impl Kept {
             }
             None if self.is(Bug::ResumeOfNoneAnswers) => Ok(()),
             None if self.is(Bug::NotFoundNamesNone) => {
-                Err(Suspension::of_aggregate("").not_found())
+                Err(Suspension::of_aggregate("", "").not_found())
             }
             None => Err(suspension.not_found()),
         }
@@ -208,10 +201,7 @@ impl RuntimeStore for Kept {
 
     async fn suspensions(&self, component: &str) -> Result<Vec<Suspension>, StoreError> {
         let mut listed: Vec<Suspension> = (self.held().into_iter())
-            .filter(|s| match &s.component {
-                None => !self.is(Bug::ListOmitsEvery),
-                Some(c) => c == component || self.is(Bug::ListsOthers),
-            })
+            .filter(|s| s.component == component || self.is(Bug::ListsOthers))
             .collect();
         if !self.is(Bug::ListUnordered) {
             listed.sort();
@@ -454,16 +444,6 @@ fn the_aggregate_scope_check_catches_an_aggregate_holding_nothing_or_another() {
     );
 }
 
-#[test]
-fn the_every_handler_check_catches_one_holding_none() {
-    catches_runtime!(
-        a_suspension_for_every_handler_holds_each_handler,
-        kept,
-        EveryHoldsNone,
-        RootIgnored,
-    );
-}
-
 /// Why: ResumeSuspension lifts exactly the one it names; a store lifting
 /// the scope's others releases streams the operator still holds.
 #[test]
@@ -487,12 +467,11 @@ fn the_not_found_check_catches_a_silent_or_unnamed_refusal() {
 }
 
 #[test]
-fn the_listing_check_catches_another_components_a_missing_every_or_no_order() {
+fn the_listing_check_catches_another_components_or_no_order() {
     catches_runtime!(
-        a_components_suspensions_are_its_own_and_every_handlers_in_order,
+        a_components_suspensions_are_its_own_in_order,
         kept,
         ListsOthers,
-        ListOmitsEvery,
         ListUnordered,
     );
 }
@@ -622,7 +601,7 @@ mod an_honest_store_passes_the_suite {
 async fn a_shared_store_offers_the_runtime_state_its_store_keeps() {
     let store = Arc::new(kept(Bug::Honest));
     let offered = EventStore::runtime_store(&store).expect("offered through the Arc");
-    let suspension = Suspension::of_aggregate("order");
+    let suspension = Suspension::of_aggregate("order", "summary");
     offered.suspend(&suspension).await.unwrap();
     assert_eq!(
         RuntimeStore::suspensions(&store, "summary").await,
@@ -639,12 +618,12 @@ async fn the_faulty_store_passes_through_the_runtime_state_underneath() {
     let over_kept = FaultyStore::new(kept(Bug::Honest));
     let offered = over_kept.runtime_store().expect("the store underneath's");
     offered
-        .suspend(&Suspension::of_aggregate("order"))
+        .suspend(&Suspension::of_aggregate("order", "summary"))
         .await
         .unwrap();
     assert_eq!(
         over_kept.inner().held(),
-        [Suspension::of_aggregate("order")],
+        [Suspension::of_aggregate("order", "summary")],
         "the store underneath's own"
     );
     assert!(FaultyStore::new(MemoryStore::new())
