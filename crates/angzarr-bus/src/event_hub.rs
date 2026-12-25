@@ -142,8 +142,9 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
     /// missing. `next` is where the handler stands on it, none where that is
     /// what could not be read; `failures` how many attempts failed in a row
-    /// before this one, and the tries of this one. Told once an attempt, for the handler's host;
-    /// nothing is done here.
+    /// before this one, and the tries of this one. Told once an attempt, an operator's
+    /// ([`Hub::backfill`]) among them, for the handler's host; nothing is done
+    /// here.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
     }

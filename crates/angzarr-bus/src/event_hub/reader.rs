@@ -277,8 +277,8 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     }
 
     /// The attempt failed for `error`, met at each of its `tries`, the handler
-    /// at `position` on the stream as far as is known. The stream is held, but
-    /// for an operator, who is answered and asks again.
+    /// at `position` on the stream as far as is known. The stream is held, for
+    /// whatever it is owed, and the host hears of it.
     fn away(
         &self,
         stream: &StreamKey,
@@ -287,9 +287,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         (error, tries): (CodedError, u32),
     ) -> Ended {
         let failed = task.failures.saturating_add(tries);
-        if !task.only() {
-            self.handler.held(stream, position, &error, failed);
-        }
+        self.handler.held(stream, position, &error, failed);
         let after = self.retry.after(task.failures, self.time.draw());
         Ended::Away {
             at: position,

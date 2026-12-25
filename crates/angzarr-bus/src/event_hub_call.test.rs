@@ -677,6 +677,8 @@ fn a_backfill_that_finds_what_it_needs_away_leaves_nothing_owed() {
     let failed = world.pool.spawn_watched(hub.backfill(&key(1), 1));
     world.run();
     assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
+    let busy = (Some(0), "busy".to_string(), 1);
+    assert_eq!(world.ledger.held(), [busy], "the host hears of it too");
     world.pass(Duration::from_secs(100));
     assert_eq!(world.ledger.books_of(1), [vec![0]]);
 }
@@ -699,6 +701,9 @@ fn a_backfill_that_finds_what_it_needs_away_holds_what_others_are_owed() {
     world.run();
     assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
     assert_eq!(world.ledger.books_of(1), [vec![0]]);
+    // Its delay is the longer for it, which the host could not explain.
+    let busy = (Some(0), "busy".to_string(), 1);
+    assert_eq!(world.ledger.held(), [busy], "the host hears of it");
     world.pass(Duration::from_secs(1));
     assert_eq!(world.ledger.books_of(1), [vec![0], vec![0], vec![1]]);
 }
