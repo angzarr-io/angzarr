@@ -117,8 +117,8 @@ event that led to it is the dead letter, not the message. The whole event is giv
 anew. A message that its target recorded before is recognised by its id.
 
 **When nothing could be given.** If something is away that the bus itself needs, no event has failed. The streams
-wait, after a few quick tries there is an alert for each failed try to connect, nothing goes on the DLQ, and the work goes on by itself when it
-is back `[proposed]`. A broker is told "again later". What counts as away:
+wait, nothing goes on the DLQ, an operator is alerted, and the work goes on by itself when it is back (BUS-AWAY-001). After a few
+quick tries there is an alert for each failed try to connect `[proposed]`. A broker is told "again later". What counts as away:
 - the handler's own store, also if the database says that its file is damaged, or its business logic; for what
   sends to a broker, the broker. Then everything waits.
 - the coordinator that keeps the events, or a sensitive value of one; or the key store, also if the platform never
@@ -181,7 +181,8 @@ waits, but nothing shows that any more until the stream's next event has the fai
 **Putting back** (a replay). An operator names one dead letter, all of one handler, or all of one stream. The bus gives the
 handler the event once more, in order with all else that it missed on that stream; a delete is sent again. For each one the
 operator is told that it was handled, that it failed again and why, or that the handler is suspended there and nothing
-was tried.
+was tried. Those of one stream, here and in the list, are the dead letters of its events and the deletes sent because of its
+events, not a delete sent to it `[proposed]`.
 
 **Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. The dead letter of a transient whose
 last failure is that old is then put back by itself, again and again until it is handled. That of a permanent
@@ -201,7 +202,9 @@ A call may name handlers of any kind and wait for their results.
    holds nothing up.
 2. The events are written. The coordinator takes up that stream next, ahead of streams that nobody waits for. An earlier
    event that had failed is given first, as always.
-3. Each handler's result goes to the caller, also if the event was handled before the coordinator came to the caller. Sensitive values in it are closed (not shown); who wants
+3. Each handler's result goes to the caller, also if the event was handled before the coordinator came to the caller. It
+   holds the entry, if the handler keeps one; the messages sent, as the handler decided them, each with what its target
+   recorded if that is known yet; and whether a reactor found its act already done. Sensitive values in it are closed (not shown); who wants
    them looks them up `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If

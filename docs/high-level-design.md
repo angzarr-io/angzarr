@@ -202,7 +202,7 @@ A reader never asks for a read model to be brought up to date. There are two kin
 A caller that must see its own write names the projector in its command, and is given the result with the answer. If the projector fails, its error comes instead, and the command stands.
 
 ### A caller may wait for any handler, within one stream
-A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as the handler decided it, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
+A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as the handler decided it; whether it was accepted may not be known yet. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
 
 ### A read model may be in memory, what a reactor knows is durable
 What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. A projector's entry may be kept in memory, or be durable, in the store. The platform chooses, and no business logic changes. In memory is the usual choice early on, and may stay the right one where streams are short, since a miss reads a whole stream. A projector that must list or search keeps its own storage instead.

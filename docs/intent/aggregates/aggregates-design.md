@@ -128,7 +128,7 @@ Content that cannot be decoded is a permanent failure. These stop nothing:
 - an erased value, which reads as erased, and the shred event.
 
 **A snapshot** saves reading, and changes no decision. One made for another kind of state, or under any other version of
-the application, is not used, and none is ever upcast. One is due when a stream has gained 100 events since its last; the
+the business logic, is not used, and none is ever upcast. One is due when a stream has gained 100 events since its last; the
 platform can set another number, also for a single aggregate. A due snapshot is saved in the same write as the events, so an
 older one never replaces a newer one. If it cannot be made, saved or read, that is logged and the command goes on; it
 stays due.
@@ -160,6 +160,10 @@ to wait for, as for an end, and state the expected sequence, since a program tha
 by what it saw. The answer `[proposed]` is one of these: *deleted*, by this call or an earlier one, with what each named
 handler answered (what may be left elsewhere, or for a while in the file: Store); or *no such stream* or *moved on*, and nothing was changed.
 A build that cannot delete answers with an error.
+
+**Who asked.** A call that ends or deletes a stream brings an id, as a client's command does, and may bring a correlation;
+without one, its id is the correlation. The end or the delete names that id as its cause. A handler's delete has both from its
+message.
 
 **Afterwards** every new command and fact gets an error that says which of the two happened, before the business logic.
 What is over never begins again by accident; a new life is a new root. The handlers are told (Bus).

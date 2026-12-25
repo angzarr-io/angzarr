@@ -43,7 +43,7 @@ to any stream, the one whose event it answers included. angzarr does not look fo
 sees to that.
 
 **A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
-is an alert, no dead letter, and the event counts as handled `[proposed]`. One such target must not stop a handler that serves all.
+is an alert, no dead letter, and the event counts as handled. One such target must not stop a handler that serves all.
 
 **A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
 with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
@@ -166,7 +166,7 @@ for messages already taken.
 
 **Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It goes
 last: it is saved together with the position, and sent when every other message of the answer has been dealt with, after a
-crash too. It states no sequence, and the logic is not told what became of it. *No such stream* and *deleted
+crash too. It has its id and correlation like any message. It states no sequence, and the logic is not told what became of it. *No such stream* and *deleted
 before* count as done. A build that cannot delete does not send it, and logs that; if only the target's build cannot, that
 leaves a dead letter `[proposed]`, which stays until a build that can delete has done it (Bus, *The DLQ*).
 

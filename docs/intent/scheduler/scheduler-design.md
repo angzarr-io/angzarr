@@ -48,7 +48,7 @@ flowchart LR
 
 | Piece | Kind of component | What it does |
 |---|---|---|
-| **Scheduler** | aggregate | Keeps one stream for each target, its root computed from the target's text. Its state: the alarms that are set |
+| **Scheduler** | aggregate | Keeps one stream for each target, its root computed from the target's cover. Its state: the alarms that are set |
 | **The list** | projector with its own storage | Holds all alarms that are set, sorted by instant: target, name, instant, correlation, and the sequence of the event that set it |
 | **The clock** | ingester: it turns time, an outside feed, into facts | Tells the scheduler what is due |
 | **Delivery** | policy, one for all targets | Turns `AlarmFired` into the fact `RecordAlarm {alarm_id, at}` for the target |
@@ -57,7 +57,7 @@ flowchart LR
 |---|---|
 | `ArmAlarm {target, alarm_id, at}` | `AlarmArmed`. An alarm that is set already is moved; if the instant is the same, no event is recorded |
 | `CancelAlarm {target, alarm_id}` | `AlarmCancelled`; if it is not set, no event is recorded |
-| `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired`, if the alarm is still as that event set it; else no event is recorded |
+| `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired {target, alarm_id, at}`, if the alarm is still as that event set it; else no event is recorded |
 
 **Setting and cancelling are never refused** `[proposed]`. A missing instant or name, or a target that names no stream, is a
 permanent failure of the sender: the event that led to it goes on the DLQ, with an alert. The target is a cover.
@@ -142,8 +142,7 @@ An alarm does not start a program that is closed.
 ## Relies on
 - **Bus**: *A failure*, *Put back by age*, *Stops and crashes*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
   BUS-ORDER-003.
-- **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *A cover as text*; *Ended and
-  deleted streams*, AGG-OVER-001.
+- **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *Ended and deleted streams*, AGG-OVER-001.
 - **Handlers**: *Reading a projector*, for storage of its own; *A new name, and the alias*.
 - **Platform and transports**: *What the platform hands in*; *One process, or many*. Until the ingester is designed, the
   clock is an ordinary client on the platform's task.

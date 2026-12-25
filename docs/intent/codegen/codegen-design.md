@@ -16,7 +16,7 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 ## More words
 | Word | Meaning here |
 |---|---|
-| **Declaration** | What an author writes beside a message, as a standard Protobuf option, to say what it is to angzarr. |
+| **Declaration** | What an author writes in the message definitions to say what a component or a message is to angzarr. |
 | **Description** | What a running component answers when its coordinator asks what it is. |
 | **Generated file** | Made again at every build, and edited by nobody. |
 | **Starter file** | Written once for an author, who owns it from then on. |
@@ -25,14 +25,30 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 | About | Declared | Needed because |
 |---|---|---|
 | **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry; a reactor that must remember declares one) | the name keeps its position in each stream |
-| **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets; which events do not conflict | its coordinator checks every answer against this |
-| **An event** | the one aggregate that records it | the aggregate a handler follows is worked out from it |
+| **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
+| **An event** | only which events it does not conflict with, if any | its coordinator can then stack commands |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | its coordinator asks for these events, and refuses to send others |
 | **A field** | that it names the message's stream; that it holds a sensitive value *(planned)*; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
-An event says nothing about who follows it, so a reaction is added without touching the aggregate. Everything that can
-be worked out is worked out, and cannot be stated as well: two statements of one thing can disagree. The aggregates that
-a handler follows are worked out from its events, and a policy or a reactor with events of two is refused.
+Marks, and the two names that are saved, a component's and an aggregate's, are standard Protobuf options. **Another type is
+referred to by a field**, in a nested message with a fixed name, so `protoc` finds a wrong one. No data is ever put in it.
+
+```proto
+message PlayerTablePolicy {
+  option (io.angzarr.v1.component) = { component_name: "policy-player-table" policy: {} };
+  message Follows { MoveDecided move_decided = 1; }
+  message Sends   { Hit hit = 1; Stand stand = 2; }
+}
+```
+
+The other fixed words are `Takes` for an aggregate, `Emits` for a command or fact, `Refuses` for a command, and `Keeps` for
+a state and `CommutesWith` for an event `[proposed]`. A component's declaration stands in a file of its own, in the same package, since
+files may not import each other in a circle.
+
+An event says neither who records it nor who follows it, so a reaction is added without touching the aggregate. Everything
+that can be worked out is worked out, and cannot be stated as well: two statements of one thing can disagree. The aggregate
+that records an event is worked out from the commands and facts that emit it, and the aggregates that a handler follows from
+its events. A policy or a reactor with events of two is refused.
 
 A command, a fact and a refusal stand in the package of their aggregate: together they are its contract. Its state may
 stand elsewhere, so that it can change without a new version of the commands. A fact that any aggregate may take, such
@@ -131,6 +147,10 @@ The check looks at all the definitions of one generation, before anything is wri
 the mistake, by the same stable name that a platform uses when it meets that mistake at a start. What only the whole
 application shows, such as one name used by two separately built components, is the platform's to find.
 
+Refused are, among others `[proposed]`: a nested message in a component's declaration that is none of the fixed words; in a
+command, fact or event, one that is none of them and that no field uses; an event that commands of two aggregates emit; and
+a handler that follows an event that nobody emits. If that event's aggregate is generated elsewhere, there is only a warning.
+
 A declaration that works, but is seldom meant, is generated with a warning *(planned)*: a command that can never be refused (is it a
 fact?), a ring of handlers that feed each other, or an aggregate that takes and records nothing. A ring may be meant, as
 in a game, so it is no error.
@@ -189,7 +209,8 @@ or the start, says is missing.
 ## Decisions
 | Decision | Refused | Why, and the cost |
 |---|---|---|
-| Declarations stand in the message definitions | A language's own annotations; a separate file | One place, read alike in every language. The cost: an option names another type only as text, which generation must check. |
+| Declarations stand in the message definitions | A language's own annotations; a separate file | One place, read alike in every language. |
+| A declaration refers to a type by a field | By its name, as text | `protoc` finds a wrong one. The cost: fixed words, and a small unused type for each list. |
 | The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |

@@ -199,7 +199,7 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 
 ## Relies on
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
-- **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003).
+- **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When nothing could be given* (BUS-AWAY-001).
 - **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Looking*, for the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).

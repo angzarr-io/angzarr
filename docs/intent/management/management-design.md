@@ -30,7 +30,8 @@ there too.
 | **A stream's events** | What any reader is given (Platform and transports). It ends at an event that cannot be read, so an operator sees neither that event nor the later ones. |
 
 The first two cost the same however long the history is. *What is behind* compares every stream of an aggregate with the handler's positions, at a
-moment when the store may bear it least. So it runs only when asked. It reads no event. So a stream whose last event is older than the handler's start
+moment when the store may bear it least. So it runs only when asked. It also finds a stream that was deleted while the handler was away, by the
+mark that the delete left `[proposed]`. It reads no event. So a stream whose last event is older than the handler's start
 time is counted as never begun, though it holds nothing for this handler. Only this look finds a stream that is behind without a dead letter, as when a
 broker dropped its events.
 
@@ -50,8 +51,8 @@ since it holds only components that made themselves known.
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | what may still run; that it goes on | Bus |
 | **Forget a handler** *(planned)* | the handler's name | beforehand, what would go; then, that it is gone | this part |
-| **Move an alias** | the alias and the projector | which projector it stands for now | Handlers |
-| **End, or delete, a stream** | the stream; handlers to wait for, if any; for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
+| **Move an alias** | the alias and the projector | which projector it stood for before | Handlers |
+| **End, or delete, a stream** | the stream, and an id for the request; handlers to wait for, if any; for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
 | **Shred** *(planned)* | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
 **Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator waits
