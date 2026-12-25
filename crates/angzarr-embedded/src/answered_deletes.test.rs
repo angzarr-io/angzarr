@@ -566,6 +566,143 @@ async fn refused(rule: Rule) -> World {
     world
 }
 
+// ------------------------------------------------ on the store that hosts use
+
+/// The kernel's deletes over a database file, which guards a stream's head in
+/// SQL and where whoever comes between has a connection of his own.
+mod on_sqlite {
+    use super::super::direct_tests::message;
+    use super::*;
+    use crate::v1::CommandBook;
+    use crate::{CommandBookExt as _, PositionKey};
+    use angzarr_store_sqlite::SqliteStore;
+
+    type File = Arc<FaultyStore<SqliteStore>>;
+
+    fn database() -> test_dir::TestFile {
+        let of = concat!(env!("CARGO_PKG_NAME"), "-deletes-on-sqlite");
+        test_dir::TestFile::new(of, "state.db")
+    }
+
+    async fn open(path: &std::path::Path) -> SqliteStore {
+        let options = Default::default();
+        let open = angzarr_store_sqlite::connect::to_write(path, &options);
+        SqliteStore::over(open.await.expect("open"))
+    }
+
+    async fn opened(file: &test_dir::TestFile) -> File {
+        Arc::new(FaultyStore::new(open(file).await))
+    }
+
+    /// What another process does to `stream`, at 1, in the same file: the call
+    /// it comes before waits for it.
+    fn another_process(
+        file: &test_dir::TestFile,
+        stream: Cover,
+        records: bool,
+    ) -> impl FnOnce(&SqliteStore) + Send + 'static {
+        let path = file.to_path_buf();
+        let does = async move {
+            let theirs = open(&path).await;
+            let at = sref(&stream);
+            if records {
+                let page = angzarr_ports::contract::page(1, 1);
+                let write = Write::append("another", at, 1, std::slice::from_ref(&page));
+                theirs.write(write).await.map(drop).expect("recorded");
+            } else {
+                let meta = EventMeta::default();
+                theirs.purge(at, 1, &meta).await.map(drop).expect("deleted");
+            }
+        };
+        move |_| {
+            let theirs = std::thread::spawn(move || {
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                let runtime = runtime.enable_all().build().expect("a runtime");
+                runtime.block_on(does);
+            });
+            theirs.join().expect("done");
+        }
+    }
+
+    async fn stored(store: &File, stream: &Cover) -> Vec<EventPage> {
+        let read = store.read(sref(stream), 0, None).await;
+        read.expect("read").pages
+    }
+
+    /// Why (C-1437): the handler's own stream goes with the event it is on, in a
+    /// write that its position is no part of. It is then handed the mark, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handler_deletes_the_stream_it_is_on() {
+        let file = database();
+        let store = opened(&file).await;
+        let order = cover("order", 1);
+        let own = order.clone();
+        let rule = answering(move || vec![deletes(own.clone()), notes("stock", 7, 1)]);
+        let world = World::of([rule]);
+        let live = world.started_over(&store).await;
+        world.records_in(&*store, ("order", 1), 10).await;
+        live.quiet().await;
+        let [mark] = &stored(&store, &order).await[..] else {
+            panic!("the mark alone");
+        };
+        assert!(tombstone::is(mark));
+        assert_eq!(mark.plain_sequence(), 1);
+        assert_eq!(stored(&store, &cover("stock", 7)).await.len(), 1);
+        assert_eq!(world.asked(POLICY), [10, GONE]);
+        let key = PositionKey {
+            handler: POLICY,
+            stream: sref(&order),
+        };
+        assert_eq!(store.position(key).await, Ok(2));
+    }
+
+    /// Why (C-0728's rule for a delete): the head is read, and then the delete
+    /// is made on it. What another process records between the two goes too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_that_another_process_recorded_meanwhile_goes_with_the_others() {
+        let file = database();
+        let store = opened(&file).await;
+        let stock = cover("stock", 8);
+        let to = stock.clone();
+        let world = World::of([answering(move || vec![deletes(to.clone())])]);
+        world.records_in(&*store, ("stock", 8), 5).await;
+        store.before(At::Purge, another_process(&file, stock.clone(), true));
+        let live = world.started_over(&store).await;
+        world.records_in(&*store, ("order", 1), 10).await;
+        live.quiet().await;
+        assert!(store.ran(At::Purge), "it came between");
+        let [mark] = &stored(&store, &stock).await[..] else {
+            panic!("the mark alone");
+        };
+        assert!(tombstone::is(mark));
+        assert_eq!(mark.plain_sequence(), 2, "after both");
+    }
+
+    /// Why (C-1316): a command decided on a stream that is deleted before its
+    /// events are written must not bring the stream back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_overtaken_by_a_delete_records_nothing() {
+        let file = database();
+        let store = opened(&file).await;
+        let order = cover("order", 1);
+        let world = World::of([]);
+        world.records_in(&*store, ("order", 1), 10).await;
+        store.before(At::Write, another_process(&file, order.clone(), false));
+        let payload = message("order", "Do", 11);
+        let book = CommandBook::command(order.clone(), payload);
+        let when = crate::toys::at(2000);
+        let refused = world.kernel.handle_any(&*store, book, &when).await;
+        let refused = refused.expect_err("the stream is deleted");
+        assert!(store.ran(At::Write), "it came between");
+        let purged = AngzarrReason::StreamPurged.as_str_name();
+        assert!(format!("{refused:?}").contains(purged), "{refused:?}");
+        let [mark] = &stored(&store, &order).await[..] else {
+            panic!("the mark alone");
+        };
+        assert!(tombstone::is(mark));
+    }
+}
+
 // ------------------------------------------------------- a stream elsewhere
 
 /// The process that has the bank's streams.
