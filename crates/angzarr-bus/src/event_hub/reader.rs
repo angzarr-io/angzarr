@@ -153,8 +153,9 @@ impl Ended {
         }
     }
 
-    /// How it is told to whoever asked for the events below `head`: where the handler is past them they are handled, and what met it
-    /// at a later one is not theirs.
+    /// How it is told to whoever asked for the events below `head`: where the
+    /// handler is past them they are handled, and what met it at a later one is
+    /// not theirs.
     pub(super) fn turned(&self, head: u64) -> Turned {
         let (at, met) = match self.clone() {
             Ended::At { next, .. } => return Turned::To { next },

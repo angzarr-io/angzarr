@@ -340,8 +340,8 @@ async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
 }
 
 /// Why (ruling 466): a message that fails for good leaves no letter once its event was
-/// deleted, for there is nothing left to put back. The log is then the one place that
-/// says that what the handler answered did not come to its end.
+/// deleted, for there is nothing left to put back. The log is then the one trace: it
+/// names the handler and the stream, not the message or why it failed.
 #[tokio::test(start_paused = true)]
 async fn a_message_that_fails_for_an_event_deleted_meanwhile_is_logged() {
     for how in [Overtaken::Heard, Overtaken::Unheard] {
