@@ -91,7 +91,7 @@
 //! given none runs on.
 //!
 //! [`runtime_readiness::RuntimeConditions`] is a runtime's readiness
-//! (decision 14.164): the conditions that drain it or restart it, and the
+//! (decision 14.164): the conditions that hold for it, and the
 //! three `grpc.health.v1` statuses that follow from them, shared by the
 //! runtime that sets them and the server that serves them.
 

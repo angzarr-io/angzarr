@@ -61,12 +61,13 @@ fn a_starting_runtime_is_alive_and_not_ready() {
     );
 }
 
-/// `health.md` §3: only STORE_LOST and WRITER_WEDGED take liveness down; a
-/// restart mends neither UNWRITABLE nor STORE_DAMAGED nor any other, so
-/// each of those drains and never restarts. Liveness down is readiness
-/// down too.
+/// C-2294, C-1198 (ruling 321): only a runtime that has not started, that
+/// stops, or that has no component's logic is drained. A store in trouble or
+/// an upcaster out of reach is answered "try again", never by taking the
+/// whole runtime away. Only STORE_LOST and WRITER_WEDGED take liveness down,
+/// since a restart mends them; the overall status follows either.
 #[test]
-fn only_a_lost_store_or_a_wedged_writer_takes_liveness_down() {
+fn a_store_in_trouble_never_drains_and_only_what_a_restart_mends_takes_liveness_down() {
     for condition in [
         RuntimeCondition::Starting,
         RuntimeCondition::Stopping,
@@ -85,13 +86,19 @@ fn only_a_lost_store_or_a_wedged_writer_takes_liveness_down() {
             condition,
             RuntimeCondition::StoreLost | RuntimeCondition::WriterWedged
         );
+        let ready = !matches!(
+            condition,
+            RuntimeCondition::Starting
+                | RuntimeCondition::Stopping
+                | RuntimeCondition::Unregistered
+        );
         assert_eq!(is_liveness(condition), !live, "{condition:?}");
         assert_eq!(
             conditions.statuses(),
             Statuses {
                 liveness: live,
-                readiness: false,
-                overall: false
+                readiness: ready,
+                overall: live && ready
             },
             "{condition:?}"
         );

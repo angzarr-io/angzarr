@@ -140,8 +140,8 @@ fn busy() -> angzarr_ports::StoreError {
 /// Why: decision 14.164 (`health.md` section 4): this process's writes
 /// answered contention without a break for longer than the bound, while no
 /// write of this process holds the lock, is STORE_LOCKED: another process
-/// holds the lock, which a restart of this one does not mend, so readiness
-/// only, never liveness. It clears when a write commits. Forced by ticking
+/// holds the lock, which a restart of this one does not mend, so it is
+/// reported and takes no status down (C-2294). It clears when a write commits. Forced by ticking
 /// by hand: contention across two ticks (at least one bound) sets it, with
 /// the last contention as its failure; across one tick it does not.
 #[test]
@@ -163,7 +163,7 @@ fn contention_across_two_ticks_with_no_write_held_is_store_locked_until_a_commit
         Some(busy().to_wire()),
         "the contention its failure"
     );
-    assert!(!conditions.statuses().readiness, "drained");
+    assert!(conditions.statuses().readiness, "never drained for it");
     assert!(conditions.statuses().liveness, "never restarted for it");
     watch.committed();
     assert!(!conditions.holds(RuntimeCondition::StoreLocked));

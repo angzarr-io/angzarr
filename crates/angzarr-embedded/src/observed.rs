@@ -17,8 +17,8 @@
 //! Every error a failure holds is judged (a cascade's each, in its order),
 //! and each condition set carries the failure that set or last kept it,
 //! whole, as a wire `Diagnostic`. Contention (the transient class) sets nothing by
-//! itself: it passes, and counting each one would flap readiness under
-//! load; only a run of it lasting past the wedge bound does. STORE_LOST and
+//! itself: it passes, and counting each one would raise an alert at every busy
+//! moment; only a run of it lasting past the wedge bound does. STORE_LOST and
 //! STORE_DAMAGED are never cleared here: only a restart (and, for damage,
 //! an operator's repair) mends them.
 //!
@@ -28,8 +28,8 @@
 //! it on what it read, before it writes a byte. Nor a write that may have
 //! changed nothing (an append of no page, a clear of no entry, a feed's
 //! cursor kept again), which a store answers well on a full disk. So that
-//! a drained runtime, sent no work, still finds its disk has room, it
-//! tests it ([`Observed::recover`]).
+//! a runtime whose handlers pause, and that is sent no work, still finds its
+//! disk has room, it tests it ([`Observed::recover`]).
 //!
 //! Each write is made with the store's
 //! [`WriteWatch`] (the runtime's, [`Observed::watched`]) as its write lock hook ([`EventStore::write_hooked`]), so

@@ -560,7 +560,7 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
 /// again, for as long as its medium refuses them. A test write that left
 /// anything (an event, a stream, a position, a snapshot, another identity)
 /// would be a write no one made, one more at each test; and one a sound
-/// store refused would keep its runtime drained for good.
+/// store refused would keep its runtime's handlers paused for good.
 pub async fn a_probe_lands_and_leaves_the_store_as_it_was<S: Store>(store: S) {
     let s = main_stream("account", 1);
     let k = key("h", s);

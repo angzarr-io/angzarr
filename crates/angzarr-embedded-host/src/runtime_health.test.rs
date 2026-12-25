@@ -318,15 +318,15 @@ async fn a_store_that_refuses_its_open_fails_the_start() {
     }
 }
 
-/// C-1187 and C-1188 (`health.md` §4): a command whose write the store's
+/// C-2294 and C-1188: a command whose write the store's
 /// medium refuses is answered UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE`
-/// and drains the application (UNWRITABLE, with the store's failure),
-/// never restarting it; the next command's write that lands clears it. The
+/// and reported (UNWRITABLE, with the store's failure), the application
+/// staying ready and alive; the next command's write that lands clears it. The
 /// medium is not tested until the end ([`Gated`]), and the command is not
-/// retried in its call (no wait is taken on the held timer), so the drain
+/// retried in its call (no wait is taken on the held timer), so the condition
 /// is read before any write can land.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
+async fn a_command_the_medium_refuses_is_reported_until_a_write_commits() {
     let timer = Gated::default();
     let once = OnRetryable {
         max_retries: 0,
@@ -355,7 +355,7 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
         conditions_of(&app),
         vec![RuntimeCondition::Unwritable as i32]
     );
-    assert!(app.runtime_conditions().statuses().liveness);
+    assert!(app.runtime_conditions().statuses().overall);
 
     app.store().fail([]);
     app.handle(seat(2), &sampled(2)).await.unwrap();
@@ -364,9 +364,9 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
-/// C-1189 (`health.md` §4): lock contention never drains the application.
+/// C-1189 (`health.md` §4): lock contention sets no condition.
 #[tokio::test(flavor = "multi_thread")]
-async fn contention_never_drains_the_app() {
+async fn contention_sets_no_condition() {
     let app = started().await;
     app.store()
         .fail(std::iter::repeat_n(Fault::Unavailable, 16));
@@ -378,10 +378,10 @@ async fn contention_never_drains_the_app() {
 
 /// C-1191 (`health.md` §5): a store lost for good is answered
 /// UNAVAILABLE `ANGZARR_REASON_STORE_LOST` and takes liveness down; a
-/// damaged one is DATA_LOSS `ANGZARR_REASON_STORE_DAMAGED` and drains
-/// without restarting.
+/// damaged one is DATA_LOSS `ANGZARR_REASON_STORE_DAMAGED` and takes no
+/// status down (C-2294).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_store_takes_liveness_down_and_a_damaged_one_drains() {
+async fn a_lost_store_takes_liveness_down_and_a_damaged_one_nothing() {
     for (error, key, condition, live) in [
         (
             StoreError::Lost {

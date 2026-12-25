@@ -86,7 +86,7 @@ impl<R: Stores> AppBuilder<R> {
     /// lock waits sets WRITER_WEDGED, naming the store, taking liveness
     /// down, and its writes answering
     /// contention for as long, none of them holding the lock, set
-    /// STORE_LOCKED, draining it ([`crate::wedged`]). 3 until
+    /// STORE_LOCKED, which takes no status down ([`crate::wedged`]). 3 until
     /// given; a host's config refuses one below 2 when it is loaded
     /// (`store.wedged_write_factor`), and one given here is taken as at
     /// least 2.
