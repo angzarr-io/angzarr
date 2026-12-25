@@ -284,6 +284,8 @@ pub(crate) fn unreadable() -> StoreError {
 pub(crate) enum Does {
     /// What it needs is away, under this code.
     Away(&'static str),
+    /// [`Does::Away`], after so many tries of its own.
+    AwayAfter(u32, &'static str),
     /// It gives the event up: its letter lands, under this code.
     GivesUp(&'static str),
     Panics,
@@ -388,7 +390,7 @@ impl Ledger {
         match self.disk.write(write).await {
             Ok(_) => how,
             Err(StoreError::PositionMoved { .. }) => Handled::Moved,
-            Err(error) => Handled::Away(self.coded(&error)),
+            Err(error) => Handled::Away(self.coded(&error), 1),
         }
     }
 
@@ -472,7 +474,8 @@ impl Handler for Ledger {
                 None => self.handled(&book, book.next()).await,
                 Some(Does::StopsAt(next)) => self.handled(&book, next).await,
                 Some(Does::Claims(next)) => Handled::To { next, answer: next },
-                Some(Does::Away(code)) => Handled::Away(failure(code)),
+                Some(Does::Away(code)) => Handled::Away(failure(code), 1),
+                Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
                 Some(Does::GivesUp(code)) => self.given_up(&book, code).await,
                 Some(Does::Panics) => panic!("the test's own: business code that panics"),
                 Some(Does::Waits(gate)) => {

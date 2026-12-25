@@ -33,7 +33,7 @@ use crate::DiagnosticToWire as _;
 #[derive(Debug)]
 pub(crate) enum Ended {
     /// What the handler needs is away, for this.
-    Away(KernelError),
+    Away(Box<Tried>),
     /// The event failed.
     Failed(Box<Tried>),
 }
@@ -53,7 +53,7 @@ impl Ended {
     }
 }
 
-/// The failed tries of an event.
+/// The failed tries of an event, or of what it needed.
 #[derive(Debug)]
 pub(crate) struct Tried {
     pub(crate) tries: NonZeroU32,
@@ -151,14 +151,16 @@ impl Tries<'_> {
         };
         let retry = kernel.retryable();
         if !may_pass(&error) || tries.get() > retry.max_retries {
-            return Err(match (self.away)(&error) {
-                true => Ended::Away(error),
-                false => Ended::Failed(Box::new(Tried {
-                    tries,
-                    first,
-                    latest,
-                    error,
-                })),
+            let away = (self.away)(&error);
+            let tried = Box::new(Tried {
+                tries,
+                first,
+                latest,
+                error,
+            });
+            return Err(match away {
+                true => Ended::Away(tried),
+                false => Ended::Failed(tried),
             });
         }
         kernel.time().backoff(&retry.backoff, tries.get() - 1).await;

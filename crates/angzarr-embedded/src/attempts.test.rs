@@ -2,9 +2,9 @@
 
 use std::num::NonZeroU32;
 
-use angzarr_ports::{Cause, LetterFailure, Why};
+use angzarr_ports::{LetterFailure, Why};
 
-use super::{Ended, KernelError, StoreError, Tried};
+use super::{Ended, KernelError, Tried};
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::toys::reason;
 
@@ -39,11 +39,8 @@ fn the_failed_tries_of_two_messages_add_up() {
 /// say it is not.
 #[test]
 fn what_is_away_is_told_over_any_failure() {
-    let away = || {
-        Ended::Away(KernelError::Store(StoreError::transient(Cause::new(
-            "x",
-            [],
-        ))))
+    let away = || match failed(1, "x", "x") {
+        Ended::Failed(tried) | Ended::Away(tried) => Ended::Away(tried),
     };
     for both in [
         away().and(failed(1, "a", "a")),

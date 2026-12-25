@@ -368,21 +368,41 @@ async fn while_the_store_is_away_no_event_has_failed() {
     tokio::time::sleep(HOUR).await;
     assert_eq!(world.letters(), []);
     assert_eq!(world.stands_at(1), 0);
-    assert!(world.alerts() > 1, "at each try that fails");
-    let held = world.reports.failed();
-    let alerted: Vec<bool> = (held.iter())
-        .map(|one| one.outcome == angzarr_bus::Outcome::Held { alert: true })
-        .collect();
-    assert_eq!(
-        alerted[..4],
-        [false, false, true, true],
-        "the quick ones first"
-    );
+    let alerted = alerted(&world);
+    assert_eq!(world.reports.tried().len(), 3 * alerted.len());
+    assert!(alerted.iter().all(|alert| *alert), "{alerted:?}");
 
     world.store.fail([]);
     left_alone(&live).await;
     assert_eq!(world.recorded("stock", 7), [10], "with no event more");
     assert_eq!(world.stands_at(1), 1);
+}
+
+/// Why (C-2288): a stream that cannot be read is not tried again where it
+/// failed, so its first holds are its quick tries. An alert at each would have
+/// a person called for one read that failed.
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_cannot_be_read_is_alerted_after_a_few_holds() {
+    let world = World::usual([noting()]);
+    let live = world.started().await;
+    for nth in 2..=20 {
+        (world.store).fail_read_with(nth, StoreError::transient(Cause::new("test-away", [])));
+    }
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(alerted(&world)[..4], [false, false, true, true]);
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// Whether a person was told, at each time that the stream was held.
+fn alerted(world: &World) -> Vec<bool> {
+    use angzarr_bus::Outcome::Held;
+    let failed = world.reports.failed().into_iter();
+    let holds = failed.filter_map(|one| match one.outcome {
+        Held { alert } => Some(alert),
+        _ => None,
+    });
+    holds.collect()
 }
 
 /// Why (C-1714): a client whose command meets a crash is told that sending it

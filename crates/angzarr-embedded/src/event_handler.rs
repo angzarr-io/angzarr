@@ -172,7 +172,7 @@ impl<S: Store + 'static> EventHandler<S> {
     async fn stepped(&self, book: &Book, page: &Page) -> Handled<Answered> {
         let stored = match self.stored(&book.stream, page).await {
             Ok(stored) => stored,
-            Err(error) => return Handled::Away(self.coded(&error)),
+            Err(error) => return Handled::Away(self.coded(&error), 1),
         };
         let attempts = Attempts {
             kernel: &self.kernel,
@@ -199,7 +199,7 @@ impl<S: Store + 'static> EventHandler<S> {
             },
         };
         match ended {
-            Ended::Away(error) => Handled::Away(coded(&error)),
+            Ended::Away(tried) => Handled::Away(coded(&tried.error), tried.tries.get()),
             Ended::Failed(tried) => self.given_up(book, &stored, (&attempts, *tried)).await,
         }
     }
@@ -258,7 +258,7 @@ impl<S: Store + 'static> EventHandler<S> {
                 Handled::Stopped(coded(&tried.error))
             }
             Err(error) if self.moved(&error, position + 1) => Handled::Moved,
-            Err(error) => Handled::Away(self.coded(&error)),
+            Err(error) => Handled::Away(self.coded(&error), tried.tries.get()),
         }
     }
 
@@ -340,7 +340,7 @@ impl<S: Store + 'static> Handler for EventHandler<S> {
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {
         Box::pin(async move {
             if let Err(full) = self.writable().await {
-                return Handled::Away(self.coded(&full));
+                return Handled::Away(self.coded(&full), 1);
             }
             // One event a call.
             match book.pages.first() {

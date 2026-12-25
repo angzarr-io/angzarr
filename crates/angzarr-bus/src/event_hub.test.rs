@@ -167,6 +167,22 @@ fn a_stream_has_one_key_and_a_malformed_one_has_none() {
     }
 }
 
+/// Why (C-2288): a handler that tried three times before it said that what it
+/// needs is away has spent its quick tries. Counted as one, the host's alert
+/// would come two attempts late.
+#[test]
+fn a_held_stream_counts_the_tries_its_handler_made() {
+    let mut world = World::new();
+    world.ledger.next_on(1, Does::AwayAfter(3, "target-away"));
+    world.ledger.next_on(1, Does::Away("target-away"));
+    let _hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    world.pass(SECOND);
+    let away = |failures| (Some(0), "target-away".to_string(), failures);
+    assert_eq!(world.ledger.held(), [away(3), away(2)]);
+}
+
 /// Why: the reason a stream waits at a hole reaches an operator as text, so
 /// the crate's catalog has a message for it, using exactly its args.
 #[test]

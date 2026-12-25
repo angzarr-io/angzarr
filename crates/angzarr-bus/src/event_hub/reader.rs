@@ -148,14 +148,14 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             Ok(position) => position,
             Err(error) => {
                 let error = self.handler.coded(&error);
-                return (self.away(stream, None, task, error), None);
+                return (self.away(stream, None, task, (error, 1)), None);
             }
         };
         let step = Box::pin(self.step(stream, position, task, page));
         let stepped = unless_panicked(step).await;
         match stepped.unwrap_or_else(|| Err(CodedError::panicked())) {
             Ok(stepped) => stepped,
-            Err(error) => (self.away(stream, Some(position), task, error), None),
+            Err(error) => (self.away(stream, Some(position), task, (error, 1)), None),
         }
     }
 
@@ -228,21 +228,24 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 let (next, more) = (position, true);
                 Ok((Ended::At { next, more }, None))
             }
-            Handled::Away(error) => Err(error),
+            Handled::Away(error, tries) => {
+                let ended = self.away(stream, Some(position), task, (error, tries));
+                Ok((ended, None))
+            }
             Handled::Stopped(error) => Ok((Ended::Stopped { seen, error }, None)),
         }
     }
 
-    /// The stream is held for `error`, the handler at `position` on it as far
-    /// as is known.
+    /// The stream is held for `error`, met at each of this attempt's `tries`,
+    /// the handler at `position` on it as far as is known.
     fn away(
         &self,
         stream: &StreamKey,
         position: Option<u64>,
         task: &Task,
-        error: CodedError,
+        (error, tries): (CodedError, u32),
     ) -> Ended {
-        let failed = task.failures.saturating_add(1);
+        let failed = task.failures.saturating_add(tries);
         self.handler.held(stream, position, &error, failed);
         let after = self.retry.after(task.failures, self.time.draw());
         Ended::Away { after, error }

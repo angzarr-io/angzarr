@@ -137,8 +137,8 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// `stream` is held for `error`: what the handler needs is away
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
     /// missing. `next` is where the handler stands on it, none where that is
-    /// what could not be read; `failures` how many attempts have failed in a
-    /// row, this one among them. Told once an attempt, for the handler's host;
+    /// what could not be read; `failures` how many attempts failed in a row
+    /// before this one, and the tries of this one. Told once an attempt, for the handler's host;
     /// nothing is done here.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
@@ -162,8 +162,9 @@ pub enum Handled<A = ()> {
     /// stream is read again from where it is now.
     Moved,
     /// What the handler needs is away, for this. Nothing landed. The hub holds
-    /// the stream and tries again by itself.
-    Away(CodedError),
+    /// the stream and tries again by itself. With it, how many tries of the
+    /// handler's own failed in the step, at least one.
+    Away(CodedError, u32),
     /// The event at the handler's position is given up for now, for this: its
     /// letter has landed, and the position stays. It is handed again once the
     /// stream is told of again.

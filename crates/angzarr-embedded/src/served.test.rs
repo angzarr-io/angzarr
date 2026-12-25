@@ -751,7 +751,7 @@ async fn a_bad_fact_leaves_its_trigger_unhandled() {
 
 /// Whether `stepped`, a served step's answer, is that the store is away.
 fn store_away(stepped: &Result<(), Ended>) -> bool {
-    matches!(stepped, Err(Ended::Away(crate::KernelError::Store(_))))
+    matches!(stepped, Err(Ended::Away(tried)) if matches!(tried.error, crate::KernelError::Store(_)))
 }
 
 /// Of a served policy's outputs, a store failure is the step's answer
