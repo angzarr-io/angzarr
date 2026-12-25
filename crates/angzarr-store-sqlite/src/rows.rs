@@ -1,12 +1,14 @@
 //! Stored values read back: what a backend's rows decode to.
 
+use std::error::Error;
+
 use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
     Letter, LetterFailure, LetterId, StoreError, SuspendedStream, Suspension, Why,
 };
-use prost::{DecodeError, Message};
+use prost::Message;
 use prost_types::Timestamp;
 
 use crate::error::{bad_root, undecodable, undecodable_text};
@@ -96,7 +98,7 @@ pub(crate) fn stream_root(root: &[u8]) -> Result<angzarr_ports::Uuid, StoreError
 pub(crate) struct LetterRow {
     pub(crate) id: i64,
     pub(crate) handler: String,
-    pub(crate) handler_kind: i32,
+    pub(crate) handler_kind: i64,
     pub(crate) event: Vec<u8>,
     pub(crate) failures: i64,
     /// Of its first failure and its latest: when, why's kind and why.
@@ -112,20 +114,19 @@ impl LetterRow {
             Ok(letter) => Ok((letter, self.event)),
             Err(undecoded) => Err(StoreError::dead_letter_unreadable(
                 cover,
-                undecodable(undecoded),
+                undecodable_text(undecoded.to_string()),
             )),
         }
     }
 
-    fn decoded(&self, cover: &Cover) -> Result<Letter, DecodeError> {
+    fn decoded(&self, cover: &Cover) -> Result<Letter, Box<dyn Error>> {
         Ok(Letter {
-            id: LetterId(self.id.unsigned_abs()),
+            id: LetterId(self.id.try_into()?),
             handler: self.handler.clone(),
-            handler_kind: ComponentKind::try_from(self.handler_kind)
-                .unwrap_or(ComponentKind::Unspecified),
+            handler_kind: ComponentKind::try_from(i32::try_from(self.handler_kind)?)?,
             stream: cover.clone(),
             event: EventPage::decode(self.event.as_slice())?,
-            failures: u32::try_from(self.failures).unwrap_or(u32::MAX),
+            failures: self.failures.try_into()?,
             first: failure(&self.first)?,
             latest: failure(&self.latest)?,
             counts: self.counts,
@@ -134,10 +135,11 @@ impl LetterRow {
 }
 
 /// A stored failure, decoded.
-fn failure((at, kind, why): &(Vec<u8>, String, Vec<u8>)) -> Result<LetterFailure, DecodeError> {
+fn failure((at, kind, why): &(Vec<u8>, String, Vec<u8>)) -> Result<LetterFailure, Box<dyn Error>> {
     let why = match kind.as_str() {
         "transport" => Why::Transport(Any::decode(why.as_slice())?),
-        _ => Why::Reason(Diagnostic::decode(why.as_slice())?),
+        "reason" => Why::Reason(Diagnostic::decode(why.as_slice())?),
+        unknown => return Err(unknown.into()),
     };
     Ok(LetterFailure {
         at: Timestamp::decode(at.as_slice())?,

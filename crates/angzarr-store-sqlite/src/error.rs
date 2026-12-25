@@ -442,7 +442,8 @@ pub(crate) fn undecodable(error: prost::DecodeError) -> Cause {
 }
 
 /// [`undecodable`] with the decoder's words already text (a wire version's
-/// load, which carries prost's text as a string).
+/// load, which carries prost's text as a string), or with the stored text that
+/// names nothing.
 pub(crate) fn undecodable_text(detail: String) -> Cause {
     SqlError::Undecodable { detail }.cause()
 }
