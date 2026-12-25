@@ -41,7 +41,7 @@ as the refusal's message says.
 | 0005 | The outbox keyed by the stream its write appended to. |
 | 0006 | Durable dead letters. |
 | 0007 | The change feed. |
-| 0008 | Edition streams' indexes and a fork's parent. |
+| 0008 | The edition streams' index, and the column `events.parent`. |
 | 0009 | The wire stamp. |
 | 0010 | Contiguous sequences, the database's own guarantee. |
 | 0011 | An import's bulk-load mark. |
@@ -98,13 +98,13 @@ Migration 0010 makes write ordering the database's own guarantee: a
 `BEFORE INSERT` trigger on `events` refuses (`RAISE(ABORT)`,
 `SQLITE_CONSTRAINT_TRIGGER`) any row that does not continue its stream by
 one. A stream with rows of its own takes only one past its last; a main
-stream with none begins at 0; an edition stream with none takes its fork at
-its parent's next own sequence or below it (decisions 14.86 and 14.142), the
-parent the row's `parent` column names (main when NULL).
+stream with none begins at 0; an edition stream with none begins at or below
+the next sequence of the same root's stream in the edition the row's `parent`
+column names (main when NULL). The store begins every stream at 0.
 
-Migration 0008 indexes the edition streams' rows and adds `events.parent`, a
-fork's parent edition (`EditionCreated.parent`) copied out of its page, so a
-read walks an edition stream back through its ancestors in SQL. A purge appends its
+Migration 0008 indexes the edition streams' rows (`events_of_editions`) and
+adds `events.parent`. The store writes no `parent`, which stays NULL, and
+reads neither. A purge appends its
 tombstone at the head before deleting the events below it, so a stream is
 dense from 0 or from its latest tombstone. It touches no row, so the
 backfills and the wire stamp do not know of it.
@@ -141,9 +141,8 @@ it becomes one row for main and one for each edition the store knows the root
 in, by its events or a position: an upgrade hands nothing suspended on.
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
-purges left it, which 0010's trigger refuses: one starting at its tombstone,
-or an ended edition stream holding its fork, a hole, its end and its
-tombstone. It adds the one-row table `bulk_load` and re-creates
+purges left it, which 0010's trigger refuses: one starting at its tombstone.
+It adds the one-row table `bulk_load` and re-creates
 `events_run_on` with the same check, skipped while `bulk_load` holds a row.
 The import checks every stream's shape before inserting any row
 (`angzarr_ports::import::plan`), sets the mark inside its own transaction,

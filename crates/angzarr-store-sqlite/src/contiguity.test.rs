@@ -1,8 +1,7 @@
 //! The database itself keeps every stream's sequences running on by one
 //! (migration 0010's trigger): whatever writes a row, through the store or
-//! straight into its file, a stream's next row is one past its last; a
-//! main stream begins at 0; an edition stream's first own row, its fork,
-//! lands at main's next sequence or below it. Write ordering is the
+//! straight into its file, a stream's next row is one past its last, and
+//! its first at 0. Write ordering is the
 //! database's own guarantee, not something a writer is trusted to check.
 
 use std::path::Path;
@@ -137,35 +136,16 @@ async fn a_first_main_row_anywhere_but_zero_is_refused() {
     conn.close().await.unwrap();
 }
 
-/// Why: an edition stream's first own row is its fork, and it reads main
-/// below it (decision 14.86): a fork above main's next sequence would
-/// leave a gap between main's last event and the edition's first. At
-/// main's next sequence or below it, it is accepted, and the edition runs
-/// on from its fork.
+/// Why: an edition's stream runs on by its own rows, not by main's of the
+/// same root.
 #[tokio::test]
-async fn an_editions_first_row_lands_at_mains_next_sequence_or_below() {
+async fn an_editions_stream_runs_on_by_its_own_rows() {
     let path = database();
     let mut conn = migrated(&path).await;
     insert(&mut conn, "", 1, &[0, 1, 2]).await.unwrap();
-    refused(
-        insert(&mut conn, "x", 1, &[4]).await,
-        "above main's next, 3",
-    );
-    insert(&mut conn, "x", 1, &[3, 4]).await.unwrap();
-    insert(&mut conn, "y", 1, &[1]).await.unwrap();
-    refused(
-        insert(&mut conn, "y", 1, &[3]).await,
-        "a gap after the fork",
-    );
-    insert(&mut conn, "y", 1, &[2]).await.unwrap();
-    refused(
-        insert(&mut conn, "z", 2, &[1]).await,
-        "above main's next, 0, on a root main never wrote",
-    );
-    insert(&mut conn, "z", 2, &[0]).await.unwrap();
-    assert_eq!(held(&mut conn, "x", 1).await, [3, 4]);
-    assert_eq!(held(&mut conn, "y", 1).await, [1, 2]);
-    assert_eq!(held(&mut conn, "z", 2).await, [0]);
+    insert(&mut conn, "x", 1, &[0, 1]).await.unwrap();
+    refused(insert(&mut conn, "x", 1, &[3]).await, "a gap");
+    assert_eq!(held(&mut conn, "x", 1).await, [0, 1]);
     conn.close().await.unwrap();
 }
 

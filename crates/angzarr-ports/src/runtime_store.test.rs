@@ -17,12 +17,12 @@ fn a_suspension_covers_its_scope_and_nothing_else() {
     let named = Suspension::of_stream(main, "summary");
     assert!(named.covers("summary", main));
     assert!(!named.covers("summary", edition), "the root in an edition");
-    let forked = Suspension::of_stream(edition, "summary");
-    assert!(forked.covers("summary", edition));
-    assert!(!forked.covers("summary", main), "the root in main");
+    let what_if = Suspension::of_stream(edition, "summary");
+    assert!(what_if.covers("summary", edition));
+    assert!(!what_if.covers("summary", main), "the root in main");
     let other = StreamRef::in_edition("order", "other", root(1));
     assert!(
-        !forked.covers("summary", other),
+        !what_if.covers("summary", other),
         "the root in another edition"
     );
     assert!(!named.covers("audit", main), "another handler");
@@ -42,9 +42,9 @@ fn a_suspension_covers_its_scope_and_nothing_else() {
 fn suspensions_order_by_aggregate_then_scope_then_handler() {
     let main = |n, component| Suspension::of_stream(StreamRef::main("order", root(n)), component);
     let edition = StreamRef::in_edition("order", "what-if", root(1));
-    let forked = || Suspension::of_stream(edition, "audit");
+    let what_if = || Suspension::of_stream(edition, "audit");
     let mut given = vec![
-        forked(),
+        what_if(),
         main(2, "audit"),
         main(1, "summary"),
         main(1, "audit"),
@@ -61,7 +61,7 @@ fn suspensions_order_by_aggregate_then_scope_then_handler() {
             main(1, "audit"),
             main(1, "summary"),
             main(2, "audit"),
-            forked(),
+            what_if(),
             Suspension::of_aggregate("payment", "audit"),
         ]
     );

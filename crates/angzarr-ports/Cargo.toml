@@ -33,7 +33,7 @@ coded-diagnostic = { workspace = true }
 angzarr-proto = { path = "../angzarr-proto" }
 # `Timestamp`, as angzarr-proto's messages hold it.
 prost-types = "0.14"
-# Decoding a fork's `EditionForked` (a framework event) for `ListEditions`.
+# Encoding a row for an export, and decoding a stored one.
 prost = "0.14"
 # The metrics port's default implementations (feature `opentelemetry`):
 # the OpenTelemetry metrics API, the owner's choice (2026-12-10), with no

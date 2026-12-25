@@ -20,9 +20,7 @@ use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::CommandCause;
 
 use super::*;
-use crate::contract::{command, created_page, edition_stream, main_stream, page};
-#[cfg(feature = "purge")]
-use crate::contract::{ended_meta, ended_page};
+use crate::contract::{command, edition_stream, main_stream, page};
 #[cfg(feature = "purge")]
 use crate::Purge;
 
@@ -151,92 +149,59 @@ fn short_and_long() -> [(MemoryStore, StreamRef<'static>); 2] {
     })
 }
 
-/// An edition stream forked at `SHORT / 2` of a main stream of `n`
-/// events, with its own events up to `n` (main's grows on to `n` too),
-/// for `SHORT` and its double.
-fn short_and_long_forks() -> [(MemoryStore, StreamRef<'static>); 2] {
-    [SHORT, 2 * SHORT].map(|n| {
-        let store = MemoryStore::new();
-        let main = main_stream("account", 1);
-        let e = edition_stream("account", 1, "what-if");
-        let at = SHORT / 2;
-        grow(&store, main, 0, at);
-        assert_eq!(put(&store, e, at, &[created_page(at)]), at + 1);
-        grow(&store, main, at, n);
-        grow(&store, e, at + 1, n);
-        (store, e)
-    })
-}
-
 // ------------------------------------------------------ cost: red first
 
 /// A step reads its stream from its snapshot on: the read costs the pages
 /// after it, never the pages before.
 #[test]
 fn a_read_from_a_sequence_costs_the_slice_not_the_history() {
-    for (what, [(short, s), (long, l)]) in [
-        ("main", short_and_long()),
-        ("a forked edition stream", short_and_long_forks()),
-    ] {
-        let (slice, a) = counted(|| read(&short, s, SHORT - 2, None));
-        assert_eq!(slice.pages.len(), 2);
-        let (slice, b) = counted(|| read(&long, l, 2 * SHORT - 2, None));
-        assert_eq!(slice.pages.len(), 2);
-        assert_flat(&format!("a read of the last two events of {what}"), a, b);
-    }
+    let [(short, s), (long, l)] = short_and_long();
+    let (slice, a) = counted(|| read(&short, s, SHORT - 2, None));
+    assert_eq!(slice.pages.len(), 2);
+    let (slice, b) = counted(|| read(&long, l, 2 * SHORT - 2, None));
+    assert_eq!(slice.pages.len(), 2);
+    assert_flat("a read of the last two events", a, b);
 }
 
 #[test]
 fn a_head_costs_nothing_of_the_history() {
-    for (what, [(short, s), (long, l)]) in [
-        ("main", short_and_long()),
-        ("a forked edition stream", short_and_long_forks()),
-    ] {
-        let (head, a) = counted(|| now(EventStore::head(&short, s)).unwrap());
-        assert_eq!(head.next_sequence, SHORT);
-        let (head, b) = counted(|| now(EventStore::head(&long, l)).unwrap());
-        assert_eq!(head.next_sequence, 2 * SHORT);
-        assert_flat(&format!("the head of {what}"), a, b);
-    }
+    let [(short, s), (long, l)] = short_and_long();
+    let (head, a) = counted(|| now(EventStore::head(&short, s)).unwrap());
+    assert_eq!(head.next_sequence, SHORT);
+    let (head, b) = counted(|| now(EventStore::head(&long, l)).unwrap());
+    assert_eq!(head.next_sequence, 2 * SHORT);
+    assert_flat("the head", a, b);
 }
 
 /// The append's check (the stream's length against `expected`) is the
 /// stream's head, not its history.
 #[test]
 fn an_append_costs_the_same_however_long_the_stream() {
-    for (what, [(short, s), (long, l)]) in [
-        ("main", short_and_long()),
-        ("a forked edition stream", short_and_long_forks()),
-    ] {
-        let (_, a) = counted(|| put(&short, s, SHORT, &[by(SHORT, command(7))]));
-        let (_, b) = counted(|| put(&long, l, 2 * SHORT, &[by(2 * SHORT, command(7))]));
-        assert_flat(&format!("an append to {what}"), a, b);
-        let refused = |store: &MemoryStore, s: StreamRef<'_>, at| {
-            counted(|| now(store.write(Write::append(s.aggregate, s, at, &[]))).is_err())
-        };
-        let ((stale, a), (stale_too, b)) = (refused(&short, s, 0), refused(&long, l, 0));
-        assert!(stale && stale_too, "a stale expected length is refused");
-        assert_flat(&format!("a refused append to {what}"), a, b);
-    }
+    let [(short, s), (long, l)] = short_and_long();
+    let (_, a) = counted(|| put(&short, s, SHORT, &[by(SHORT, command(7))]));
+    let (_, b) = counted(|| put(&long, l, 2 * SHORT, &[by(2 * SHORT, command(7))]));
+    assert_flat("an append", a, b);
+    let refused = |store: &MemoryStore, s: StreamRef<'_>, at| {
+        counted(|| now(store.write(Write::append(s.aggregate, s, at, &[]))).is_err())
+    };
+    let ((stale, a), (stale_too, b)) = (refused(&short, s, 0), refused(&long, l, 0));
+    assert!(stale && stale_too, "a stale expected length is refused");
+    assert_flat("a refused append", a, b);
 }
 
 /// The dedup lookup is an index: it costs the command's events, never a
 /// scan of the stream's.
 #[test]
 fn find_command_costs_its_matches_not_the_history() {
-    for (what, [(short, s), (long, l)]) in [
-        ("main", short_and_long()),
-        ("a forked edition stream", short_and_long_forks()),
-    ] {
-        let (found, a) = counted(|| find(&short, s, command_no(SHORT - 1)));
-        assert_eq!(found, [by(SHORT - 1, command_no(SHORT - 1))]);
-        let (found, b) = counted(|| find(&long, l, command_no(2 * SHORT - 1)));
-        assert_eq!(found, [by(2 * SHORT - 1, command_no(2 * SHORT - 1))]);
-        assert_flat(&format!("find_command on {what}"), a, b);
-        let (_, a) = counted(|| find(&short, s, command(0x77)));
-        let (_, b) = counted(|| find(&long, l, command(0x77)));
-        assert_flat(&format!("find_command of no command on {what}"), a, b);
-    }
+    let [(short, s), (long, l)] = short_and_long();
+    let (found, a) = counted(|| find(&short, s, command_no(SHORT - 1)));
+    assert_eq!(found, [by(SHORT - 1, command_no(SHORT - 1))]);
+    let (found, b) = counted(|| find(&long, l, command_no(2 * SHORT - 1)));
+    assert_eq!(found, [by(2 * SHORT - 1, command_no(2 * SHORT - 1))]);
+    assert_flat("find_command", a, b);
+    let (_, a) = counted(|| find(&short, s, command(0x77)));
+    let (_, b) = counted(|| find(&long, l, command(0x77)));
+    assert_flat("find_command of no command", a, b);
 }
 
 /// A read unit keeps its moment while the store is written: the write
@@ -263,7 +228,7 @@ fn a_write_while_a_read_unit_is_held_copies_no_history() {
 
 // ------------------------------------- behaviour through the long stream
 
-/// A read is exactly its slice, on main and across a fork, wherever it
+/// A read is exactly its slice, on main and in an edition, wherever it
 /// starts and ends.
 #[test]
 fn a_read_is_exactly_the_slice_asked_for() {
@@ -271,12 +236,9 @@ fn a_read_is_exactly_the_slice_asked_for() {
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     grow(&store, main, 0, 300);
-    assert_eq!(put(&store, e, 200, &[created_page(200)]), 201);
-    grow(&store, e, 201, 260);
+    grow(&store, e, 0, 260);
     let mains: Vec<EventPage> = (0..300).map(|q| by(q, command_no(q))).collect();
-    let mut edition: Vec<EventPage> = mains[..200].to_vec();
-    edition.push(created_page(200));
-    edition.extend((201..260).map(|q| by(q, command_no(q))));
+    let edition: Vec<EventPage> = (0..260).map(|q| by(q, command_no(q))).collect();
     for (s, whole) in [(main, &mains), (e, &edition)] {
         let len = whole.len() as u64;
         for (from, to) in [
@@ -307,8 +269,8 @@ fn a_read_is_exactly_the_slice_asked_for() {
 }
 
 /// Among many commands, find_command finds exactly the one asked for: a
-/// command written twice is found twice, in order; on a fork, main's
-/// below the fork and the stream's own, never main's after.
+/// command written twice is found twice, in order; one of main's is none of
+/// an edition's stream.
 #[test]
 fn find_command_finds_one_command_among_many() {
     let store = MemoryStore::new();
@@ -332,81 +294,41 @@ fn find_command_finds_one_command_among_many() {
         [by(123, command_no(123))]
     );
     assert_eq!(find(&store, main, command_no(501)), []);
-    assert_eq!(
-        find(&store, e, command_no(450)),
-        [by(450, command_no(450))],
-        "an unforked edition stream finds main's"
-    );
-    assert_eq!(put(&store, e, 401, &[created_page(401)]), 402);
-    assert_eq!(put(&store, e, 402, &[by(402, twice)]), 403);
-    grow(&store, e, 403, 420);
-    assert_eq!(
-        find(&store, e, twice),
-        [by(400, twice), by(402, twice)],
-        "main's below the fork, then the stream's own; main's at and after the fork are not its"
-    );
-    assert_eq!(find(&store, e, command_no(399)), [by(399, command_no(399))]);
-    assert_eq!(find(&store, e, command_no(410)), [by(410, command_no(410))]);
-    assert_eq!(
-        find(&store, main, command_no(410)),
-        [by(410, command_no(410))],
-        "main's own, not the edition's"
-    );
-    assert_eq!(
-        find(&store, e, command(0xF0)),
-        [created_page(401)],
-        "the fork's own cause"
-    );
+    grow(&store, e, 0, 20);
+    assert_eq!(find(&store, e, twice), []);
+    assert_eq!(find(&store, e, command_no(10)), [by(10, command_no(10))]);
 }
 
 #[cfg(feature = "purge")]
 /// The lookup follows the stream's rows out: a purge takes its command ids,
-/// and a fork whose main was purged below it finds only its own.
+/// and an edition's stream of the same root keeps its own.
 #[test]
 fn find_command_follows_a_purge() {
     let store = MemoryStore::new();
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     grow(&store, main, 0, 100);
-    assert_eq!(put(&store, e, 80, &[created_page(80)]), 81);
-    grow(&store, e, 81, 90);
+    grow(&store, e, 0, 90);
     assert_eq!(now(store.purge(main, 100)), Ok(100));
     assert_eq!(find(&store, main, command_no(60)), [], "purged with main");
-    assert_eq!(
-        find(&store, e, command_no(60)),
-        [],
-        "main's below the fork are purged with main"
-    );
-    assert_eq!(find(&store, e, command_no(85)), [by(85, command_no(85))]);
     grow(&store, main, 101, 111);
     assert_eq!(
-        find(&store, e, command_no(5)),
-        [],
-        "main's below the fork stay purged: sequences never restart"
+        find(&store, main, command_no(105)),
+        [by(105, command_no(105))]
     );
-    assert_eq!(
-        read(&store, e, 0, None).next_sequence,
-        90,
-        "the fork at 80, then its own ten"
-    );
-    assert_eq!(
-        find(&store, e, command_no(85)),
-        [by(85, command_no(85))],
-        "its own, at its place in the history as read"
-    );
+    assert_eq!(find(&store, e, command_no(60)), [by(60, command_no(60))]);
 }
 
 #[cfg(feature = "purge")]
 /// A read unit keeps its moment through every kind of write to the stream
-/// it reads: an append, a fork, an end, a purge.
+/// it reads: an append, a purge.
 #[test]
 fn a_held_read_unit_keeps_its_moment_through_every_write() {
     let store = MemoryStore::new();
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     grow(&store, main, 0, 300);
-    assert_eq!(put(&store, e, 200, &[created_page(200)]), 201);
-    grow(&store, e, 201, 250);
+    grow(&store, e, 0, 250);
     let mut unit = now(store.begin_read()).unwrap();
     let as_began = |unit: &mut MemoryRead| {
         (
@@ -418,8 +340,6 @@ fn a_held_read_unit_keeps_its_moment_through_every_write() {
     grow(&store, main, 300, 310);
     grow(&store, e, 250, 260);
     assert_eq!(before, as_began(&mut unit), "after appends");
-    assert_eq!(now(store.end_edition("what-if", &ended_meta())), Ok(1));
-    assert_eq!(before, as_began(&mut unit), "after an end");
     assert_eq!(now(store.purge(main, 310)), Ok(310));
     assert_eq!(before, as_began(&mut unit), "after a purge");
     assert_eq!(before.0.next_sequence, 300);
@@ -429,11 +349,6 @@ fn a_held_read_unit_keeps_its_moment_through_every_write() {
         read(&store, main, 0, None).pages,
         [crate::tombstone::page(310)],
         "its tombstone"
-    );
-    assert_eq!(
-        read(&store, e, 0, None).pages.last(),
-        Some(&ended_page(260)),
-        "its end"
     );
 }
 

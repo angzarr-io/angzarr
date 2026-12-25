@@ -9,10 +9,7 @@ use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 
 use crate::error::StoreError;
 use crate::runtime_store::Suspension;
-use crate::store::{
-    is_ended, is_fork, parent_of, DeadLetterAt, ImportRow, Imported, KeptLetter, LetterId,
-    Position, NO_ORIGIN,
-};
+use crate::store::{DeadLetterAt, ImportRow, Imported, KeptLetter, LetterId, Position, NO_ORIGIN};
 use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
 
@@ -23,8 +20,7 @@ pub struct PlannedStream {
     pub pages: Vec<EventPage>,
 }
 
-/// What an import lands, checked: each stream's pages, every parent
-/// edition's stream before the streams forked from it; each stream's
+/// What an import lands, checked: each stream's pages; each stream's
 /// snapshot; each handler's position on a stream, above 0 or waiting; each reactor's
 /// state on a stream; each dead letter; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -47,21 +43,13 @@ impl ImportPlan {
 
 /// Judge `rows` whole: what lands, or why none of it may.
 ///
-/// Each stream is as stores keep it (decisions 14.32, 14.86, 14.129,
-/// 14.142 and the purge's 14.68, amended), whatever order its rows come in:
-/// - pages run on by one from the stream's start (main's 0, an edition
-///   stream's fork) or from its latest tombstone; below that tombstone a
-///   purge leaves only earlier tombstones, the fork and an edition's end,
-///   at rising sequences ([`StoreError::Discontinuous`] otherwise);
-/// - main holds no fork ([`StoreError::EditionNameRequired`]); an edition
-///   stream's first page is its fork ([`StoreError::EditionNotForked`]),
-///   its only one ([`StoreError::EditionAlreadyForked`]), at or below its
-///   parent's head as imported ([`StoreError::Conflict`]), the parent an
-///   edition that holds the stream (`EditionNotForked`, naming it) or main;
-///   nothing but a tombstone follows its end ([`StoreError::EditionEnded`]);
+/// Each stream is as stores keep it (decision 14.68, amended), whatever order its rows come in:
+/// - pages run on by one from 0 or from the stream's latest
+///   tombstone; below that tombstone a purge leaves only earlier
+///   tombstones, at rising sequences ([`StoreError::Discontinuous`] otherwise);
 /// - a position or a reactor's state is its handler's record and only
 ///   refers to a stream, which another store may hold: it is held to none
-///   of the pages, nor to an edition of them;
+///   of the pages;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position on it, a reactor
 ///   one state, a dead letter's key one letter, a letter's id one letter, a suspension one
@@ -82,7 +70,6 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         run.sort_by_key(EventPage::plain_sequence);
         check_stream(k, run)?;
     }
-    let order = parents_first(&pages)?;
     below_heads(&snapshots, &pages)?;
     positions.retain(|_, position| position.says_anything());
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
@@ -102,10 +89,10 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         suspensions: suspensions.len() as u64,
     };
     Ok(ImportPlan {
-        streams: (order.into_iter())
-            .map(|k| PlannedStream {
+        streams: (pages.into_iter())
+            .map(|(k, pages)| PlannedStream {
                 stream: cover(&k),
-                pages: pages[&k].clone(),
+                pages,
             })
             .collect(),
         snapshots: (snapshots.into_iter())
@@ -250,31 +237,12 @@ fn below_heads(
     Ok(())
 }
 
-/// One stream's pages, sorted, as a store keeps them (see [`plan`]), its
-/// fork's bound against its parent aside.
+/// One stream's pages, sorted, as a store keeps them (see [`plan`]).
 fn check_stream(k: &Key, run: &[EventPage]) -> Result<(), StoreError> {
     let stream = || cover(k);
-    let edition = k.1.is_some();
-    if !edition && run.iter().any(is_fork) {
-        return Err(StoreError::EditionNameRequired);
-    }
-    if edition {
-        if !run.first().is_some_and(is_fork) {
-            return Err(StoreError::edition_not_forked(stream()));
-        }
-        if run.iter().skip(1).any(is_fork) {
-            return Err(StoreError::edition_already_forked(stream()));
-        }
-        if let Some(end) = run.iter().position(is_ended) {
-            if run[end + 1..].iter().any(|p| !tombstone::is(p)) {
-                return Err(StoreError::edition_ended(stream()));
-            }
-        }
-    }
     let latest = run.iter().rposition(tombstone::is);
     let (from, start) = match latest {
         Some(at) => (at, run[at].plain_sequence()),
-        None if edition => (0, run[0].plain_sequence()),
         None => (0, 0),
     };
     for (due, page) in (start..).zip(&run[from..]) {
@@ -288,60 +256,13 @@ fn check_stream(k: &Key, run: &[EventPage]) -> Result<(), StoreError> {
     }
     let mut last = None;
     for page in &run[..from] {
-        let kept = tombstone::is(page) || is_fork(page) || is_ended(page);
         let sequence = page.plain_sequence();
-        if !kept || last.is_some_and(|l| sequence <= l) {
+        if !tombstone::is(page) || last.is_some_and(|l| sequence <= l) {
             let due = last.map_or(0, |l: u64| l + 1);
             return Err(StoreError::discontinuous(stream(), due, sequence));
         }
         last = Some(sequence);
     }
-    Ok(())
-}
-
-/// The streams with pages, each edition stream after the stream it was
-/// forked from, its fork checked against that parent's head as imported.
-fn parents_first(pages: &BTreeMap<Key, Vec<EventPage>>) -> Result<Vec<Key>, StoreError> {
-    let mut order = Vec::with_capacity(pages.len());
-    let mut placed: BTreeSet<Key> = BTreeSet::new();
-    for k in pages.keys() {
-        place(k, pages, &mut placed, &mut order, &mut BTreeSet::new())?;
-    }
-    Ok(order)
-}
-
-/// Place `k` after its ancestors. `visiting` holds the forks being placed,
-/// so a cycle of parents is refused, not followed.
-fn place(
-    k: &Key,
-    pages: &BTreeMap<Key, Vec<EventPage>>,
-    placed: &mut BTreeSet<Key>,
-    order: &mut Vec<Key>,
-    visiting: &mut BTreeSet<Key>,
-) -> Result<(), StoreError> {
-    if placed.contains(k) {
-        return Ok(());
-    }
-    if k.1.is_some() {
-        let fork = &pages[k][0];
-        let parent: Key = (k.0.clone(), parent_of(fork).map(str::to_string), k.2);
-        let held = pages.contains_key(&parent);
-        if parent.1.is_some() && (!held || !visiting.insert(k.clone())) {
-            return Err(StoreError::edition_not_forked(cover(&parent)));
-        }
-        if held {
-            place(&parent, pages, placed, order, visiting)?;
-        }
-        let head = pages
-            .get(&parent)
-            .and_then(|run| run.last())
-            .map_or(0, |last| last.plain_sequence() + 1);
-        if fork.plain_sequence() > head {
-            return Err(StoreError::conflict(cover(k), fork.plain_sequence(), head));
-        }
-    }
-    placed.insert(k.clone());
-    order.push(k.clone());
     Ok(())
 }
 

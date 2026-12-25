@@ -21,8 +21,7 @@
 use angzarr_proto::uuid::Uuid;
 
 use super::{
-    append, assert_handed, export_of, fork, main_stream, page, page_rows, pages_of, pages_read,
-    Exported,
+    append, assert_handed, export_of, main_stream, page, page_rows, pages_of, pages_read, Exported,
 };
 use crate::error::StoreError;
 use crate::notify::CommitNotify;
@@ -112,8 +111,8 @@ where
     S: RuntimeStore,
 {
     let main = main_stream("order", 1);
-    let forked = in_edition("order", 2, "what-if");
-    for stream in [main, forked] {
+    let what_if = in_edition("order", 2, "what-if");
+    for stream in [main, what_if] {
         let suspension = Suspension::of_stream(stream, "summary");
         suspend(&store, &suspension).await;
         assert!(held(&store, "summary", stream).await, "{stream:?}, named");
@@ -161,12 +160,12 @@ pub async fn a_resume_lifts_exactly_the_suspension_it_names<S: RuntimeStore>(sto
     let named = Suspension::of_stream(s, "summary");
     let other = Suspension::of_stream(s, "audit");
     let aggregate = Suspension::of_aggregate("order", "summary");
-    let forked = Suspension::of_stream(in_edition("order", 1, "what-if"), "summary");
-    for suspension in [&named, &other, &aggregate, &forked] {
+    let what_if = Suspension::of_stream(in_edition("order", 1, "what-if"), "summary");
+    for suspension in [&named, &other, &aggregate, &what_if] {
         suspend(&store, suspension).await;
     }
     assert_eq!(store.resume_suspension(&named).await, Ok(()));
-    let mut left = vec![aggregate.clone(), forked.clone()];
+    let mut left = vec![aggregate.clone(), what_if.clone()];
     left.sort();
     assert_eq!(listed(&store, "summary").await, left, "the others stay");
     assert!(
@@ -181,10 +180,10 @@ pub async fn a_resume_lifts_exactly_the_suspension_it_names<S: RuntimeStore>(sto
     assert!(!held(&store, "summary", s).await, "every one of it lifted");
     assert_eq!(
         listed(&store, "summary").await,
-        std::slice::from_ref(&forked),
+        std::slice::from_ref(&what_if),
         "its root's in an edition stays"
     );
-    assert_eq!(store.resume_suspension(&forked).await, Ok(()));
+    assert_eq!(store.resume_suspension(&what_if).await, Ok(()));
     assert_eq!(listed(&store, "summary").await, [], "none is left");
 }
 
@@ -313,9 +312,9 @@ where
     S: Store + Import + RuntimeStore,
 {
     let s = main_stream("order", 1);
-    let forked = in_edition("order", 2, "what-if");
+    let what_if = in_edition("order", 2, "what-if");
     let suspensions = [
-        Suspension::of_stream(forked, "summary"),
+        Suspension::of_stream(what_if, "summary"),
         Suspension::of_stream(s, "summary"),
         Suspension::of_aggregate("payment", "summary"),
     ];
@@ -327,7 +326,7 @@ where
         .unwrap_or_else(|e| panic!("the import is not landed: {e}"));
     assert_eq!(imported.suspensions, 3, "each counted");
     assert!(held(&store, "summary", s).await, "the stream's");
-    assert!(held(&store, "summary", forked).await, "an edition's");
+    assert!(held(&store, "summary", what_if).await, "an edition's");
     assert!(
         held(&store, "summary", main_stream("payment", 3)).await,
         "an aggregate's"
@@ -363,18 +362,18 @@ where
     S: Store + CommitNotify + RuntimeStore,
 {
     let (main, other) = (main_stream("order", 1), main_stream("order", 2));
-    let forked = in_edition("order", 1, "what-if");
+    let what_if = in_edition("order", 1, "what-if");
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
     append(&store, other, 0, &[page(0, 1)]).await.unwrap();
-    fork(&store, forked).await;
+    append(&store, what_if, 0, &[page(0, 1)]).await.unwrap();
     let of = |stream| Suspension::of_stream(stream, "summary");
-    for stream in [main, forked] {
+    for stream in [main, what_if] {
         suspend(&store, &of(stream)).await;
     }
     let mut follower = store.follow();
-    for (stream, head) in [(forked, 3), (main, 2)] {
+    for (stream, head) in [(what_if, 1), (main, 2)] {
         store.resume_suspension(&of(stream)).await.unwrap();
         assert_handed(&mut follower, &[(stream, head..head)], "lifted");
     }

@@ -3,15 +3,14 @@
 //!
 //! 1. its rows are its owner's ([`Write::foreign_row`]);
 //! 2. each entry it claims is pending;
-//! 3. its events run on from their stream's head (decisions 14.32, 14.36,
-//!    14.107, 14.129, 14.142);
+//! 3. its events run on from their stream's head;
 //! 4. each mark replaces the position it expects;
 //! 5. its reactor's state replaces the version it expects;
 //! 6. its letters are each about a stream.
 //!
 //! A mark and a reactor's state are the owner's records and only refer to a
 //! stream, which another store may hold: neither is judged against the
-//! events or the editions here.
+//! events here.
 //!
 //! The rule reads nothing. It judges the [`Facts`] a store has fetched and,
 //! where they do not decide, says which it needs next ([`Halt::Needs`]):
@@ -29,7 +28,7 @@ use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{EventPage, Sequence};
 
 use crate::error::StoreError;
-use crate::store::{is_fork, parent_of, Append, Mark, StateWrite, Write};
+use crate::store::{Append, Mark, StateWrite, Write};
 use crate::stream::StreamRef;
 
 /// The fact the rule needs next, each with the [`Facts`] field its answer
@@ -39,15 +38,7 @@ pub enum Need<'a> {
     /// Whether this outbox entry is pending as the write's owner's: next in
     /// [`Facts::pending`].
     Pending(Uuid),
-    /// Whether this edition's stream holds a row of its own:
-    /// [`Facts::forked`].
-    Forked(StreamRef<'a>),
-    /// Whether this forked stream has ended: [`Facts::ended`].
-    Ended(StreamRef<'a>),
-    /// Whether this stream, in the edition the write forks from, holds a
-    /// row of its own: [`Facts::parent_forked`].
-    ParentForked(StreamRef<'a>),
-    /// This stream's head as read in its edition: [`Facts::length`].
+    /// This stream's head: [`Facts::length`].
     Length(StreamRef<'a>),
     /// Where the owner is on this mark's stream, the marks before it in the
     /// write made: next in [`Facts::positions`].
@@ -61,9 +52,6 @@ pub enum Need<'a> {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Facts {
     pub pending: Vec<bool>,
-    pub forked: Option<bool>,
-    pub ended: Option<bool>,
-    pub parent_forked: Option<bool>,
     pub length: Option<u64>,
     pub positions: Vec<u64>,
     pub state_version: Option<u64>,
@@ -154,7 +142,7 @@ fn claims<'a>(write: &Write<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
     Ok(())
 }
 
-/// `events` run on from where their stream is, as its edition reads it.
+/// `events` run on from where their stream is.
 fn appends<'a>(events: Append<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
     let Append {
         stream,
@@ -162,45 +150,11 @@ fn appends<'a>(events: Append<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
         pages,
         ..
     } = events;
-    let forks = pages.first().is_some_and(is_fork);
-    let read = match stream.edition {
-        None if pages.iter().any(is_fork) => return Err(StoreError::EditionNameRequired.into()),
-        None => stream,
-        Some(_) if pages.iter().skip(1).any(is_fork) => {
-            return Err(StoreError::edition_already_forked(stream).into())
-        }
-        Some(_) => match (known(facts.forked, Need::Forked(stream))?, forks) {
-            (true, true) => return Err(StoreError::edition_already_forked(stream).into()),
-            (true, false) if !pages.is_empty() && known(facts.ended, Need::Ended(stream))? => {
-                return Err(StoreError::edition_ended(stream).into())
-            }
-            (false, false) if !pages.is_empty() => {
-                return Err(StoreError::edition_not_forked(stream).into())
-            }
-            (false, true) => parent(events, facts)?,
-            _ => stream,
-        },
-    };
-    let actual = known(facts.length, Need::Length(read))?;
-    // A fork lands where it says, at or below its parent's head (14.36,
-    // decision 14.107); any other append at its stream's head.
-    if expected > actual || (expected < actual && !forks) {
+    let actual = known(facts.length, Need::Length(stream))?;
+    if expected != actual {
         return Err(StoreError::conflict(stream, expected, actual).into());
     }
     Ok(runs_on(stream, expected, pages)?)
-}
-
-/// The stream a fork's first page forks from: main's, or a parent
-/// edition's, which must hold the stream (decision 14.142).
-fn parent<'a>(fork: Append<'a>, facts: &Facts) -> Result<StreamRef<'a>, Halt<'a>> {
-    let parent = StreamRef {
-        edition: fork.pages.first().and_then(parent_of),
-        ..fork.stream
-    };
-    if parent.edition.is_some() && !known(facts.parent_forked, Need::ParentForked(parent))? {
-        return Err(StoreError::edition_not_forked(parent).into());
-    }
-    Ok(parent)
 }
 
 /// Refuse pages whose sequences do not run on from `expected`.
