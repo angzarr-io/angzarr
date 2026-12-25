@@ -1022,8 +1022,8 @@ lookup finds the winner's events if it was the same command). Stores take
 **Several processes on one store do the same work.** Two processes
 running the same policy, reactor or projector on one store (two
 copies of an application on one SQLite file, say) take no lease and no
-claim: each reads the events owed it and does the step, and the store
-decides which result stands. Every reader's position moves by a mark
+claim: each does the step on the events owed it, whether they came with
+their commit or were read, and the store decides which result stands. Every reader's position moves by a mark
 conditional on the position its run read (`StoreError::PositionMoved` when
 another instance moved it), in the step's one write with its events
 (`step_write`), a reactor's state by a write conditional
