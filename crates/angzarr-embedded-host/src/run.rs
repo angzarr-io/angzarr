@@ -3,6 +3,7 @@
 //! it ([`App::from_config`]), and its SQLite store opened.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -181,6 +182,7 @@ pub struct Configured {
     registry: Registry,
     exposure: Exposure,
     retry: OnRetryable,
+    suspend_after: NonZeroU32,
     snapshots: SnapshotPolicy,
     wedged_write_factor: u32,
 }
@@ -194,6 +196,7 @@ impl Configured {
             .host(self.host)
             .exposed(self.exposure)
             .on_retryable(self.retry)
+            .suspend_after(self.suspend_after)
             .snapshot_policy(self.snapshots)
             .wedged_write_factor(self.wedged_write_factor)
     }
@@ -392,6 +395,7 @@ impl App {
                 registry,
                 exposure: exposure(config),
                 retry: on_retryable(&config.retry),
+                suspend_after: config.retry.suspend_after,
                 snapshots: snapshot_policy(&config.store.snapshots),
                 wedged_write_factor: config.store.wedged_write_factor,
             }),

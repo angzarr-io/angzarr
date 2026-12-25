@@ -87,7 +87,7 @@ use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::CatchUpError;
 use angzarr_embedded::{
     known_edition, EventStore, Failure, Handled, Kernel, KernelError, Registry, Sampled, Settings,
-    StateCache, StoreError, StreamRef,
+    StateCache, StoreError, StreamRef, Suspension,
 };
 use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
@@ -248,6 +248,20 @@ impl<R: Stores> App<R> {
 
         let caught = open.kernel.catch_up(&*open.store, component, scope);
         off_worker(self.may_block, caught).await
+    }
+
+    /// `suspension` lifted, in process, from the event handler it names, in the
+    /// store of `key` ([`Kernel::resume`]): what an operator does once the
+    /// handler that angzarr suspended is repaired. It hands the handler nothing;
+    /// each stream goes on with its next event, or at [`App::catch_up`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SuspensionNotFound`] where it is not in place, and the
+    /// store's own failure.
+    pub async fn resume(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
+        let open = self.open_in(key).await?;
+        open.kernel.resume(&*open.store, suspension).await
     }
 
     /// Where the application's streams are kept.

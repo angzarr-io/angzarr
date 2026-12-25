@@ -298,9 +298,11 @@ impl Holds {
     fn heard(holds: &Arc<Holds>, told: Telling) -> Telling {
         let holds = Arc::clone(holds);
         Arc::new(move |report| {
-            let Report::Failed(failed) = report;
-            if failed.outcome != Outcome::Tried {
-                holds.add(&failed.subscription, &failed.stream);
+            match report {
+                Report::Failed(failed) if failed.outcome != Outcome::Tried => {
+                    holds.add(&failed.subscription, &failed.stream);
+                }
+                Report::Failed(_) | Report::Suspended { .. } => {}
             }
             told(report);
         })

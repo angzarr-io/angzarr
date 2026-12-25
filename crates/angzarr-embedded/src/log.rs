@@ -64,6 +64,11 @@
 //!   what the handler needs is away and it is handed again after its retry
 //!   delay, at warn for the few quick tries and at error from then on).
 //!
+//! - an event handler suspended for the streams it stopped at
+//!   (`angzarr_bus::Report::Suspended`), whatever the host's report callback
+//!   does with it: at error under [`BUS`], naming the handler
+//!   ([`SUBSCRIPTION`]). It is handed nothing until an operator resumes it.
+//!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
 //!   14.164): at error under [`CHILD`], naming the component
@@ -91,7 +96,7 @@ use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
 
 use super::check::{Arm, Identified};
-use super::error::{cover_text, Failure, KernelError};
+use super::error::{cover_text, crashed, Failure, KernelError};
 use super::payload::type_name;
 use super::route::is_handler_fault;
 
@@ -111,7 +116,8 @@ pub const CONTENTION: &str = "angzarr_embedded::contention";
 pub const PUBLISH: &str = "angzarr_embedded::publish";
 /// The target of damage found in the store while running.
 pub const STORE: &str = "angzarr_embedded::store";
-/// The target of what an event handler tells of an event that failed.
+/// The target of what an event handler tells: of an event that failed, and that
+/// it is suspended.
 pub const BUS: &str = "angzarr_embedded::bus";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
@@ -247,13 +253,8 @@ where
 
 /// Whether `error` is an aggregate's handler's bug, or a crash of it.
 fn handlers_fault(error: &KernelError) -> bool {
-    use angzarr_proto::v1::{reason_args::CAUSE, AngzarrReason::HandlerPanicked};
     match error {
-        KernelError::Router(coded) => {
-            let crashed =
-                (coded.args.get(CAUSE)).is_some_and(|c| c == HandlerPanicked.as_str_name());
-            crashed || is_handler_fault(coded)
-        }
+        KernelError::Router(coded) => crashed(error) || is_handler_fault(coded),
         KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
         _ => false,
     }
@@ -441,6 +442,16 @@ pub fn item_failed(failed: &Failed) {
         reason = %failed.cause.code(),
         error = %failed.cause,
         "an event failed at its handler",
+    );
+}
+
+/// Event handler `name` suspended for the streams it stopped at, at error under
+/// [`BUS`]: an alert.
+pub fn handler_suspended(name: &str) {
+    tracing::error!(
+        target: BUS,
+        subscription = %name,
+        "a handler failed on too many streams: it is suspended until an operator resumes it",
     );
 }
 

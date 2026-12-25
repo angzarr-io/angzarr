@@ -74,4 +74,11 @@ pub struct Failed {
 pub enum Report<'a> {
     /// It failed on an event, and what became of it.
     Failed(&'a Failed),
+    /// It failed for good, or crashed, on so many streams that it is suspended:
+    /// it is handed nothing, of any stream, until an operator resumes it. An
+    /// alert of its own, told once, after the failure that was one too many.
+    Suspended {
+        /// The handler's name.
+        subscription: &'a str,
+    },
 }

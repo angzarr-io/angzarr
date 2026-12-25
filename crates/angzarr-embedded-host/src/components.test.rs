@@ -1167,7 +1167,9 @@ impl Reports {
         let kept = Arc::<Mutex<Vec<angzarr_bus::Failed>>>::default();
         let keeping = Arc::clone(&kept);
         let told = move |report: &angzarr_bus::Report<'_>| {
-            let angzarr_bus::Report::Failed(failed) = report;
+            let angzarr_bus::Report::Failed(failed) = report else {
+                return;
+            };
             keeping.lock().unwrap().push((*failed).clone());
         };
         Reports {

@@ -11,7 +11,8 @@
 //!   What a message's target meets is so only where it is the store's for every
 //!   stream: damage is the target's failure ([`Attempts::sending`]).
 //! - **Any other failure** is the event's ([`Tried`]): its letter says how
-//!   often, and why the first time and the last.
+//!   often, and why the first time and the last. One for good, and a crash,
+//!   counts towards suspending the handler ([`super::suspension`]).
 //!
 //! Each try that fails is told to the host (`angzarr_bus::Outcome::Tried`).
 
@@ -23,7 +24,7 @@ use angzarr_ports::{LetterFailure, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
 
 use super::check::Sampled;
-use super::error::{fault_of_kernel, KernelError, Recovery, UpcastError};
+use super::error::{crashed, fault_of_kernel, KernelError, Recovery, UpcastError};
 use super::event_handler::Telling;
 use super::handle::Kernel;
 use super::store::StoreError;
@@ -46,6 +47,7 @@ impl Ended {
             (Ended::Failed(one), Ended::Failed(other)) => Ended::Failed(Box::new(Tried {
                 tries: one.tries.saturating_add(other.tries.get()),
                 first: one.first,
+                counts: one.counts || other.counts,
                 ..*other
             })),
             (away @ Ended::Away(_), _) | (_, away) => away,
@@ -61,6 +63,9 @@ pub(crate) struct Tried {
     pub(crate) latest: LetterFailure,
     /// The latest failure.
     pub(crate) error: KernelError,
+    /// Whether it is one that a wait does not mend, the handler's or a
+    /// target's: for good, or a crash. It counts towards suspending the handler.
+    pub(crate) counts: bool,
 }
 
 /// The event `sequence` of `stream` at the handler registered as `handler`:
@@ -149,6 +154,7 @@ impl Tries<'_> {
             None => (NonZeroU32::MIN, latest.clone()),
             Some(before) => (before.tries.saturating_add(1), before.first),
         };
+        let counts = !may_pass(&error) || crashed(&error);
         let retry = kernel.retryable();
         if !may_pass(&error) || tries.get() > retry.max_retries {
             let away = (self.away)(&error);
@@ -157,6 +163,7 @@ impl Tries<'_> {
                 first,
                 latest,
                 error,
+                counts,
             });
             return Err(match away {
                 true => Ended::Away(tried),
@@ -169,6 +176,7 @@ impl Tries<'_> {
             first,
             latest,
             error,
+            counts,
         });
         Ok(())
     }

@@ -11,6 +11,9 @@
 //!   handler is handed nothing of the stream until something has the stream
 //!   looked at again, and then the same event first; every other stream goes
 //!   on.
+//! - **A handler stopped so on too many streams** is suspended by the write of
+//!   that letter, and is handed nothing of any stream ([`super::suspension`]).
+//!   The host is told of it apart, once.
 //! - **What the handler needs being away** (the store, an upcaster) is no
 //!   failure of the event: the hub holds the stream and goes on by itself, for
 //!   as long as it takes. No letter is written, and the host is told each time.
@@ -24,7 +27,7 @@ use std::sync::Arc;
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Write};
+use angzarr_ports::{tombstone, BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Write};
 use angzarr_proto::v1::{ComponentKind, Cover, EventBook, EventPage};
 use angzarr_router::cpb::ProjectResponse;
 use angzarr_router::error::{Code, CodedError};
@@ -40,6 +43,7 @@ use super::projector::project_request;
 use super::registry::PolicyEntry;
 use super::route::{self, Handed};
 use super::store::{Store, StoreError};
+use super::suspension;
 use crate::DiagnosticToWire;
 
 /// What a handler answered a book: a projector's answer, for the caller that
@@ -47,7 +51,7 @@ use crate::DiagnosticToWire;
 pub type Answered = Option<ProjectResponse>;
 
 /// What an event handler tells its host of ([`EventHandler::telling`]):
-/// [`Report::Failed`].
+/// each event that failed, and that it is suspended.
 pub type Telling = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
 
 /// See the module.
@@ -230,7 +234,8 @@ impl<S: Store + 'static> EventHandler<S> {
     }
 
     /// The event `stored`, `book`'s, its tries `tried` over: its letter, the
-    /// position staying at it, and the host told once.
+    /// position staying at it, the handler suspended if that is one too many,
+    /// and the host told of each once.
     async fn given_up(
         &self,
         book: &Book,
@@ -239,6 +244,9 @@ impl<S: Store + 'static> EventHandler<S> {
     ) -> Handled<Answered> {
         // The position as it was read: the event's own sequence.
         let position = book.mark(attempts.sequence).expected;
+        // Told of a delete, a handler that cannot forget the stream is not one
+        // that cannot handle its events.
+        let counts = tried.counts && !tombstone::is(stored);
         let failure = FailedEvent {
             stream: book.stream.at(),
             position,
@@ -247,15 +255,19 @@ impl<S: Store + 'static> EventHandler<S> {
             tries: tried.tries,
             first: &tried.first,
             latest: &tried.latest,
-            counts: None,
+            counts: counts.then(|| self.kernel.settings().suspended_after()),
         };
         let write = Write {
             failure: Some(failure),
             ..Write::by(self.name())
         };
         match self.store.write(write).await {
-            Ok(_) => {
+            Ok(written) => {
                 attempts.tell(&tried.error, Outcome::DeadLettered);
+                if let (true, Some(told)) = (written.suspended, &self.told) {
+                    let subscription = self.name();
+                    told(&Report::Suspended { subscription });
+                }
                 Handled::Stopped(coded(&tried.error))
             }
             Err(error) if self.moved(&error, position + 1) => Handled::Moved,
@@ -334,8 +346,8 @@ impl<S: Store + 'static> Handler for EventHandler<S> {
         false
     }
 
-    fn paused<'a>(&'a self, _: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        Box::pin(std::future::ready(Ok(false)))
+    fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(suspension::holds(&*self.store, self.name(), stream.at()))
     }
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {

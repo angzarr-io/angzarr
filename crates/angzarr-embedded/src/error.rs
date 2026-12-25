@@ -639,6 +639,15 @@ enum CodedAs<'a> {
     Wrapped(&'a str),
 }
 
+/// Whether `error` says that business code crashed.
+pub(crate) fn crashed(error: &KernelError) -> bool {
+    use angzarr_proto::v1::{reason_args::CAUSE, AngzarrReason::HandlerPanicked};
+    let KernelError::Router(coded) = error else {
+        return false;
+    };
+    (coded.args.get(CAUSE)).is_some_and(|cause| cause == HandlerPanicked.as_str_name())
+}
+
 /// What to do about the router's error: its status decides its class
 /// ([`class`], decision 14.37). A business refusal is
 /// the caller's to hear, a fatal bug an operator's; ABORTED (reload) and a

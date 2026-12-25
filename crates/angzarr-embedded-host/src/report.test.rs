@@ -1,11 +1,12 @@
 //! What the App tells its host of its event handlers.
 
-use std::sync::Arc;
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::testing::{Logged, LoggedEvent};
-use angzarr_embedded::Registry;
+use angzarr_embedded::{angzarr_bus, Registry, StoreError, Suspension};
 use angzarr_ports::memory::MemoryStore;
 
 use crate::counted::Logging;
@@ -49,5 +50,47 @@ async fn an_event_a_handler_failed_is_logged_with_no_report_callback() {
     };
     assert_eq!(told("dead_lettered"), [Some(BROKEN)], "{failed:?}");
     assert_eq!(told("tried"), [Some(BROKEN)], "{failed:?}");
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// Why (C-1716, C-2287, MANAGE-RESUME-001): a suspended handler waits for a
+/// person, so the host is told of it apart from the failures, and it is logged
+/// for the host that gave no callback. An operator's resume is the App's to
+/// give, and refused where there is nothing to resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_handler_is_told_and_logged_once_and_resumed_through_the_app() {
+    let logged = Logged::new();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hears = Arc::clone(&told);
+    let app = App::builder(Arc::new(MemoryStore::new()), projecting(Broken))
+        .spawn_on(Arc::new(Logging(logged.clone())))
+        .suspend_after(NonZeroU32::MIN)
+        .on_serve_report(move |report| {
+            let crate::report::Report::Served(served) = report;
+            if let angzarr_bus::Report::Suspended { subscription } = served {
+                hears.lock().unwrap().push(subscription.to_string());
+            }
+        })
+        .start()
+        .await
+        .expect("the App starts");
+    for n in [1, 2] {
+        let at = sampled(n);
+        let call = app.handle(send("table", n, "test.table.v1.Seat"), &at);
+        call.await.expect("the call's own decision stands");
+        app.quiet().await;
+    }
+    assert_eq!(*told.lock().unwrap(), [BROKEN], "once");
+    let lines = logged.of(angzarr_embedded::log::BUS);
+    let alerts: Vec<_> = (lines.iter())
+        .filter(|line| line.field("outcome").is_none())
+        .map(|line| (line.level.to_string(), line.field("subscription")))
+        .collect();
+    assert_eq!(alerts, [("ERROR".to_string(), Some(BROKEN))], "{lines:?}");
+
+    let whole = Suspension::of_handler(BROKEN);
+    assert_eq!(app.resume(&(), &whole).await, Ok(()));
+    let again: Result<(), StoreError> = app.resume(&(), &whole).await;
+    assert_eq!(again, Err(whole.not_found()));
     app.shutdown(Duration::ZERO).await;
 }

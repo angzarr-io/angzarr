@@ -82,6 +82,9 @@
 //!   multiplier: 2.0             # this many times longer each retry,
 //!   max_backoff_ms: 5000        # at most this long,
 //!   jitter: 0.2                 # more or less up to this fraction of it at random
+//!   suspend_after: 128          # an event handler stopped for good on this many
+//!                               # streams is suspended until an operator resumes
+//!                               # it (at least 1)
 //! ```
 //!
 //! - **Versioned.** The file is stamped `schema_version` ([`KEY`]), an
@@ -212,6 +215,11 @@ pub struct RetryConfig {
     /// The most each wait is moved either side at random, as a fraction
     /// of it (0 to 1).
     pub jitter: f64,
+    /// How many streams an event handler may stop at, for good or by a crash,
+    /// before it is suspended whole until an operator resumes it: one number for
+    /// every handler of the application. At least 1, a 0 refused as
+    /// `max_race_runs`' is.
+    pub suspend_after: NonZeroU32,
 }
 
 impl Default for RetryConfig {
@@ -224,6 +232,7 @@ impl Default for RetryConfig {
             multiplier: 2.0,
             max_backoff_ms: 5_000,
             jitter: 0.2,
+            suspend_after: NonZeroU32::new(128).expect("128 is not 0"),
         }
     }
 }

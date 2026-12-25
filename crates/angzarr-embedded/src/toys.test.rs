@@ -2066,7 +2066,9 @@ impl Reports {
         let kept = Kept::default();
         let keeping = std::sync::Arc::clone(&kept);
         let told = move |report: &angzarr_bus::Report<'_>| {
-            let angzarr_bus::Report::Failed(failed) = report;
+            let angzarr_bus::Report::Failed(failed) = report else {
+                return;
+            };
             let mut kept = keeping
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
