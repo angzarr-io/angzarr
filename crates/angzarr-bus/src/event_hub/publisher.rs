@@ -77,7 +77,7 @@ where
                 let published = self.to.publish(stream, std::slice::from_ref(page)).await;
                 match published {
                     Ok(()) => {}
-                    Err(error) if sent == 0 => return Handled::Away((self.coded)(&error)),
+                    Err(error) if sent == 0 => return Handled::Away((self.coded)(&error), 1),
                     // The next turn begins with this one, and says why.
                     Err(_) => {
                         next = page.plain_sequence();
@@ -89,7 +89,7 @@ where
                 Ok(()) => Handled::To { next, answer: () },
                 Err(error) => match error.first() {
                     StoreError::PositionMoved { .. } => Handled::Moved,
-                    _ => Handled::Away(self.coded(&error)),
+                    _ => Handled::Away(self.coded(&error), 1),
                 },
             }
         })

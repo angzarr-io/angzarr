@@ -134,6 +134,27 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
     /// Answer a call. Dropping the future cancels it (see
     /// [`Asked::cancellation`]).
     fn call(&self, asked: Asked<Self::Request>) -> BoxFuture<'_, Answered<Self::Response>>;
+
+    /// What `request`, a call that waited while a step came to
+    /// [`Outcome::Stopped`], is answered by that step; none, it has a step of
+    /// its own.
+    fn stopped(
+        &self,
+        request: &Self::Request,
+        seen: u64,
+        error: &CodedError,
+    ) -> Option<Self::Response> {
+        let _ = (request, seen, error);
+        None
+    }
+
+    /// Whether something the component keeps beside its calls still waits for
+    /// a step on `stream`, one having come to [`Outcome::Stopped`]. It was kept
+    /// before the component was told of the stream for it.
+    fn awaited(&self, stream: &Cover) -> bool {
+        let _ = stream;
+        false
+    }
 }
 
 /// A stream with something owed on it.
@@ -173,6 +194,12 @@ pub enum Outcome {
     Held { after: Duration, error: CodedError },
     /// Forgotten here until something tells of the stream again.
     Parked,
+    /// Forgotten the same way, for `error`, by a step that saw the stream's
+    /// events below `seen`: what was told of them while it ran is told of
+    /// nothing new, and starts no other step, unless something waits for one
+    /// ([`Step::awaited`]). A call that waited is asked about
+    /// ([`Step::stopped`]).
+    Stopped { seen: u64, error: CodedError },
 }
 
 /// One call, as the step is given it.

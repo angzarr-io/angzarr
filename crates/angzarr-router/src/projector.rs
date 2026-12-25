@@ -29,7 +29,9 @@ use std::collections::{HashMap, HashSet};
 use angzarr_proto::Any;
 
 use crate::cpb;
-use crate::error::{call_handler, map_handler_error, CodedError, HandlerError};
+use crate::error::{
+    call_handler, map_handler_error, Code, CodedError, HandlerError, RetryableStatus,
+};
 use crate::pb;
 use crate::rebuild::{fold_cause, folded, is_tombstone, page_fold_error, PageOrigin};
 
@@ -169,13 +171,14 @@ impl<P> ProjectorDispatch<P> {
                 let ctx = PageContext::of(Some(cover), page);
                 folded(
                     || thunk(&mut projection, event_any, &ctx),
-                    |err| {
-                        page_fold_error(
+                    |err| match err {
+                        HandlerError::Coded(coded) if may_pass(&coded) => coded,
+                        err => page_fold_error(
                             PageOrigin::Persisted,
                             page,
                             &self.projection_type_url,
                             handler_cause(err).as_ref(),
-                        )
+                        ),
                     },
                 )?;
             }
@@ -190,6 +193,15 @@ impl<P> ProjectorDispatch<P> {
             preview: None,
         })
     }
+}
+
+/// Whether `failure`, a projector's handler's own, is under a status that it
+/// gives to say that it may pass ([`RetryableStatus`]): answered as it is, for
+/// the event to be tried again (C-1485). Any other is a fold with a bug.
+fn may_pass(failure: &CodedError) -> bool {
+    use RetryableStatus::{DeadlineExceeded, ResourceExhausted, Unavailable};
+    let passing = [Unavailable, DeadlineExceeded, ResourceExhausted];
+    passing.map(Code::from).contains(&failure.code)
 }
 
 /// A projector's fold handler's failure as the fold's cause (decision 14.37): a

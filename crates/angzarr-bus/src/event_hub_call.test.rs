@@ -4,8 +4,10 @@
 //! [`Hub::call`]: super::Hub::call
 //! [`Hub::quiet`]: super::Hub::quiet
 
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use angzarr_ports::BoxFuture;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
 
@@ -220,6 +222,85 @@ fn a_call_on_a_stream_given_up_or_suspended_is_answered_at_once() {
     world.run();
     assert_eq!(answer(&paused).turned, Turned::Paused);
     assert_eq!(world.ledger.books_of(1), [vec![0], vec![0]]);
+}
+
+/// Why (C-1485): a caller's commit tells the hub of the event its call asks
+/// about, and one of the two has the stream's turn. An event given up in it has
+/// had its round of tries: a second for the other counts it twice and alerts
+/// twice. Both callers hear what the one turn came to, the one that has the
+/// turn and those that wait for it.
+#[test]
+fn an_event_given_up_has_one_round_whoever_asked_for_it() {
+    // By the call, its commit's notice coming beside it: the caller asks at
+    // once, before the hub has heard of its commit.
+    let mut world = World::new();
+    let hub = world.start(1);
+    world.ledger.next_on(1, Does::GivesUp("bad-event"));
+    world.disk.commit(1, 1);
+    let mut first = hub.call(&key(1), 1, Deadline::NONE);
+    assert!(at_once(&mut first).is_none());
+    world.run();
+    one_round(&world);
+    let heard = at_once(&mut first).expect("it is answered");
+    assert_eq!(heard.expect("by the handler").turned, stopped());
+
+    // By the notice, a call and a person's catch-up coming during its turn.
+    let mut world = World::new();
+    let hub = world.start(1);
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    world.disk.commit(1, 1);
+    world.run();
+    let during = call(&world, &hub, 1, 1);
+    let told = world.pool.spawn_watched(hub.tell(&key(1), 1));
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    one_round(&world);
+    assert_eq!(answer(&during).turned, stopped());
+    assert_eq!(told.take(), Some(stopped()));
+}
+
+/// What `future` answers now, if it does.
+fn at_once<T>(future: &mut BoxFuture<'_, T>) -> Option<T> {
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(answer) => Some(answer),
+        Poll::Pending => None,
+    }
+}
+
+/// How a turn ends that gives the event up.
+fn stopped() -> Turned {
+    Turned::Stopped(failure("bad-event"))
+}
+
+/// The one event of ledger 1 was handed once, and counted once.
+fn one_round(world: &World) {
+    assert_eq!(world.ledger.books_of(1), [vec![0]]);
+    assert_eq!(world.disk.letter(1).map(|letter| letter.failures), Some(1));
+}
+
+/// Why (C-1158): a call about an event recorded during the turn is about one
+/// that the turn never saw. The failed event is handed again for it, and the
+/// call hears of that, not of the turn before.
+#[test]
+fn a_call_about_an_event_the_turn_did_not_see_has_a_turn_of_its_own() {
+    let mut world = World::new();
+    let hub = world.start(1);
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    world.disk.commit(1, 1);
+    world.run();
+    world.disk.commit(1, 1);
+    let later = call(&world, &hub, 1, 2);
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![0, 1]]);
+    assert_eq!(answer(&later), went_to(2));
 }
 
 // ------------------------------------------------- a caller that leaves

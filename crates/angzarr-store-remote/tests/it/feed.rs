@@ -121,7 +121,7 @@ impl Handler for Runner {
             match does {
                 Some(Does::Away) => {
                     let _ = given();
-                    return Handled::Away(CodedError::new(Code::Unavailable, "away", []));
+                    return Handled::Away(CodedError::new(Code::Unavailable, "away", []), 1);
                 }
                 Some(Does::Waits(begun, gate)) => {
                     let _ = begun.send(());
@@ -140,7 +140,7 @@ impl Handler for Runner {
                     }
                 }
                 Err(StoreError::PositionMoved { .. }) => Handled::Moved,
-                Err(error) => Handled::Away(self.coded(&error)),
+                Err(error) => Handled::Away(self.coded(&error), 1),
             }
         })
     }

@@ -43,6 +43,13 @@ struct Root<T> {
     running: bool,
 }
 
+impl<T> Root<T> {
+    /// Whether a message or a caller waits.
+    fn awaited(&self) -> bool {
+        !self.tickets.is_empty() || !self.since.is_empty() || !self.callers.is_empty()
+    }
+}
+
 /// See the module.
 pub(super) struct Roots<T> {
     roots: HashMap<StreamKey, Root<T>>,
@@ -113,7 +120,7 @@ impl<T> Roots<T> {
                 root.tickets.extend(since);
                 root.tickets.split_off(&(next + 1))
             }
-            Ended::Stopped(_) | Ended::Paused | Ended::Away { .. } => BTreeMap::new(),
+            Ended::Stopped { .. } | Ended::Paused | Ended::Away { .. } => BTreeMap::new(),
         };
         let answered = std::mem::replace(&mut root.tickets, waiting);
         self.dropped(stream);
@@ -134,7 +141,7 @@ impl<T> Roots<T> {
         let callers = std::mem::take(&mut self.root(stream).callers);
         let (heard, waiting) = callers.into_iter().partition(|(head, _)| match how {
             Ended::At { next, .. } => head <= next,
-            Ended::Stopped(_) | Ended::Paused | Ended::Away { .. } => true,
+            Ended::Stopped { .. } | Ended::Paused | Ended::Away { .. } => true,
         });
         self.root(stream).callers = waiting;
         self.settle(stream);
@@ -143,13 +150,15 @@ impl<T> Roots<T> {
         heard.map(|(_, caller)| (caller, turned.clone())).collect()
     }
 
+    /// Whether a message or a caller of `stream` waits for a turn.
+    pub(super) fn awaited(&self, stream: &StreamKey) -> bool {
+        self.roots.get(stream).is_some_and(Root::awaited)
+    }
+
     /// Forget `stream` if nothing is kept of it.
     fn settle(&mut self, stream: &StreamKey) {
-        let empty = self.roots.get(stream).is_some_and(|root| {
-            let waits =
-                !root.tickets.is_empty() || !root.since.is_empty() || !root.callers.is_empty();
-            !waits && root.page.is_none() && !root.running
-        });
+        let empty = (self.roots.get(stream))
+            .is_some_and(|root| !root.awaited() && root.page.is_none() && !root.running);
         if empty {
             self.roots.remove(stream);
         }

@@ -218,7 +218,8 @@ pub(crate) fn commutative_accepted(
 
 /// `input`, whose caller waits, failed with `failure`, its tries over: a fact's
 /// only record ([`fact_not_recorded`]), and the alert where its aggregate's
-/// handler has a bug or crashed ([`HANDLER`]).
+/// handler has a bug or crashed ([`HANDLER`]), but of one that a component sent:
+/// its sender's letter is the alert.
 pub(crate) fn input_failed<R>(input: &Identified, failure: &Failure<R>)
 where
     Failure<R>: Diagnostic,
@@ -229,7 +230,7 @@ where
     let Failure::Kernel(error) = failure else {
         return;
     };
-    if !handlers_fault(error) {
+    if input.is_reaction() || !handlers_fault(error) {
         return;
     }
     tracing::error!(

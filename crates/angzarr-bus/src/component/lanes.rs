@@ -201,6 +201,21 @@ impl<C> Lanes<C> {
         self.settle(stream);
     }
 
+    /// Each waiting call of `stream` given to `sift`, which gives back those
+    /// that go on waiting.
+    pub(super) fn sift(&mut self, stream: &Cover, mut sift: impl FnMut(C) -> Option<C>) {
+        let Some(lane) = self.lanes.get_mut(stream) else {
+            return;
+        };
+        let waited = lane.calls.len();
+        let calls = std::mem::take(&mut lane.calls).into_iter();
+        lane.calls = calls
+            .filter_map(|(made, call)| Some((made, sift(call)?)))
+            .collect();
+        self.waiting -= waited - lane.calls.len();
+        self.settle(stream);
+    }
+
     /// How many calls wait to start.
     pub(super) fn waiting(&self) -> usize {
         self.waiting
@@ -243,8 +258,9 @@ impl<C> Lanes<C> {
     }
 
     /// What `stream` was given came to `how`. What it was told of since then
-    /// is always worth another turn: who told of it may have left something
-    /// that the step, near its end, did not see.
+    /// is worth another turn: who told of it may have left something that the
+    /// step, near its end, did not see. Only events that a stopped step saw
+    /// are not ([`Outcome::Stopped`]).
     pub(super) fn finished(&mut self, stream: &Cover, how: Outcome) {
         let Some((before, since)) = self.back(stream) else {
             return;
@@ -255,6 +271,7 @@ impl<C> Lanes<C> {
                 Some(Owed::to(head.max(next)))
             }
             Outcome::At { more: false, .. } | Outcome::Parked => since,
+            Outcome::Stopped { seen, .. } => since.filter(|owed| owed.head > seen),
             Outcome::Held { error, .. } => Some(Owed {
                 hold: Some(Hold {
                     failures: failures(before.as_ref()).saturating_add(1),

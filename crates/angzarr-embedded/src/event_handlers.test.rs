@@ -2,30 +2,36 @@
 //! and what it does not, what a start leaves alone, and what a stop
 //! leaves. The clock is tokio's, stopped: it moves only when every task waits.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_bus::{Outcome, Report};
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
-use super::{EventHandlers, OnTasks};
+use super::{EventHandlers, OnTasks, Telling};
 use crate::event_handler::tests::{
     account, away, bug, key, Books, Scripted, Tasks, View, World, POLICY, PROJECTOR, RETRY,
 };
 use crate::toys::prelude::*;
 use crate::toys::{at, ledger_root, nth, registry};
 use crate::v1::Cover;
-use crate::KernelError;
+use crate::{KernelError, OnRetryable};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
 impl World {
     /// Its handlers, running.
     async fn running(&self) -> EventHandlers {
+        self.telling(Arc::new(|_: &Report<'_>| {})).await
+    }
+
+    /// Its handlers, running, what they report told to `told`.
+    async fn telling(&self, told: Telling) -> EventHandlers {
         let on = OnTasks {
             spawn: &Tasks,
             retry: RETRY,
             conditions: &self.unwritable,
-            told: Arc::new(|_: &angzarr_bus::Report<'_>| {}),
+            told,
         };
         EventHandlers::start(&self.kernel, &self.store, &on)
     }
@@ -135,6 +141,30 @@ async fn a_sync_call_on_a_projector_that_fails_says_so_and_the_event_is_handled_
     world.commit(2).await;
     handlers.quiet().await;
     assert_eq!(world.position(PROJECTOR), 2);
+}
+
+/// Why (C-1485): the caller's commit tells the projector of the event too, and
+/// the two are one round: three tries, one letter that counts them, one alert.
+/// Two rounds tell a person of two failures where there was one.
+#[tokio::test(start_paused = true)]
+async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
+    let view = Scripted::failing(std::iter::repeat_n(away(), 6));
+    let world = World::projecting_so(&view, |settings| {
+        settings.on_retryable(OnRetryable::default())
+    });
+    let alerts = Arc::new(Mutex::new(0));
+    let told = Arc::clone(&alerts);
+    let handlers = (world.telling(Arc::new(move |report: &Report<'_>| {
+        let Report::Failed(failed) = report;
+        *told.lock().unwrap() += u32::from(failed.outcome == Outcome::DeadLettered);
+    })))
+    .await;
+    assert!(world.commit_sync(1).await.is_err());
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 0, 0]);
+    let counted: Vec<u32> = world.letters().iter().map(|one| one.failures).collect();
+    assert_eq!(counted, [3]);
+    assert_eq!(*alerts.lock().unwrap(), 1);
 }
 
 /// Why: a projector that never answers must not keep the caller for good.

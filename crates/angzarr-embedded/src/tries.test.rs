@@ -6,11 +6,13 @@
 //! would try again by itself has tried many times over.
 
 use super::direct_tests::{
-    does, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
+    closes, does, message, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
 };
 use crate::angzarr_router::error::Code;
 use crate::toys::cover;
+use crate::StoreError;
 use angzarr_ports::faulty::Fault;
+use angzarr_ports::Cause;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
@@ -195,16 +197,12 @@ async fn a_target_that_fails_for_good_is_sent_the_message_once() {
 /// of the one whose write it is, the handler's or its target's, at once.
 #[tokio::test(start_paused = true)]
 async fn a_write_larger_than_the_store_takes_fails_its_event_at_once() {
-    let too_large = || {
-        let cause = angzarr_ports::Cause::new("test-too-large", []);
-        Fault::Error(crate::StoreError::TooLarge { cause })
-    };
     // The order's own write lands; then the stock's, and the position's.
     for landing in [1, 2] {
         let world = World::usual([noting()]);
         let live = world.started().await;
         let before = std::iter::repeat_n(Fault::Sound, landing);
-        world.store.fail(before.chain([too_large()]));
+        world.store.fail(before.chain([Fault::Error(too_large())]));
         world.records("order", 1, 10).await;
         left_alone(&live).await;
         assert_eq!(world.asked(POLICY), [10], "{landing}");
@@ -216,6 +214,97 @@ async fn a_write_larger_than_the_store_takes_fails_its_event_at_once() {
         left_alone(&live).await;
         assert_eq!(world.recorded("stock", 7), [10, 11], "{landing}: each once");
         assert_eq!(world.letters(), [], "{landing}");
+    }
+}
+
+/// Why (BUS-AWAY-001: the target of a message is not something that every event
+/// needs; C-1526): one damaged stream, which no wait mends, would hold a stream
+/// of every handler that sends to it, for ever and without a letter. It is that
+/// target's failure, at once, and the handler's other streams go on.
+#[tokio::test(start_paused = true)]
+async fn a_damaged_target_stream_is_the_targets_failure() {
+    let unreadable = StoreError::Unreadable {
+        stream: Box::new(cover("stock", 7)),
+        sequence: 0,
+        reason: Cause::new("test-unreadable", []),
+    };
+    for (reads, error) in [(true, unreadable), (true, damaged()), (false, damaged())] {
+        let world = World::usual([noting()]);
+        let live = world.started().await;
+        match reads {
+            // After the order's own, and the policy's of its event.
+            true => world.store.fail_read_with(3, error.clone()),
+            false => (world.store).fail([Fault::Sound, Fault::Error(error.clone())]),
+        }
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.stands_at(1), 0, "{error:?}: not past it");
+        let (sequence, _, failures) = world.letter();
+        assert_eq!((sequence, failures), (0, 1), "{error:?}");
+        assert_eq!(world.alerts(), 1, "{error:?}");
+        world.records("order", 2, 20).await;
+        left_alone(&live).await;
+        assert_eq!(world.stands_at(2), 1, "{error:?}: another stream");
+    }
+}
+
+/// Why (C-1192, BUS-AWAY-001): damage that the handler's own write meets is not
+/// its event's, and a store that is away or lost is so for every stream,
+/// whoever met it: a letter for each event would bury the ones that did fail.
+/// The stream waits, and goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn the_handlers_own_damage_and_a_store_that_is_away_are_no_failure() {
+    let lost = StoreError::Lost {
+        cause: Cause::new("test-lost", []),
+    };
+    let own = vec![Fault::Sound, Fault::Sound, Fault::Error(damaged())];
+    let targets = vec![Fault::Sound, Fault::Error(lost)];
+    // The last is of its own stream, which it is read from.
+    for (writes, read) in [(own, false), (targets, false), (vec![], true)] {
+        let world = World::usual([noting()]);
+        let live = world.started().await;
+        world.store.fail(writes);
+        if read {
+            world.store.fail_read_with(2, damaged());
+        }
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        let writes = world.store.writes();
+        assert!(writes.iter().all(|write| write.failure.is_none()));
+        assert_eq!(world.stands_at(1), 1, "by itself");
+        assert_eq!(world.recorded("stock", 7), [10]);
+    }
+}
+
+/// Why: a letter that the store takes no more than its event cannot be kept, and
+/// nothing can then say that the stream waits but the alerts: with none, the
+/// event would be forgotten.
+#[tokio::test(start_paused = true)]
+async fn a_letter_too_large_to_keep_is_alerted_for_as_long_as_it_is() {
+    let world = World::usual([noting()]);
+    let live = world.started().await;
+    let refused = std::iter::repeat_n(Fault::Error(too_large()), 1000);
+    (world.store).fail(std::iter::once(Fault::Sound).chain(refused));
+    world.records("order", 1, 10).await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.letters(), []);
+    assert!(world.alerts() > 10, "{}", world.alerts());
+    world.store.fail([]);
+    left_alone(&live).await;
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// What the store refuses for its size.
+fn too_large() -> StoreError {
+    StoreError::TooLarge {
+        cause: Cause::new("test-too-large", []),
+    }
+}
+
+/// The store says that what it holds is damaged.
+fn damaged() -> StoreError {
+    StoreError::Damaged {
+        cause: Cause::new("test-damaged", []),
     }
 }
 
@@ -265,6 +354,64 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
     }
 }
 
+/// Why (C-1521): the letter is of the event, so that once the callback is
+/// mended the event is handed again whole, the refusal with it. What its targets
+/// had taken before must not be recorded a second time.
+#[tokio::test(start_paused = true)]
+async fn a_mended_refusal_callback_is_told_again_and_nothing_is_recorded_twice() {
+    use crate::v1::refused_command::Answer as Told;
+    for reactor in [false, true] {
+        let to =
+            |value, _: &crate::v1::Cover| vec![does("stock", 7, value), notes("stock", 8, value)];
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = std::sync::Arc::clone(&told);
+        let rule = Rule::new((POLICY, "order"), to).refused(move |refused| {
+            heard
+                .lock()
+                .unwrap()
+                .push(matches!(refused.answer, Some(Told::Refusal(_))));
+            Vec::new()
+        });
+        let rule = rule.failing_told([Fails::With(Code::Internal, "test-broken")]);
+        let rule = if reactor { rule.reactor() } else { rule };
+        let world = World::usual([rule]);
+        world.desk.answers(&cover("stock", 7), [Does::Refuses; 2]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.letter(), (0, "test-broken".to_string(), 1));
+        assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
+        assert_eq!(world.recorded("stock", 8), [10]);
+
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+        assert_eq!(world.asked(POLICY), [10, 10]);
+        assert_eq!(*told.lock().unwrap(), [true, true], "of the refusal, again");
+        assert_eq!(world.recorded("stock", 7), []);
+        assert_eq!(world.recorded("stock", 8), [10], "once");
+        assert_eq!((world.stands_at(1), world.letters()), (1, vec![]));
+    }
+}
+
+/// Why (C-0981): a target whose command lists no refusal can only fail on it.
+/// Its own key, meant as a refusal, must reach a person as it was given: taken
+/// for a refusal, the command would be lost.
+#[tokio::test(start_paused = true)]
+async fn a_key_of_the_targets_own_is_the_reason_of_its_senders_letter() {
+    let rule = Rule::new((POLICY, "order"), |value, _| {
+        vec![closes("stock", 7, value)]
+    });
+    let world = World::usual([rule.refused(|_| panic!("a failure is no refusal"))]);
+    let stock = cover("stock", 7);
+    let closed = Does::Fails(Code::FailedPrecondition, "ACCOUNT_CLOSED");
+    world.desk.answers(&stock, [closed; 9]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(world.desk.reached(&stock).len(), 1, "not sent again");
+    assert_eq!(world.letter(), (0, "ACCOUNT_CLOSED".to_string(), 1));
+    assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
+}
+
 /// Why (C-2288, C-1190): while the store does not answer, or takes no write,
 /// no event has failed: a letter for each would bury the ones that did. A
 /// person is told once the few quick tries are spent, and it goes on by itself.
@@ -279,21 +426,72 @@ async fn while_the_store_is_away_no_event_has_failed() {
     tokio::time::sleep(HOUR).await;
     assert_eq!(world.letters(), []);
     assert_eq!(world.stands_at(1), 0);
-    assert!(world.alerts() > 1, "at each try that fails");
-    let held = world.reports.failed();
-    let alerted: Vec<bool> = (held.iter())
-        .map(|one| one.outcome == angzarr_bus::Outcome::Held { alert: true })
-        .collect();
-    assert_eq!(
-        alerted[..4],
-        [false, false, true, true],
-        "the quick ones first"
-    );
+    let alerted = alerted(&world);
+    assert_eq!(world.reports.tried().len(), 3 * alerted.len());
+    assert!(alerted.iter().all(|alert| *alert), "{alerted:?}");
 
     world.store.fail([]);
     left_alone(&live).await;
     assert_eq!(world.recorded("stock", 7), [10], "with no event more");
     assert_eq!(world.stands_at(1), 1);
+}
+
+/// Why (C-2288): a stream that cannot be read is not tried again where it
+/// failed, so its first holds are its quick tries. An alert at each would have
+/// a person called for one read that failed.
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_cannot_be_read_is_alerted_after_a_few_holds() {
+    let world = World::usual([noting()]);
+    let live = world.started().await;
+    for nth in 2..=20 {
+        (world.store).fail_read_with(nth, StoreError::transient(Cause::new("test-away", [])));
+    }
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(alerted(&world)[..4], [false, false, true, true]);
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// Whether a person was told, at each time that the stream was held.
+fn alerted(world: &World) -> Vec<bool> {
+    use angzarr_bus::Outcome::Held;
+    let failed = world.reports.failed().into_iter();
+    let holds = failed.filter_map(|one| match one.outcome {
+        Held { alert } => Some(alert),
+        _ => None,
+    });
+    holds.collect()
+}
+
+/// Why (C-1485, C-1166): a component elsewhere that sent a command here tries
+/// it again itself and keeps the letter, which is the one alert. Tried and told
+/// of here too, its event's calls and alerts would be multiplied.
+#[tokio::test(start_paused = true)]
+async fn a_crash_on_a_components_command_is_its_senders_to_try_and_to_tell() {
+    use crate::v1::{command_page::Provenance, CommandBook, EventRef, Produced, Sequence};
+    use crate::CommandBookExt as _;
+    let world = World::usual([noting()]);
+    let order = cover("order", 1);
+    world.desk.answers(&order, [Does::Panics; 3]);
+    let mut book = CommandBook::command(order.clone(), message("order", "Do", 10));
+    let page = book.page.as_mut().expect("its page");
+    page.command_id = Some(crate::toys::command_id(1));
+    page.provenance = Some(Provenance::Produced(Produced {
+        causation: Some(EventRef {
+            stream: Some(cover("stock", 1)),
+            sequence: Some(Sequence::at(0)),
+        }),
+        component: "elsewhere".to_string(),
+        depth: 1,
+    }));
+    let logged = crate::testing::Logged::new();
+    let failed = logged
+        .during(world.sent(book))
+        .await
+        .expect_err("it crashes");
+    assert_eq!(failed.recovery(), crate::Recovery::Retry);
+    assert_eq!(world.desk.reached(&order).len(), 1);
+    assert_eq!(logged.of(crate::log::HANDLER), []);
 }
 
 /// Why (C-1714): a client whose command meets a crash is told that sending it

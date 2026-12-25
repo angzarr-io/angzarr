@@ -583,7 +583,7 @@ impl Noted {
         match self.store.write(write).await {
             Ok(_) => how,
             Err(StoreError::PositionMoved { .. }) => Handled::Moved,
-            Err(error) => Handled::Away(self.coded(&error)),
+            Err(error) => Handled::Away(self.coded(&error), 1),
         }
     }
 }

@@ -8,6 +8,8 @@
 //! - **What the handler needs being away** is no failure of the event
 //!   ([`Ended::Away`]): the store, damaged and lost included, or an upcaster
 //!   that cannot be reached. The hub holds the stream and goes on by itself.
+//!   What a message's target meets is so only where it is the store's for every
+//!   stream: damage is the target's failure ([`Attempts::sending`]).
 //! - **Any other failure** is the event's ([`Tried`]): its letter says how
 //!   often, and why the first time and the last.
 //!
@@ -31,7 +33,7 @@ use crate::DiagnosticToWire as _;
 #[derive(Debug)]
 pub(crate) enum Ended {
     /// What the handler needs is away, for this.
-    Away(KernelError),
+    Away(Box<Tried>),
     /// The event failed.
     Failed(Box<Tried>),
 }
@@ -51,7 +53,7 @@ impl Ended {
     }
 }
 
-/// The failed tries of an event.
+/// The failed tries of an event, or of what it needed.
 #[derive(Debug)]
 pub(crate) struct Tried {
     pub(crate) tries: NonZeroU32,
@@ -93,7 +95,16 @@ impl Attempts<'_> {
     pub(crate) fn tries(&self) -> Tries<'_> {
         Tries {
             of: self,
+            away,
             failed: None,
+        }
+    }
+
+    /// [`Attempts::tries`], of a message to its target.
+    pub(crate) fn sending(&self) -> Tries<'_> {
+        Tries {
+            away: away_at_target,
+            ..self.tries()
         }
     }
 
@@ -115,6 +126,8 @@ impl Attempts<'_> {
 /// The tries of one call.
 pub(crate) struct Tries<'a> {
     of: &'a Attempts<'a>,
+    /// Whether an error says that what is needed is away.
+    away: fn(&KernelError) -> bool,
     failed: Option<Tried>,
 }
 
@@ -138,14 +151,16 @@ impl Tries<'_> {
         };
         let retry = kernel.retryable();
         if !may_pass(&error) || tries.get() > retry.max_retries {
-            return Err(match away(&error) {
-                true => Ended::Away(error),
-                false => Ended::Failed(Box::new(Tried {
-                    tries,
-                    first,
-                    latest,
-                    error,
-                })),
+            let away = (self.away)(&error);
+            let tried = Box::new(Tried {
+                tries,
+                first,
+                latest,
+                error,
+            });
+            return Err(match away {
+                true => Ended::Away(tried),
+                false => Ended::Failed(tried),
             });
         }
         kernel.time().backoff(&retry.backoff, tries.get() - 1).await;
@@ -175,6 +190,18 @@ fn away(error: &KernelError) -> bool {
         KernelError::Store(_) => true,
         KernelError::Upcast { error, .. } => matches!(error, UpcastError::Unavailable { .. }),
         _ => false,
+    }
+}
+
+/// [`away`], of an error that a message's target met: of the store's, only that
+/// it does not answer or is lost, for whoever asks. Damage is what the target
+/// met in a stream of its own, and no wait mends it (BUS-AWAY-001: the target of
+/// a message is not something that every event needs).
+fn away_at_target(error: &KernelError) -> bool {
+    use StoreError::{Lost, Unavailable};
+    match error {
+        KernelError::Store(error) => matches!(error.first(), Unavailable { .. } | Lost { .. }),
+        error => away(error),
     }
 }
 

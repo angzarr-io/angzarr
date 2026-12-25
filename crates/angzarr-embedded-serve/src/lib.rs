@@ -106,6 +106,11 @@ mod exposure;
 #[path = "dual_client.test.rs"]
 mod dual_client;
 
+// A policy's command to an aggregate served over a connection.
+#[cfg(test)]
+#[path = "elsewhere.test.rs"]
+mod elsewhere;
+
 // An error too large for a gRPC status, over a connection.
 #[cfg(test)]
 #[path = "large_errors.test.rs"]

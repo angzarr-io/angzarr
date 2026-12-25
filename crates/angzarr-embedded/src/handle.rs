@@ -976,6 +976,9 @@ impl<'k> Run<'k> {
     /// re-run cap; at the cap it is given up,
     /// [`KernelError::RetryCapExhausted`] in its place.
     ///
+    /// One that a component elsewhere sent is its sender's to try again, but for
+    /// a lost race: its tries here and there would multiply.
+    ///
     /// Nothing is dead-lettered: a caller who waits is answered, and holds the
     /// command (owner ruling, 2026-10-31; decision 14.85), a fact's sender too
     /// (decision 14.120).
@@ -988,7 +991,8 @@ impl<'k> Run<'k> {
         if let Some(refused) = raced(&failure) {
             return self.race_lost(refused, tries, command).await;
         }
-        if !retried(&failure) || tries.retries >= self.retry.max_retries {
+        let spent = tries.retries >= self.retry.max_retries;
+        if command.is_reaction() || !retried(&failure) || spent {
             return Err(failure);
         }
         self.kernel
@@ -1096,7 +1100,7 @@ impl<'k> Run<'k> {
         (checked, chain): Due,
     ) -> Result<Vec<Due>, Ended> {
         let delivered = checked.identify(self.sampled);
-        let mut tries = turn.tries.tries();
+        let mut tries = turn.tries.sending();
         let returned = loop {
             match self.sent(port, &delivered).await {
                 Ok(None) => return Ok(Vec::new()),

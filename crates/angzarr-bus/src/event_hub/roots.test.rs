@@ -25,6 +25,14 @@ fn away(after: Duration) -> Ended {
     Ended::Away { after, error }
 }
 
+/// A turn that gave the event up.
+fn stopped() -> Ended {
+    Ended::Stopped {
+        seen: 1,
+        error: CodedError::panicked(),
+    }
+}
+
 /// Why: a position past the event is one half of the promise. The messages it
 /// passed are answered, and one it did not is kept for the next turn.
 #[test]
@@ -43,7 +51,7 @@ fn a_position_answers_the_messages_it_passed() {
 /// which the next one, brought by it, answers: that one may remove the letter.
 #[test]
 fn a_letter_answers_what_came_before_its_turn() {
-    for ended in [Ended::Stopped(CodedError::panicked()), Ended::Paused] {
+    for ended in [stopped(), Ended::Paused] {
         let mut roots = Roots::new();
         came(&mut roots, 9, 'a');
         roots.begin(&key(1));
@@ -84,7 +92,7 @@ fn a_message_sent_again_during_its_turn_takes_the_place_of_the_last() {
     came(&mut roots, 1, 'c');
     let root = &roots.roots[&key(1)];
     assert_eq!((root.tickets.len(), root.since.len()), (1, 0));
-    let stopped = Ended::Stopped(CodedError::panicked());
+    let stopped = stopped();
     assert_eq!(roots.end(&key(1), &stopped), ['c']);
     assert!(roots.roots.is_empty());
 }
@@ -112,7 +120,7 @@ fn a_turn_that_did_not_end_leaves_its_messages() {
     came(&mut roots, 2, 'b');
     roots.dropped(&key(1));
     roots.begin(&key(1));
-    let stopped = Ended::Stopped(CodedError::panicked());
+    let stopped = stopped();
     assert_eq!(roots.end(&key(1), &stopped), ['a', 'b']);
     roots.begin(&key(1));
     roots.dropped(&key(1));

@@ -300,6 +300,28 @@ fn a_failing_fold_is_a_handler_bug_naming_its_page() {
     }
 }
 
+// C-1485, C-1138: what a projector's handler says may pass leaves the router
+// under the status it gave, as any handler's does: ANGZARR_REASON_FOLD_FAILED
+// is INTERNAL, which is never tried again.
+#[test]
+fn a_fold_failure_that_may_pass_keeps_its_status() {
+    use crate::error::{CodedError, RetryableStatus};
+    for status in [
+        RetryableStatus::Unavailable,
+        RetryableStatus::DeadlineExceeded,
+        RetryableStatus::ResourceExhausted,
+    ] {
+        let failure = move || CodedError::retryable_bug(status, "board-away", []);
+        let err = ProjectorDispatch::new("write-model", Folded::default)
+            .on_event(&cover_full_name(), move |_p, _any, _ctx| {
+                Err(failure().into())
+            })
+            .dispatch(&book("order", cover_pages("order", 1)))
+            .expect_err("the handler failed");
+        assert_eq!(err, failure());
+    }
+}
+
 // A projector handler that panics has crashed, as any handler that does: it is
 // UNAVAILABLE, for the event to be tried again (C-1485), and never
 // ANGZARR_REASON_FOLD_FAILED, which would not be.

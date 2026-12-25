@@ -167,6 +167,22 @@ fn a_stream_has_one_key_and_a_malformed_one_has_none() {
     }
 }
 
+/// Why (C-2288): a handler that tried three times before it said that what it
+/// needs is away has spent its quick tries. Counted as one, the host's alert
+/// would come two attempts late.
+#[test]
+fn a_held_stream_counts_the_tries_its_handler_made() {
+    let mut world = World::new();
+    world.ledger.next_on(1, Does::AwayAfter(3, "target-away"));
+    world.ledger.next_on(1, Does::Away("target-away"));
+    let _hub = world.start(1);
+    world.disk.commit(1, 1);
+    world.run();
+    world.pass(SECOND);
+    let away = |failures| (Some(0), "target-away".to_string(), failures);
+    assert_eq!(world.ledger.held(), [away(3), away(2)]);
+}
+
 /// Why: the reason a stream waits at a hole reaches an operator as text, so
 /// the crate's catalog has a message for it, using exactly its args.
 #[test]
@@ -437,6 +453,25 @@ fn an_event_that_comes_while_another_is_given_up_has_it_handed_again() {
     assert_eq!(world.ledger.books_of(1), [events(0, 1), events(0, 2)]);
     assert_eq!(world.disk.position(1), 2);
     assert_eq!(world.disk.letter(1), None);
+}
+
+/// Why: who asks for a stream may not know its head, and names one that is far
+/// enough. What the turn saw is what it read, not what it was told: else an
+/// event committed while it ran would be taken for one it saw.
+#[test]
+fn a_head_told_of_past_the_stream_hides_no_later_event() {
+    let mut world = World::new();
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    world.disk.commit(1, 1);
+    let hub = world.start(1);
+    drop(hub.tell(&key(1), u64::MAX));
+    world.run();
+    world.disk.commit(1, 1);
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [events(0, 1), events(0, 2)]);
 }
 
 /// Why (C-1477): a start looks for nothing: an event a crash left unhandled

@@ -24,7 +24,7 @@ use angzarr_embedded_host::{App, TokioSpawn};
 use super::{failed, ServedApp};
 
 const AGGREGATE: &str = "table";
-const SEAT: &str = "test.table.v1.Seat";
+pub(crate) const SEAT: &str = "test.table.v1.Seat";
 /// The command the table accepts and records nothing of.
 const WAIT: &str = "test.table.v1.Wait";
 const SEATED: &str = "test.table.v1.Seated";
@@ -32,11 +32,11 @@ const GREETED: &str = "test.table.v1.Greeted";
 const OVERFILL: &str = "test.table.v1.Overfill";
 const TABLE_FULL: &str = "test.table.v1.TableFull";
 const ARRIVE: &str = "test.table.v1.Arrive";
-const ARRIVED: &str = "test.table.v1.Arrived";
+pub(crate) const ARRIVED: &str = "test.table.v1.Arrived";
 /// The table's one projector.
 pub(crate) const SUMMARY: &str = "table-summary";
 
-fn any(type_name: &str) -> Any {
+pub(crate) fn any(type_name: &str) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{type_name}"),
         value: Default::default(),
@@ -45,7 +45,7 @@ fn any(type_name: &str) -> Any {
 
 /// The table: `Seat` is one `Seated`, `Wait` nothing, anything else refused `TableFull`;
 /// a fact is one `Arrived`.
-struct Table;
+pub(crate) struct Table;
 
 impl CommandHandlerService for Table {
     fn handle<'a>(
@@ -113,7 +113,7 @@ impl Summary {
 }
 
 /// The table's descriptor, as an aggregate named `aggregate`.
-fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
+pub(crate) fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Table".to_string(),
         rules_version: "table-1".to_string(),
