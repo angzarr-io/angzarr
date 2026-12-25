@@ -44,7 +44,7 @@ angzarr-bus = { path = "../angzarr-bus" }
 angzarr-router = { path = "../angzarr-router" }
 # angzarr's pipeline rules (`angzarr_coordinator_base::rules`: conflict
 # modes, the race and window caps, an answer's checks against its
-# declarations, the edition-ended skip), stated once for every runtime: the
+# declarations, the unknown edition), stated once for every runtime: the
 # kernel judges by them and answers their verdicts as its own errors. And
 # the one table of what a store's failure answers
 # (`angzarr_coordinator_base::store`), a diagnostic on the wire and back.

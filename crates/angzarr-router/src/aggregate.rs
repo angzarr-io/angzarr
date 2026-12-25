@@ -6,9 +6,8 @@
 //! writes around it, and admits the input first.
 //!
 //! The router never sees a meta-event and has no edition-lifecycle outcome
-//! (owner ruling, 2026-10-28): forking, refusing an input to an unforked or
-//! ended stream, and purging are the runtime's, decided before it calls the
-//! router.
+//! (owner ruling, 2026-10-28): refusing an input that names an edition, and
+//! purging, are the runtime's, decided before it calls the router.
 //!
 //! `CommandHandlerService` has two verbs (decision 14.121): `Handle` runs
 //! a command handler and `Record` a fact handler, the payload's type URL

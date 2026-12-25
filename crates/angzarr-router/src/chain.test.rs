@@ -153,7 +153,7 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
     assert_eq!(outputs[1].cause, Some(pb::Sequence::at(1)));
     let delivery = sent(&outputs[1], edition, &instance);
 
-    // 3. The wallet (forked in the edition by the runtime) refuses: an OK
+    // 3. The wallet refuses: an OK
     //    answer in its refused arm.
     let answer = wallet().handle(&delivery).expect("answered");
     let refusal = refused(&answer).clone();
