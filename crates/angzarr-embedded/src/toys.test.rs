@@ -1205,7 +1205,7 @@ impl Toy for Account {
     /// A payment is recorded whether or not the account is open (never
     /// refused), with what the context says about it. A payment of a
     /// negative amount is a provider bug this toy does not handle: it
-    /// panics, standing in for a fact handler's bug.
+    /// panics, standing in for a fact handler's crash.
     fn ingest(s: &AccountState, fact: &AccountFact, ctx: &ToyCtx<'_, Self>) -> Vec<AccountEvent> {
         let AccountFact::PaymentReceived(cents) = *fact;
         assert!(cents >= 0, "toy ingest bug: a negative payment");

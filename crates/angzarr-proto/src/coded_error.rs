@@ -192,11 +192,16 @@ impl CodedError {
         Self::spec(AngzarrReason::UnhandledHandlerError, [])
     }
 
-    /// A business handler that panicked (INTERNAL): ANGZARR_REASON_UNHANDLED_HANDLER_ERROR
-    /// with cause ANGZARR_REASON_HANDLER_PANICKED. The panic's message stays in the
+    /// A business handler that panicked (UNAVAILABLE, a crash may pass:
+    /// C-0786): ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with cause
+    /// ANGZARR_REASON_HANDLER_PANICKED. The panic's message stays in the
     /// handler's own log.
     pub fn panicked() -> Self {
-        Self::bug(AngzarrReason::HandlerPanicked.as_str_name(), [])
+        Self::retryable_bug(
+            RetryableStatus::Unavailable,
+            AngzarrReason::HandlerPanicked.as_str_name(),
+            [],
+        )
     }
 
     /// `call` (its gRPC path, `package.Service/Method`), which the service

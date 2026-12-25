@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Touched};
+use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
 
@@ -200,7 +201,7 @@ fn a_clock_set_back_does_not_lengthen_a_hold() {
 }
 
 /// Why: a panic is one step's failure. Its caller hears of it as gRPC's
-/// would (a bug, caused by HANDLER_PANICKED) instead of waiting for ever,
+/// would (UNAVAILABLE, caused by HANDLER_PANICKED) instead of waiting for ever,
 /// and the instance goes on: were it lost, each panic would leave the
 /// component one instance fewer until it silently did nothing.
 #[test]
@@ -214,7 +215,9 @@ fn a_call_whose_step_panics_is_answered_and_the_instance_goes_on() {
 
     rig.run();
 
-    assert_eq!(panicked.take(), Some(Err(CodedError::panicked())));
+    let panicked = panicked.take().expect("answered").expect_err("a panic");
+    assert_eq!(panicked, CodedError::panicked());
+    assert_eq!(panicked.code, Code::Unavailable, "it may be sent again");
     assert_eq!(next.take(), Some(Ok(2)), "the stream's next call runs");
     assert_eq!(running.lost(), 0);
 }

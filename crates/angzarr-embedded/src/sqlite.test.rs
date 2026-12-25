@@ -528,8 +528,8 @@ async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
 
 // ------------------------------------------------------ one handle
 
-/// A decide that panics is a bug the router answers (decision 14.37:
-/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause ANGZARR_REASON_HANDLER_PANICKED), never an unwind
+/// A decide that panics is a failure that may pass (C-0786), which the router
+/// answers (decision 14.37: UNAVAILABLE ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause ANGZARR_REASON_HANDLER_PANICKED), never an unwind
 /// through the kernel: nothing is written, and the handle serves the next
 /// command (no transaction left open, no lock held).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -540,8 +540,8 @@ async fn a_panicking_decide_writes_nothing_and_frees_the_handle() {
     let refused = handle::<Tally>(&store, &registry, add(stream.clone(), 1, -1))
         .await
         .err()
-        .expect("a bug, answered");
-    assert_eq!(refused.recovery(), Recovery::Bug);
+        .expect("a crash, answered");
+    assert_eq!(refused.recovery(), Recovery::Retry);
     assert!(
         matches!(
             &refused,

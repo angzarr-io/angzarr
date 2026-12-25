@@ -816,8 +816,8 @@ impl crate::toys::Named for Panicking {
 }
 
 /// A named projector that panics fails the call, its decision committed; the
-/// panic never unwinds into the caller. It parks the stream with its letter,
-/// which says so, and the call that it is stopped there.
+/// panic never unwinds into the caller. A crash may pass, so the stream is
+/// held at the event with no letter, and the call is answered the panic.
 #[test]
 fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     let mut registry = registry();
@@ -844,13 +844,9 @@ fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     assert!(
         cause
             .to_string()
-            .contains("angzarr-embedded-handler-stopped"),
+            .contains("angzarr-embedded-projector-panicked"),
         "{cause}"
     );
-    let letters = format!("{:?}", log.letters());
-    assert!(
-        letters.contains("angzarr-embedded-projector-panicked"),
-        "{letters}"
-    );
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
     assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
 }

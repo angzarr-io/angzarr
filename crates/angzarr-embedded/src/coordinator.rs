@@ -37,7 +37,7 @@
 //!    [`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta)
 //!    of the request's context and the rules version the answer reports,
 //!    which must be the registered one, as its state's type must be the
-//!    registered state's. The router catches a panicking handler, a bug.
+//!    registered state's. The router catches a panicking handler.
 //!    A refusal its command does not declare is the handler's bug, INTERNAL
 //!    `ANGZARR_REASON_UNDECLARED_REFUSAL`; a stale COMMUTATIVE command's
 //!    events must be declared commuting with every event of the window, or
@@ -503,8 +503,8 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 /// another version than the registered one (C-0558:
 /// [`KernelError::RulesVersionMismatch`]), or a state of another type
 /// (C-0818: [`KernelError::StateTypeMismatch`]), is a handler bug: nothing
-/// kept, dead-lettered. The router catches a handler's panic, a bug
-/// (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause
+/// kept, dead-lettered. The router catches a handler's panic, which may
+/// pass (UNAVAILABLE, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause
 /// ANGZARR_REASON_HANDLER_PANICKED). A bug ([`route::is_handler_fault`])
 /// fails it as [`KernelError::Router`], and `dead_letters` gets a line of
 /// its code and args.

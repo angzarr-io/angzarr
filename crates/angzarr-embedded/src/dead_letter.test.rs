@@ -124,7 +124,7 @@ fn a_line_shows_each_arm_of_its_why() {
 }
 
 /// A fact whose handler panics is never dead-lettered (decision 14.120):
-/// the router catches the panic, a handler's bug (cause
+/// the router catches the panic, a crash of its handler (cause
 /// ANGZARR_REASON_HANDLER_PANICKED; decision 14.37), and the kernel answers
 /// its sender with it, keyed, never the panic's English, so the sender
 /// retries; nothing is written and no letter is placed.
@@ -148,7 +148,7 @@ fn a_panicking_ingest_is_answered_to_its_sender_and_never_dead_lettered() {
         .err()
         .expect("its sender is answered");
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
-        panic!("the handler's bug, answered: {failure:?}");
+        panic!("the crash, answered: {failure:?}");
     };
     assert_eq!(coded.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(

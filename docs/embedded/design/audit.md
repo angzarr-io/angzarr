@@ -661,7 +661,8 @@ A handler fails deliberately as a bug with angzarr-router's
 `CodedError::bug`, which answers ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with the
 handler's own code and args as its cause (`cause=<code>`,
 `cause.<arg>=<value>`); the router catches a handler's panic, its cause
-ANGZARR_REASON_HANDLER_PANICKED, and an error without a code of its own is
+ANGZARR_REASON_HANDLER_PANICKED and its status UNAVAILABLE (a crash may pass,
+so it is tried again), and an error without a code of its own is
 ANGZARR_REASON_UNHANDLED_HANDLER_ERROR too. Every key the router answers is
 forwarded under itself, verbatim, with the router's args
 (`KernelError::Router`), its English the spec's catalog (decision 14.60); a
@@ -1244,7 +1245,7 @@ exactly one of:
   up at the race re-run cap, `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`
   (`retry_count` its retries, the runs after the first); a fatal bug (a
   handler's, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its code and
-  args the `cause`, a panic included; a refusal the command does not
+  args the `cause`; a refusal the command does not
   declare, `ANGZARR_REASON_UNDECLARED_REFUSAL`; whatever key a remote
   handler answered; the router's own error on malformed input; a policy's own
   error, keyed as a handler's bug; the kernel's refusal of a policy's

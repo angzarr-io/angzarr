@@ -519,7 +519,7 @@ fn a_kernel_answers_the_snapshot_policy_it_was_given() {
 }
 
 /// A policy answering the first account's events with a fact the account
-/// handler cannot take (a negative payment: its ingest panics, a bug).
+/// handler cannot take (a negative payment: its ingest panics).
 struct NegativePayment;
 
 impl angzarr_router::cpb::PolicyService for NegativePayment {
@@ -566,14 +566,11 @@ impl crate::toys::Named for NegativePayment {
     }
 }
 
-/// A well-formed fact its destination cannot record because of its own bug
-/// (the account's ingest panics: INTERNAL) must not stall its sender for
-/// ever (decision 14.147): retried under the retry policy, waiting out
-/// each backoff, then parked at the cap as rejected_fact at the
-/// destination, whose bug it is, its retries counted; the policy's
-/// position moves past the trigger, which is not dead-lettered.
+/// A well-formed fact its destination crashes on (the account's ingest
+/// panics: UNAVAILABLE) is not recorded: it is owed, to be sent
+/// again, and nothing is dead-lettered.
 #[test]
-fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_policy_moves_on() {
+fn a_policys_fact_its_destination_crashes_on_is_owed() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.component_policy(NegativePayment).unwrap();
@@ -582,59 +579,14 @@ fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
     crate::toys::caught_up(&store, &registry, &account);
-    let trigger = crate::toys::slice(&store, &account).next_sequence;
     let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
     let log = Arc::new(crate::MemoryDeadLetters::new());
     let handled = served(&registry, (&log, &waits), two_retries(), &reports)
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready();
     assert!(handled.is_ok(), "the call answers its commit: {handled:?}");
-    let kept = crate::DeadLetterStore::kept_letters(&store, None, 10)
-        .ready()
-        .unwrap();
-    let [kept] = kept.as_slice() else {
-        panic!("one letter kept: {kept:?}");
-    };
-    let kept = &kept.letter;
-    assert_eq!(
-        kept.stream,
-        cover("account", 2),
-        "on the stream it was sent to"
-    );
-    assert!(
-        matches!(kept.at, angzarr_ports::DeadLetterAt::Command(_)),
-        "by its fact id: {kept:?}"
-    );
-    assert_eq!(
-        waits.waited(),
-        [Duration::from_millis(10), Duration::from_millis(20)],
-        "retried to the cap, each backoff waited out"
-    );
-    let letter = crate::toys::one_letter(log.letters());
-    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedFact(fact)) = &letter.payload else {
-        panic!("the fact parked: {letter:?}");
-    };
-    assert_eq!(fact.cover, Some(cover("account", 2)), "{letter:?}");
-    let page = fact.page.as_ref().expect("its page");
-    assert!(page.fact_id.is_some(), "its id as sent: {fact:?}");
-    assert!(
-        matches!(
-            page.provenance,
-            Some(crate::v1::fact_page::Provenance::Produced(_))
-        ),
-        "its provenance as sent: {fact:?}"
-    );
-    assert_eq!(letter.source_component, "account", "the destination's bug");
-    assert_eq!(
-        letter.source_component_kind(),
-        crate::v1::ComponentKind::Aggregate
-    );
-    assert_eq!(letter.retry_count, 2);
-    assert_eq!(
-        crate::toys::position(&store, "negative-payment", &account),
-        trigger + 1,
-        "past the deposit"
-    );
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    assert_eq!(owed(&store), 1);
 }
 
 /// A policy answering the account's opening with a fact for the ledger.

@@ -842,6 +842,35 @@ fn the_routers_own_invalid_argument_is_not_remapped() {
     assert_eq!(crate::route::from_handler(routers.clone()), routers);
 }
 
+/// Why: a crash may pass (C-0786), so an aggregate whose logic crashes is
+/// asked again, for a client's command and for a policy's alike, then answered
+/// as one that cannot be asked now. Given up at the first crash, a moment's
+/// trouble would need a person.
+#[test]
+fn an_aggregate_that_crashes_is_asked_again() {
+    let settings = |registry: &Arc<Registry>| {
+        Settings::new(Arc::clone(registry))
+            .on_retryable(capped())
+            .time_with(Arc::new(Waits::default()))
+    };
+    let (registry, calls) = failing_with(CodedError::panicked());
+    let failed = Kernel::new(settings(&registry))
+        .handle_any(&MemoryStore::new(), record_to_ledger(3), &at(9))
+        .ready();
+    let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
+        panic!("the crash, answered: {failed:?}");
+    };
+    assert_eq!(coded, CodedError::panicked());
+    assert_eq!(calls.load(SeqCst), 4, "a client's command");
+
+    let (registry, calls) = failing_with(CodedError::panicked());
+    let reports = crate::toys::Reports::new();
+    let kernel =
+        crate::testing::Attended::new(Kernel::new(settings(&registry))).told(reports.told());
+    open_then_deposit(&kernel, &MemoryStore::new(), &reports);
+    assert_eq!(calls.load(SeqCst), 4, "a policy's");
+}
+
 /// A bug of the fatal kind (INTERNAL, UNKNOWN, DATA_LOSS) is dead-lettered
 /// at once, never retried; any other status that is no refusal and not
 /// ABORTED (UNAVAILABLE, UNIMPLEMENTED and the rest) is a retryable bug:

@@ -98,9 +98,9 @@ impl Diagnostic for DeadlinePassed {
     }
 }
 
-/// A projector panicked while handling a committed book: a bug of that
-/// projector, caught so that it unwinds into no caller and stops no other
-/// projector. It travels as the router's INTERNAL coded error under this
+/// A projector panicked while handling a committed book: caught, so that it
+/// unwinds into no caller and stops no other projector, and tried again, since
+/// a crash may pass. It travels as an UNAVAILABLE coded error under this
 /// code, `name` the projector and `message` the panic's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectorPanicked {
@@ -141,7 +141,7 @@ impl ProjectorPanicked {
             .into_iter()
             .collect(),
             errors: Vec::new(),
-            code: Code::Internal,
+            code: Code::Unavailable,
         }
     }
 }

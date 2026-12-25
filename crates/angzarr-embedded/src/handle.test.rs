@@ -620,8 +620,8 @@ fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
     );
 }
 
-/// A projector that panics on every book.
-struct Panicking;
+/// A projector that panics on every book, counting them.
+struct Panicking(Arc<std::sync::atomic::AtomicUsize>);
 
 impl angzarr_router::cpb::ProjectorService for Panicking {
     fn project<'a>(
@@ -632,7 +632,10 @@ impl angzarr_router::cpb::ProjectorService for Panicking {
         'a,
         Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError>,
     > {
-        Box::pin(async move { panic!("the view is corrupt") })
+        Box::pin(async move {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            panic!("the view is corrupt")
+        })
     }
 }
 
@@ -642,16 +645,19 @@ impl crate::toys::Named for Panicking {
     }
 }
 
-/// A projector that panics is a bug of that projector alone: the bus
-/// reports its failure, its panic as its cause, a dead letter is kept for
-/// its events, and the projectors registered after it still fold the
-/// commit. The call is answered its own decision.
+/// A projector that panics fails alone: it is handed the event again, since a
+/// crash may pass (C-0786), the bus reports its failure, its panic as its
+/// cause, and the projectors registered after it still fold the commit. The
+/// call is answered its own decision.
 #[test]
-fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
+fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it_still_run() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     let deposits = Deposits::default();
-    registry.handler_projector(&["account"], Panicking).unwrap();
+    let panicked = Arc::default();
+    registry
+        .handler_projector(&["account"], Panicking(Arc::clone(&panicked)))
+        .unwrap();
     registry
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
@@ -681,12 +687,9 @@ fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
         "{failed:?}"
     );
     assert_eq!(deposits.seen(), [25], "the projector after it ran");
-    let letter = crate::toys::one_letter(log.letters());
-    assert_eq!(
-        letter.source_component_kind,
-        crate::v1::ComponentKind::Projector as i32
-    );
-    assert_eq!(letter.retry_count, 0, "a bug, never retried");
+    let tries = panicked.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(tries, 4, "the first, and the default three more");
+    assert!(log.letters().is_empty(), "a crash that may pass");
 }
 
 /// A projector that counts the tombstones it is handed.
