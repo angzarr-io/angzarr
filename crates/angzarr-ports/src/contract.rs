@@ -38,15 +38,13 @@
 //! | `list_streams` | [`ListStreams`] | a store |
 //! | `processed` | [`Processed`] | a store |
 //! | `processed_purge` | [`Processed`], [`Purge`], [`ListStreams`] | a store |
-//! | `outbox` | [`Outbox`] | a store |
-//! | `outbox_watch` | [`Outbox`], [`Watch`] | a store |
 //! | `dead_letters` | [`DeadLetterStore`] | a store |
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
 //! | `dead_letters_purge` | [`DeadLetterStore`], [`Purge`] | a store |
 //! | `export` | [`Export`] | a store |
 //! | `shared_handles_export` | [`Export`] | two handles |
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
-//! | `export_every_kind` | [`Export`], [`DeadLetterStore`], [`Outbox`] | a store |
+//! | `export_every_kind` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `import` | [`Import`] | a store |
 //! | `import_dead_letters` | [`Import`], [`DeadLetterStore`] | a store |
 //! | `import_watch` | [`Import`], [`Watch`] | a store |
@@ -123,9 +121,9 @@ use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId,
-    ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore, Processed,
-    ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, StateWrite, Store,
-    Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
+    ListStreams, Mark, Park, ParkMark, Position, PositionStore, Processed, ReactorState, ReadStore,
+    ReadUnit, ReadUntilTime, Replay, ReplayOutcome, StateWrite, Store, Unlanded, Waiting, Watch,
+    Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -231,44 +229,6 @@ pub fn refusal_page(sequence: u64, refused: Uuid) -> EventPage {
         value: Default::default(),
     }));
     page
-}
-
-/// Outbox entry `n` from `origin`, its message `body`, written past the
-/// event at sequence `n` of the `source` stream `n`: a store gives its
-/// trigger back as written (decision 14.160).
-pub fn entry(n: u8, origin: &str, body: u8) -> OutboxEntry {
-    OutboxEntry {
-        id: command(n),
-        origin: origin.to_string(),
-        message: Any {
-            type_url: "/angzarr.contract.v1.Message".to_string(),
-            value: vec![body; 3].into(),
-        },
-        edition: None,
-        trigger: event_ref(main_stream("source", n), u64::from(n)),
-    }
-}
-
-/// Outbox entry `n` written by edition `edition`'s processing.
-pub fn entry_in(n: u8, origin: &str, body: u8, edition: &str) -> OutboxEntry {
-    OutboxEntry {
-        edition: Some(edition.to_string()),
-        ..entry(n, origin, body)
-    }
-}
-
-/// Write outbox `entries` alone (a policy step with no position to move):
-/// one write per run of entries of one origin, its owner.
-pub async fn put_outbox<S: EventStore>(store: &S, entries: &[OutboxEntry]) {
-    for run in entries.chunk_by(|a, b| a.origin == b.origin) {
-        store
-            .write(Write {
-                outbox: run,
-                ..Write::by(&run[0].origin)
-            })
-            .await
-            .unwrap();
-    }
 }
 
 fn stamped(sequence: u64, causation: Causation, correlation: u8) -> EventPage {
@@ -1107,6 +1067,80 @@ pub async fn a_reactors_state_is_per_stream_and_edition<S: Store>(store: S) {
     }
 }
 
+/// Why: a reactor whose state lands apart from its position runs an effect
+/// again on state that already counts it, or never counts it. Its state and
+/// its position are one write: both land, or, the position moved, neither.
+pub async fn a_reactors_state_lands_with_its_position_or_not_at_all<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    let states = [snapshot(0, "v1"), snapshot(1, "v1")];
+    let (first, second) = ([mark(k, 0, 1)], [mark(k, 1, 2)]);
+    let step = |marks, (at, read): (usize, u64)| Write {
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected: read,
+            state: &states[at],
+        }),
+        ..Write::marks(k.handler, marks)
+    };
+    store.write(step(&first, (0, 0))).await.unwrap();
+    assert_eq!(next_of(&store, k).await, Ok(1));
+    assert_eq!(
+        state_of(&store, k).await,
+        Ok(Some(states[0].clone())),
+        "the state landed with the position"
+    );
+    let now = version_of(&store, k).await;
+    // A second copy of the first step read the state before it, too: its
+    // position answers, which is what says its step is done.
+    assert_eq!(
+        store.write(step(&first, (1, 0))).await,
+        Err(StoreError::position_moved(k.handler, k.stream, 0, 1))
+    );
+    assert_eq!(next_of(&store, k).await, Ok(1));
+    assert_eq!(
+        state_of(&store, k).await,
+        Ok(Some(states[0].clone())),
+        "refused, the earlier state stays"
+    );
+    store.write(step(&second, (1, now))).await.unwrap();
+    assert_eq!(
+        state_of(&store, k).await,
+        Ok(Some(states[1].clone())),
+        "the next answer's replaces it"
+    );
+}
+
+/// Why: a write redone on the state as it is now lands its other rows then.
+/// One refused for its state that left any of them behind lands them twice,
+/// or moves the position past a step whose state was never kept. Its mark
+/// is true, so its state alone refuses it.
+pub async fn a_stale_state_refuses_everything_in_its_write<S: Store>(store: S) {
+    let own = main_stream("order-mailer", 9);
+    let k = key("order-mailer", main_stream("order", 1));
+    put_state(&store, k, 1, &snapshot(0, "asked"))
+        .await
+        .unwrap();
+    let read = store.read_reactor_state(k).await.unwrap();
+    let first = snapshot(0, "first");
+    answer(&store, k, &read, &first).await.unwrap();
+    let now = store.read_reactor_state(k).await.unwrap();
+    let (stale, marks) = (snapshot(1, "stale"), [mark(k, 1, 2)]);
+    let pages = [page(0, 1)];
+    let write = Write {
+        marks: &marks,
+        reactor_state: Some(StateWrite {
+            stream: k.stream,
+            expected: read.version,
+            state: &stale,
+        }),
+        ..Write::append(k.handler, own, 0, &pages)
+    };
+    assert_eq!(store.write(write).await, state_moved(k, &read, &now));
+    assert_eq!(state_of(&store, k).await, Ok(Some(first)), "its state");
+    assert_eq!(pages_read(&store, own).await, [], "its events");
+    assert_eq!(next_of(&store, k).await, Ok(1), "its mark");
+}
+
 /// Why (spec 14.181): a reactor answers a refusal of its command with a
 /// step that marks no stream, its position being past the trigger already.
 /// Its state is the answer's all the same: a store landing a state only
@@ -1401,8 +1435,6 @@ struct Wrong {
 /// The part of a write that is wrong.
 #[derive(Clone, Debug)]
 enum Part {
-    Entry(OutboxEntry),
-    Claim(Uuid),
     Events(StreamRef<'static>, u64, Vec<EventPage>),
     Mark(Mark<'static>),
     State(StreamRef<'static>, u64),
@@ -1426,12 +1458,10 @@ const WRONG_OWNER: &str = "wallet";
 /// answered.
 async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, StoreError> {
     let state = snapshot(9, "late");
-    let (mut outbox, mut claimed, mut marks, mut letters) = (vec![], vec![], vec![], vec![]);
+    let (mut marks, mut letters) = (vec![], vec![]);
     let (mut events, mut reactor_state) = (None, None);
     for part in parts {
         match part {
-            Part::Entry(entry) => outbox.push(entry.clone()),
-            Part::Claim(id) => claimed.push(*id),
             Part::Events(stream, expected, pages) => {
                 events = Some(Append {
                     stream: *stream,
@@ -1454,8 +1484,6 @@ async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, Store
     let write = Write {
         events,
         marks: &marks,
-        outbox: &outbox,
-        claimed: &claimed,
         dead_letters: &letters,
         reactor_state,
         ..Write::by(WRONG_OWNER)
@@ -1497,7 +1525,7 @@ fn wrong_appends() -> Vec<Wrong> {
 }
 
 /// Everything that can be wrong with a write to
-/// [`store_to_be_wrong_about`] in a store keeping neither an outbox nor
+/// [`store_to_be_wrong_about`] in a store keeping no
 /// letters, in the order a store judges: the events, its positions, its
 /// state's version.
 fn wrongs() -> Vec<Wrong> {
@@ -3139,617 +3167,6 @@ where
     );
     put(&store, key("h", s), 0).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![]), "forgotten");
-}
-
-// ------------------------------------------------------------ outbox (opt-in)
-
-/// A store that keeps an outbox offers it ([`EventStore::outbox`]): a
-/// coordinator holding the store as a plain [`Store`] finds it there.
-/// Offered, it is the store's own: an entry written with a step is pending
-/// through it.
-pub async fn a_store_keeping_an_outbox_offers_it<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let entries = [entry(1, "order-fulfilment", 1)];
-    put_outbox(&store, &entries).await;
-    let offered = store.outbox().expect("a store keeping an outbox offers it");
-    assert_eq!(offered.pending(10).await.unwrap(), entries);
-}
-
-/// A write clears the entries it names and adds its own, in that order, all
-/// of it or none: an entry of the id it clears is added again, and a
-/// refused write clears nothing.
-pub async fn a_write_clears_outbox_entries_with_its_own<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let first = [
-        entry(1, "order-fulfilment", 1),
-        entry(2, "order-fulfilment", 2),
-    ];
-    let write = Write {
-        outbox: &first,
-        ..Write::by("order-fulfilment")
-    };
-    store.write(write).await.unwrap();
-    let again = [entry(1, "order-fulfilment", 9)];
-    let cleared = [command(1), command(2)];
-    let own = main_stream("order-fulfilment", 1);
-    let stale = [page(3, 1)];
-    let third = [entry(3, "order-fulfilment", 3)];
-    let refused = Write {
-        outbox: &third,
-        cleared: &cleared,
-        ..Write::append("order-fulfilment", own, 3, &stale)
-    };
-    assert!(store.write(refused).await.is_err(), "refused");
-    assert_eq!(
-        store.pending(10).await,
-        Ok(first.to_vec()),
-        "refused: nothing cleared, nothing added"
-    );
-    let write = Write {
-        outbox: &again,
-        cleared: &cleared,
-        ..Write::by("order-fulfilment")
-    };
-    store.write(write).await.unwrap();
-    assert_eq!(
-        store.pending(10).await,
-        Ok(again.to_vec()),
-        "cleared, then its own added"
-    );
-}
-
-/// 5.6: the outbox lands with the step's events and positions, in one
-/// write, or none of it does. An entry is no event.
-pub async fn an_outbox_entry_lands_with_its_write_or_not_at_all<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let own = main_stream("order-fulfilment", 1);
-    let k = key("order-fulfilment", main_stream("order", 1));
-    append(&store, own, 0, &[page(0, 1)]).await.unwrap();
-    let entries = [
-        entry(1, "order-fulfilment", 1),
-        entry(2, "order-fulfilment", 2),
-    ];
-    let positions = [mark(k, 0, 1)];
-    assert_eq!(
-        store
-            .write(Write {
-                marks: &positions,
-                outbox: &entries,
-                ..Write::append(k.handler, own, 0, &[page(0, 2)])
-            })
-            .await,
-        Err(conflict(own, 0, 1)),
-        "a conflict"
-    );
-    assert_eq!(store.pending(10).await, Ok(vec![]), "refused: no entry");
-    assert_eq!(next_of(&store, k).await, Ok(0));
-    store
-        .write(Write {
-            marks: &positions,
-            outbox: &entries,
-            ..Write::append(k.handler, own, 1, &[page(1, 2)])
-        })
-        .await
-        .unwrap();
-    assert_eq!(store.pending(10).await, Ok(entries.to_vec()));
-    assert_eq!(next_of(&store, k).await, Ok(1), "with its checkpoint");
-    assert_eq!(
-        store.head(own).await.unwrap().next_sequence,
-        2,
-        "and its events"
-    );
-    // A policy's step: a position and its commands, no stream.
-    let policy_positions = [mark(key("order-wallet", main_stream("order", 1)), 0, 2)];
-    let commands = [entry(3, "order-wallet", 3)];
-    store
-        .write(Write {
-            marks: &policy_positions,
-            outbox: &commands,
-            ..Write::by("order-wallet")
-        })
-        .await
-        .unwrap();
-    assert_eq!(store.pending(10).await.unwrap().len(), 3);
-    assert_eq!(
-        store.covers("order-wallet").await,
-        Ok(vec![]),
-        "an entry is no event"
-    );
-}
-
-/// Why: a reactor whose state lands apart from its position runs an effect
-/// again on state that already counts it, or never counts it. Its state,
-/// its position and its outputs are one write: all of them land, or, the
-/// position moved or the entry it claims gone, none of them.
-pub async fn a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let k = key("order-mailer", main_stream("order", 1));
-    let sent = [entry(1, k.handler, 1), entry(2, k.handler, 2)];
-    let states = [snapshot(0, "v1"), snapshot(1, "v1")];
-    let (first, second) = ([mark(k, 0, 1)], [mark(k, 1, 2)]);
-    let step = |marks, (at, read): (usize, u64), claimed| Write {
-        outbox: &sent[at..=at],
-        claimed,
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected: read,
-            state: &states[at],
-        }),
-        ..Write::marks(k.handler, marks)
-    };
-    store.write(step(&first, (0, 0), &[])).await.unwrap();
-    assert_eq!(next_of(&store, k).await, Ok(1));
-    assert_eq!(store.pending(9).await, Ok(vec![sent[0].clone()]));
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(states[0].clone())),
-        "the state landed with the position and the outbox entry"
-    );
-    let gone = [command(9)];
-    let now = version_of(&store, k).await;
-    // A second copy of the first step read the state before it, too: its
-    // position answers, which is what says its step is done.
-    let refusals = [
-        (
-            step(&first, (1, 0), &[]),
-            StoreError::position_moved(k.handler, k.stream, 0, 1),
-        ),
-        (
-            step(&second, (1, now), &gone),
-            StoreError::NotPending {
-                owner: k.handler.into(),
-                id: gone[0],
-            },
-        ),
-    ];
-    for (write, refused) in refusals {
-        assert_eq!(store.write(write).await, Err(refused.clone()));
-        assert_eq!(next_of(&store, k).await, Ok(1), "{refused:?}");
-        assert_eq!(
-            store.pending(9).await,
-            Ok(vec![sent[0].clone()]),
-            "{refused:?}"
-        );
-        assert_eq!(
-            state_of(&store, k).await,
-            Ok(Some(states[0].clone())),
-            "refused, the earlier state stays: {refused:?}"
-        );
-    }
-    store.write(step(&second, (1, now), &[])).await.unwrap();
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(states[1].clone())),
-        "the next answer's replaces it"
-    );
-}
-
-/// Why: a write redone on the state as it is now lands its other rows then.
-/// One refused for its state that left any of them behind lands them twice,
-/// or moves the position past a step whose state was never kept. Its marks
-/// are true and its claim is pending, so its state alone refuses it.
-pub async fn a_stale_state_refuses_everything_in_its_write<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let own = main_stream("order-mailer", 9);
-    let k = key("order-mailer", main_stream("order", 1));
-    put_state(&store, k, 1, &snapshot(0, "asked"))
-        .await
-        .unwrap();
-    let kept = [entry(1, k.handler, 1), entry(2, k.handler, 2)];
-    put_outbox(&store, &kept).await;
-    let read = store.read_reactor_state(k).await.unwrap();
-    let first = snapshot(0, "first");
-    answer(&store, k, &read, &first).await.unwrap();
-    let now = store.read_reactor_state(k).await.unwrap();
-    let (stale, marks, sent) = (
-        snapshot(1, "stale"),
-        [mark(k, 1, 2)],
-        [entry(3, k.handler, 3)],
-    );
-    let (cleared, claimed) = ([kept[0].id], [kept[1].id]);
-    let pages = [page(0, 1)];
-    let write = Write {
-        marks: &marks,
-        outbox: &sent,
-        cleared: &cleared,
-        claimed: &claimed,
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected: read.version,
-            state: &stale,
-        }),
-        ..Write::append(k.handler, own, 0, &pages)
-    };
-    assert_eq!(store.write(write).await, state_moved(k, &read, &now));
-    assert_eq!(state_of(&store, k).await, Ok(Some(first)), "its state");
-    assert_eq!(pages_read(&store, own).await, [], "its events");
-    assert_eq!(next_of(&store, k).await, Ok(1), "its mark");
-    assert_eq!(
-        store.pending(9).await,
-        Ok(kept.to_vec()),
-        "its outbox entries"
-    );
-}
-
-/// Why (spec 14.181, decision 14.168): a refusal is answered once, by the
-/// write that claims the refused command's entry. The state of that answer
-/// lands with the claim and marks no stream; a second answer, the entry
-/// gone, leaves the state of the first.
-pub async fn a_refusals_answer_lands_its_state_with_its_entry_claimed<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let k = key("order-mailer", main_stream("order", 1));
-    let sent = [entry(1, k.handler, 1)];
-    let (asked, answered, again) = (snapshot(0, "a"), snapshot(0, "b"), snapshot(0, "c"));
-    let first = [mark(k, 0, 1)];
-    let step = Write {
-        outbox: &sent,
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected: 0,
-            state: &asked,
-        }),
-        ..Write::marks(k.handler, &first)
-    };
-    store.write(step).await.unwrap();
-    let refused = [sent[0].id];
-    let answer = |state, expected| Write {
-        claimed: &refused,
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected,
-            state,
-        }),
-        ..Write::by(k.handler)
-    };
-    store
-        .write(answer(&answered, version_of(&store, k).await))
-        .await
-        .unwrap();
-    assert_eq!(store.pending(9).await, Ok(vec![]), "the entry claimed");
-    assert_eq!(next_of(&store, k).await, Ok(1), "no position moved");
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(answered.clone())),
-        "the answer's state"
-    );
-    assert_eq!(
-        store
-            .write(answer(&again, version_of(&store, k).await))
-            .await,
-        Err(StoreError::NotPending {
-            owner: k.handler.into(),
-            id: refused[0],
-        })
-    );
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(answered)),
-        "a refusal answered already lands no second state"
-    );
-}
-
-/// A write holds one component's rows only (position-tracker ruling 1): an
-/// outbox entry another component wrote is refused, and nothing of the
-/// write lands.
-pub async fn a_write_holding_another_components_entry_is_refused<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let k = key("order-wallet", main_stream("order", 1));
-    let marks = [mark(k, 0, 1)];
-    let entries = [entry(1, "order-wallet", 1), entry(2, "order-ledger", 2)];
-    assert_eq!(
-        store
-            .write(Write {
-                marks: &marks,
-                outbox: &entries,
-                ..Write::by(k.handler)
-            })
-            .await,
-        Err(StoreError::foreign_row(
-            "order-wallet",
-            "outbox",
-            "order-ledger"
-        ))
-    );
-    assert_eq!(store.pending(10).await, Ok(vec![]), "no entry landed");
-    assert_eq!(next_of(&store, k).await, Ok(0), "nor its mark");
-}
-
-/// A write clears its owner's entries only: an id pending as another
-/// component's entry is left pending.
-pub async fn a_write_clears_only_its_owners_entries<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let (ours, theirs) = (entry(1, "order-wallet", 1), entry(2, "order-ledger", 2));
-    put_outbox(&store, &[ours.clone(), theirs.clone()]).await;
-    let cleared = [ours.id, theirs.id];
-    store
-        .write(Write {
-            cleared: &cleared,
-            ..Write::by("order-wallet")
-        })
-        .await
-        .unwrap();
-    assert_eq!(store.pending(10).await, Ok(vec![theirs]));
-}
-
-/// Decision 14.168 (event-receivers.md §4): a write that claims its
-/// owner's outbox entry clears it, and lands only while the entry is
-/// pending as its owner's: a second write claiming it is refused
-/// [`StoreError::NotPending`] and lands nothing, its letter and its own
-/// entries included, and so is a claim of another component's entry.
-/// Guards a refusal recorded twice, once by each relay that raced to it.
-pub async fn a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let (ours, theirs) = (entry(1, "order-wallet", 1), entry(2, "order-ledger", 2));
-    put_outbox(&store, &[ours.clone(), theirs.clone()]).await;
-    let answered = [entry(3, "order-wallet", 3)];
-    let claim = [ours.id];
-    let claiming = || Write {
-        outbox: &answered,
-        claimed: &claim,
-        ..Write::by("order-wallet")
-    };
-    store.write(claiming()).await.unwrap();
-    let left = store.pending(10).await.unwrap();
-    assert!(
-        same_entries(&left, &[&theirs, &answered[0]]),
-        "claimed and cleared, the answer added: {left:?}"
-    );
-    store
-        .clear("order-wallet", &[answered[0].id])
-        .await
-        .unwrap();
-    assert_eq!(
-        store.write(claiming()).await,
-        Err(StoreError::NotPending {
-            owner: "order-wallet".into(),
-            id: ours.id,
-        }),
-        "claimed again: refused"
-    );
-    assert_eq!(
-        store.pending(10).await,
-        Ok(vec![theirs.clone()]),
-        "nothing landed"
-    );
-    let foreign = [theirs.id];
-    let claimed = Write {
-        claimed: &foreign,
-        ..Write::by("order-wallet")
-    };
-    assert!(
-        matches!(
-            store.write(claimed).await,
-            Err(StoreError::NotPending { .. })
-        ),
-        "not its owner's"
-    );
-    assert_eq!(store.pending(10).await, Ok(vec![theirs]), "left pending");
-}
-
-/// Why: as [`a_write_wrong_in_two_ways_is_refused_alike_by_every_store`],
-/// for what a store keeping an outbox judges before all of that: another
-/// component's row, then the entry the write claims. A refusal answered
-/// twice is `NotPending` whatever else its late copy has wrong, which is
-/// what says it was answered.
-pub async fn a_write_wrong_in_its_claim_and_another_way_is_refused_alike_by_every_store<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    store_to_be_wrong_about(&store).await;
-    let mut wrong = vec![
-        Wrong {
-            part: Part::Entry(entry(1, "ledger", 1)),
-            refused: StoreError::foreign_row(WRONG_OWNER, "outbox", "ledger"),
-        },
-        Wrong {
-            part: Part::Claim(command(9)),
-            refused: StoreError::NotPending {
-                owner: WRONG_OWNER.into(),
-                id: command(9),
-            },
-        },
-    ];
-    wrong.extend(wrongs());
-    the_first_wrong_answers(&store, &wrong).await;
-    assert_eq!(store.pending(9).await, Ok(vec![]), "nor an entry");
-}
-
-/// Why: a claim is for one answer. A write that claims an entry twice finds
-/// it gone the second time, as a second write would.
-pub async fn an_entry_claimed_twice_by_one_write_refuses_it<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let kept = [entry(1, "wallet", 1)];
-    put_outbox(&store, &kept).await;
-    let twice = [kept[0].id, kept[0].id];
-    let write = Write {
-        claimed: &twice,
-        ..Write::by("wallet")
-    };
-    assert_eq!(
-        store.write(write).await,
-        Err(StoreError::NotPending {
-            owner: "wallet".into(),
-            id: kept[0].id,
-        })
-    );
-    assert_eq!(store.pending(9).await, Ok(kept.to_vec()), "still pending");
-}
-
-/// Write `entries` with one page appended to `stream` at `expected`: the
-/// step of a component whose output beyond its stream is `entries`.
-async fn put_outbox_on<S: EventStore>(
-    store: &S,
-    stream: StreamRef<'_>,
-    expected: u64,
-    entries: &[OutboxEntry],
-) {
-    let pages = [page(expected, 1)];
-    store
-        .write(Write {
-            outbox: entries,
-            ..Write::append(stream.aggregate, stream, expected, &pages)
-        })
-        .await
-        .unwrap();
-}
-
-/// The entries of `pending` written by `origin`, in the order answered.
-fn of_origin(pending: &[OutboxEntry], origin: &str) -> Vec<OutboxEntry> {
-    pending
-        .iter()
-        .filter(|e| e.origin == origin)
-        .cloned()
-        .collect()
-}
-
-/// Whether `got` holds exactly `want`'s entries, in any order.
-fn same_entries(got: &[OutboxEntry], want: &[&OutboxEntry]) -> bool {
-    got.len() == want.len() && want.iter().all(|w| got.contains(w))
-}
-
-/// Ruled 2026-10-31: delivery is at least once, in order WITHIN a stream,
-/// by the stream's own event sequence and then the entries' order in their
-/// write, and in NO order across streams: nothing here compares one
-/// stream's entries with another's. A limit takes each stream's oldest
-/// first: it never answers a later entry of a stream without the earlier.
-/// Each stream's writer here is its own origin, so an origin's entries are
-/// its stream's.
-pub async fn the_outbox_drains_each_stream_in_order_and_clears<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    let (a, b) = (main_stream("a", 1), main_stream("b", 1));
-    let (e3, e1, e5, e2) = (
-        entry(3, "a", 1),
-        entry(1, "a", 1),
-        entry(5, "b", 1),
-        entry(2, "a", 1),
-    );
-    put_outbox_on(&store, a, 0, &[e3.clone(), e1.clone()]).await;
-    put_outbox_on(&store, b, 0, std::slice::from_ref(&e5)).await;
-    put_outbox_on(&store, a, 1, std::slice::from_ref(&e2)).await;
-    let a_order = [e3.clone(), e1.clone(), e2.clone()];
-    let all = store.pending(10).await.unwrap();
-    assert!(
-        same_entries(&all, &[&e3, &e1, &e5, &e2]),
-        "every entry pending, once: {all:?}"
-    );
-    assert_eq!(
-        of_origin(&all, "a"),
-        a_order.to_vec(),
-        "a stream's by its sequence, then entry order; never by id"
-    );
-    let two = store.pending(2).await.unwrap();
-    assert_eq!(two.len(), 2, "a limit: {two:?}");
-    let a_taken = of_origin(&two, "a");
-    assert_eq!(
-        a_taken,
-        a_order[..a_taken.len()].to_vec(),
-        "a limit takes a stream's oldest first"
-    );
-    assert_eq!(store.clear("a", &[e3.id, e1.id]).await, Ok(2));
-    let left = store.pending(10).await.unwrap();
-    assert!(same_entries(&left, &[&e5, &e2]), "cleared: {left:?}");
-    assert_eq!(
-        store.clear("a", &[e1.id]).await,
-        Ok(0),
-        "cleared twice: no error"
-    );
-    assert_eq!(
-        store.clear("a", &[e2.id, e5.id]).await,
-        Ok(1),
-        "a clear is its owner's: b's entry stays"
-    );
-    assert_eq!(store.clear("b", &[e5.id]).await, Ok(1));
-    assert_eq!(store.pending(10).await, Ok(vec![]));
-}
-
-/// At least once: an entry stays pending, verbatim, until cleared.
-pub async fn a_pending_entry_is_redelivered_until_cleared<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    put_outbox(&store, &[entry(1, "a", 9)]).await;
-    assert_eq!(store.pending(10).await, Ok(vec![entry(1, "a", 9)]));
-    assert_eq!(
-        store.pending(10).await,
-        Ok(vec![entry(1, "a", 9)]),
-        "read again, uncleared: delivered again, byte for byte"
-    );
-}
-
-/// An id is the receiver's dedup key: put again while pending, the first
-/// message is kept, verbatim.
-pub async fn an_entry_put_again_while_pending_keeps_its_first_message<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    put_outbox(&store, &[entry(1, "a", 1), entry(1, "a", 2)]).await;
-    put_outbox(&store, &[entry(1, "a", 3)]).await;
-    assert_eq!(store.pending(10).await, Ok(vec![entry(1, "a", 1)]));
-}
-
-/// O2: once cleared, an id is free: put again, it is a new pending entry,
-/// with its new message. Dedup across a clear is the receiver's.
-pub async fn a_cleared_id_put_again_is_a_new_pending_entry<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    put_outbox(&store, &[entry(1, "a", 1)]).await;
-    assert_eq!(store.clear("a", &[command(1)]).await, Ok(1));
-    put_outbox(&store, &[entry(1, "a", 2)]).await;
-    assert_eq!(
-        store.pending(10).await,
-        Ok(vec![entry(1, "a", 2)]),
-        "a new entry, its new message"
-    );
-}
-
-/// E2: an entry keeps the edition whose processing wrote it.
-pub async fn an_outbox_entry_keeps_its_edition<S>(store: S)
-where
-    S: Store + Outbox,
-{
-    put_outbox(&store, &[entry(1, "a", 1), entry_in(2, "a", 2, "what-if")]).await;
-    assert_eq!(
-        store.pending(10).await,
-        Ok(vec![entry(1, "a", 1), entry_in(2, "a", 2, "what-if")])
-    );
-}
-
-/// O6: an outbox write is a commit, so it changes the change token: a
-/// relay waits on the token instead of polling `pending`.
-pub async fn an_outbox_write_changes_the_change_token<S>(store: S)
-where
-    S: Store + Outbox + Watch,
-{
-    let before = steady(&store, "nothing").await;
-    put_outbox(&store, &[entry(1, "a", 1)]).await;
-    let after = steady(&store, "an outbox write").await;
-    assert_ne!(
-        after, before,
-        "an outbox write, with no event, changes the token"
-    );
 }
 
 // ------------------------------------------------------- dead letters (opt-in)
@@ -5799,7 +5216,6 @@ enum Exported {
     ReactorState(Cover, String, Snapshot),
     DeadLetter(Box<DeadLetter>),
     Suspension(Suspension),
-    Outbox(OutboxEntry),
 }
 
 /// An exported row's stored snapshot, which must decode.
@@ -5855,7 +5271,6 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 Exported::DeadLetter(Box::new(DeadLetter { stream, at, letter }))
             }
             ExportRow::Suspension(suspension) => Exported::Suspension(suspension),
-            ExportRow::Outbox(entry) => Exported::Outbox(entry),
         })
         .collect()
 }
@@ -5877,21 +5292,19 @@ fn pages_of(stream: StreamRef<'_>, pages: &[EventPage]) -> Vec<Exported> {
 }
 
 /// P1: every kind of row a store keeps is exported, each once: a stream's
-/// pages, its snapshot, the position on it, the dead letter about it, and
-/// a pending outbox entry, in the port's order.
+/// pages, its snapshot, the position on it and the dead letter about it, in
+/// the port's order.
 pub async fn export_yields_every_row_kind_once<S>(store: S)
 where
-    S: Store + Export + DeadLetterStore + Outbox,
+    S: Store + Export + DeadLetterStore,
 {
     let s = main_stream("account", 1);
     let pages = [page(0, 1), page(1, 2)];
     let positions = [mark(key("h", s), 0, 2)];
-    let outbox = [entry(1, "h", 1)];
     let letters = [dead_letter(s, DeadLetterAt::Sequence(1), "h", 4)];
     store
         .write(Write {
             marks: &positions,
-            outbox: &outbox,
             dead_letters: &letters,
             ..Write::append("h", s, 0, &pages)
         })
@@ -5903,12 +5316,11 @@ where
         Exported::Snapshot(s.to_cover(), snapshot(1, "v1")),
         Exported::Position(s.to_cover(), "h".to_string(), stands(2)),
         Exported::DeadLetter(Box::new(letters[0].clone())),
-        Exported::Outbox(outbox[0].clone()),
     ]);
     assert_eq!(
         export_of(&store, "a store of every kind").await,
         want,
-        "pages, then the snapshot, the position and the letter, then the outbox: each once"
+        "pages, then the snapshot, the position and the letter: each once"
     );
 }
 
@@ -6235,15 +5647,6 @@ where
     let k = key("h", main_stream("account", 1));
     put_waiting(&store, k, (0, 0), failed()).await.unwrap();
     refused_over(&store, "a handler that waits").await;
-}
-
-/// I1d: a pending outbox entry alone makes a store not empty.
-pub async fn an_import_into_a_store_holding_only_an_outbox_entry_is_refused<S>(store: S)
-where
-    S: Store + Import,
-{
-    put_outbox(&store, &[entry(1, "p", 1)]).await;
-    refused_over(&store, "an outbox entry").await;
 }
 
 /// I1e: a dead letter alone makes a store not empty.
@@ -6850,6 +6253,8 @@ macro_rules! store_contract {
             a_reactors_state_and_its_source_streams_snapshot_never_meet,
             two_reactors_on_one_stream_keep_their_own_state,
             a_reactors_state_is_per_stream_and_edition,
+            a_reactors_state_lands_with_its_position_or_not_at_all,
+            a_stale_state_refuses_everything_in_its_write,
             a_reactors_state_lands_with_no_mark,
             a_reactors_state_needs_no_edition_the_store_holds,
             a_forgotten_position_takes_its_reactors_state_with_it,
@@ -6993,31 +6398,6 @@ macro_rules! store_contract {
             a_handlers_record_outlives_a_purge_until_forgotten,
         );
     };
-    (outbox, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            an_outbox_entry_lands_with_its_write_or_not_at_all,
-            a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all,
-            a_refusals_answer_lands_its_state_with_its_entry_claimed,
-            a_stale_state_refuses_everything_in_its_write,
-            a_write_clears_outbox_entries_with_its_own,
-            the_outbox_drains_each_stream_in_order_and_clears,
-            a_pending_entry_is_redelivered_until_cleared,
-            an_entry_put_again_while_pending_keeps_its_first_message,
-            a_cleared_id_put_again_is_a_new_pending_entry,
-            an_outbox_entry_keeps_its_edition,
-            a_write_holding_another_components_entry_is_refused,
-            a_write_clears_only_its_owners_entries,
-            a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
-            an_entry_claimed_twice_by_one_write_refuses_it,
-            a_write_wrong_in_its_claim_and_another_way_is_refused_alike_by_every_store,
-            a_store_keeping_an_outbox_offers_it,
-        );
-    };
-    (outbox_watch, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            an_outbox_write_changes_the_change_token,
-        );
-    };
     (dead_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_dead_letter_lands_with_its_write_or_not_at_all,
@@ -7094,7 +6474,6 @@ macro_rules! store_contract {
             an_import_into_a_store_holding_only_a_snapshot_is_refused,
             an_import_into_a_store_holding_only_a_position_is_refused,
             an_import_into_a_store_holding_only_a_wait_at_0_is_refused,
-            an_import_into_a_store_holding_only_an_outbox_entry_is_refused,
             an_import_into_a_store_holding_only_a_dead_letter_is_refused,
             an_import_into_a_store_holding_only_a_reactors_state_is_refused,
             an_import_refuses_a_reactors_second_state,

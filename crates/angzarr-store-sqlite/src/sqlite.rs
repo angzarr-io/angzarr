@@ -36,11 +36,10 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
     DeadLetterStore, EventStore, Export, ExportRow, FeedParkMark, Follower, Head, Import,
-    ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, ParkMark, Position, PositionKey, PositionStore, Processed, ReactorState,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, RuntimeStore, Slice, SnapshotStore, StateWrite,
-    StoreError, StreamRef, Suspension, Touched, Unlanded, Uuid, Waiting, Watch, WireStamp, Write,
-    Written,
+    ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, ParkMark, Position,
+    PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime,
+    Replay, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Suspension,
+    Touched, Unlanded, Uuid, Waiting, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -54,8 +53,7 @@ use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    another_store, bad_identity, damaged, no_data_version, unavailable, undecodable, Damage,
-    SqlError,
+    another_store, bad_identity, damaged, no_data_version, unavailable, Damage, SqlError,
 };
 use crate::returns::{HandOver, Taken};
 use crate::schema::{ReactorStates, Snapshots};
@@ -922,9 +920,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 
     /// The fact of `owner`'s write the admission rule needs next, added to
-    /// `facts`. A claimed entry is asked after by clearing it, and a
-    /// position by moving it, each one statement: the write's refusal
-    /// undoes either with its transaction.
+    /// `facts`. A position is asked after by moving it, one statement:
+    /// the write's refusal undoes it with its transaction.
     async fn learn(
         &mut self,
         owner: &str,
@@ -932,10 +929,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         facts: &mut Facts,
     ) -> Result<(), StoreError> {
         match need {
-            Need::Pending(id) => {
-                let cleared = self.execute(statements::clear(id, owner)).await?;
-                facts.pending.push(cleared > 0);
-            }
             Need::Length(stream) => {
                 facts.length = Some(self.head(stream).await?.next_sequence);
             }
@@ -1087,34 +1080,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(self.position(key).await?.next)
     }
 
-    /// Clear `owner`'s pending entries of `ids`: how many were.
-    async fn clear_owned(&mut self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut cleared = 0;
-        for id in ids {
-            cleared += self.execute(statements::clear(*id, owner)).await?;
-        }
-        Ok(cleared)
-    }
-
     async fn position(&mut self, key: PositionKey<'_>) -> Result<Position, StoreError> {
         let rows = self.rows(statements::position(key)).await?;
         (rows.first()).map_or_else(|| Ok(Position::default()), |row| stored_position(row, 0))
-    }
-
-    /// Keep `entry`, the `place`th of its write, under `at`: the stream it
-    /// orders on and the sequence there ([`EventStore::write`] says which),
-    /// or no stream at 0 for a write with neither events nor positions
-    /// (owner ruling 2026-10-31, Q7: the outbox orders per stream, with no
-    /// sequence of its own).
-    async fn put_outbox(
-        &mut self,
-        entry: &OutboxEntry,
-        at: Option<(StreamRef<'_>, u64)>,
-        place: usize,
-    ) -> Result<(), StoreError> {
-        self.execute(statements::put_outbox(entry, at, place)?)
-            .await
-            .map(drop)
     }
 
     /// `replay` recorded as the letter of id `id`'s latest replay (its
@@ -1330,21 +1298,6 @@ impl SqliteStore {
                         .await?;
                 }
                 ex.put_marks(&write, &landing, &mut facts).await?;
-                // The stream the entries order on: the one the write appends to, at
-                // its first sequence; for a write appending none (a policy's step),
-                // its trigger's, at the triggering event's sequence, the position it
-                // moves to less one (owner ruling 2026-10-31, angzarr-ports' O7).
-                let at = match write.events {
-                    Some(append) => Some((append.stream, append.expected)),
-                    None => write
-                        .marks
-                        .first()
-                        .map(|mark| (mark.stream, mark.next.saturating_sub(1))),
-                };
-                ex.clear_owned(write.owner, write.cleared).await?;
-                for (place, entry) in write.outbox.iter().enumerate() {
-                    ex.put_outbox(entry, at, place).await?;
-                }
                 for letter in write.dead_letters {
                     ex.put_dead_letter(letter).await?;
                 }
@@ -1359,11 +1312,6 @@ impl SqliteStore {
 }
 
 impl EventStore for SqliteStore {
-    /// It keeps an outbox ([`Outbox`]), and offers it.
-    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
-        Some(self)
-    }
-
     /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
     fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
         Some(self)
@@ -1393,9 +1341,7 @@ impl EventStore for SqliteStore {
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted and its snapshot replaced, the
-    /// positions and the reactor's state upserted, the outbox entries it claims cleared (each still
-    /// pending, or the write is refused), the outbox entries it clears
-    /// cleared and then its own, its owner's letters it removes removed, and its dead letters
+    /// positions and the reactor's state upserted, its owner's letters it removes removed, and its dead letters
     /// kept. Nothing is held open
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
@@ -1838,46 +1784,6 @@ impl RuntimeStore for SqliteStore {
     }
 }
 
-/// `(id, origin, message, edition, trigger)` rows as outbox entries.
-fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> {
-    let mut entries = Vec::new();
-    for row in rows {
-        let id: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-        let message: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-        let trigger: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-        entries.push(OutboxEntry {
-            id: rows::stream_root(&id)?,
-            origin: row.try_get(1).map_err(unavailable)?,
-            message: angzarr_ports::angzarr_proto::Any::decode(prost::bytes::Bytes::from(message))
-                .map_err(|e| StoreError::transient(undecodable(e)))?,
-            edition: row.try_get(3).map_err(unavailable)?,
-            trigger: angzarr_ports::angzarr_proto::v1::EventRef::decode(prost::bytes::Bytes::from(
-                trigger,
-            ))
-            .map_err(|e| StoreError::transient(undecodable(e)))?,
-        });
-    }
-    Ok(entries)
-}
-
-impl Outbox for SqliteStore {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::pending(limit))
-            .await?;
-        outbox_entries(rows)
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.conn
-            .written(async |ex| ex.clear_owned(owner, ids).await)
-            .await
-    }
-}
-
 impl ReadStore for SqliteStore {
     type Reads<'s> = SqliteRead<'s>;
 
@@ -1958,7 +1864,7 @@ impl CommitNotify for SqliteStore {
     /// Every commit through any store over these connections (the host
     /// shares them, or clones of them, between the stores it wants woken
     /// together): a write, a snapshot, a purge, a dead letter drained or
-    /// removed, an outbox entry cleared. A commit over other connections,
+    /// removed. A commit over other connections,
     /// this process's or another's, does not reach it: the change token
     /// ([`Watch`]) sees those.
     fn next_commit(&self) -> CommitWait {
@@ -2226,8 +2132,7 @@ impl Export for SqliteStore {
     /// (under WAL its moment is its first read's, and it waits on no
     /// writer), so on a store opened by
     /// [`to_read`](crate::connect::to_read) too; gathered by
-    /// stream in the key's order, then the suspensions in their order,
-    /// then the pending outbox. Pages,
+    /// stream in the key's order, then the suspensions in their order. Pages,
     /// snapshots, reactors' states and letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
         self.conn
@@ -2288,11 +2193,8 @@ impl Export for SqliteStore {
                     })
                 })?;
                 let held = moment.rows(statements::export_suspensions()).await?;
-                let pending = moment.rows(statements::pending(usize::MAX)).await?;
-                let outbox = outbox_entries(pending)?;
                 let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
                 rows.extend(suspensions(held)?.into_iter().map(ExportRow::Suspension));
-                rows.extend(outbox.into_iter().map(ExportRow::Outbox));
                 Ok(rows)
             })
             .await

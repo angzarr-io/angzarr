@@ -14,16 +14,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
 use angzarr_ports::contract::{
-    append, at, command, correlated, edition_stream, entry, main_stream, page, put_outbox,
-    put_snapshot, snapshot,
+    append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Arg, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations, Outbox,
-    PositionKey, PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
-    StateWrite, StoreError, StreamRef, Watch, Write,
+    Arg, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations, PositionKey,
+    PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, StateWrite,
+    StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -218,24 +217,6 @@ mod processed_purge {
     use super::*;
     angzarr_ports::store_contract!(
         processed_purge,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod outbox {
-    use super::*;
-    angzarr_ports::store_contract!(
-        outbox,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod outbox_watch {
-    use super::*;
-    angzarr_ports::store_contract!(
-        outbox_watch,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -438,8 +419,7 @@ async fn a_commit_wakes_only_the_followers_of_its_connections() {
 
 #[cfg(feature = "purge")]
 /// Why: every kind of commit is pushed, not only a step's write: a
-/// snapshot, a purge, a dead letter drained or removed, an outbox entry
-/// cleared, each wakes a wait armed before it.
+/// snapshot, a purge, a dead letter drained or removed, each wakes a wait armed before it.
 #[tokio::test]
 async fn every_kind_of_commit_is_pushed() {
     let store = open_in_memory().await.unwrap();
@@ -457,9 +437,6 @@ async fn every_kind_of_commit_is_pushed() {
     let mut wait = store.next_commit();
     store.remove_dead_letters(&[]).await.unwrap();
     assert!(resolved(&mut wait), "a removal");
-    let mut wait = store.next_commit();
-    store.clear("a", &[]).await.unwrap();
-    assert!(resolved(&mut wait), "a clear");
     let mut wait = store.next_commit();
     assert!(store.purge(s, 7).await.is_err(), "a stale purge is refused");
     assert!(!resolved(&mut wait), "and pushes nothing");
@@ -1286,7 +1263,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -1654,6 +1631,7 @@ fn every_migration_runs_inside_the_open_transaction() {
 //   3.35 and later). 0002 itself stays, byte for byte.
 // - A new 0005 rekeys 0003's outbox per stream (owner ruling 2026-10-31:
 //   no outbox sequence), carrying what is pending; 0003 stays as released.
+//   0022 drops the table (ruling 424).
 // - A new 0006 adds the `dead_letters` table (owner ruling 2026-10-31, Q5:
 //   dead letters are durable); 0001 to 0005 stay as released.
 
@@ -1711,24 +1689,6 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
         ],
         "the events columns"
     );
-}
-
-/// The owner's ruling R3 (2026-12-10): an outbox entry is a component's
-/// own and is cleared by its writes, so no table follows the edition
-/// streams a write of one touched. A migrated database holds no
-/// `outbox_edition_streams`, nor its index or trigger.
-#[tokio::test]
-async fn a_migrated_database_keeps_no_outbox_edition_streams() {
-    let path = database();
-    drop(open(&path).await.unwrap());
-    let mut conn = raw(&path).await;
-    let named: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE 'outbox_edition%'")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap();
-    conn.close().await.unwrap();
-    assert_eq!(named, Vec::<String>::new());
 }
 
 /// The released schema: migrations 0001 and 0002, as the released adapter
@@ -1811,7 +1771,7 @@ fn the_released_migrations_are_unchanged() {
 /// A database the released adapter made opens migrated, its events served
 /// by every port as if this adapter had written them: the pages back as
 /// written, found by time (the backfilled column), no
-/// handler positioned, the outbox empty, the stream continuing at its own
+/// handler positioned, the stream continuing at its own
 /// next sequence; and the released commit position gone, table and column.
 #[tokio::test]
 async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_by_time() {
@@ -1832,7 +1792,6 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         Ok(0),
         "no handler positioned"
     );
-    assert_eq!(store.pending(10).await, Ok(vec![]), "the outbox empty");
     let next = correlated(2, 3, 0xC1);
     assert_eq!(
         append(&store, s, 2, std::slice::from_ref(&next)).await,
@@ -2235,8 +2194,7 @@ async fn every_problem_the_check_finds_is_reported() {
 
 /// Why (owner ruling, 2026-12-22): a snapshot that cannot be written fails
 /// the whole step. The snapshot's row, refused by the database after the
-/// events' were inserted, takes the events, the position and the outbox
-/// entry with it: one transaction, not a snapshot written after the commit.
+/// events' were inserted, takes the events and the position with it: one transaction, not a snapshot written after the commit.
 #[tokio::test]
 async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
     let path = database();
@@ -2258,11 +2216,9 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         next: 1,
         waiting: None,
     }];
-    let outbox = [angzarr_ports::contract::entry(1, "stepper", 1)];
     let written = store
         .write(angzarr_ports::Write {
             marks: &marks,
-            outbox: &outbox,
             events: Some(angzarr_ports::Append {
                 stream: s,
                 expected: 0,
@@ -2287,7 +2243,6 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         Ok(0),
         "no position"
     );
-    assert_eq!(store.pending(9).await, Ok(vec![]), "no outbox entry");
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     drop(store);
 }
@@ -2905,7 +2860,7 @@ async fn a_handle_counts_the_statements_it_sends() {
 
 /// Why: every command and every handled event is one write, so a statement
 /// more in judging it is paid on each. What a step costs is what it holds:
-/// `BEGIN` and `COMMIT`; one a claim, which clears it; two for its events,
+/// `BEGIN` and `COMMIT`; two for its events,
 /// as above; one a mark, which moves it; two for a state, its version and
 /// itself.
 #[tokio::test]
@@ -2913,8 +2868,6 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
     let store = open_in_memory().await.unwrap();
     let (trigger, own) = (stream(1), stream(2));
     append(&store, trigger, 0, &[page(0, 1)]).await.unwrap();
-    let sent = [entry(1, "wallet", 1)];
-    put_outbox(&store, &sent).await;
     let state = snapshot(0, "asked");
     let mark_of = |stream, expected| Mark {
         stream,
@@ -2929,10 +2882,9 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
     };
     let marks = [mark_of(trigger, 0)];
     assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "a mark");
-    let (marks, claimed, first) = ([mark_of(trigger, 1)], [sent[0].id], [page(0, 1)]);
+    let (marks, first) = ([mark_of(trigger, 1)], [page(0, 1)]);
     let step = Write {
         marks: &marks,
-        claimed: &claimed,
         reactor_state: Some(StateWrite {
             stream: trigger,
             expected: 0,
@@ -2940,7 +2892,7 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
         }),
         ..Write::append("wallet", own, 0, &first)
     };
-    assert_eq!(cost(step).await, 8, "a whole step");
+    assert_eq!(cost(step).await, 7, "a whole step");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head
@@ -2976,170 +2928,6 @@ async fn a_read_to_the_end_of_an_empty_stream_has_head_zero() {
         assert!(slice.pages.is_empty());
         assert_eq!(slice.next_sequence, 0);
     }
-}
-
-// ---------------------------------------------- the outbox, per stream
-//
-// Owner ruling 2026-10-31 (Q7): the outbox orders by each stream's own event
-// sequence, with no outbox sequence and no order across streams. 0005 drops
-// 0003's `outbox.seq INTEGER PRIMARY KEY AUTOINCREMENT` (0003 stays as
-// released) and keys each entry by the stream its write appends to and
-// that write's first sequence, then its place in the write.
-
-/// The columns of the outbox at `path`, sorted, and whether SQLite counts
-/// for it (an AUTOINCREMENT in its definition, or a row of its in
-/// `sqlite_sequence`, which outlives 0003's table).
-async fn outbox_schema(path: &Path) -> (Vec<String>, bool) {
-    let mut conn = raw(path).await;
-    let columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('outbox') ORDER BY name")
-        .fetch_all(&mut conn)
-        .await
-        .unwrap();
-    let definition: String = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outbox'",
-    )
-    .fetch_one(&mut conn)
-    .await
-    .unwrap();
-    let counters: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_sequence WHERE name = 'outbox'")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap_or_default();
-    conn.close().await.unwrap();
-    let counted = definition.to_ascii_uppercase().contains("AUTOINCREMENT") || !counters.is_empty();
-    (columns, counted)
-}
-
-/// A migrated store's outbox keeps no sequence of its own: no `seq`
-/// column, no AUTOINCREMENT counter; an entry is keyed by its write's
-/// stream and sequence.
-#[tokio::test]
-async fn the_outbox_keeps_no_sequence_of_its_own() {
-    let path = database();
-    drop(open(&path).await.unwrap());
-    let (columns, counted) = outbox_schema(&path).await;
-    assert!(!columns.iter().any(|c| c == "seq"), "{columns:?}");
-    assert!(!counted, "no AUTOINCREMENT counter");
-    for keyed in ["domain", "stream_edition", "root", "sequence", "place"] {
-        assert!(columns.iter().any(|c| c == keyed), "{keyed}: {columns:?}");
-    }
-}
-
-/// Entries pending in a database at 0004, keyed by 0003's `seq`, stay
-/// pending once 0005 has run, in their order, under no stream (their
-/// writes' streams were never recorded).
-#[tokio::test]
-async fn pending_entries_survive_the_outbox_rekeying() {
-    let path = database();
-    let mut conn = SqliteConnectOptions::new()
-        .filename(&*path)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .unwrap();
-    Migrator {
-        migrations: Cow::Owned(MIGRATOR.iter().take(4).cloned().collect()),
-        ..Migrator::DEFAULT
-    }
-    .run(&mut conn)
-    .await
-    .unwrap();
-    let entries = [
-        angzarr_ports::contract::entry(3, "a", 1),
-        angzarr_ports::contract::entry(1, "b", 2),
-    ];
-    for entry in &entries {
-        sqlx::query("INSERT INTO outbox (id, origin, message, edition) VALUES (?, ?, ?, NULL)")
-            .bind(entry.id.as_bytes().to_vec())
-            .bind(&entry.origin)
-            .bind(entry.message.encode_to_vec())
-            .execute(&mut conn)
-            .await
-            .unwrap();
-    }
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    // Written before entries kept their trigger: each names none.
-    let untriggered = entries.map(|entry| angzarr_ports::OutboxEntry {
-        trigger: Default::default(),
-        ..entry
-    });
-    assert_eq!(store.pending(10).await, Ok(untriggered.to_vec()));
-    drop(store);
-    assert!(
-        !outbox_schema(&path).await.0.iter().any(|c| c == "seq"),
-        "rekeyed"
-    );
-}
-
-/// Owner ruling 2026-10-31 on angzarr-ports' FLAG(O7): a write that
-/// appends no events but writes outbox entries (a policy's step) orders
-/// them on its trigger's stream, at the triggering event's sequence (the
-/// position it moves to, less one), then by their order in the write. The
-/// step's write is forced to land before the write of an earlier event of
-/// that stream, and still drains after it.
-#[tokio::test]
-async fn a_policy_steps_entries_order_on_its_triggers_stream() {
-    use angzarr_ports::contract::entry;
-    use angzarr_ports::{Mark, OutboxEntry, Write};
-    let store = open_in_memory().await.unwrap();
-    let a = main_stream("a", 1);
-    let appended = |at: u64, entries: &'static [u8]| {
-        let entries: Vec<OutboxEntry> = entries.iter().map(|n| entry(*n, "a", 1)).collect();
-        (at, entries)
-    };
-    let (at0, e0) = appended(0, &[10]);
-    let pages = [page(at0, 1)];
-    store
-        .write(Write {
-            outbox: &e0,
-            ..Write::append(a.aggregate, a, at0, &pages)
-        })
-        .await
-        .unwrap();
-    // The step for the event at sequence 2, landing first: its position on
-    // `a` moves to 3.
-    let step = [entry(30, "a", 1), entry(31, "a", 1)];
-    let marks = [Mark {
-        stream: a,
-        expected: 0,
-        next: 3,
-        waiting: None,
-    }];
-    store
-        .write(Write {
-            marks: &marks,
-            outbox: &step,
-            ..Write::by("a")
-        })
-        .await
-        .unwrap();
-    let (at1, e1) = appended(1, &[20]);
-    let pages = [page(at1, 1), page(at1 + 1, 1)];
-    store
-        .write(Write {
-            outbox: &e1,
-            ..Write::append(a.aggregate, a, at1, &pages)
-        })
-        .await
-        .unwrap();
-    let pending = store.pending(10).await.unwrap();
-    let ids: Vec<_> = pending
-        .iter()
-        .filter(|e| e.origin == "a")
-        .map(|e| e.id)
-        .collect();
-    assert_eq!(
-        ids,
-        [
-            entry(10, "a", 1).id,
-            entry(20, "a", 1).id,
-            step[0].id,
-            step[1].id
-        ],
-        "on a's sequence: 0, 1, then the step's trigger at 2, in write order"
-    );
 }
 
 // ------------------------------------------------- dead letters, durable

@@ -716,8 +716,8 @@ pub fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Regis
 }
 
 /// [`failing_ledger`], but the ledger answers `how` to its first record
-/// alone and decides every later one as the toy does: of two steps relayed
-/// to it, the first fails on its own, before any write, and only the
+/// alone and decides every later one as the toy does: of two messages
+/// sent to it, the first fails on its own, before any write, and only the
 /// second reaches the store.
 pub fn ledger_failing_first(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
     let account = Upcaster::new("account-upcaster", "account");
@@ -1810,15 +1810,9 @@ pub fn record<D: Aggregate>(
 }
 
 /// A store event handlers run over ([`crate::testing::Attended`]).
-pub trait Fed:
-    Store + crate::Outbox + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
-{
-}
+pub trait Fed: Store + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static {}
 
-impl<S> Fed for S where
-    S: Store + crate::Outbox + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
-{
-}
+impl<S> Fed for S where S: Store + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static {}
 
 /// What an accepted command came to. Panics on a refusal.
 #[track_caller]

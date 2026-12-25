@@ -74,8 +74,7 @@
 //!   truncated file is told from a whole one; `records` counts the lines
 //!   between the header and it.
 //! - **Not exported:** a store's own bookkeeping (its migration ledger's
-//!   rows beyond their versions, the columns it copies out of a page). A
-//!   pending outbox entry refuses the export (D5 (a)): deliver first.
+//!   rows beyond their versions, the columns it copies out of a page).
 //!
 //! # The re-fold digest
 //!
@@ -103,7 +102,7 @@
 //! # Refused, nothing written
 //!
 //! An export refuses ([`ExportError`]) a store whose ledger is not the
-//! build's migration set, a pending outbox, a stored row that does not
+//! build's migration set, a stored row that does not
 //! re-encode to its own bytes (prost drops a field it does not know: the
 //! row would lose it), an `Any` whose type no descriptor names, and a
 //! message holding a field its descriptor does not know, at any depth.

@@ -63,16 +63,12 @@ async fn contention_sets_nothing() {
 
 /// Every refusal a write is answered for a race it lost, which the store
 /// is sure of.
-fn races_lost() -> [StoreError; 4] {
+fn races_lost() -> [StoreError; 3] {
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
     [
         StoreError::conflict(stream, 0, 1),
         StoreError::position_moved("order-mailer", stream, 0, 1),
         StoreError::reactor_state_moved("order-mailer", stream, 1, 2),
-        StoreError::NotPending {
-            owner: "order-mailer".into(),
-            id: Uuid::from_bytes([2; 16]),
-        },
     ]
 }
 
@@ -125,13 +121,10 @@ async fn a_probe_sets_and_clears_unwritable_as_a_write_does() {
 }
 
 /// Why: a write that changes nothing asks nothing of the disk, and a store
-/// answers it well on a full one: an append of no page, a clear of entries
-/// already cleared. Read as a
-/// landed write, any of them would report a full disk writable, a clear at
-/// every turn of the relay.
+/// answers it well on a full one: an append of no page. Read as a
+/// landed write, it would report a full disk writable.
 #[tokio::test]
 async fn a_write_that_changes_nothing_leaves_unwritable_as_it_stood() {
-    use angzarr_ports::Outbox;
     let (store, conditions) = observed();
     store
         .inner()
@@ -139,8 +132,6 @@ async fn a_write_that_changes_nothing_leaves_unwritable_as_it_stood() {
     assert!(append(&store).await.is_err());
     store.inner().refuse_writes(None);
 
-    assert_eq!(store.clear("saga", &[]).await, Ok(0));
-    assert!(conditions.holds(RuntimeCondition::Unwritable), "a clear");
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
     let empty = Write::append("order", stream, 0, &[]);
     assert!(store.write(empty).await.is_ok());
@@ -268,13 +259,6 @@ async fn contention_in_a_cascades_wake_continues_the_watchs_run() {
     assert!(conditions.holds(RuntimeCondition::StoreLocked));
 }
 
-/// An outbox entry of `owner`'s kept in `store`: its id.
-async fn owed_by(store: &MemoryStore, owner: &str) -> Uuid {
-    let entries = [angzarr_ports::contract::entry(7, owner, 1)];
-    angzarr_ports::contract::put_outbox(store, &entries).await;
-    entries[0].id
-}
-
 /// A memory store whose calls on the ports beside the base ones answer
 /// `refusal` while it holds one, and the store's answer otherwise.
 #[derive(Default)]
@@ -333,18 +317,6 @@ impl angzarr_ports::PositionStore for Refusing {
     > {
         self.refused()?;
         self.store.waiting(handler).await
-    }
-}
-
-impl angzarr_ports::Outbox for Refusing {
-    async fn pending(&self, limit: usize) -> Result<Vec<angzarr_ports::OutboxEntry>, StoreError> {
-        self.refused()?;
-        self.store.pending(limit).await
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.refused()?;
-        self.store.clear(owner, ids).await
     }
 }
 
@@ -424,29 +396,26 @@ fn observed_shared() -> (Observed<std::sync::Arc<Refusing>>, RuntimeConditions) 
 /// The reads made of a store beside the base ports'.
 #[derive(Clone, Copy, Debug)]
 enum BusRead {
-    Pending,
     BeginRead,
     ChangeToken,
 }
 
 /// `read` made on `store`: whether it was answered.
 async fn bus_read(store: &Observed<std::sync::Arc<Refusing>>, read: BusRead) -> bool {
-    use angzarr_ports::{Outbox, ReadStore, Watch};
+    use angzarr_ports::{ReadStore, Watch};
     match read {
-        BusRead::Pending => store.pending(8).await.is_ok(),
         BusRead::BeginRead => store.begin_read().await.is_ok(),
         BusRead::ChangeToken => store.change_token().await.is_ok(),
     }
 }
 
 /// Decision 14.164 (`health.md` §4): handlers run on their store
-/// observed, so the reads it makes beyond the base ports (the outbox's
-/// pending entries, a one-moment read's start and the change token) set STORE_UNREADABLE when the medium refuses them and
+/// observed, so the reads it makes beyond the base ports (a one-moment read's start and the change token) set STORE_UNREADABLE when the medium refuses them and
 /// clear it when answered, as a call's reads do. Unobserved, a runtime
 /// whose handlers could not read its store would report ready.
 #[tokio::test]
 async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
-    let reads = [BusRead::Pending, BusRead::BeginRead, BusRead::ChangeToken];
+    let reads = [BusRead::BeginRead, BusRead::ChangeToken];
     for read in reads {
         let (store, conditions) = observed_shared();
         let refusal = StoreError::unwritable(cause());
@@ -509,34 +478,6 @@ async fn the_waiting_streams_the_medium_refuses_set_unreadable_until_answered() 
     );
     store.inner().refuse(None);
     assert_eq!(store.waiting("mailer").await, Ok(vec![]));
-    assert!(conditions.readiness().conditions.is_empty());
-}
-
-/// Decision 14.164 (`health.md` §4): the relay's clear of what it
-/// delivered is a write of this process's, so the medium refusing it sets
-/// UNWRITABLE, and a clear that lands clears it; the watch is told each
-/// outcome, so a clear that lands ends a run of contention.
-#[tokio::test]
-async fn an_outbox_clear_the_medium_refuses_sets_unwritable_until_one_commits() {
-    use angzarr_ports::Outbox;
-    let (store, conditions) = observed_shared();
-    let watch = crate::WriteWatch::new(conditions.clone(), "store");
-    let store = store.watched(std::sync::Arc::clone(&watch));
-    store.inner().refuse(Some(StoreError::unwritable(cause())));
-    assert!(store.clear("saga", &[]).await.is_err());
-    assert_eq!(
-        conditions.readiness().conditions,
-        vec![RuntimeCondition::Unwritable as i32]
-    );
-    store.inner().refuse(Some(StoreError::transient(cause())));
-    assert!(store.clear("saga", &[]).await.is_err());
-    watch.tick();
-    assert!(store.clear("saga", &[]).await.is_err());
-    watch.tick();
-    assert!(conditions.holds(RuntimeCondition::StoreLocked));
-    store.inner().refuse(None);
-    let id = owed_by(&store.inner().store, "saga").await;
-    assert_eq!(store.clear("saga", &[id]).await, Ok(1));
     assert!(conditions.readiness().conditions.is_empty());
 }
 

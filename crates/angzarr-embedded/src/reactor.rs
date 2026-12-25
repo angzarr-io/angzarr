@@ -6,9 +6,9 @@
 //! A reactor is run on a policy's step, unchanged
 //! ([`Registry::reactor`](super::Registry::reactor)): the one delivery path
 //! of an event handler, its position, park marks, failure setting, retry
-//! policy and transient outbox (`Kernel::react_served`), its outputs
-//! checked, addressed and stamped as a policy's and written to the outbox
-//! with the position past the trigger in one write. Nothing is written
+//! policy (`Kernel::react_served`), its outputs
+//! checked, addressed and stamped as a policy's and sent before the
+//! position moves past the trigger. Nothing is written
 //! before the effect. The step is handed one stored event at a time, so a verdict and an effect are each one
 //! trigger's; what is below holds for a book of several. What differs is [`Reacting`], what the step calls in place of
 //! a policy's React and HandleRefusal:

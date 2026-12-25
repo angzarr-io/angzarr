@@ -183,34 +183,12 @@ fn letters_are_kept_in_one_write_per_component() {
     );
 }
 
-/// A step's positions of several readers are each reader's own write, its
-/// mark conditional on its own position: the readers' marks in one write
-/// would put one reader's position under another's name.
+/// A reader's letters land in the write of its position, another component's
+/// (a target's) each in a write of their
+/// own, first. A crash between them leaves the event unhandled with the
+/// target's letter kept, never one handled without it.
 #[test]
-fn each_readers_positions_are_its_own_write() {
-    let store = store_at(0);
-    let account = cover("account", 1);
-    let log = crate::MemoryDeadLetters::new();
-    let letters = CallLetters::new(&log, None);
-    let mut port = StorePort::new(&store, &letters, None);
-    let positions = [
-        advance(&account, 0, 1),
-        Advance {
-            handler: OTHER,
-            ..advance(&account, 0, 2)
-        },
-    ];
-    crate::testing::block_on_ready(port.write_positions(&positions)).unwrap();
-    assert_eq!(position(&store), 1);
-    assert_eq!(crate::toys::position(&store, OTHER, &account), 2);
-}
-
-/// A step's entry cleared: its owner's letters land in the clear's own
-/// write, another component's (the target's) each in a write of their
-/// own, first. A crash between them leaves the entry pending with the
-/// target's letter kept, never an entry cleared without the owner's.
-#[test]
-fn a_clear_keeps_its_owners_letters_and_others_first() {
+fn a_mark_keeps_its_readers_letters_and_others_first() {
     let store = angzarr_ports::faulty::FaultyStore::new(store_at(0));
     let account = cover("account", 1);
     let log = crate::MemoryDeadLetters::new();
@@ -225,12 +203,11 @@ fn a_clear_keeps_its_owners_letters_and_others_first() {
         );
     }
     let mut port = StorePort::new(&store, &letters, None);
-    let id = angzarr_ports::Uuid::try_from(&crate::toys::command_id(1)).unwrap();
-    let cleared = port.clear_entry(READER, &id, (Some((&account, 0)), None), false);
-    crate::testing::block_on_ready(cleared).unwrap();
+    let moved = advance(&account, 0, 1);
+    crate::testing::block_on_ready(port.write_mark(&moved)).unwrap();
     assert_eq!(letter_writes(&store), [vec![OTHER], vec![READER]]);
     let last = store.writes().pop().unwrap();
-    assert_eq!(last.letters.len(), 1, "the clear holds its owner's letter");
+    assert_eq!(last.letters.len(), 1, "the mark holds its reader's letter");
 }
 
 /// What `stepped` came to, run under a [`crate::testing::Logged`]: its
@@ -486,8 +463,7 @@ fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothin
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let mut write =
-        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()), &[])));
+    let mut write = std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()))));
     assert!(poll_once(write.as_mut()).is_pending(), "its backoff waited");
     assert_eq!(
         crate::toys::pages(&store, &account),
@@ -527,8 +503,7 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let mut write =
-        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()), &[])));
+    let mut write = std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()))));
     for attempt in 1..=2 {
         assert!(
             poll_once(write.as_mut()).is_pending(),
@@ -594,7 +569,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
         &letters,
         Some(publishing(&broker, retry, &wait, &metrics)),
     );
-    let write = std::pin::pin!(port.write(&account, 0, (&pages, no_state()), &[]));
+    let write = std::pin::pin!(port.write(&account, 0, (&pages, no_state())));
     let (answered, pending) = released(write, &wait);
     assert!(answered.is_ok(), "{answered:?}");
     assert_eq!(pending, 3, "one wait per retry");
@@ -622,8 +597,7 @@ fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let mut write =
-        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()), &[])));
+    let mut write = std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()))));
     let Poll::Ready(answered) = poll_once(write.as_mut()) else {
         panic!("published at once");
     };

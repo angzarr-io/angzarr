@@ -4,24 +4,20 @@
 //! implemented for every backend by a blanket impl here. There is a twin
 //! only where a caller needs one: [`DynReadUntilTime`] (angzarr-reads'
 //! time-travel reads), which `dyn DynReadUntilTime` implements again as
-//! [`ReadUntilTime`], [`DynOutbox`], what
-//! [`EventStore::outbox`](crate::EventStore::outbox) answers, and
-//! [`DynLetterReads`], what
+//! [`ReadUntilTime`], [`DynLetterReads`], what
 //! [`EventStore::letter_reads`](crate::EventStore::letter_reads) answers, and
 //! [`DynRuntimeStore`], what
 //! [`EventStore::runtime_store`](crate::EventStore::runtime_store) answers. The cost is
 //! one allocation and one indirect call per operation; a caller generic
 //! over the ports pays nothing.
 
-use angzarr_proto::uuid::Uuid;
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::runtime_store::{RuntimeStore, Suspension};
 use crate::send::{MaybeSend, MaybeSync};
 use crate::store::{
-    DeadLetter, DeadLetterKey, DeadLetterStore, FeedParkMark, LetterId, Outbox, OutboxEntry,
-    ParkMark, ReadUntilTime,
+    DeadLetter, DeadLetterKey, DeadLetterStore, FeedParkMark, LetterId, ParkMark, ReadUntilTime,
 };
 use crate::stream::{Slice, StreamRef};
 use angzarr_proto::v1::Cover;
@@ -36,17 +32,6 @@ pub trait DynReadUntilTime: MaybeSend + MaybeSync {
         stream: StreamRef<'a>,
         until: &'a Timestamp,
     ) -> BoxFuture<'a, Result<Slice, StoreError>>;
-}
-
-/// [`Outbox`], object-safe: the relay's side, as
-/// [`EventStore::outbox`](crate::EventStore::outbox) offers it.
-pub trait DynOutbox: MaybeSend + MaybeSync {
-    fn pending<'a>(&'a self, limit: usize) -> BoxFuture<'a, Result<Vec<OutboxEntry>, StoreError>>;
-    fn clear<'a>(
-        &'a self,
-        owner: &'a str,
-        ids: &'a [Uuid],
-    ) -> BoxFuture<'a, Result<u64, StoreError>>;
 }
 
 /// The reads of [`DeadLetterStore`] a runtime holds a handler's streams
@@ -113,19 +98,6 @@ impl<T: ReadUntilTime> DynReadUntilTime for T {
         until: &'a Timestamp,
     ) -> BoxFuture<'a, Result<Slice, StoreError>> {
         Box::pin(ReadUntilTime::read_until_time(self, stream, until))
-    }
-}
-
-impl<T: Outbox> DynOutbox for T {
-    fn pending<'a>(&'a self, limit: usize) -> BoxFuture<'a, Result<Vec<OutboxEntry>, StoreError>> {
-        Box::pin(Outbox::pending(self, limit))
-    }
-    fn clear<'a>(
-        &'a self,
-        owner: &'a str,
-        ids: &'a [Uuid],
-    ) -> BoxFuture<'a, Result<u64, StoreError>> {
-        Box::pin(Outbox::clear(self, owner, ids))
     }
 }
 

@@ -151,48 +151,18 @@ async fn an_older_page_after_a_current_one_is_refused() {
     assert!(open(&db).await.is_err());
 }
 
+/// Why: dead letters refuse a legacy store alone; a store of the current
+/// shapes holding some must open, or no store with a letter ever would.
 #[tokio::test]
-async fn a_legacy_store_with_pending_outbox_or_dead_letters_is_refused_untouched() {
-    let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
-    {
-        let mut conn = raw(&db).await;
-        sqlx::query(
-            "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, \
-             sequence, place) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0)",
-        )
-        .bind(vec![3u8; 16])
-        .bind(ROOT.to_vec())
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    }
-    let refused = open(&db).await.err();
-    assert_eq!(
-        refused,
-        Some(StoreError::WireLegacyTransient {
-            outbox: 1,
-            dead_letters: 0
-        })
-    );
-    assert_eq!(
-        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
-            .await,
-        Ok(None)
-    );
-}
-
-#[tokio::test]
-async fn a_current_store_with_pending_outbox_entries_is_stamped_current() {
+async fn a_current_store_with_dead_letters_is_stamped_current() {
     let db = database();
     before_the_stamp(&db, &[new_bytes(0)], false).await;
     {
         let mut conn = raw(&db).await;
         sqlx::query(
-            "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, \
-             sequence, place) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0)",
+            "INSERT INTO dead_letters (domain, edition, root, at_kind, at, component, letter) \
+             VALUES ('tasks', '', ?, 0, x'0000000000000000', 'c', x'00')",
         )
-        .bind(vec![3u8; 16])
         .bind(ROOT.to_vec())
         .execute(&mut conn)
         .await
@@ -599,7 +569,7 @@ async fn an_unrecognised_snapshot_does_not_replace_a_pages_refusal() {
 }
 
 #[tokio::test]
-async fn a_legacy_store_with_only_dead_letters_is_refused_with_their_count() {
+async fn a_legacy_store_with_dead_letters_is_refused_with_their_count_untouched() {
     let db = database();
     before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
     {
@@ -615,10 +585,13 @@ async fn a_legacy_store_with_only_dead_letters_is_refused_with_their_count() {
     }
     assert_eq!(
         open(&db).await.err(),
-        Some(StoreError::WireLegacyTransient {
-            outbox: 0,
-            dead_letters: 1
-        })
+        Some(StoreError::WireLegacyTransient { dead_letters: 1 })
+    );
+    assert_eq!(
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await,
+        Ok(None),
+        "left as it was"
     );
 }
 

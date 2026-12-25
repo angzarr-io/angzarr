@@ -13,9 +13,7 @@
 //! delivers nothing (decision 14.168). A replay is always in order (ruling
 //! 239): a letter whose events its handler moved past, or has not reached,
 //! is refused one ([`DlqAdminError::NotReplayable`]). A refusal callback's
-//! letter parks its trigger's stream, the position past the trigger with
-//! the step's outbox write, so its replay runs that callback
-//! again, handed the refused command as it was. A halt is read from the
+//! letter is its trigger's, so its replay runs the whole step again. A halt is read from the
 //! park marks (decision 14.176): once a letter is released the handler is
 //! caught up on the released letter's stream, or, when the release lifted
 //! its halt, on every stream it is behind on, before the call answers;
@@ -30,7 +28,6 @@
 use std::fmt;
 
 use crate::driver::Driver;
-use crate::Outbox;
 use angzarr_bus::event_hub::StreamKey;
 
 use angzarr_ports::{
@@ -163,9 +160,7 @@ impl Kernel {
     /// without the event). Then what it held is released (`Kernel::released`). Its
     /// answer is DeleteDeadLetterResponse: `removed`, or, idempotent,
     /// `no_entry` for an id with no letter, never a failure.
-    pub async fn delete_dead_letter<
-        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
-    >(
+    pub async fn delete_dead_letter<S: Store + DeadLetterStore + ListStreams + Processed>(
         &self,
         store: &S,
         id: LetterId,
@@ -216,8 +211,7 @@ impl Kernel {
     /// replay recorded beside it (decision 14.162, keep-first: the letter
     /// itself never changes, a failure again is the replay's why). Events that
     /// hold their handler are handed to it once more at its position, past its
-    /// park and its halt for that step alone; a refusal callback's letter runs
-    /// its step again ([`Kernel::run_again`]); any other events are refused
+    /// park and its halt for that step alone; any other events are refused
     /// ([`DlqAdminError::NotReplayable`]); a command or a fact is sent to its stream again (DUPLICATE when
     /// its id is there already). A component that is not running is no
     /// receiver, nor, for events, one running as another kind than the letter
@@ -226,9 +220,7 @@ impl Kernel {
     /// replay that lands releases what the letter held (`Kernel::released`).
     /// Its answer is ReplayDeadLetterResponse: the letter's original
     /// correlation id and the replay as recorded.
-    pub async fn replay_dead_letter<
-        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
-    >(
+    pub async fn replay_dead_letter<S: Store + DeadLetterStore + ListStreams + Processed>(
         &self,
         store: &S,
         id: LetterId,
@@ -302,7 +294,7 @@ impl Kernel {
     }
 
     /// `kept` redelivered, by its payload: the replay it came to.
-    async fn redeliver<S: Store + Outbox + DeadLetterStore>(
+    async fn redeliver<S: Store + DeadLetterStore>(
         &self,
         store: &S,
         kept: &KeptLetter,
@@ -310,13 +302,13 @@ impl Kernel {
     ) -> Result<Replay, DlqAdminError> {
         let letter = &kept.letter.letter;
         match &letter.payload {
-            Some(Payload::RejectedEvents(book)) => {
-                let Some(receiver) = receiver(self.registry(), letter) else {
+            Some(Payload::RejectedEvents(_)) => {
+                if !runs_here(self.registry(), letter) {
                     return Ok(receiver_unknown(letter, sampled));
-                };
+                }
                 match self.held_at(store, kept).await.map_err(unavailable)? {
                     Some(held) => self.rehand(store, kept, &held, sampled).await,
-                    None => self.run_again(store, kept, (book, receiver), sampled).await,
+                    None => Err(not_replayable(kept, "rejected_events")),
                 }
             }
             Some(Payload::RejectedCommand(book)) => {
@@ -337,7 +329,7 @@ impl Kernel {
     /// one step ([`Replaying`]). APPLIED when its position moved past
     /// them; else FAILED, with the failure the run raised again, kept-first
     /// under the letter's key and so only the replay's.
-    async fn rehand<S: Store + Outbox>(
+    async fn rehand<S: Store>(
         &self,
         store: &S,
         kept: &KeptLetter,
@@ -370,69 +362,6 @@ impl Kernel {
         Ok(Replay {
             why: why_again(&letters, kept, ran.err()),
             ..landed(ReplayOutcome::Failed, sampled)
-        })
-    }
-
-    /// The step of `kept`'s trigger, `book`, run again on `receiver`, a
-    /// policy or a reactor whose refusal callback failed: the letter parks
-    /// the trigger's stream, the position past the trigger already, so it is
-    /// the next the handler is owed. The position is left where it is.
-    /// APPLIED once it ran, what it sent settled; else FAILED, with the
-    /// failure it raised again ([`why_again`]), which parks nothing more.
-    /// Refused [`DlqAdminError::NotReplayable`] for any other events, which
-    /// it would hand out of order.
-    async fn run_again<S: Store + DeadLetterStore>(
-        &self,
-        store: &S,
-        kept: &KeptLetter,
-        (book, receiver): (&EventBook, Receiver<'_>),
-        sampled: &Sampled,
-    ) -> Result<Replay, DlqAdminError> {
-        let handler = kept.letter.letter.source_component.as_str();
-        let stream = &kept.letter.stream;
-        let at = StreamRef::try_from(stream).map_err(unavailable)?;
-        let mark = store.park_mark(handler, at).await.map_err(unavailable)?;
-        let first = mark.iter().min() == Some(&kept.id);
-        let (trigger, past) = span(book);
-        let passed = self.position_of(store, handler, stream).await? >= past;
-        let Receiver::Policy(policy) = receiver else {
-            return Err(not_replayable(kept, "rejected_events"));
-        };
-        if !(first && passed) {
-            return Err(not_replayable(kept, "rejected_events"));
-        }
-        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        let ran = match self.upcast_now(stream, book).await {
-            Ok(book) => {
-                let mut run = Run::new(self, sampled, &letters);
-                let ran = run.react_at(&mut port, policy, &book).await;
-                ran.map_err(|(_, error)| Report::of(&error))
-            }
-            Err(refused) => Err(refused),
-        };
-        let written = port.write_letters(Some((stream, trigger))).await;
-        Ok(match written.map_err(|e| Report::of(&e)).and(ran) {
-            Ok(()) => landed(ReplayOutcome::Applied, sampled),
-            Err(failure) => Replay {
-                why: why_again(&letters, kept, Some(failure)),
-                ..landed(ReplayOutcome::Failed, sampled)
-            },
-        })
-    }
-
-    /// `book`, events of `stream`, as its aggregate's upcaster has them now.
-    async fn upcast_now(&self, stream: &Cover, book: &EventBook) -> Result<EventBook, Report> {
-        let pages = (self.registry().catalog())
-            .upcast_pages(&stream.aggregate, book.pages.clone())
-            .await;
-        let pages = pages.map_err(|error| {
-            let stream = Box::new(stream.clone());
-            Report::of(&KernelError::Upcast { stream, error })
-        })?;
-        Ok(EventBook {
-            pages,
-            ..book.clone()
         })
     }
 
@@ -488,7 +417,7 @@ impl Kernel {
     /// `handler`'s owed work on `stream`, a policy: each event from its
     /// position handed to its served step ([`Kernel::react_served`]), in order,
     /// until one fails. Its failure, as a report.
-    async fn owed_served<S: Store + Outbox>(
+    async fn owed_served<S: Store>(
         &self,
         store: &S,
         handler: &str,
@@ -538,7 +467,7 @@ impl Kernel {
     /// call's answer.
     async fn released<S>(&self, store: &S, handler: &str, stream: &Cover, sampled: &Sampled)
     where
-        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
+        S: Store + DeadLetterStore + ListStreams + Processed,
     {
         let letters = CallLetters::new(self.settings.dead_letters(), None);
         let mut port = self.port(store, &letters);
@@ -582,29 +511,18 @@ impl Kernel {
     }
 }
 
-/// The running event handler a letter of events is redelivered to: the
-/// component it names, running as the kind it records (dlq-admin.md §4;
-/// decision 14.162).
-#[derive(Clone, Copy)]
-enum Receiver<'r> {
-    Projector,
-    Policy(&'r PolicyEntry),
-}
-
-/// `letter`'s receiver in `registry`: the event handler of its
-/// source_component's name and its source_component_kind; none when no
-/// running component is both (a component removed or renamed since the
-/// letter was kept).
-fn receiver<'r>(registry: &'r Registry, letter: &AngzarrDeadLetter) -> Option<Receiver<'r>> {
+/// Whether an event handler of `letter`'s source_component's name runs in
+/// `registry`, as the kind the letter records (dlq-admin.md §4;
+/// decision 14.162): not a component removed or renamed since the
+/// letter was kept.
+fn runs_here(registry: &Registry, letter: &AngzarrDeadLetter) -> bool {
     let name = letter.source_component.as_str();
-    match ComponentKind::try_from(letter.source_component_kind).ok()? {
-        ComponentKind::Projector => (registry.projectors().iter())
-            .any(|entry| entry.name == name)
-            .then_some(Receiver::Projector),
-        kind @ (ComponentKind::Policy | ComponentKind::Reactor) => (registry.all_policies())
-            .find(|policy| policy.name() == name && policy.kind == kind)
-            .map(Receiver::Policy),
-        _ => None,
+    match ComponentKind::try_from(letter.source_component_kind) {
+        Ok(ComponentKind::Projector) => (registry.projectors().iter()).any(|e| e.name == name),
+        Ok(kind @ (ComponentKind::Policy | ComponentKind::Reactor)) => {
+            (registry.all_policies()).any(|policy| policy.name() == name && policy.kind == kind)
+        }
+        _ => false,
     }
 }
 
@@ -668,14 +586,6 @@ fn not_replayable(kept: &KeptLetter, payload: &str) -> DlqAdminError {
         id: kept.id,
         payload: payload.to_string(),
     }
-}
-
-/// The first sequence of `book` and the one past its last: an empty span
-/// at 0 for a book of no event.
-fn span(book: &EventBook) -> (u64, u64) {
-    let first = book.pages.first().map_or(0, EventPage::plain_sequence);
-    let past = (book.pages.last()).map_or(first, |last| last.plain_sequence() + 1);
-    (first, past)
 }
 
 /// The why of a replay of `kept` that failed with `failure`: the letter

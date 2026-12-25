@@ -5,9 +5,7 @@ use std::future::Future;
 
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, LetterCount, Waiting};
 use angzarr_embedded::v1::{ComponentKind, ComponentReadiness, Cover};
-use angzarr_embedded::{
-    CommitNotify, DeadLetterStore, ListStreams, Outbox, Processed, Store, StoreError,
-};
+use angzarr_embedded::{CommitNotify, DeadLetterStore, ListStreams, Processed, Store, StoreError};
 
 use crate::app::App;
 use crate::open::Open;
@@ -15,7 +13,7 @@ use crate::stores::Stores;
 
 impl<S> Open<S>
 where
-    S: Store + DeadLetterStore + Outbox + ListStreams + Processed,
+    S: Store + DeadLetterStore + ListStreams + Processed,
 {
     /// Component `component`'s readiness now ([`App::readiness_in`]).
     /// `None` for a name no component of the application has.

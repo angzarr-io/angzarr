@@ -480,8 +480,8 @@ async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
 }
 
 /// On a file: what a crash leaves owed (the command committed, its policy
-/// step never ran) is run by no start after reopening (decision 14.166),
-/// and by a catch-up an operator triggers, once.
+/// step never ran) is run after reopening
+/// by a catch-up an operator triggers, once.
 #[tokio::test]
 async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
     let mut registry = toys::registry();
@@ -499,9 +499,6 @@ async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).log_with(log.clone()),
     ));
-    let store = open(&path).await.unwrap();
-    let resumed = kernel.resume(&store, &sampled(20)).await.unwrap();
-    assert!(resumed.books().is_empty(), "a start runs nothing owed");
     for (round, expected) in [(0, Some(2)), (1, None)] {
         let store = open(&path).await.unwrap();
         let behind = crate::toys::every_behind();
@@ -658,47 +655,7 @@ impl crate::toys::Named for Quiet {
     }
 }
 
-// ------------------------------------------------------ a start's cost
-
-/// A start's cost does not grow with the store (decision 14.166: an
-/// application over about 740,000 events outlasted its supervisor's start
-/// limit): over 0, 20 and 40 streams owing nothing, `resume` spends the
-/// same round trips, for it lists no stream and reads no event, only the
-/// outbox entries a crash left unsent.
-#[tokio::test]
-async fn a_starts_round_trips_do_not_grow_with_the_store() {
-    let mut registry = toys::registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let store = open_in_memory().await.unwrap();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-    let mut spent = Vec::new();
-    let mut had = 0u128;
-    for streams in [0u128, 20, 40] {
-        for n in had..streams {
-            let account = cover("account", n + 1);
-            for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
-                let book = toys::command(account.clone(), cmd.to_any()).id(n * 10 + id);
-                kernel
-                    .handle::<toys::Account, _>(&store, book, &sampled(10))
-                    .await
-                    .unwrap();
-            }
-        }
-        had = streams;
-        let before = store.round_trips();
-        let resumed = kernel.resume(&store, &sampled(20)).await.unwrap();
-        assert!(resumed.books().is_empty(), "settled: nothing owed");
-        spent.push(store.round_trips() - before);
-    }
-    let [none, twenty, forty] = spent[..] else {
-        unreachable!()
-    };
-    assert_eq!((none, none), (twenty, forty), "{spent:?}");
-}
+// ------------------------------------------------------ a catch-up's cost
 
 /// Finding the streams behind costs per stream, never per event (decision
 /// 14.166): a catch-up of everything over 20 and 40 streams the handler is
@@ -742,46 +699,6 @@ async fn finding_what_is_behind_costs_per_stream_never_per_event() {
     assert_eq!((twenty, forty, longer), (20, 20, 40));
     assert!(at_forty > at_twenty, "per stream: {at_twenty}, {at_forty}");
     assert_eq!(at_longer, at_forty, "never per event");
-}
-
-#[cfg(feature = "purge")]
-/// A purged stream is resumed like any: its tombstone is no event a policy
-/// is called for, and every position stays where it was.
-#[tokio::test]
-async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position() {
-    use crate::Purge;
-    let mut registry = toys::registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let store = open_in_memory().await.unwrap();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-    let [kept, purged] = [cover("account", 1), cover("account", 2)];
-    for (n, account) in [&kept, &purged].into_iter().enumerate() {
-        for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
-            let book = toys::command(account.clone(), cmd.to_any()).id(n as u128 * 10 + id);
-            kernel
-                .handle::<toys::Account, _>(&store, book, &sampled(10))
-                .await
-                .unwrap();
-        }
-    }
-    let head = pages(&store, &purged).await.len() as u64;
-    store
-        .purge(StreamRef::try_from(&purged).unwrap(), head)
-        .await
-        .unwrap();
-    let recorded = kernel.resume(&store, &sampled(20)).await.unwrap();
-    assert!(recorded.steps().is_empty(), "nothing owed");
-    for stream in [&kept, &purged] {
-        let key = PositionKey {
-            handler: "bookkeeping",
-            stream: StreamRef::try_from(stream).unwrap(),
-        };
-        assert_eq!(store.position(key).await.map(|at| at.next), Ok(2));
-    }
 }
 
 #[cfg(feature = "purge")]

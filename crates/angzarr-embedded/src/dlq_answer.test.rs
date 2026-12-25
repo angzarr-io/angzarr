@@ -117,8 +117,7 @@ fn a_letter_about_an_input_has_no_sequence_and_one_parking_nothing_no_park() {
     assert_eq!(stored.root, stream("wallet", 7).root);
 }
 
-/// Why: a letter kept at no origin (an undecodable outbox entry with no
-/// trigger, decision 14.160) is about no stream: answering the no-origin
+/// Why: a letter kept at no origin (decision 14.160) is about no stream: answering the no-origin
 /// place's nil root would name a stream that does not exist.
 #[test]
 fn a_letter_about_no_stream_names_no_root() {

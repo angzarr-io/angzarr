@@ -11,7 +11,7 @@
 //!
 //! - **A write** is checked whole, then lands under the lock at once: its
 //!   stream's pages against the expected length and its snapshot, its
-//!   positions, its reactor's state, its outbox entries and its dead
+//!   positions, its reactor's state and its dead
 //!   letters, all or none.
 //! - **Push** ([`CommitNotify`]): every commit of anything, through any
 //!   clone, notifies the clones' one [`CommitSignal`] once it has landed.
@@ -40,8 +40,8 @@ use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
 use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark,
-    Outbox, OutboxEntry, ParkMark, Position, PositionStore, Processed, ReadStore, ReadUnit,
-    ReadUntilTime, Replay, SnapshotStore, Waiting, Watch, Write, Written,
+    ParkMark, Position, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Replay,
+    SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -205,9 +205,6 @@ struct Data {
     /// Each reactor's state on each stream it reacts to, keyed as its
     /// position there is, with its version ([`crate::ReactorState`]).
     reactor_states: Arc<BTreeMap<PositionPlace, (u64, Snapshot)>>,
-    /// Pending outbox entries, oldest write first (which keeps each
-    /// stream's order; the contract promises none across streams).
-    outbox: Arc<Vec<OutboxEntry>>,
     /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
     /// them: by stream, then place, then component; each with its id and
     /// its replays.
@@ -269,10 +266,6 @@ impl Data {
     fn learn(&self, write: &Write<'_>, need: Need<'_>, facts: &mut Facts) {
         let owner = || write.owner.to_string();
         match need {
-            Need::Pending(id) => {
-                let ours = |kept: &OutboxEntry| kept.origin == write.owner && kept.id == id;
-                facts.pending.push(self.outbox.iter().any(ours));
-            }
             Need::Length(stream) => {
                 facts.length = Some(self.log(&key(stream)).len() as u64);
             }
@@ -393,7 +386,7 @@ impl Data {
     }
 
     /// Every row, as [`Export`] orders it: each stream holding any row,
-    /// in key order, then the pending outbox.
+    /// in key order.
     fn export(&self) -> Vec<ExportRow> {
         let mut streams: BTreeSet<&Key> = self
             .streams
@@ -406,12 +399,9 @@ impl Data {
         streams.extend(self.positions.keys().map(|(k, _)| k));
         streams.extend(self.reactor_states.keys().map(|(k, _)| k));
         streams.extend(self.dead_letters.keys().map(|(k, ..)| k));
-        let mut rows: Vec<ExportRow> = streams
-            .into_iter()
+        (streams.into_iter())
             .flat_map(|k| self.export_stream(k))
-            .collect();
-        rows.extend(self.outbox.iter().cloned().map(ExportRow::Outbox));
-        rows
+            .collect()
     }
 
     /// Stream `k`'s rows: its pages, its snapshot, the positions on
@@ -649,7 +639,6 @@ impl State {
             || !data.snapshots.is_empty()
             || data.positions.values().any(Position::says_anything)
             || !data.reactor_states.is_empty()
-            || !data.outbox.is_empty()
             || !data.dead_letters.is_empty()
     }
 
@@ -766,11 +755,6 @@ impl MemoryStore {
 pub const MEMORY_STORE: &str = "memory";
 
 impl EventStore for MemoryStore {
-    /// It keeps an outbox ([`Outbox`]), and offers it.
-    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
-        Some(self)
-    }
-
     /// [`MEMORY_STORE`]: it has no file to be found by.
     fn name(&self) -> &str {
         MEMORY_STORE
@@ -802,9 +786,6 @@ impl EventStore for MemoryStore {
             && snapshot.is_none()
             && reactor_state.is_none()
             && write.marks.is_empty()
-            && write.outbox.is_empty()
-            && write.cleared.is_empty()
-            && write.claimed.is_empty()
             && letters.is_empty()
             && !state.data.removes_any(write.owner, write.removed_letters)
         {
@@ -828,18 +809,6 @@ impl EventStore for MemoryStore {
             data.keep_letter(place, letter);
         }
         data.park(write.owner, &places, (write.parks, write.feed_parks));
-        let cleared = |kept: &OutboxEntry| {
-            kept.origin == write.owner
-                && (write.cleared.contains(&kept.id) || write.claimed.contains(&kept.id))
-        };
-        if data.outbox.iter().any(cleared) {
-            Arc::make_mut(&mut data.outbox).retain(|kept| !cleared(kept));
-        }
-        for entry in write.outbox {
-            if !data.outbox.iter().any(|kept| kept.id == entry.id) {
-                Arc::make_mut(&mut data.outbox).push(entry.clone());
-            }
-        }
         self.committed(state);
         Ok(Written { next_sequence })
     }
@@ -1272,33 +1241,6 @@ impl DeadLetterStore for MemoryStore {
             mark.letters.push(*id);
         }
         Ok(marks.into_values().collect())
-    }
-}
-
-impl Outbox for MemoryStore {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        Ok(self
-            .lock()
-            .data
-            .outbox
-            .iter()
-            .take(limit)
-            .cloned()
-            .collect())
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut state = self.lock();
-        let before = state.data.outbox.len();
-        let cleared = |p: &OutboxEntry| p.origin == owner && ids.contains(&p.id);
-        if !state.data.outbox.iter().any(cleared) {
-            return Ok(0);
-        }
-        let data = Arc::make_mut(&mut state.data);
-        Arc::make_mut(&mut data.outbox).retain(|p| !cleared(p));
-        let cleared = before - data.outbox.len();
-        self.committed(state);
-        Ok(cleared as u64)
     }
 }
 

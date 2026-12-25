@@ -601,8 +601,7 @@ impl Registry {
         }
     }
 
-    /// The policy (or reactor) registered as `name`: whose outbox entries
-    /// a relay sends.
+    /// The policy (or reactor) registered as `name`.
     pub(crate) fn policy_named(&self, name: &str) -> Option<&PolicyEntry> {
         self.policies.iter().find(|entry| entry.name() == name)
     }

@@ -371,9 +371,9 @@ fn code_of(failed: &angzarr_bus::Failed) -> &str {
 
 /// An unreachable remote handler is a retryable failure, never a
 /// rejection. At the origin the caller retries; as a policy's
-/// step its output stays owed in the outbox (decision 14.118),
-/// nothing is dead-lettered, and the next start sends it again once the
-/// handler is reachable.
+/// step it holds the event,
+/// nothing is dead-lettered, and the stream's marked wait is taken up again once
+/// the handler is reachable.
 #[test]
 fn an_unreachable_remote_handler_is_retried_by_position() {
     let up = Arc::new(AtomicBool::new(false));
@@ -610,16 +610,12 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
 }
 
 /// As a policy's step, the same: retried up to the cap, then
-/// dead-lettered. A destination unreachable to the cap is the
-/// destination's failure, never the sender's (decision 14.163): the
-/// policy's position moves past the trigger whatever its setting, so a
-/// resume does not run the step again.
+/// held. A destination unreachable to the cap is the
+/// destination's failure, never the sender's (decision 14.163), and has not
+/// answered: the event is not handled, whatever the policy's setting, and
+/// nothing is dead-lettered.
 #[test]
-fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
-    let letter = format!(
-        "ledger: ANGZARR_REASON_HANDLER_UNAVAILABLE aggregate=ledger cause=not-running stream={} retry_count=3",
-        crate::error::cover_text(&ledger_cover())
-    );
+fn a_policy_steps_retryable_failure_holds_its_event_after_the_cap() {
     for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let (registry, calls) = recovering(usize::MAX);
         let store = MemoryStore::new();
@@ -642,11 +638,10 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
         );
         assert_eq!(calls.load(SeqCst), 4, "{setting:?}");
         assert_eq!(waits.micros(), [10_000, 30_000, 50_000], "{setting:?}");
-        let lines = log.lines();
-        assert_eq!(lines.len(), 1, "{setting:?}: {lines:?}");
-        assert!(lines[0].contains(&letter), "{letter}: {lines:?}");
-        let _ = kernel.resume(&store, &at(3)).ready();
-        assert_eq!(calls.load(SeqCst), 4, "not run again, {setting:?}");
+        assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+        let account = cover("account", 1);
+        let position = crate::toys::position(&store, "account-ledger", &account);
+        assert_eq!(position, 1, "{setting:?}: at the deposit");
     }
 }
 
@@ -912,31 +907,11 @@ fn dead_lettered(lines: &[String], cause: &str) {
     );
 }
 
-/// A resume over `store` finds nothing still owed and dead-letters
-/// nothing: the position moved past the trigger.
-#[track_caller]
-fn nothing_left_owed(registry: &Arc<Registry>, store: &MemoryStore) {
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-    let resumed = kernel
-        .resume(store, &at(9))
-        .ready()
-        .expect("nothing left owed");
-    assert!(
-        resumed.steps().is_empty(),
-        "the position moved past the trigger"
-    );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
-}
-
 /// A code the router does not know, failed with a fatal bug's status
 /// (INTERNAL, UNKNOWN, DATA_LOSS), is a bug, never a rejection: the
 /// router's error, `Recovery::Bug`, dead-lettered by its code and args (no
-/// English), at the origin and as a policy's step, whose position moves
-/// past the trigger, as for a policy's own error: the dead letter is the
-/// record to replay, so a resume does not run it again.
+/// English), at the origin and as a policy's step, whose position stays at
+/// the trigger (C-1526).
 #[test]
 fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
     let cause = "ledger: TOY_LEDGER_BROKE seat=3";
@@ -978,18 +953,16 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
             "{grpc:?}: as its handler failed it"
         );
         dead_lettered(&log.lines(), cause);
-
-        nothing_left_owed(&registry, &store);
+        let position = crate::toys::position(&store, "account-ledger", &cover("account", 1));
+        assert_eq!(position, 1, "{grpc:?}: at the deposit");
     }
 }
 
-/// A policy's one output failing as its handler's bug moves the policy's
-/// position past the trigger once, with its outbox write (decision
-/// 14.118): a second write of the same position, after every output is
-/// dispatched, is a needless write per failed step (one the store covers
-/// or refuses).
+/// C-1526: an output failing as its target's bug holds the policy at its
+/// trigger, however often the target is asked again: its position moved, the
+/// message would be counted as answered.
 #[test]
-fn a_policys_one_failed_output_moves_its_position_in_one_write() {
+fn a_policys_one_failed_output_never_moves_its_position() {
     use angzarr_ports::faulty::FaultyStore;
     let registry = faulty(Code::Internal);
     let store = FaultyStore::new(MemoryStore::new());
@@ -1001,50 +974,17 @@ fn a_policys_one_failed_output_moves_its_position_in_one_write() {
     let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
     let held = kernel.handle::<Account, _>(&store, deposit, &at(2)).ready();
     assert!(held.is_ok(), "the deposit's own answer: {held:?}");
-    assert_eq!(
-        reports.of("account-ledger").len(),
-        1,
-        "its output failed: {:?}",
-        reports.failed()
-    );
+    let failed = reports.of("account-ledger");
+    assert!(!failed.is_empty(), "its output failed");
+    let held = failed
+        .iter()
+        .all(|f| f.outcome == angzarr_bus::Outcome::Held);
+    assert!(held, "{failed:?}");
     let past = ("account-ledger".to_string(), cover("account", 1), 2);
-    let marks = (store.writes().iter())
-        .filter(|w| w.positions.contains(&past))
-        .count();
-    assert_eq!(
-        marks,
-        1,
-        "moved past the deposit, once: {:?}",
-        store.writes()
-    );
-}
-
-/// Under `OnHandlerFailure::Park`, a handler's bug in a policy's step is
-/// still dead-lettered, but its destination's bug is the destination's
-/// failure, never the sender's (decision 14.163): the policy moves past
-/// its trigger whatever its setting, so a resume runs nothing again.
-#[test]
-fn under_park_a_destinations_bug_in_a_policys_step_moves_it_past() {
-    let registry = faulty(Code::Internal);
-    let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park),
-    ))
-    .told(reports.told());
-    let held = open_then_deposit(&kernel, &store, &reports);
-    assert_eq!(code_of(&held), "TOY_LEDGER_BROKE");
-    assert_eq!(log.lines().len(), 1, "{:?}", log.lines());
-    let resumed = kernel.resume(&store, &at(9)).ready();
-    assert!(resumed.is_ok(), "nothing owed: {:?}", resumed.err());
-    assert_eq!(
-        log.lines().len(),
-        1,
-        "never dead-lettered again: {:?}",
-        log.lines()
+    let writes = store.writes();
+    assert!(
+        !writes.iter().any(|w| w.positions.contains(&past)),
+        "{writes:?}"
     );
 }
 
@@ -1078,8 +1018,7 @@ fn decode_error() -> prost::DecodeError {
 /// 2026-12-14) and follows the handler's failure setting as its every other
 /// failure does (ruling 44): a policy's React that cannot parse its input,
 /// one that answers its own INTERNAL error, and one that answers a bug each
-/// park the stream at the trigger, the reason as answered, and a resume
-/// hands the parked trigger nothing again: no second run, no second letter.
+/// park the stream at the trigger, the reason as answered.
 #[test]
 fn a_policys_unparseable_input_and_its_own_bug_park_alike() {
     let own = CodedError {
@@ -1121,9 +1060,6 @@ fn a_policys_unparseable_input_and_its_own_bug_park_alike() {
         let trigger = 1;
         let held = crate::toys::position(&store, "account-ledger", &cover("account", 1));
         assert_eq!(held, trigger, "{}: parked at it", error.key);
-        let resumed = kernel.resume(&store, &at(9)).ready();
-        assert!(resumed.is_ok(), "{}: {:?}", error.key, resumed.err());
-        assert_eq!(log.lines().len(), 1, "{}: never run again", error.key);
     }
 }
 
@@ -1131,7 +1067,7 @@ fn a_policys_unparseable_input_and_its_own_bug_park_alike() {
 /// INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with the handler's own
 /// code and args as its cause: `Recovery::Bug`, dead-lettered by that code
 /// and its cause (`cause=<code>`, `cause.<arg>`), at the origin and as a
-/// policy's step, whose position moves past the trigger.
+/// policy's step.
 #[test]
 fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
     let (registry, _) = failing_with(CodedError::bug(
@@ -1171,8 +1107,6 @@ fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
         "a bug"
     );
     dead_lettered(&log.lines(), cause);
-
-    nothing_left_owed(&registry, &store);
 }
 
 // ---------------------------------------------------------------- a refusal fact's source
@@ -1230,13 +1164,11 @@ fn open() -> CommandBook {
     command(cover("account", 1), AccountCmd::Open.to_any()).id(2)
 }
 
-/// A refusal fact its source fails on with its own bug is parked there
-/// at the retry cap (decision 14.147): dead-lettered as rejected_fact at
-/// the source, the source's reason as answered, and the policy's position
-/// moves on under either policy-bug setting (the fact is not the policy's
-/// bug), so a resume sends nothing again.
+/// A refusal fact its source fails on with its own bug is not recorded, so
+/// the refusal is not answered: the event is held at the policy under either
+/// setting (the fact is not the policy's bug), and nothing is dead-lettered.
 #[test]
-fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
+fn a_refusal_fact_its_source_fails_on_with_its_bug_holds_the_event() {
     for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
         let log = Arc::new(MemoryDeadLetters::new());
@@ -1247,37 +1179,17 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
                 .on_handler_failure(setting),
         ));
         let _ = kernel.handle_any(&store, open(), &at(9)).ready();
-        let letters = log.letters();
-        let [letter] = letters.as_slice() else {
-            panic!("{setting:?}: one letter: {letters:?}");
-        };
-        assert!(
-            matches!(
-                &letter.payload,
-                Some(crate::v1::angzarr_dead_letter::Payload::RejectedFact(_))
-            ),
-            "{setting:?}: the fact parked: {letter:?}"
-        );
-        assert_eq!(letter.source_component, "account", "{setting:?}");
-        assert!(
-            format!("{:?}", letter.why).contains("TOY_ACCOUNT_FACT_BROKE"),
-            "{setting:?}: {letter:?}"
-        );
-
-        let resumed = kernel.resume(&store, &at(9)).ready();
-        assert!(
-            resumed.is_ok(),
-            "{setting:?}: moved on: {:?}",
-            resumed.err()
-        );
-        assert_eq!(log.letters().len(), 1, "{setting:?}: parked once");
+        assert!(log.letters().is_empty(), "{setting:?}: {:?}", log.letters());
+        let account = cover("account", 1);
+        let position = crate::toys::position(&store, "account-ledger", &account);
+        assert_eq!(position, 0, "{setting:?}: held");
     }
 }
 
 /// A refusal fact its source fails on with a retryable bug is retried to
 /// the cap, then held, never dead-lettered (decision 14.120): the bus
-/// reports the source's failure as last answered, the fact owed in the
-/// outbox, and after the next start it is owed there still.
+/// reports the source's failure as last answered, the event not handled,
+/// and after the next start it is not handled still.
 #[test]
 fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let (registry, store) = refused_into(CodedError {
@@ -1303,7 +1215,8 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let failed = failed.last().expect("the source still cannot take it");
     assert_eq!(code_of(failed), "TOY_ACCOUNT_BUSY", "as last answered");
     assert!(log.lines().is_empty(), "{:?}", log.lines());
-    assert_eq!(owed(&store), 1, "the refusal fact owed");
+    let handled = || crate::toys::position(&store, "account-ledger", &cover("account", 1));
+    assert_eq!(handled(), 0, "the refusal is not answered");
 
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
@@ -1312,7 +1225,7 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     ))
     .told(reports.told());
     kernel.take_up(&store).ready().expect("started");
-    assert_eq!(owed(&store), 1, "owed there still");
+    assert_eq!(handled(), 0, "nor is it still");
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
@@ -1614,13 +1527,4 @@ fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
         lines[0].contains("type_url=/toy.account.v9.Bonus"),
         "{lines:?}"
     );
-}
-
-/// How many outputs the policies owe: written to the outbox with their
-/// position, not yet delivered (decision 14.118).
-fn owed(store: &MemoryStore) -> usize {
-    crate::Outbox::pending(store, usize::MAX)
-        .ready()
-        .unwrap()
-        .len()
 }

@@ -202,7 +202,11 @@ pub(crate) struct Coordinator {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Remote {
     handed: Arc<Mutex<Vec<Input>>>,
+    /// Those it accepted.
+    taken: Arc<Mutex<Vec<Input>>>,
     takes_none: bool,
+    /// The root whose messages it rejects, and what it answers each.
+    rejects: Option<(Uuid, CodedError)>,
 }
 
 impl Remote {
@@ -210,7 +214,18 @@ impl Remote {
     pub(crate) fn taking(takes: bool) -> Remote {
         Remote {
             handed: Arc::default(),
+            taken: Arc::default(),
             takes_none: !takes,
+            rejects: None,
+        }
+    }
+
+    /// One that takes what it is sent, but answers every message to `root`
+    /// with `error`.
+    pub(crate) fn rejecting(root: Uuid, error: CodedError) -> Remote {
+        Remote {
+            rejects: Some((root, error)),
+            ..Remote::taking(true)
         }
     }
 
@@ -222,18 +237,24 @@ impl Remote {
             .clone()
     }
 
-    /// `input` kept, and accepted, or refused as of a type it does not
-    /// take.
+    /// Every input it accepted, in order.
+    pub(crate) fn taken(&self) -> Vec<Input> {
+        crate::tests::policy::locked(&self.taken).clone()
+    }
+
+    /// `input` kept, and accepted, or rejected as its root is, or refused as
+    /// of a type it does not take.
     fn keep(&self, input: Input) -> Result<Accepted, CodedError> {
         let of = (input.payload()).map_or_else(String::new, |any| any.type_url.clone());
-        self.handed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(input);
-        match self.takes_none {
-            true => Err(crate::tests::business::unknown_command_type(&of)),
-            false => Ok(applied()),
+        let root = input.cover().and_then(|cover| cover.root.clone());
+        crate::tests::policy::locked(&self.handed).push(input.clone());
+        match &self.rejects {
+            Some((rejects, error)) if root.as_ref() == Some(rejects) => return Err(error.clone()),
+            _ if self.takes_none => return Err(crate::tests::business::unknown_command_type(&of)),
+            _ => {}
         }
+        crate::tests::policy::locked(&self.taken).push(input);
+        Ok(applied())
     }
 }
 
@@ -350,7 +371,7 @@ pub(crate) fn root(name: &str) -> Uuid {
 }
 
 impl Coordinator {
-    fn new() -> Coordinator {
+    pub(crate) fn new() -> Coordinator {
         let mut world = Coordinator::empty();
         world.order_aggregate();
         world
@@ -906,11 +927,7 @@ impl Coordinator {
     /// [`Coordinator::handle`], the kernel's store `store`.
     pub(crate) async fn handle_over<S>(&mut self, store: &S, input: impl Into<Input>)
     where
-        S: angzarr_embedded::Store
-            + angzarr_embedded::Outbox
-            + angzarr_embedded::CommitNotify
-            + Clone
-            + 'static,
+        S: angzarr_embedded::Store + angzarr_embedded::CommitNotify + Clone + 'static,
     {
         let input = input.into();
         let registry = Arc::new(self.registry());

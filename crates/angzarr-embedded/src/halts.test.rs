@@ -27,8 +27,7 @@ fn unlucky() -> Registry {
 }
 
 /// `stream` parked for [`Unlucky`] by a letter keyed by a refused command's
-/// id, its position past the stream's events, as a refusal callback's
-/// failure found after its outbox write leaves it (decision 14.168): no
+/// id, its position past the stream's events (decision 14.168): no
 /// letter sits at the position, only the park mark says it is parked.
 fn parked_by_a_refusal_letter(store: &MemoryStore, registry: &Registry, stream: &Cover) {
     caught_up(store, registry, stream);

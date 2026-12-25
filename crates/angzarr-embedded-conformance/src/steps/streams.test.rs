@@ -294,7 +294,7 @@ fn answer_refused(w: &mut Coordinator, reason: &str, args: &[(&str, &str)]) {
 }
 
 /// Where order `order` holds its `event`.
-fn sequence_of(w: &Coordinator, order: &str, event: &str) -> u64 {
+pub(crate) fn sequence_of(w: &Coordinator, order: &str, event: &str) -> u64 {
     let pages = w.pages(&w.cover("order", order));
     let holds = |page: &&EventPage| {
         angzarr_embedded::angzarr_router::page_event(page).is_some_and(|any| bare(any) == event)

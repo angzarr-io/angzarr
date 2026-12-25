@@ -336,7 +336,7 @@ fn letters(store: &MemoryStore) -> Vec<(String, ComponentKind)> {
 /// leaves `done` untrue, which it is by the third start.
 async fn served<S>(store: &S, kernel: &Kernel, live: impl FnOnce(), mut done: impl FnMut() -> bool)
 where
-    S: crate::Store + crate::Outbox + angzarr_ports::CommitNotify + Clone + 'static,
+    S: crate::Store + angzarr_ports::CommitNotify + Clone + 'static,
 {
     live();
     let attended = crate::testing::Attended::new(kernel.clone());

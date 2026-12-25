@@ -6,15 +6,14 @@
 //!
 //! An event that arrives (decision 14.166) is one the kernel commits, the
 //! scenario's handlers running: each reads the stream from its position on.
-//! A start is [`Coordinator::resume`]. The operator's catch-up is the
-//! kernel's in-process call (`Kernel::catch_up`), as a host makes it.
+//! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
 use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::{
-    CommitNotify, CommitWait, DynLetterReads, DynOutbox, DynRuntimeStore, EventStore, Follower,
-    Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
-    ReactorState, ReadStore, Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
+    CommitNotify, CommitWait, DynLetterReads, DynRuntimeStore, EventStore, Follower, Head,
+    ListStreams, Position, PositionKey, PositionStore, Processed, ReactorState, ReadStore, Slice,
+    SnapshotStore, Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -275,10 +274,6 @@ impl EventStore for Yielding {
         self.0.write_hooked(write, hook).await
     }
 
-    fn outbox(&self) -> Option<&dyn DynOutbox> {
-        self.0.outbox()
-    }
-
     fn letter_reads(&self) -> Option<&dyn DynLetterReads> {
         self.0.letter_reads()
     }
@@ -324,16 +319,6 @@ impl Processed for Yielding {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         tokio::task::yield_now().await;
         self.0.processed(handler).await
-    }
-}
-
-impl Outbox for Yielding {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        Outbox::pending(&self.0, limit).await
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        Outbox::clear(&self.0, owner, ids).await
     }
 }
 

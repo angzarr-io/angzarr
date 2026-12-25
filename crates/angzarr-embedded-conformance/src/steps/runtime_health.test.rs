@@ -49,7 +49,7 @@ pub(crate) struct Started {
     came_to: Option<(Option<HostError>, RuntimeConditions)>,
 }
 
-/// One store, resumed at start, that refuses its open.
+/// One store, opened at start, that refuses its open.
 struct Refusing(StoreError);
 
 impl Stores for Refusing {

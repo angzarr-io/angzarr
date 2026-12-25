@@ -1079,26 +1079,6 @@ fn a_failed_refusal_callbacks_letter_replays_the_whole_step_and_sends_its_answer
     assert_eq!(keeping.got(letter.id).replays, [first, again]);
 }
 
-/// Ruling 239: of two letters that park one stream, each of a refusal
-/// callback, only the first may be replayed; the second waits for it. Guards
-/// the later one's answer sent ahead of the earlier's.
-#[test]
-fn a_second_letter_parking_a_stream_is_replayed_only_after_the_first() {
-    let keeping = Keeping::new();
-    keeping.keeper.translating_fails.store(true, SeqCst);
-    let refused = deposit(1, crate::toys::LEDGER_LIMIT + 1, 3);
-    let kernel = keeping.kernel();
-    let _failed = (kernel.handle::<Account, _>(&keeping.store, refused, &at(20))).ready();
-    keeping.keeper.translating_fails.store(false, SeqCst);
-    let first = keeping.letter();
-    let second = parking_beside(&keeping.store, "keeper", &first);
-    let refused = refused_replay(&kernel, &keeping.store, second);
-    assert_eq!(refused, Some(events_not_replayable(second)));
-    for id in [first.id, second] {
-        assert_eq!(keeping.replay(id, 31).outcome(), WireOutcome::Applied);
-    }
-}
-
 /// The ledger's one stream.
 fn ledger_cover() -> Cover {
     Cover {
@@ -1109,8 +1089,7 @@ fn ledger_cover() -> Cover {
 }
 
 /// A letter that holds its handler (decision 14.163): under PARK a policy's
-/// failed refusal callback parks the trigger's stream, its position past the
-/// trigger with its outbox write (decision 14.118). A replay that fails again
+/// failed refusal callback parks the trigger's stream at the trigger. A replay that fails again
 /// is recorded FAILED, the callback's failure its why, the letter kept as it
 /// was and the stream still parked; one that lands sends the callback's answer
 /// and releases the stream, so no later run hands the trigger again. Guards a
@@ -1131,19 +1110,14 @@ fn a_failed_refusal_callbacks_letter_parks_its_stream_until_a_replay_lands() {
         !mark.ready().unwrap().is_empty()
     };
     assert!(parked(), "held");
-    assert_eq!(position(&keeping.store, "keeper", &account), trigger + 1);
+    assert_eq!(position(&keeping.store, "keeper", &account), trigger);
     let failed = keeping.replay(letter.id, 30);
     assert_eq!(failed.outcome(), WireOutcome::Failed);
     let Some(ReplayWhy::Reason(reason)) = &failed.why else {
         panic!("a reason: {failed:?}");
     };
-    assert!(
-        texts(&reason.to_report()).contains(&(
-            "cause".to_string(),
-            "toy-keeper-translates-nothing".to_string()
-        )),
-        "{reason:?}"
-    );
+    let told = format!("{reason:?}");
+    assert!(told.contains("toy-keeper-translates-nothing"), "{told}");
     assert_eq!(keeping.letter().letter, letter.letter, "kept as it was");
     assert!(parked(), "still held");
     keeping.keeper.translating_fails.store(false, SeqCst);

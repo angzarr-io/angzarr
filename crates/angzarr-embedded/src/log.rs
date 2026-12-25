@@ -61,35 +61,8 @@
 //!   ([`STREAM`]), the sequence ([`SEQUENCE`], when it has one) and what
 //!   became of it ([`OUTCOME`]: `held`, handed again after its retry delay,
 //!   and `passed`, its position past it, not handed again, at warn (its
-//!   failure dead-lettered, or a policy's output owed in
-//!   the outbox, logged under [`RELAY`]); `dead_lettered`, dead-lettered with
+//!   failure dead-lettered); `dead_lettered`, dead-lettered with
 //!   its stream held, at error).
-//!
-//! - a relayed step's own failure (not the store's, nor an upcaster
-//!   unreached, which are answered): a start and the host's
-//!   resend relay what a policy left owed in the outbox, and a step's own failure is answered `Ok`,
-//!   dead-lettered or left owed again. At warn under [`RELAY`], naming the
-//!   owner ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its
-//!   code and args ([`ERROR`]).
-//!
-//! - an outbox entry whose bytes do not decode, cleared unsent, with no
-//!   dead letter: at error under [`RELAY`], naming its owner
-//!   ([`COMPONENT`]), its trigger ([`STREAM`], [`SEQUENCE`]), its id
-//!   ([`ENTRY`]), and why: its code ([`REASON`]) and its code and args
-//!   ([`ERROR`]).
-//!
-//! - an output left owed in the outbox (never dead-lettered): a policy's
-//!   output whose step failed past the kernel's
-//!   retries and is held to send again (a fact not recorded, a failure
-//!   the kernel would run again), or one owed behind an earlier owed
-//!   output to the same target, unsent. It holds only its target: its
-//!   owner's later outputs to that target wait behind it, its source
-//!   stream and its other targets go on. It is resent at its owner's next
-//!   step, first, when its handler is started, and at each
-//!   resend its host drives on its own clock. At warn under
-//!   [`RELAY`], naming the owner ([`COMPONENT`]), the target ([`STREAM`])
-//!   and, for a failed one, its code ([`REASON`]) and its code and args
-//!   ([`ERROR`]).
 //!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
@@ -135,8 +108,6 @@ pub const PUBLISH: &str = "angzarr_embedded::publish";
 pub const STORE: &str = "angzarr_embedded::store";
 /// The target of what an event handler tells of an event that failed.
 pub const BUS: &str = "angzarr_embedded::bus";
-/// The target of a relayed owed step's own failure.
-pub const RELAY: &str = "angzarr_embedded::relay";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The event handler that tells of it, by name.
@@ -167,8 +138,6 @@ pub const SEQUENCE: &str = "sequence";
 pub const FACT_TYPE: &str = "fact_type";
 /// The field naming a fact's id.
 pub const FACT_ID: &str = "fact_id";
-/// The field naming an outbox entry's id.
-pub const ENTRY: &str = "entry";
 /// The field naming a child's output stream: `stdout` or `stderr`.
 pub const OUTPUT: &str = "output";
 /// The field naming why: the failure's code.
@@ -443,69 +412,6 @@ pub fn item_failed(failed: &Failed) {
         reason = %failed.cause.code(),
         error = %failed.cause,
         "an event failed at its handler",
-    );
-}
-
-/// A relayed step of `owner`'s owed output that failed, `failure`, at
-/// warn under [`RELAY`]: on its own, answered `Ok`, dead-lettered or left
-/// owed again; or, in the host's resend
-/// ([`crate::Kernel::resend_owed`]), whatever failed (the store's too),
-/// what it owes left owed.
-pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
-    tracing::warn!(
-        target: RELAY,
-        component = %owner,
-        reason = %failure.code(),
-        error = %failure,
-        "a relayed step of owed output failed",
-    );
-}
-
-/// An output of `owner`'s to `target` left owed in the outbox, until it is
-/// resent, at warn under [`RELAY`]: its step's `failure` (the kernel ran
-/// it to its retries and holds it to send again), or none for one owed
-/// behind an earlier output to the same target, unsent. It is not
-/// dead-lettered: it is resent at `owner`'s next step, before anything of
-/// that step's, when its handler is started, and at each resend the host drives
-/// ([`crate::Kernel::resend_owed`]).
-pub(crate) fn output_owed(owner: &str, target: &Cover, failure: Option<&dyn Diagnostic>) {
-    let target = cover_text(target);
-    match failure {
-        Some(failure) => tracing::warn!(
-            target: RELAY,
-            component = %owner,
-            stream = %target,
-            reason = %failure.code(),
-            error = %failure,
-            "an output owed until it is resent",
-        ),
-        None => tracing::warn!(
-            target: RELAY,
-            component = %owner,
-            stream = %target,
-            "an output owed behind an earlier owed output to its target",
-        ),
-    }
-}
-
-/// `owner`'s outbox `entry` read back as `undecodable`, at error under
-/// [`RELAY`], naming its trigger and its id. It is cleared, never sent,
-/// and leaves no dead letter: no message is left to send again.
-pub(crate) fn entry_undecodable(
-    owner: &str,
-    entry: &angzarr_ports::OutboxEntry,
-    undecodable: &dyn Diagnostic,
-) {
-    let trigger = &entry.trigger;
-    tracing::error!(
-        target: RELAY,
-        component = %owner,
-        stream = %trigger.stream.as_ref().map(cover_text).unwrap_or_default(),
-        sequence = trigger.sequence.unwrap_or_default().sequence,
-        entry = %entry.id,
-        reason = %undecodable.code(),
-        error = %undecodable,
-        "an outbox entry that does not decode, cleared unsent",
     );
 }
 

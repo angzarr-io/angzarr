@@ -10,8 +10,6 @@
 //!   appended first, a sequence no retry mends, or any [`StoreError`].
 //!   [`FaultyStore::fail_read`] fails one stream read
 //!   ([`FaultyStore::fail_read_with`], with the error given), and
-//!   [`FaultyStore::fail_clear`] one outbox clear ([`Outbox::clear`],
-//!   through [`EventStore::outbox`] or the store itself).
 //!   [`FaultyStore::fail_replay_record`] fails one replay record
 //!   ([`DeadLetterStore::record_replay`]).
 //! - **A medium that refuses** ([`FaultyStore::refuse_writes`]): every
@@ -33,7 +31,7 @@
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
 //! and lock wait among them), [`Purge`](crate::Purge),
 //! [`CommitNotify`], [`Watch`], [`ListStreams`],
-//! [`Processed`], [`Outbox`], [`DeadLetterStore`] and [`ReadStore`].
+//! [`Processed`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
 //! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
 //! [`Import`](crate::Import), [`Migrations`](crate::Migrations) or
@@ -49,8 +47,8 @@ use coded_diagnostic::code;
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, LetterId,
-    ListStreams, Outbox, OutboxEntry, Position, PositionStore, Processed, ReadStore, ReadUnit,
-    SnapshotStore, Watch, Write, Written,
+    ListStreams, Position, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, Watch,
+    Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{Cause, StoreError, Uuid};
@@ -175,9 +173,6 @@ struct Script<S> {
     attempts: u32,
     reads: u32,
     failing_reads: BTreeMap<u32, StoreError>,
-    /// Outbox clears made, and which fail.
-    clears: u32,
-    failing_clears: BTreeSet<u32>,
     /// Reads of the store's identity made, and which fail.
     identities: u32,
     failing_identities: BTreeSet<u32>,
@@ -209,8 +204,6 @@ impl<S> Default for Script<S> {
             attempts: 0,
             reads: 0,
             failing_reads: BTreeMap::new(),
-            clears: 0,
-            failing_clears: BTreeSet::new(),
             identities: 0,
             failing_identities: BTreeSet::new(),
             replay_records: 0,
@@ -230,16 +223,6 @@ impl<S> Default for Script<S> {
 pub struct FaultyStore<S> {
     inner: Arc<S>,
     script: Arc<Mutex<Script<S>>>,
-    /// The store underneath's outbox, as [`EventStore::outbox`] offers it
-    /// here: its clears failing as the script says.
-    outbox: FaultyOutbox<S>,
-}
-
-/// The outbox of a [`FaultyStore`]'s store underneath, its clears failing
-/// as [`FaultyStore::fail_clear`] says.
-struct FaultyOutbox<S> {
-    inner: Arc<S>,
-    script: Arc<Mutex<Script<S>>>,
 }
 
 impl<S: Default> Default for FaultyStore<S> {
@@ -253,10 +236,6 @@ impl<S> Clone for FaultyStore<S> {
         FaultyStore {
             inner: Arc::clone(&self.inner),
             script: Arc::clone(&self.script),
-            outbox: FaultyOutbox {
-                inner: Arc::clone(&self.inner),
-                script: Arc::clone(&self.script),
-            },
         }
     }
 }
@@ -264,15 +243,9 @@ impl<S> Clone for FaultyStore<S> {
 impl<S> FaultyStore<S> {
     /// `inner`, failing nothing yet.
     pub fn new(inner: S) -> FaultyStore<S> {
-        let inner = Arc::new(inner);
-        let script = Arc::new(Mutex::new(Script::default()));
         FaultyStore {
-            outbox: FaultyOutbox {
-                inner: Arc::clone(&inner),
-                script: Arc::clone(&script),
-            },
-            inner,
-            script,
+            inner: Arc::new(inner),
+            script: Arc::new(Mutex::new(Script::default())),
         }
     }
 
@@ -289,8 +262,8 @@ impl<S> FaultyStore<S> {
     }
 
     /// The medium refuses every write from now with `refusal` (a full disk,
-    /// say), or takes them again (`None`): a write, a purge, an outbox
-    /// clear and a test write ([`EventStore::probe`])
+    /// say), or takes them again (`None`): a write, a purge
+    /// and a test write ([`EventStore::probe`])
     /// each fail with it, landing nothing. The faults still due wait.
     pub fn refuse_writes(&self, refusal: Option<StoreError>) {
         self.script().refusing = refusal;
@@ -317,14 +290,6 @@ impl<S> FaultyStore<S> {
         let mut script = self.script();
         let at = script.reads + nth.max(1) - 1;
         script.failing_reads.insert(at, error);
-    }
-
-    /// The `nth` outbox clear from now (1: the next) fails, clearing
-    /// nothing: the store could not say.
-    pub fn fail_clear(&self, nth: u32) {
-        let mut script = self.script();
-        let at = script.clears + nth.max(1) - 1;
-        script.failing_clears.insert(at);
     }
 
     /// The `nth` read of the store's identity from now (1: the next)
@@ -503,27 +468,6 @@ fn locked<S>(script: &Mutex<Script<S>>) -> MutexGuard<'_, Script<S>> {
     script.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One outbox clear, counted: `clear`, the store underneath's, run unless
-/// the script fails this one, which clears nothing.
-async fn scripted_clear<S, F>(script: &Mutex<Script<S>>, clear: F) -> Result<u64, StoreError>
-where
-    F: Future<Output = Result<u64, StoreError>>,
-{
-    let fails = {
-        let mut script = locked(script);
-        if let Some(refusal) = &script.refusing {
-            return Err(refusal.clone());
-        }
-        let made = script.clears;
-        script.clears += 1;
-        script.failing_clears.remove(&made)
-    };
-    if fails {
-        return Err(unavailable());
-    }
-    clear.await
-}
-
 /// The store could not say: a test's injected failure.
 fn unavailable() -> StoreError {
     StoreError::transient(Cause::new(INJECTED, []))
@@ -638,15 +582,6 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         self.inner.covers(aggregate).await
     }
 
-    /// The outbox underneath's, where the store underneath keeps one: its
-    /// entries fail as the store's writes do, its clears as
-    /// [`FaultyStore::fail_clear`] says.
-    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
-        self.inner
-            .outbox()
-            .map(|_| &self.outbox as &dyn crate::DynOutbox)
-    }
-
     /// The letter reads underneath's, where the store underneath keeps
     /// letters: read as it reads them, never faulted.
     fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
@@ -755,39 +690,6 @@ impl<S: ListStreams> ListStreams for FaultyStore<S> {
 impl<S: Processed> Processed for FaultyStore<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.inner.processed(handler).await
-    }
-}
-
-/// The relay's side, as the store underneath has it: entries are written,
-/// and fail, in a [`Write`]; a clear fails as [`FaultyStore::fail_clear`]
-/// says.
-impl<S: Outbox> Outbox for FaultyStore<S> {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        self.inner.pending(limit).await
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        scripted_clear(&self.script, self.inner.clear(owner, ids)).await
-    }
-}
-
-/// The outbox [`EventStore::outbox`] offers, the store underneath's: it is
-/// offered only where the store underneath offers one.
-impl<S: EventStore> Outbox for FaultyOutbox<S> {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        self.underneath().pending(limit).await
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        scripted_clear(&self.script, self.underneath().clear(owner, ids)).await
-    }
-}
-
-impl<S: EventStore> FaultyOutbox<S> {
-    /// The store underneath's outbox, which [`EventStore::outbox`] offers
-    /// this one in front of.
-    fn underneath(&self) -> &dyn crate::DynOutbox {
-        (self.inner.outbox()).expect("offered only where the store underneath keeps an outbox")
     }
 }
 

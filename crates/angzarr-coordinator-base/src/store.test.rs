@@ -122,18 +122,6 @@ fn race_rows() -> Vec<Row> {
                 ("actual", "2"),
             ],
         ),
-        row(
-            StoreError::NotPending {
-                owner: "a".into(),
-                id: angzarr_ports::Uuid::from_bytes([3; 16]),
-            },
-            "angzarr-ports-store-not-pending",
-            Code::Aborted,
-            [
-                ("owner", "a"),
-                ("id", "03030303-0303-0303-0303-030303030303"),
-            ],
-        ),
     ]
 }
 
@@ -142,10 +130,10 @@ fn stream_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
     vec![
         row(
-            StoreError::foreign_row("a", "outbox", "b"),
+            StoreError::foreign_row("a", "dead-letter", "b"),
             "angzarr-ports-store-foreign-row",
             Code::Internal,
-            [("owner", "a"), ("row", "outbox"), ("of", "b")],
+            [("owner", "a"), ("row", "dead-letter"), ("of", "b")],
         ),
         row(
             StoreError::discontinuous(cover(), 2, 3),
@@ -335,13 +323,10 @@ fn migration_rows() -> Vec<Row> {
             [("wire", "9")],
         ),
         row(
-            StoreError::WireLegacyTransient {
-                outbox: 2,
-                dead_letters: 1,
-            },
+            StoreError::WireLegacyTransient { dead_letters: 1 },
             "angzarr-ports-store-wire-legacy-transient",
             Code::FailedPrecondition,
-            [("outbox", "2"), ("dead_letters", "1")],
+            [("dead_letters", "1")],
         ),
     ]
 }

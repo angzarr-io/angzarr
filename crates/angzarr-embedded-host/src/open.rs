@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Outbox, Pending, Settings,
-    Spawn, Store, WriteWatches,
+    Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Pending, Settings, Spawn,
+    Store, WriteWatches,
 };
 use tokio::sync::OnceCell;
 
@@ -75,12 +75,9 @@ impl Opening {
     ///   `None`) never ticks: nothing of it can wedge;
     /// - the tests of its medium while it refuses writes
     ///   ([`wedged::recovering`]).
-    ///
-    /// And the resend of owed outputs, told by the kernel's memory
-    /// ([`crate::owed`]).
     pub(crate) fn open<S>(&self, name: &str, kernel: Kernel, store: S) -> Open<S>
     where
-        S: Store + Outbox + CommitNotify + Send + Sync + 'static,
+        S: Store + CommitNotify + Send + Sync + 'static,
     {
         let time = || Arc::clone(self.settings.time());
         let watch = self.watches.watch_of(name);
@@ -91,7 +88,6 @@ impl Opening {
         let observed = Observed::new(store, self.conditions.clone()).watched(watch);
         let store = Arc::new(observed);
         let recovering = wedged::recovering(Arc::clone(&store), time(), self.backoff, &*self.spawn);
-        crate::owed::resend_on(self, name, &kernel, &store);
         let spawn = OffWorker {
             spawn: Arc::clone(&self.spawn),
             may_block: self.may_block,

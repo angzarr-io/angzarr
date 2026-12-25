@@ -105,7 +105,6 @@ async fn started<S>(
 ) -> App<Arc<S>>
 where
     S: angzarr_embedded::Store
-        + angzarr_embedded::Outbox
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams
         + angzarr_embedded::ReadStore

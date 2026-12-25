@@ -6,8 +6,7 @@
 //!   it takes, with no letter; any other, an input that does not decode
 //!   among them, is dead-lettered and follows the failure setting
 //!   ([`OnHandlerFailure`](crate::OnHandlerFailure)).
-//! - **A call**: an operator's replay of a letter, or a relay of owed
-//!   outputs. A failure that may pass is dead-lettered once its retries are
+//! - **A call**: an operator's replay of a letter. A failure that may pass is dead-lettered once its retries are
 //!   spent, for nothing hands the event again; an input that does not decode
 //!   is passed.
 

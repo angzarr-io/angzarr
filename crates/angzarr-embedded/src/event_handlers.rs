@@ -26,8 +26,7 @@ use angzarr_bus::event_hub::{
 };
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, MaybeSend, MaybeSync, Opaque, Outbox, Spawn, Store,
-    StoreError, Time,
+    Backoff, BoxFuture, CommitNotify, MaybeSend, MaybeSync, Opaque, Spawn, Store, StoreError, Time,
 };
 use angzarr_proto::v1::Cover;
 use angzarr_router::error::CodedError;
@@ -65,10 +64,6 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
 
-    /// What it left owed in the outbox before this run, sent
-    /// ([`EventHandler::send_owed`]).
-    fn send_owed(&self) -> BoxFuture<'_, ()>;
-
     /// Its halt gauged as the marks have it.
     fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>>;
 
@@ -82,12 +77,12 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 pub(crate) type Marking = BoxFuture<'static, Vec<Unhandled>>;
 
 /// A handler, and its hub until it is stopped.
-struct Running<S: Store + Outbox + 'static> {
+struct Running<S: Store + 'static> {
     handler: Arc<EventHandler<S>>,
     hub: Mutex<Option<Hub<EventHandler<S>>>>,
 }
 
-impl<S: Store + Outbox + 'static> Running<S> {
+impl<S: Store + 'static> Running<S> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
     fn hub<T>(&self, asked: impl FnOnce(&Hub<EventHandler<S>>) -> T, stopped: T) -> T {
@@ -101,7 +96,7 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
     Box::pin(std::future::ready(value))
 }
 
-impl<S: Store + Outbox + 'static> Runs for Running<S> {
+impl<S: Store + 'static> Runs for Running<S> {
     fn call(
         &self,
         stream: &StreamKey,
@@ -123,14 +118,6 @@ impl<S: Store + Outbox + 'static> Runs for Running<S> {
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
         self.hub(|hub| Box::pin(hub.quiet()), now(0))
-    }
-
-    fn send_owed(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {
-            // What could not be sent stays owed, and is sent again on the
-            // host's clock (`crate::failures`).
-            let _owed = self.handler.send_owed().await;
-        })
     }
 
     fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>> {
@@ -297,7 +284,7 @@ impl EventHandlers {
     /// application's events would hear of none.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + Outbox + CommitNotify + 'static,
+        S: Store + CommitNotify + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
         EventHandlers::timed(kernel, store, (on, time))
@@ -311,7 +298,7 @@ impl EventHandlers {
         (on, time): (&OnTasks<'_>, Arc<dyn Time>),
     ) -> EventHandlers
     where
-        S: Store + Outbox + CommitNotify + 'static,
+        S: Store + CommitNotify + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
         let codec = kernel.registry().shared_decoder();
@@ -356,14 +343,6 @@ impl EventHandlers {
             runs.take_up().await?;
         }
         Ok(())
-    }
-
-    /// Send what each handler left owed in the outbox before this run
-    /// ([`EventHandler::send_owed`]): once, at the start.
-    pub async fn send_owed(&self) {
-        for (_, runs) in &self.running {
-            runs.send_owed().await;
-        }
     }
 
     /// Wait until no handler owes anything: every event is handled, and every

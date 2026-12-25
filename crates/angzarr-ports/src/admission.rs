@@ -2,11 +2,10 @@
 //! so a write wrong in two ways is refused alike by each. In this order:
 //!
 //! 1. its rows are its owner's ([`Write::foreign_row`]);
-//! 2. each entry it claims is pending;
-//! 3. its events run on from their stream's head;
-//! 4. each mark replaces the position it expects;
-//! 5. its reactor's state replaces the version it expects;
-//! 6. its letters are each about a stream.
+//! 2. its events run on from their stream's head;
+//! 3. each mark replaces the position it expects;
+//! 4. its reactor's state replaces the version it expects;
+//! 5. its letters are each about a stream.
 //!
 //! A mark and a reactor's state are the owner's records and only refer to a
 //! stream, which another store may hold: neither is judged against the
@@ -19,12 +18,11 @@
 //! which costs less than a fact fetched for nothing.
 //!
 //! Two stages, because a store lands the first's rows before the second
-//! moves a position: [`lands`] (1 to 3), then [`Landing::moves`] (4 to 6),
+//! moves a position: [`lands`] (1 and 2), then [`Landing::moves`] (3 to 5),
 //! which only an admitted [`Landing`] has. A store may fetch a fact by
-//! doing what it asks about (clearing the entry, moving the position), as
+//! doing what it asks about (moving the position), as
 //! long as a refusal undoes it.
 
-use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{EventPage, Sequence};
 
 use crate::error::StoreError;
@@ -35,9 +33,6 @@ use crate::stream::StreamRef;
 /// goes in.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Need<'a> {
-    /// Whether this outbox entry is pending as the write's owner's: next in
-    /// [`Facts::pending`].
-    Pending(Uuid),
     /// This stream's head: [`Facts::length`].
     Length(StreamRef<'a>),
     /// Where the owner is on this mark's stream, the marks before it in the
@@ -51,7 +46,6 @@ pub enum Need<'a> {
 /// What a store has fetched for one write, as the rule asked for it.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Facts {
-    pub pending: Vec<bool>,
     pub length: Option<u64>,
     pub positions: Vec<u64>,
     pub state_version: Option<u64>,
@@ -78,10 +72,9 @@ pub struct Landing<'a> {
     write: Write<'a>,
 }
 
-/// Judge `write`'s rows, claims and events.
+/// Judge `write`'s rows and events.
 pub fn lands<'a>(write: &Write<'a>, facts: &Facts) -> Result<Landing<'a>, Halt<'a>> {
     write.foreign_row()?;
-    claims(write, facts)?;
     if let Some(events) = write.events {
         appends(events, facts)?;
     }
@@ -125,21 +118,6 @@ impl<'a> Landing<'a> {
 /// `fact`, or the need of it.
 fn known<'a, T>(fact: Option<T>, need: Need<'a>) -> Result<T, Halt<'a>> {
     fact.ok_or(Halt::Needs(need))
-}
-
-/// Each entry `write` claims is pending, one claimed before in it no longer.
-fn claims<'a>(write: &Write<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
-    for (at, id) in write.claimed.iter().enumerate() {
-        let pending = !write.claimed[..at].contains(id)
-            && known(facts.pending.get(at).copied(), Need::Pending(*id))?;
-        if !pending {
-            return Err(Halt::Refused(StoreError::NotPending {
-                owner: write.owner.into(),
-                id: *id,
-            }));
-        }
-    }
-    Ok(())
 }
 
 /// `events` run on from where their stream is.

@@ -86,7 +86,6 @@ pub mod error;
 pub mod host;
 mod open;
 pub mod output;
-mod owed;
 pub mod probe;
 mod readiness;
 pub mod remote;

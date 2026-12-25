@@ -341,8 +341,6 @@ pub(crate) fn inline_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Pro
 
 // ------------------------------------------------- keep-first (decision 14.162)
 
-// ------------------------------------------- an outbox entry that does not decode
-
 /// The scenario's registry: the world's, with every projector and policy
 /// the App runs.
 fn on_app(w: &Coordinator) -> angzarr_embedded::Registry {

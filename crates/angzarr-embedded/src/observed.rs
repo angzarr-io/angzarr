@@ -40,24 +40,23 @@
 //!
 //! The ports beside the base ones pass through, observed as the base ports
 //! are, so their writes and reads set and clear the conditions as
-//! a call's do: the relay's side of the outbox ([`Outbox`]: `pending` a
-//! read, `clear` a write), a one-moment read ([`ReadStore::begin_read`]
+//! a call's do: a one-moment read ([`ReadStore::begin_read`]
 //! and every read made in the unit it begins, [`ObservedReads`]), and the
 //! change token ([`Watch`]), each a read; the commit push ([`CommitNotify`]) passes through as it is. Each
 //! is where the store underneath has it, a shared store (an `Arc`, as
 //! handlers hold it) included: angzarr-ports' `Arc<T>` forwards them.
 //!
-//! The outbox, the letter reads and the runtime state a store hands out
-//! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner
+//! The letter reads and the runtime state a store hands out
+//! (`EventStore::letter_reads`, `runtime_store`) are the inner
 //! store's, unobserved.
 
 use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    ChangeToken, CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, Outbox,
-    OutboxEntry, Position, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice,
-    SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
+    ChangeToken, CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, Position,
+    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice, SnapshotStore, StoreError,
+    StreamRef, Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -200,12 +199,11 @@ fn contended(error: &StoreError) -> bool {
 
 /// What `write` says of the medium once it lands: [`Landed::Work`] where it
 /// holds what no store can land without changing a row. The rest may
-/// change nothing: an entry cleared or a letter removed that was not
-/// there, a letter kept already.
+/// change nothing: a letter removed that was not there, a letter kept
+/// already.
 fn work(write: &Write<'_>) -> Landed {
     let changes = write.events.is_some_and(|events| !events.pages.is_empty())
         || write.marks.iter().any(|mark| mark.next != mark.expected)
-        || !write.claimed.is_empty()
         || write.reactor_state.is_some();
     match changes {
         true => Landed::Work,
@@ -251,10 +249,6 @@ impl<S: EventStore> EventStore for Observed<S> {
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.answered(self.store.covers(aggregate).await)
-    }
-
-    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
-        self.store.outbox()
     }
 
     fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
@@ -312,21 +306,6 @@ impl<S: ListStreams> ListStreams for Observed<S> {
 impl<S: Processed> Processed for Observed<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.answered(self.store.processed(handler).await)
-    }
-}
-
-impl<S: Outbox> Outbox for Observed<S> {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        self.answered(self.store.pending(limit).await)
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let cleared = self.store.clear(owner, ids).await;
-        let landed = match cleared {
-            Ok(0) => Landed::Nothing,
-            _ => Landed::Work,
-        };
-        self.landed(cleared, landed)
     }
 }
 

@@ -35,8 +35,8 @@ use angzarr_embedded::v1::{
     PolicyDescriptor, ProjectorDescriptor, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    ids, Answer, Any, Handled, Outbox, PositionKey, PositionStore, Registry, Sampled, StreamRef,
-    Time, Timestamp,
+    ids, Answer, Any, Handled, PositionKey, PositionStore, Registry, Sampled, StreamRef, Time,
+    Timestamp,
 };
 use angzarr_embedded_host::App;
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -450,12 +450,6 @@ async fn position(app: &App<Arc<SqliteStore>>, handler: &str) -> u64 {
         .expect("read")
 }
 
-/// Every outbox entry not yet cleared.
-async fn pending(app: &App<Arc<SqliteStore>>) -> usize {
-    let pending = Outbox::pending(app.store(), usize::MAX).await;
-    pending.expect("the outbox is read").len()
-}
-
 /// The id `component` derives for its first output to the table's event
 /// at `sequence`.
 fn derived(component: &str, sequence: u64) -> Uuid {
@@ -550,11 +544,11 @@ async fn one_command_through_both_processes_is_applied_once() {
 
 /// Why: the same policy runs in both processes, and each may react to one
 /// event. A commits a Seated, its policy reacts and stops before its write;
-/// B, caught up, serves the event whole (reacts, writes its output to the
-/// outbox with the position, relays it, clears it). A's write, conditional
-/// on the position it read, finds it moved past the event: the step is done,
-/// nothing of A's lands in the outbox to be relayed twice. The failure mode:
-/// two SitDowns, a position moved back, or an entry left owed.
+/// B, caught up, serves the event whole (reacts, sends its output, moves the
+/// position). A then sends the same output under the same id, a duplicate,
+/// and its position write, conditional
+/// on the position it read, finds it moved past the event: the step is done.
+/// The failure mode: two SitDowns, or a position moved back.
 #[tokio::test]
 async fn a_policy_in_two_processes_lands_its_command_once_when_one_loses_the_write() {
     let dir = shared_file();
@@ -572,20 +566,16 @@ async fn a_policy_in_two_processes_lands_its_command_once_when_one_loses_the_wri
     let player = pages(&a, &cover("player")).await;
     assert_eq!(causes(&player), [derived(POLICY, 0)], "landed once");
     assert_eq!(position(&a, POLICY).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
 }
 
-/// Why: a policy's outputs wait in the outbox between its write and their
-/// relay, and the outbox has no claim: a second process that starts relays
-/// what it finds pending. A writes its SitDown to the outbox with its
-/// position and stops inside the player's handler; B starts, relays A's
-/// pending entry (the player sat down) and clears it. A's append to the
-/// player then loses the race, its re-run finds the command's id on the
+/// Why: nothing says that a process is sending a policy's output, so a second
+/// one sends it too. A sends its SitDown and stops inside the player's
+/// handler; B, caught up, sends its own (the player sat down). A's append to
+/// the player then loses the race, its re-run finds the command's id on the
 /// stream (the id derived from the trigger, the same in both): a duplicate.
-/// The failure mode: the command applied twice, or the entry left owed or
-/// failed.
+/// The failure mode: the command applied twice, or the event held.
 #[tokio::test]
-async fn a_pending_outbox_entry_relayed_by_both_processes_lands_once() {
+async fn a_message_both_processes_send_lands_once() {
     let dir = shared_file();
     let (gate, held) = Gate::armed();
     let (player_a, player_b) = (OneEvent::player().gated(gate), OneEvent::player());
@@ -593,18 +583,15 @@ async fn a_pending_outbox_entry_relayed_by_both_processes_lands_once() {
     let a = process(&dir, seating_a.beside(&player_a)).await;
 
     seat(&a, 1).await;
-    let _b = held
-        .while_held(process(&dir, seating_b.beside(&player_b)))
-        .await;
+    let b = process(&dir, seating_b.beside(&player_b)).await;
+    held.while_held(caught_up(&b, POLICY)).await;
     a.quiet().await;
-    assert_eq!(seating_b.reacted.load(Ordering::SeqCst), 0, "relayed only");
-    assert_eq!(player_b.calls().len(), 1, "B relayed A's entry");
+    assert_eq!(player_b.calls().len(), 1, "B sent its own");
     assert_eq!(player_a.calls().len(), 1, "A's re-run found it applied");
 
     let player = pages(&a, &cover("player")).await;
     assert_eq!(causes(&player), [derived(POLICY, 0)], "landed once");
     assert_eq!(position(&a, POLICY).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
 }
 
 // -------------------------------------------------------- c. projectors
