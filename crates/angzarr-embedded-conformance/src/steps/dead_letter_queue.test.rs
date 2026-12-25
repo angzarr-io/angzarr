@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_ports::tombstone;
+use angzarr_embedded::angzarr_router::error::AngzarrReason;
 use angzarr_embedded::v1::dead_letter_failure::Why;
 use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, DeadLetterFailure, EventPage};
 use angzarr_embedded::{list_dead_letters, CodedError, Letter};
@@ -22,10 +22,12 @@ use angzarr_proto_transport_distributed::v1::{ListDeadLettersRequest, ReplayedDe
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::Yielding;
-use crate::tests::policies::quoted;
+use crate::tests::deletes::deletes;
+use crate::tests::handler_deletes::delete_on;
+use crate::tests::policies::{quoted, reacts, Header};
 use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{inline_named, run_inline};
-use crate::tests::world::Coordinator;
+use crate::tests::world::{root, Coordinator, Remote};
 
 /// What the operator asked of the dead letters, and was answered.
 #[derive(Default)]
@@ -127,7 +129,7 @@ async fn lists(w: &mut Coordinator, mut request: ListDeadLettersRequest) {
 }
 
 /// The letters `which` names, put back, and all that leads to.
-async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
+pub(crate) async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
     w.begin();
     w.dlq.before = w.letters();
     w.dlq.alerted = w.alerts().len();
@@ -230,24 +232,35 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
+        r#"^the policy "(\w+)" sent, for the (\w+) event at sequence (\d+) of order "([\w-]+)", a delete of "inventory" "([\w-]+)", whose process cannot delete$"#,
+        |w, c| {
+            Box::pin(async move {
+                let stock = w.cover("inventory", c.text(4));
+                let header = Header {
+                    name: c.arg(0),
+                    input: "order".to_string(),
+                    output: "inventory".to_string(),
+                };
+                reacts(w, &header, delete_on(c.text(1), &stock));
+                let cannot = angzarr_embedded::spec_coded(AngzarrReason::PurgeNotEnabled, []);
+                let remote = Remote::rejecting(root(c.text(4)), cannot);
+                w.remotes.insert("inventory".to_string(), remote);
+                let order = w.cover("order", c.text(3));
+                let before = c.arg::<usize>(2) - w.pages(&order).len();
+                w.write(&order, &vec!["OrderNoteAdded"; before]);
+                w.record(&order, c.text(1), None).await;
+            })
+        },
+    ),
+    given(
         r#"^the policy "(\w+)" failed on the delete of order "([\w-]+)", at sequence (\d+)$"#,
         |w, c| {
             Box::pin(async move {
                 let cover = w.cover("order", c.text(1));
                 let script = w.policy(c.text(0), "order", "inventory");
                 locked(&script).fails = Some(internal("STOCK_UNKNOWN"));
-                // What a purge leaves of a stream of three events.
-                w.write(&cover, &["OrderPlaced"; 3]);
-                w.hears_of(&[]).await;
-                angzarr_embedded::testing::block_on_ready(angzarr_embedded::testing::mark(
-                    &w.store,
-                    c.text(0),
-                    crate::tests::world::sref(&cover),
-                    3,
-                ))
-                .expect("it handled them");
-                w.append_pages(&cover, &[tombstone::page(c.arg(2), Default::default())]);
-                w.hears_of(&[cover]).await;
+                w.write(&cover, &vec!["OrderPlaced"; c.arg(2)]);
+                deletes(w, &cover).await;
             })
         },
     ),
@@ -448,11 +461,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^one dead letter of "(\w+)" holds that (?:event|delete) as it was recorded, with order "([\w-]+)" and sequence (\d+)$"#,
+        r#"^one dead letter of "(\w+)" holds that (?:event as it was recorded|delete as it was recorded|\w+ event), with order "([\w-]+)" and sequence (\d+)$"#,
         |w, c| {
             let cover = w.cover("order", c.text(1));
-            let at: usize = c.arg(2);
-            let recorded: Vec<EventPage> = vec![w.pages(&cover)[at].clone()];
+            let of_it = |page: &EventPage| page.plain_sequence() == c.arg::<u64>(2);
+            let recorded: Vec<EventPage> = w.pages(&cover).into_iter().filter(of_it).collect();
+            assert_eq!(recorded.len(), 1);
             let held: Vec<_> = (w.dlq.listed().into_iter())
                 .filter(|one| one.handler == c.text(0))
                 .filter_map(|one| one.rejected_events.as_ref())

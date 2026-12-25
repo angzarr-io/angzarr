@@ -2,7 +2,10 @@
 //! a source event with, and the source events recorded for them to react
 //! to.
 
+use angzarr_embedded::v1::Sequence;
+
 use crate::tests::bind::{done, given, when, Binding, Captures as _};
+use crate::tests::handler_deletes::delete_on;
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::world::{Coordinator, Remote};
 
@@ -50,6 +53,7 @@ pub(crate) fn reaction(on: &str, aggregate: &str, command: &str, root: Root) -> 
         covering: None,
         expecting: None,
         holding: Vec::new(),
+        deleting: None,
     }
 }
 
@@ -139,15 +143,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the sends of a policy "(\w+)" lists the "inventory" command (\w+) and fact (\w+), and the "order" command and fact (\w+) and (\w+)$"#,
+        r#"^the sends of a (?:policy|(reactor)) "(\w+)"(?:, which finds the effect already done,|, which (declares that it sends deletes))? lists the "inventory" command (\w+) and fact (\w+), and the "order" command and fact (\w+) and (\w+)$"#,
         |w, c| {
-            let script = w.policy(c.text(0), "order", "inventory");
+            let script = w.policy(c.text(1), "order", "inventory");
+            let def = w.policies.last_mut().expect("just added");
+            def.reactor = !c.text(0).is_empty();
             let of = |aggregate: &str, name: &str| (aggregate.to_string(), name.to_string());
             let mut script = locked(&script);
-            script.sends = Some(vec![c.arg(1), c.arg(2)]);
-            script.also_sends = vec![of("order", c.text(3)), of("order", c.text(4))];
+            script.done = !c.text(0).is_empty();
+            script.sends_deletes = !c.text(2).is_empty();
+            script.sends = Some(vec![c.arg(3), c.arg(4)]);
+            script.also_sends = vec![of("order", c.text(5)), of("order", c.text(6))];
             drop(script);
-            w.business("order").declare_fact(c.text(4));
+            w.business("order").declare_fact(c.text(6));
             done()
         },
     ),
@@ -176,7 +184,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     command: "ReleaseStock".to_string(),
                     ..sound.clone()
                 },
-                other => panic!("no such fault: {other}"),
+                "InvoiceIssued fact, which its sends does not list" => Reaction {
+                    command: "InvoiceIssued".to_string(),
+                    arm: Arm::Fact,
+                    ..sound.clone()
+                },
+                other => faulty_delete(w, c.text(0), other),
             };
             reacts(w, &header, sound);
             reacts(w, &header, faulty);
@@ -193,6 +206,26 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
+
+/// The delete that `fault` words, answered to `event`.
+fn faulty_delete(w: &Coordinator, event: &str, fault: &str) -> Reaction {
+    let mut delete = delete_on(event, &w.cover("order", "order-2"));
+    let request = delete.deleting.as_mut().expect("a delete");
+    match fault {
+        "delete of order \"order-2\", without declaring that it sends deletes" => {}
+        "delete whose request names order \"order-2\", addressed to order \"order-3\"" => {
+            delete.root = Root::Named("order-3".to_string());
+        }
+        "delete of order \"order-2\" that states an expected sequence" => {
+            request.expected_sequence = Some(Sequence::at(0));
+        }
+        "delete of order \"order-2\" that names \"OrderSummary\" to be waited for" => {
+            request.handlers = vec!["OrderSummary".to_string()];
+        }
+        other => panic!("no such fault: {other}"),
+    }
+    delete
+}
 
 fn policy(w: &mut Coordinator, header: Header) {
     w.policy(&header.name, &header.input, &header.output);

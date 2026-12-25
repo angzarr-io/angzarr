@@ -9,7 +9,7 @@
 //! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
 use std::future::Future as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
@@ -316,13 +316,28 @@ pub(crate) struct Yielding {
     store: MemoryStore,
     /// Its records of the handlers' dead letters cannot be reached.
     pub(crate) away: bool,
+    /// The streams it took a write to, or a purge of, in order.
+    pub(crate) written: Arc<Mutex<Vec<Cover>>>,
 }
 
 impl Yielding {
+    /// `result`, `stream` kept as written where it is a success.
+    fn keep<T>(
+        &self,
+        stream: Option<Cover>,
+        result: Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if result.is_ok() {
+            self.written.lock().unwrap().extend(stream);
+        }
+        result
+    }
+
     pub(crate) fn over(store: &MemoryStore) -> Yielding {
         Yielding {
             store: store.clone(),
             away: false,
+            written: Arc::default(),
         }
     }
 }
@@ -352,14 +367,16 @@ impl Purge for Yielding {
         meta: &EventMeta,
     ) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
-        self.store.purge(stream, expected, meta).await
+        let purged = self.store.purge(stream, expected, meta).await;
+        self.keep(Some(stream.to_cover()), purged)
     }
 }
 
 impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.store.write(write).await
+        let stream = write.events.as_ref().map(|events| events.stream.to_cover());
+        self.keep(stream, self.store.write(write).await)
     }
 
     async fn read(
@@ -401,7 +418,8 @@ impl EventStore for Yielding {
         hook: &dyn WriteLockHook,
     ) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.store.write_hooked(write, hook).await
+        let stream = write.events.as_ref().map(|events| events.stream.to_cover());
+        self.keep(stream, self.store.write_hooked(write, hook).await)
     }
 
     fn runtime_store(&self) -> Option<&dyn DynRuntimeStore> {
@@ -572,7 +590,7 @@ async fn left_in_the_middle(
     handlers.shutdown(std::time::Duration::ZERO).await;
 }
 
-async fn asks_stream(w: &mut Coordinator, name: String, order: String) {
+pub(crate) async fn asks_stream(w: &mut Coordinator, name: String, order: String) {
     let cover = stream(w, "order", &order);
     asks_catch_up(w, &name, CatchUp::Stream(cover)).await;
 }

@@ -34,6 +34,8 @@ mod world;
 mod admission;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
+#[path = "steps/asked_deletes.test.rs"]
+pub(crate) mod asked_deletes;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]
@@ -42,8 +44,10 @@ mod conflict;
 pub(crate) mod dead_letter_queue;
 #[path = "steps/dead_letters.test.rs"]
 mod dead_letters;
+#[path = "steps/deleted_streams.test.rs"]
+mod deleted_streams;
 #[path = "steps/deletes.test.rs"]
-mod deletes;
+pub(crate) mod deletes;
 #[path = "steps/deliveries.test.rs"]
 mod deliveries;
 #[path = "steps/delivery_configurations.test.rs"]
@@ -52,6 +56,8 @@ pub(crate) mod delivery_configurations;
 pub(crate) mod expecting;
 #[path = "steps/facts.test.rs"]
 mod facts;
+#[path = "steps/handler_deletes.test.rs"]
+pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]
 pub(crate) mod handler_failure;
 #[path = "steps/history.test.rs"]
@@ -138,7 +144,10 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         conflict::STEPS,
         dead_letter_queue::STEPS,
         dead_letters::STEPS,
+        asked_deletes::STEPS,
+        deleted_streams::STEPS,
         deletes::STEPS,
+        handler_deletes::STEPS,
         deliveries::STEPS,
         delivery_configurations::STEPS,
         nothing_written::STEPS,

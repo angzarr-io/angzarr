@@ -108,11 +108,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^"player" "([\w-]+)" still holds no event, only the mark that it was deleted$"#,
         |w, c| {
-            let left = w.pages(&w.cover("player", c.text(0)));
-            assert!(
-                matches!(&left[..], [mark] if tombstone::is(mark)),
-                "{left:?}"
-            );
+            assert!(is_gone(w, &w.cover("player", c.text(0))));
             done()
         },
     ),
@@ -177,9 +173,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
 ];
 
+/// Whether only the mark that it was deleted is left of `stream`.
+pub(crate) fn is_gone(w: &Coordinator, stream: &Cover) -> bool {
+    matches!(&w.pages(stream)[..], [mark] if tombstone::is(mark))
+}
+
 /// `stream` deleted, by the application's own call.
-async fn deletes(w: &mut Coordinator, stream: &Cover) {
-    let head = w.pages(stream).len() as u64;
+pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
+    let last = w.pages(stream).pop();
+    let head = last.map_or(0, |last| last.plain_sequence() + 1);
     let registry = std::sync::Arc::new(w.registry());
     let sampled = w.next_sample();
     let (kernel, store) = (w.kernel(&registry), w.store.clone());

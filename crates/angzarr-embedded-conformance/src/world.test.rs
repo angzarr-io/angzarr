@@ -27,7 +27,7 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, DeleteStreamRequest,
     EventMeta, EventPage, FactOrigin, FactPage, PolicyDescriptor, ProjectorDescriptor,
-    ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
+    ReactorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Answer, Any, DeadLetterStore, EventStore, Failure, Input, Kernel, Letter, OnRetryable,
@@ -36,7 +36,7 @@ use angzarr_embedded::{
 
 use crate::tests::answer::Answered;
 use crate::tests::business::{Business, Process};
-use crate::tests::policy::{Policy, Script};
+use crate::tests::policy::{Policy, Script, DELETE};
 use crate::tests::upcasting::Sidecar;
 
 /// An aggregate as its descriptor registers it, and the business process
@@ -189,6 +189,10 @@ pub(crate) struct Coordinator {
     /// The message a scenario speaks of (concurrency.feature,
     /// fact_flow.feature).
     pub(crate) said: Box<crate::tests::messages::Said>,
+    /// The streams written to because of a customer's event, in order.
+    pub(crate) written: Vec<Cover>,
+    /// What the last request to delete a stream was answered.
+    pub(crate) deleted: Option<Result<DeleteStreamResponse, CodedError>>,
     /// expecting.test.rs's reactor.
     pub(crate) desk: Option<crate::tests::expecting::Desk>,
 }
@@ -240,6 +244,11 @@ impl Remote {
     /// Every input it accepted, in order.
     pub(crate) fn taken(&self) -> Vec<Input> {
         crate::tests::policy::locked(&self.taken).clone()
+    }
+
+    /// Every delete asked of it, in order.
+    pub(crate) fn deletes(&self) -> Vec<DeleteStreamRequest> {
+        crate::tests::policy::locked(&self.deletes).clone()
     }
 
     /// `input` kept, and accepted, or rejected as its root is, or refused as
@@ -342,6 +351,8 @@ pub(crate) struct PolicyDef {
     /// "translating from".
     pub(crate) inputs: Vec<String>,
     pub(crate) output: String,
+    /// A reactor's, whose effect is what the script answers.
+    pub(crate) reactor: bool,
     pub(crate) script: Arc<Mutex<Script>>,
 }
 
@@ -472,6 +483,8 @@ impl Coordinator {
             reactors: Default::default(),
             ingesters: Default::default(),
             said: Default::default(),
+            written: Vec::new(),
+            deleted: None,
             desk: None,
         }
     }
@@ -501,6 +514,7 @@ impl Coordinator {
             name: name.to_string(),
             inputs: inputs.iter().map(|input| input.to_string()).collect(),
             output: output.to_string(),
+            reactor: false,
             script: Arc::clone(&script),
         });
         script
@@ -793,7 +807,8 @@ impl Coordinator {
         for def in &self.policies {
             let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
             if let Some(aggregate) = self.aggregates.get(&def.output) {
-                for sent in &sends {
+                let messages = sends.iter();
+                for sent in messages.filter(|sent| *sent != DELETE) {
                     let bare = sent.rsplit('.').next().unwrap_or(sent);
                     aggregate.business.sent_by_policy(bare);
                 }
@@ -820,9 +835,11 @@ impl Coordinator {
         }
         for def in &self.policies {
             let (descriptor, policy) = self.policy_parts(&def.name);
-            registry
-                .described_policy(descriptor, policy)
-                .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
+            let registered = match def.reactor {
+                true => registry.reactor(descriptor, policy),
+                false => registry.described_policy(descriptor, policy),
+            };
+            registered.unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         registry
     }
@@ -833,13 +850,23 @@ impl Coordinator {
             .find(|def| def.name == name)
             .unwrap_or_else(|| panic!("a policy {name}"));
         let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
+        let input_aggregates = def.inputs.clone();
+        let kind = match def.reactor {
+            true => component_descriptor::Kind::Reactor(ReactorDescriptor {
+                input_aggregates,
+                sends,
+                idempotent: false,
+                state: None,
+            }),
+            false => component_descriptor::Kind::Policy(PolicyDescriptor {
+                input_aggregates,
+                sends,
+            }),
+        };
         let descriptor = ComponentDescriptor {
             name: def.name.clone(),
             rules_version: "conformance".to_string(),
-            kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
-                input_aggregates: def.inputs.clone(),
-                sends,
-            })),
+            kind: Some(kind),
         };
         let policy = Policy {
             script: Arc::clone(&def.script),
