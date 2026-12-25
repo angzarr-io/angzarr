@@ -313,12 +313,6 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
-/// A projector in the router that answers UNAVAILABLE.
-const PENDING_ROUTER_PROJECTOR: Tag = Tag {
-    name: "pending_router_projector",
-    why: "finding 2 of the H1 review: a projector in the router that answers UNAVAILABLE reaches the kernel as a failure for good and is tried once, not three times; repaired apart",
-};
-
 /// A subscription held open while the store commits.
 const UNBOUND_SUBSCRIPTION: Tag = Tag {
     name: "unbound_subscription",
@@ -498,7 +492,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1160", PENDING_DLQ_ADMIN),
     ("C-1519", PENDING_REMOTE_FEED),
     ("C-2251", UNBOUND),
-    ("C-1485#1", PENDING_ROUTER_PROJECTOR),
+    ("C-1485#1", UNBOUND),
     ("C-1485#2", UNBOUND),
     ("C-1485#3", PARKED),
     ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
@@ -613,7 +607,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1711", PENDING_ENTRIES),
     ("C-1439", PENDING_REACTOR_STATE),
     // readiness.feature
-    ("C-1138#1", PENDING_ROUTER_PROJECTOR),
+    ("C-1138#1", PENDING_DLQ_ADMIN),
     ("C-1138#2", PENDING_DLQ_ADMIN),
     ("C-1138#3", PENDING_DLQ_ADMIN),
     ("C-1138#4", PENDING_DLQ_ADMIN),
