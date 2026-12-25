@@ -462,3 +462,16 @@ fn an_event_told_of_twice_takes_its_room_once() {
         Some(vec![(stream(1), 0..2, vec![0, 1])])
     );
 }
+
+/// Why: what was told of a stream before a follower was narrowed to others is
+/// thrown away. Its room is given back with it: kept, it would be missing until
+/// the next take, for the events of the streams that are followed.
+#[test]
+fn a_follower_narrowed_has_the_room_of_what_it_threw_away() {
+    let signal = CommitSignal::new();
+    let follower = signal.follow();
+    signal.wrote(&[Touched::wrote(stream(2), &[event(0, KEPT - 1000)])]);
+    let mut follower = follower.only(|wanted| *wanted == stream(1));
+    signal.wrote(&[Touched::wrote(stream(1), &[event(0, 5000)])]);
+    assert_eq!(taken(&mut follower), Some(vec![(stream(1), 0..1, vec![0])]));
+}

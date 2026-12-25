@@ -7,11 +7,12 @@
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_ports::BoxFuture;
+use angzarr_ports::{BoxFuture, Touched};
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
+use futures_channel::oneshot;
 
-use super::fixture::{failure, key, ledger, Broker, Does, Ledger, World, UNREAD};
+use super::fixture::{event, failure, key, ledger, Broker, Does, Ledger, World, UNREAD};
 use super::{Called, Hub, StreamKey, Turned};
 use crate::component::local_pool::Watched;
 use crate::component::Deadline;
@@ -521,6 +522,95 @@ fn a_call_about_an_event_the_turn_did_not_see_has_a_turn_of_its_own() {
     world.run();
     assert_eq!(world.ledger.books_of(1), [vec![0], vec![0, 1]]);
     assert_eq!(answer(&later), went_to(2));
+}
+
+/// A handler at the event 5, which it is trying; it fails once it is let go
+/// on, and would again. The event 6 is there too, and known.
+fn trying(
+    does: fn(oneshot::Receiver<()>, &'static str) -> Does,
+) -> (World, Hub<Ledger>, oneshot::Sender<()>) {
+    let mut world = World::one_a_call();
+    let (open, gate) = oneshot::channel();
+    world.ledger.next_on(1, does(gate, "bad-event"));
+    world.disk.commit(1, 5);
+    world.disk.put(1, 5);
+    let hub = world.start(1);
+    world.disk.commit(1, 2);
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [[5]]);
+    (world, hub, open)
+}
+
+/// Why (C-2296, C-1485): somebody asks for an event while it is tried, and the
+/// tries are over before the hub has heard him. He asked during the tries all the
+/// same: their failure is his answer, and he starts no second round.
+#[test]
+fn who_asked_during_the_tries_is_answered_by_them_however_late_he_is_heard() {
+    let (mut world, hub, open) = trying(Does::WaitsAndGivesUp);
+    world.ledger.next_on(1, Does::GivesUp("bad-event"));
+    let mut called = hub.call(&key(1), 6, Deadline::NONE);
+    assert!(at_once(&mut called).is_none());
+    open.send(()).expect("it waits");
+    world.run();
+    let called = at_once(&mut called).expect("answered");
+    assert_eq!(called.expect("by the step").turned, stopped());
+    assert_eq!(world.ledger.books_of(1), [[5]], "one round");
+
+    let (mut world, hub, open) = trying(Does::WaitsAndGivesUp);
+    world.ledger.next_on(1, Does::GivesUp("bad-event"));
+    let told = world.pool.spawn_watched(hub.tell(&key(1), 6));
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(told.take(), Some(stopped()));
+    assert_eq!(world.ledger.books_of(1), [[5]], "one round");
+}
+
+/// Why (C-1158): an event recorded once the letter's write has begun is the
+/// stream's next, and has the failed one tried again. Who told of it and waits
+/// hears what came of his event, as a caller does; told of the failure, he would
+/// have an event taken for failed that is being handled. One who names a head past
+/// the stream's hears of the next turn's failure: no other comes.
+#[test]
+fn who_tells_of_an_event_after_the_failure_hears_of_that_event() {
+    for (head, heard) in [(8, Turned::To { next: 8 }), (u64::MAX, stopped())] {
+        let (mut world, hub, open) = trying(Does::GivesUpInTheWrite);
+        if head == u64::MAX {
+            world.ledger.next_on(1, Does::GivesUp("bad-event"));
+        }
+        world.disk.commit(1, 1);
+        let told = world.pool.spawn_watched(hub.tell(&key(1), head));
+        world.run();
+        open.send(()).expect("it waits");
+        world.run();
+        assert_eq!(told.take(), Some(heard));
+        assert_eq!(world.ledger.books_of(1)[..2], [[5], [5]]);
+    }
+}
+
+/// Why: a message can name its stream alone, and need no answer. It stands for
+/// whatever the stream has: coming while the letter of an event is written, it may
+/// be all that tells of the next one, and nothing else brings that again.
+#[test]
+fn a_wake_that_names_no_event_is_not_let_go_with_the_failure() {
+    let mut world = World::one_a_call();
+    let (open, gate) = oneshot::channel();
+    (world.ledger).next_on(1, Does::GivesUpInTheWrite(gate, "bad-event"));
+    world.disk.commit(1, 5);
+    world.disk.put(1, 5);
+    let hub = world.start_fed(1);
+    let stream = || key(1).cover().clone();
+    world.disk.commit(1, 1);
+    let tell = |touched| hub.running.notices().tell(touched).expect("it runs");
+    tell(Touched::wrote(stream(), &[event(5)]));
+    world.run();
+    world.disk.commit(1, 1);
+    // Beside one that names an event let go.
+    tell(Touched::at(stream(), 0));
+    tell(Touched::at(stream(), 6));
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [[5], [5], [6]]);
 }
 
 // ------------------------------------------------- a caller that leaves

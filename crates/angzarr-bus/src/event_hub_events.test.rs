@@ -3,8 +3,9 @@
 //! events missing before it alone. Every test here counts the reads of events
 //! that the hub made, in a build with `purge` as in one without.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -13,7 +14,7 @@ use angzarr_ports::{CommitNotify as _, CommitSignal, Follower, Touched};
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use futures_channel::oneshot;
 
-use super::fixture::{event, failure, key, Broker, Does, World};
+use super::fixture::{event, failure, key, Broker, Does, Seen, World};
 use super::{Hub, Turned};
 use crate::component::fixture::poll_once;
 use crate::component::Deadline;
@@ -345,13 +346,14 @@ fn there_is_room_again_once_events_are_handled() {
 
 /// Why (ruling 443): events wait in memory, the position does not. One that
 /// another copy or a person moved holds at the next event: what it went past is
-/// not given, and what it was put back before is. The events are read then: what
-/// refused the write may have taken them from the store as well.
+/// not given, and what it was put back before is read. So is the event whose
+/// write was refused, if it is given again: the store may not have it any more.
+/// Those behind it are not.
 #[test]
 fn a_position_moved_meanwhile_holds_at_the_next_event() {
     for (moved, given, read) in [
-        (7, vec![5, 7], vec![7]),
-        (3, vec![5, 3, 4, 5, 6, 7], vec![3, 4, 5, 6, 7]),
+        (7, vec![5, 7], vec![]),
+        (3, vec![5, 3, 4, 5, 6, 7], vec![3, 4, 5]),
     ] {
         for mut world in kinds() {
             let gate = world.ledger.waits_on(1);
@@ -643,6 +645,70 @@ fn drawn(seed: &mut u64, below: u64) -> u64 {
     *seed % below
 }
 
+/// Whether the handler was given a book of a stream again only where something
+/// had it given: what it came to the time before, and what the hub was told of
+/// since. `seen` is what happened to the stream, and this what allows a try after
+/// one: the position, moved on by the handler or by a person; a held stream's
+/// delay; a step cut short; and after a letter, a wake that says more than what
+/// was let go with it.
+fn each_try_has_a_cause(seen: &[Seen]) -> Result<(), String> {
+    let tries = |at: &usize| matches!(seen[*at], Seen::Tries(_));
+    let tries: Vec<usize> = (0..seen.len()).filter(tries).collect();
+    for pair in tries.windows(2) {
+        let (before, again) = (pair[0], pair[1]);
+        if !may_be_tried_again(seen, before, again) {
+            return Err(format!("{:?}", &seen[..=again]));
+        }
+    }
+    Ok(())
+}
+
+fn may_be_tried_again(seen: &[Seen], before: usize, again: usize) -> bool {
+    let (Seen::Tries(first), Seen::Tries(then)) = (seen[before], seen[again]) else {
+        panic!("two tries");
+    };
+    let between = &seen[before..again];
+    let told = |of: &[Seen]| of.iter().any(|one| matches!(one, Seen::Told { .. }));
+    let came_to = between.iter().find(|one| {
+        use Seen::{Away, GaveUp, Handled, Refused};
+        matches!(one, Handled(_) | Refused | Away | GaveUp)
+    });
+    let moved = between.contains(&Seen::Moved);
+    match came_to {
+        Some(Seen::Handled(next)) => moved || then >= *next,
+        // Gone from the store, unless a person moved the position.
+        Some(Seen::Refused) => moved || then > first || told(between),
+        Some(Seen::GaveUp) => {
+            let heard_before = |at: usize| {
+                let heard = seen[..at].iter().rposition(|one| *one == Seen::Heard);
+                heard.map_or(0, |heard| heard + 1)
+            };
+            let writes = between
+                .iter()
+                .position(|one| matches!(one, Seen::Writes(_)));
+            let writes = before + writes.expect("a letter was written");
+            // What the hub had heard when the write began is let go; it knows not
+            // how much that is where it was not told.
+            let any = |one: &Seen| *one == Seen::Told { any: true };
+            told(&seen[heard_before(writes)..again])
+                || seen[heard_before(before)..again].iter().any(any)
+        }
+        _ => true,
+    }
+}
+
+/// Whether what a stream still has past the handler's position waits there for a
+/// reason: a letter was written when all of it was there. An event recorded later
+/// is the stream's next, whose turn was lost.
+fn waits_behind_a_letter(seen: &[Seen], head: u64) -> bool {
+    let mut seen = seen.iter().rev();
+    let last = seen.find_map(|one| match one {
+        Seen::Writes(head) => Some(*head),
+        _ => None,
+    });
+    last.is_some_and(|written| written >= head)
+}
+
 /// A world in which anything happens, in an order drawn from a seed.
 struct Anything {
     world: World,
@@ -654,8 +720,10 @@ struct Anything {
     /// What the store tells, on its way to the hub.
     store: Follower,
     told: CommitSignal,
-    /// The deletes that are still on their way.
+    /// The commits and deletes that are still on their way.
     late: Vec<Touched>,
+    /// How far each stream goes, as far as the hub was told.
+    known: BTreeMap<u8, u64>,
     /// Whether an event may be given up, a position moved and the handler
     /// suspended: each leaves a stream behind until its next event.
     behind: bool,
@@ -674,6 +742,7 @@ impl Anything {
             behind: seed.is_multiple_of(2),
             gates: Vec::new(),
             late: Vec::new(),
+            known: BTreeMap::new(),
             left: BTreeSet::new(),
             world,
             hub,
@@ -688,14 +757,45 @@ impl Anything {
 
     /// What was committed since the last time is told of; if `late`, not yet.
     fn tells(&mut self, late: bool) {
-        let next = std::pin::pin!(self.store.next());
-        let Poll::Ready(touched) = next.poll(&mut Context::from_waker(Waker::noop())) else {
+        let now = &mut Context::from_waker(Waker::noop());
+        let Poll::Ready(touched) = std::pin::pin!(self.store.next()).poll(now) else {
             return;
         };
         match late {
             true => self.late.extend(touched),
-            false => self.told.wrote(&touched),
+            false => self.rings(&touched),
         }
+    }
+
+    /// The hub is told that these streams were written.
+    fn rings(&mut self, touched: &[Touched]) {
+        for one in touched {
+            let root = if one.stream == *key(1).cover() { 1 } else { 2 };
+            let known = self.known.entry(root).or_default();
+            *known = one.head.max(*known);
+            self.sees(root, Seen::Told { any: false });
+        }
+        self.told.wrote(touched);
+    }
+
+    fn sees(&self, root: u8, seen: Seen) {
+        self.world.ledger.sees(key(root).cover(), seen);
+    }
+
+    /// `span` passes, and everything there is to do is done.
+    fn pass(&mut self, span: Duration) {
+        self.world.pass(span);
+        for root in [1, 2] {
+            self.sees(root, Seen::Heard);
+        }
+    }
+
+    /// The broker sends every message again that has no answer.
+    fn sends_again(&mut self) {
+        for root in [1, 2] {
+            self.sees(root, Seen::Told { any: true });
+        }
+        self.broker.send_again();
     }
 
     /// What the handler does with its next book of the ledger of `root`.
@@ -726,11 +826,13 @@ impl Anything {
     fn calls(&mut self, root: u8) {
         let head = self.world.disk.head(root) + 1;
         let head = self.drawn(head);
+        let any = head > self.known.get(&root).copied().unwrap_or_default();
+        self.sees(root, Seen::Told { any });
         let mut called = self.hub.call(&key(root), head, Deadline::NONE);
         let _ = poll_once(&mut called);
         match self.drawn(2) {
             0 => drop(self.world.pool.spawn_watched(called)),
-            _ => self.world.run(),
+            _ => self.pass(Duration::ZERO),
         }
     }
 
@@ -741,6 +843,7 @@ impl Anything {
             let head = self.world.disk.head(root) + 1;
             let to = self.drawn(head);
             self.world.disk.put(root, to);
+            self.sees(root, Seen::Moved);
             return;
         }
         let paused = self.drawn(2) == 0;
@@ -754,46 +857,65 @@ impl Anything {
             0..4 => {
                 let count = 1 + self.drawn(3);
                 self.world.disk.commit(root, count);
-                self.tells(false);
+                let late = self.drawn(3) == 0;
+                self.tells(late);
             }
             4 => {
                 self.world.disk.commit_large(root, LARGE);
                 self.tells(false);
             }
             5..8 => self.does(root),
+            8 if self.drawn(2) == 0 => {
+                let late = std::mem::take(&mut self.late);
+                self.rings(&late);
+            }
             8 => self.gates.clear(),
             9 => self.deletes(root, false),
             10 => self.deletes(root, true),
             11 => self.calls(root),
-            12 => drop(self.broker.send_at(key(root).cover(), 0, None)),
-            13 => self.broker.send_again(),
-            14 => self.world.pass(3 * SECOND),
+            12 => {
+                self.sees(root, Seen::Told { any: true });
+                self.broker.send_at(key(root).cover(), 0, None);
+            }
+            13 => self.sends_again(),
+            14 => self.pass(3 * SECOND),
             15 if self.behind => self.meddles(root),
-            _ => self.world.run(),
+            _ => self.pass(Duration::ZERO),
         }
     }
 
-    /// Nothing is in the way any more, and what was late comes. A stream that had
-    /// a letter, or that a person left behind, has its next event.
-    fn ends(&mut self) {
+    /// Nothing is in the way any more, and what was late comes.
+    fn settles(&mut self) {
         self.gates.clear();
         for root in [1, 2] {
             self.world.ledger.pause(root, false);
             self.world.ledger.forget(root);
         }
-        self.told.wrote(&std::mem::take(&mut self.late));
+        let late = std::mem::take(&mut self.late);
+        self.rings(&late);
         for _ in 0..8 {
-            self.world.pass(60 * SECOND);
-            self.broker.send_again();
+            self.pass(60 * SECOND);
+            self.sends_again();
         }
-        self.world.run();
+        self.pass(Duration::ZERO);
+    }
+
+    /// No stream is behind but for a reason, no event was given again but for
+    /// one, and the hub keeps nothing.
+    fn holds_together(&self) {
+        assert_eq!(holds(&self.hub), (0, 0));
+        assert_eq!(self.broker.unanswered(), []);
+        assert_eq!(self.hub.lost(), 0);
         for root in [1, 2] {
-            if self.left.contains(&root) || self.world.disk.landed_on(key(root).cover()) > 0 {
-                self.world.disk.commit(root, 1);
-                self.tells(false);
-            }
+            let seen = self.world.ledger.seen_of(root);
+            assert_eq!(each_try_has_a_cause(&seen), Ok(()), "root {root}");
+            let (head, position) = (self.world.disk.head(root), self.world.disk.position(root));
+            let behind = self.left.contains(&root) || waits_behind_a_letter(&seen, head);
+            assert!(
+                position == head || behind,
+                "{root}: {position} of {head}, {seen:?}"
+            );
         }
-        self.world.pass(60 * SECOND);
     }
 }
 
@@ -803,28 +925,41 @@ impl Anything {
 /// together. The tests above force the orders somebody thought of; this forces
 /// thousands that nobody did. That a book runs on from the position is held by
 /// the handler itself, at every book, and by the broker that no message is
-/// answered with nothing saved. What was let go behind a letter is given by the
-/// stream's next event at the latest. Where nothing leaves a stream behind it has
-/// no event more at the end: a turn that was lost would show.
+/// answered with nothing saved. When nothing is left to do, and before anything
+/// else comes that would hide it: nothing is kept in memory, no stream is behind
+/// but for a letter or a person, and no event was given again with nothing to
+/// have it given. Then a next event brings whatever was let go.
+///
+/// It runs on one thread, so nothing comes in the middle of a step's end: that is
+/// `who_asked_during_the_tries_is_answered_by_them_however_late_he_is_heard` and
+/// `an_event_told_of_as_the_failed_turn_ends_is_let_go_too`.
 #[test]
 fn whatever_happens_every_event_is_given_in_order_and_none_is_lost() {
     for seed in 1..=2_000 {
         for world in kinds() {
             let mut anything = Anything::new(world, seed);
-            for _ in 0..50 {
-                let root = 1 + u8::from(anything.drawn(2) == 0);
-                anything.happens(root);
+            let round = AssertUnwindSafe(|| {
+                for _ in 0..50 {
+                    let root = 1 + u8::from(anything.drawn(2) == 0);
+                    anything.happens(root);
+                }
+                anything.settles();
+                anything.holds_together();
+                for root in [1, 2] {
+                    anything.world.disk.commit(root, 1);
+                    anything.tells(false);
+                }
+                anything.pass(60 * SECOND);
+                anything.left.clear();
+                anything.holds_together();
+                for root in [1, 2] {
+                    assert_eq!(anything.world.disk.letter(root), None, "root {root}");
+                }
+            });
+            if let Err(failed) = catch_unwind(round) {
+                eprintln!("in the order of seed {seed}");
+                resume_unwind(failed);
             }
-            anything.ends();
-            let disk = &anything.world.disk;
-            for root in [1, 2] {
-                let (head, position) = (disk.head(root), disk.position(root));
-                assert_eq!(position, head, "seed {seed}, root {root}");
-                assert_eq!(disk.letter(root), None, "seed {seed}, root {root}");
-            }
-            assert_eq!(anything.broker.unanswered(), [], "seed {seed}");
-            assert_eq!(holds(&anything.hub), (0, 0), "seed {seed}");
-            assert_eq!(anything.hub.lost(), 0);
         }
     }
 }

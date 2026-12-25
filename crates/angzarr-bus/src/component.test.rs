@@ -125,6 +125,29 @@ fn a_notice_is_never_refused_for_room() {
     );
 }
 
+/// Why: an instance that has come free takes a call, though its caller is heard
+/// before the instance is. Refused as busy then, a call would be turned away by a
+/// component with nothing to do. One free instance takes one call, no more.
+#[test]
+fn an_instance_just_free_takes_a_call_that_is_heard_with_it() {
+    let (_running, mut rig) = Rig::new(0, 1);
+    let first = rig.ask(1, 1);
+    rig.run();
+    let mut calls = [2, 3].map(|id| rig.client.call(ledger(id as u8), id, Deadline::NONE));
+    rig.gated.open(1);
+    for call in &mut calls {
+        assert!(poll_once(call).is_pending());
+    }
+    let calls = calls.map(|call| rig.pool.spawn_watched(call));
+    rig.gated.open(2);
+    rig.run();
+    assert_eq!(first.take(), Some(Ok(1)));
+    let [taken, refused] = calls.map(|call| call.take().expect("answered"));
+    assert_eq!(taken, Ok(2));
+    let refused = refused.expect_err("no room for two");
+    assert_eq!(refused.key, AngzarrReason::ComponentBusy.as_str_name());
+}
+
 /// Why: a held stream frees its instance and is tried again with no further
 /// event, call or person: its delay ends on the host's timer. The attempt is
 /// told what it follows, so the step can lengthen the delay.

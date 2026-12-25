@@ -4,15 +4,20 @@
 //! end holds in any order they fall in, so the verdict does not depend on the
 //! run.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_ports::{Backoff, CommitNotify, CommitSignal, Opaque};
+use angzarr_ports::{Backoff, BoxFuture, CommitNotify, CommitSignal, Opaque, StoreError, Touched};
+use angzarr_proto::v1::Cover;
+use angzarr_proto::CodedError;
+use futures_channel::oneshot;
 use tokio::task::JoinHandle;
 
-use super::fixture::{key, Broker, Disk, Does, Ledger, World};
-use super::{positions_of, start, Events, Hub, Parts};
+use super::fixture::{event, failure, key, Broker, Disk, Does, Ledger, World};
+use super::{positions_of, start, Book, Events, Handled, Handler, Hub, Parts, StreamKey, Turned};
 use crate::component::fixture::{some, COMPONENT};
+use crate::component::local_pool::locked;
 use crate::component::threads::Tokio;
 
 const ROOTS: u8 = 9;
@@ -181,5 +186,91 @@ fn the_promise_holds_on_many_threads() {
             let ended = tokio::time::timeout(HANGS, round).await;
             ended.expect("nothing hangs").expect("the promise held");
         }
+    });
+}
+
+/// The ledger, whose dispatcher stops, once, as it takes in a stream told of:
+/// its thread is not given the processor just then.
+struct Slow {
+    ledger: Arc<Ledger>,
+    armed: AtomicBool,
+    there: mpsc::Sender<()>,
+    on: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Handler for Slow {
+    type Answer = u64;
+
+    fn wants(&self, _: &Cover) -> bool {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.there.send(()).expect("the test waits");
+            let on = locked(&self.on);
+            on.recv_timeout(HANGS).expect("the test lets it go on");
+        }
+        true
+    }
+
+    fn takes_books(&self) -> bool {
+        false
+    }
+
+    fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
+        self.ledger.paused(stream)
+    }
+
+    fn handle(&self, book: Book) -> BoxFuture<'_, Handled<u64>> {
+        self.ledger.handle(book)
+    }
+
+    fn coded(&self, error: &StoreError) -> CodedError {
+        self.ledger.coded(error)
+    }
+}
+
+/// Why (C-2296, C-2297): a letter can stand for weeks, and no turn comes for the
+/// events that were let go behind it. The notice of one of them can be taken in
+/// when the turn is over and the dispatcher has not heard so yet: kept then, the
+/// event would have its room for as long as the letter stands.
+#[test]
+fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    let runtime = runtime.worker_threads(4).enable_time().build();
+    runtime.expect("a runtime").block_on(async {
+        let world = World::one_a_call();
+        world.disk.commit(1, 8);
+        world.disk.put(1, 5);
+        let (open, gate) = oneshot::channel();
+        (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+        let ((there, is_there), (go, on)) = (mpsc::channel(), mpsc::channel());
+        let slow = Arc::new(Slow {
+            ledger: Arc::clone(&world.ledger),
+            armed: AtomicBool::new(false),
+            there,
+            on: Mutex::new(on),
+        });
+        let told = CommitSignal::new();
+        let parts = Parts {
+            handler: Arc::clone(&slow),
+            positions: positions_of(Arc::clone(&world.disk), COMPONENT),
+            events: Arc::new(Events::new(Arc::clone(&world.disk), Arc::new(Opaque))),
+            commits: told.follow(),
+            instances: some(1),
+            retry: super::fixture::RETRY,
+        };
+        let hub = start(COMPONENT, parts, &Tokio, Arc::new(Tokio));
+        // The turn on 5, read from the store, which says that 7 is there.
+        let ended = hub.tell(&key(1), 6);
+        while world.ledger.books_of(1).is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        slow.armed.store(true, Ordering::SeqCst);
+        told.wrote(&[Touched::wrote(key(1).cover().clone(), &[event(7)])]);
+        is_there.recv_timeout(HANGS).expect("it takes 7 in");
+        open.send(()).expect("5 is tried");
+        assert_eq!(ended.await, Turned::Stopped(failure("bad-event")));
+        go.send(()).expect("it waits");
+        hub.quiet().await;
+        assert_eq!(world.ledger.books_of(1), [[5]], "one round of tries");
+        assert_eq!(super::reader::locked(&hub.mail).holds(), (0, 0));
     });
 }

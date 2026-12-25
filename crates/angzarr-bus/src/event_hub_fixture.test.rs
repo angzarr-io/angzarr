@@ -366,11 +366,35 @@ pub(crate) enum Does {
     GivesUpInTheWrite(oneshot::Receiver<()>, &'static str),
 }
 
+/// What happened to a stream, as the handler and a test have it, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Seen {
+    /// The handler is given a book that begins with this event.
+    Tries(u64),
+    /// The write of the letter begins, the stream's head this.
+    Writes(u64),
+    /// What the book came to. Without it, the step was cut short.
+    Handled(u64),
+    Refused,
+    Away,
+    GaveUp,
+    /// A test's own: whatever was told of before is known to the hub.
+    Heard,
+    /// A person moved the position.
+    Moved,
+    /// Something told the hub of events; if `any`, of how many it does not
+    /// know, or of more than it was told of before.
+    Told {
+        any: bool,
+    },
+}
+
 /// The handler. See the module.
 pub(crate) struct Ledger {
     disk: Arc<Disk>,
     books: Mutex<Vec<(Cover, Vec<u64>)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
+    seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
     paused: Mutex<BTreeSet<Vec<u8>>>,
     /// Whether it is paused cannot be read.
@@ -396,6 +420,7 @@ impl Ledger {
             disk,
             books: Mutex::default(),
             held: Mutex::default(),
+            seen: Mutex::default(),
             script: Mutex::default(),
             paused: Mutex::default(),
             pauses_hidden: AtomicBool::new(false),
@@ -456,6 +481,19 @@ impl Ledger {
         locked(&self.held).clone()
     }
 
+    /// This happened to `stream` now.
+    pub(crate) fn sees(&self, stream: &Cover, seen: Seen) {
+        locked(&self.seen).push((root_of(stream), seen));
+    }
+
+    /// What happened to the ledger of `root`, in order.
+    pub(crate) fn seen_of(&self, root: u8) -> Vec<Seen> {
+        let root = root_of(&ledger(root));
+        let seen = locked(&self.seen);
+        let of = seen.iter().filter(|(stream, _)| *stream == root);
+        of.map(|(_, seen)| *seen).collect()
+    }
+
     async fn landed(&self, write: Write<'_>, how: Handled<u64>) -> Handled<u64> {
         match self.disk.write(write).await {
             Ok(_) => how,
@@ -473,6 +511,43 @@ impl Ledger {
         .await
     }
 
+    /// What the test said that its next book of the stream comes to.
+    async fn comes_to(&self, book: &Book) -> Handled<u64> {
+        let does = {
+            let mut script = locked(&self.script);
+            (script.get_mut(&root_of(book.stream.cover()))).and_then(VecDeque::pop_front)
+        };
+        match does {
+            None => self.handled(book, book.next()).await,
+            Some(Does::StopsAt(next)) => self.handled(book, next).await,
+            Some(Does::Claims(next)) => Handled::To { next, answer: next },
+            Some(Does::Away(code)) => Handled::Away(failure(code), 1),
+            Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
+            Some(Does::GivesUp(code)) => self.given_up(book, code, None).await,
+            Some(Does::GivesUpInTheWrite(gate, code)) => {
+                self.given_up(book, code, Some(gate)).await
+            }
+            Some(Does::Panics) => panic!("the test's own: business code that panics"),
+            Some(Does::Waits(gate)) => {
+                let _ = gate.await;
+                self.handled(book, book.next()).await
+            }
+            Some(Does::WaitsInTheWrite(gate)) => {
+                let marks = [book.mark(book.next())];
+                let _ = gate.await;
+                let how = Handled::To {
+                    next: book.next(),
+                    answer: book.next(),
+                };
+                self.landed(Write::marks(COMPONENT, &marks), how).await
+            }
+            Some(Does::WaitsAndGivesUp(gate, code)) => {
+                let _ = gate.await;
+                self.given_up(book, code, None).await
+            }
+        }
+    }
+
     /// The book's event given up under `code`, its letter written once `gate`
     /// is open.
     async fn given_up(
@@ -483,6 +558,7 @@ impl Ledger {
     ) -> Handled<u64> {
         let page = &book.pages[0];
         let position = page.plain_sequence();
+        let stored = page.encoded(&Opaque).expect("as it was stored");
         let failed = LetterFailure {
             at: Default::default(),
             why: Why::Reason(Diagnostic {
@@ -494,7 +570,7 @@ impl Ledger {
             stream: book.stream.at(),
             position,
             handler_kind: ComponentKind::Projector,
-            event: &event(position),
+            event: &stored,
             tries: NonZeroU32::MIN,
             first: &failed,
             latest: &failed,
@@ -502,6 +578,9 @@ impl Ledger {
         };
         // Below it a purge may have left a gap.
         let marks = [book.mark(position)];
+        let stream = book.stream.cover();
+        let head = head_in(self.disk.plain(), stream);
+        self.sees(stream, Seen::Writes(head));
         if let Some(gate) = gate {
             let _ = gate.await;
         }
@@ -562,39 +641,17 @@ impl Handler for Ledger {
             let stream = book.stream.cover().clone();
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
-            let does = {
-                let mut script = locked(&self.script);
-                (script.get_mut(&root_of(&stream))).and_then(VecDeque::pop_front)
+            let first = book.pages[0].plain_sequence();
+            self.sees(&stream, Seen::Tries(first));
+            let how = self.comes_to(&book).await;
+            let seen = match &how {
+                Handled::To { next, .. } => Seen::Handled(*next),
+                Handled::Moved => Seen::Refused,
+                Handled::Away(..) => Seen::Away,
+                Handled::Stopped(_) => Seen::GaveUp,
             };
-            match does {
-                None => self.handled(&book, book.next()).await,
-                Some(Does::StopsAt(next)) => self.handled(&book, next).await,
-                Some(Does::Claims(next)) => Handled::To { next, answer: next },
-                Some(Does::Away(code)) => Handled::Away(failure(code), 1),
-                Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
-                Some(Does::GivesUp(code)) => self.given_up(&book, code, None).await,
-                Some(Does::GivesUpInTheWrite(gate, code)) => {
-                    self.given_up(&book, code, Some(gate)).await
-                }
-                Some(Does::Panics) => panic!("the test's own: business code that panics"),
-                Some(Does::Waits(gate)) => {
-                    let _ = gate.await;
-                    self.handled(&book, book.next()).await
-                }
-                Some(Does::WaitsInTheWrite(gate)) => {
-                    let marks = [book.mark(book.next())];
-                    let _ = gate.await;
-                    let how = Handled::To {
-                        next: book.next(),
-                        answer: book.next(),
-                    };
-                    self.landed(Write::marks(COMPONENT, &marks), how).await
-                }
-                Some(Does::WaitsAndGivesUp(gate, code)) => {
-                    let _ = gate.await;
-                    self.given_up(&book, code, None).await
-                }
-            }
+            self.sees(&stream, seen);
+            how
         })
     }
 
