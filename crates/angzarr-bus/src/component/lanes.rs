@@ -253,6 +253,13 @@ impl<C> Lanes<C> {
         lane.is_some_and(|lane| lane.running.is_some())
     }
 
+    /// Whether a call made to `stream` now is the next thing there: none waits, and
+    /// nothing runs, unless what does has `ended`.
+    pub(super) fn may_start(&self, stream: &Cover, ended: bool) -> bool {
+        let lane = self.lanes.get(stream);
+        lane.is_none_or(|lane| lane.calls.is_empty() && (ended || lane.running.is_none()))
+    }
+
     /// What runs next, if anything may. Its stream is taken until it is
     /// [`finished`](Self::finished) or [`abandoned`](Self::abandoned).
     pub(super) fn next(&mut self) -> Option<Work<C>> {

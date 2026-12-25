@@ -197,9 +197,13 @@ impl<S: Step> Dispatcher<S> {
 
     /// Take in everything there is to hear; ready once there was something. The
     /// instances' notes are taken first and acted on last: whatever was asked or
-    /// told while a step ran is then known when the step's end is.
+    /// told while a step ran is then known when the step's end is. But an instance
+    /// that is over is given nothing from here on.
     fn heard(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         while let Some(Some(note)) = received(&mut self.notes, cx) {
+            if let Note::Over { place, .. } = note {
+                self.free.retain(|free| *free != place);
+            }
             self.noted.push(note);
         }
         let mut heard = !self.noted.is_empty();
@@ -309,7 +313,7 @@ impl<S: Step> Dispatcher<S> {
 
     /// Take `call` if it can start at once or there is room for it to wait;
     /// else answer it busy. An instance that is free by a note not acted on yet
-    /// makes room for one. What came before it is given out first, so an
+    /// makes room for one that can start on it. What came before it is given out first, so an
     /// instance still free then has nothing else to do. The commits of the
     /// moment are taken in after that and before the call: one that committed
     /// and then calls has its call find the events, and no book of them before
@@ -318,8 +322,12 @@ impl<S: Step> Dispatcher<S> {
         self.give();
         self.told(cx);
         let starts = !self.free.is_empty() && !self.lanes.is_taken(&stream);
-        let freed = |note: &&Note| matches!(note, Note::Free { .. });
-        let freed = self.noted.iter().filter(freed).count();
+        let freed = match self.lanes.may_start(&stream, self.has_ended(&stream)) {
+            true => (self.noted.iter())
+                .filter(|note| matches!(note, Note::Free { .. }))
+                .count(),
+            false => 0,
+        };
         if starts || self.lanes.waiting() < self.waiting.saturating_add(freed) {
             let owes = self.step.owes(&call.request);
             self.lanes.call(stream, owes, call);
@@ -329,6 +337,14 @@ impl<S: Step> Dispatcher<S> {
             // Refused only when the caller has left.
             let _ = call.reply.send(Err(busy));
         }
+    }
+
+    /// Whether what ran on `stream` has ended, by a note not acted on yet.
+    fn has_ended(&self, stream: &Cover) -> bool {
+        self.noted.iter().any(|note| match note {
+            Note::Free { place, .. } => self.has[*place].as_ref() == Some(stream),
+            Note::Over { .. } => false,
+        })
     }
 
     fn close(&mut self) {

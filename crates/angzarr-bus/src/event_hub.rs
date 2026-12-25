@@ -398,8 +398,9 @@ impl<H: Handler> Hub<H> {
     /// A stream that is held is tried at once, as is one whose event was given
     /// up, and that attempt's failure is the call's answer. A call that waits
     /// while a turn gives up an event is answered by that turn, if the events it
-    /// asks for were there by then: the event has one round of tries. One a
-    /// suspension keeps the handler from is answered [`Turned::Paused`] at once. A caller that
+    /// asks for were there by then: the event has one round of tries. So a caller
+    /// who asks again in the moment in which that turn is being closed hears its
+    /// failure once more. One a suspension keeps the handler from is answered [`Turned::Paused`] at once. A caller that
     /// leaves, or whose `deadline` passes, cuts the step short unless its
     /// write has begun; the events stay owed, and so does what the store has
     /// past them.
