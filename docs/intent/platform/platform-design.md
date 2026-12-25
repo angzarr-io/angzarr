@@ -36,7 +36,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 
 Whatever is needed and missing stops the start, but for a key store; what is optional is off until given. Each part names further settings of its own, such as how often something is tried (Bus) or a snapshot taken (Aggregates).
 
-**The App** is the one type through which an application is built, called and stopped. It also loads a stream, gives a digest of a state, lists the DLQ and puts dead letters back, and says whether something is shredded or deleted. What lies beneath it is not offered.
+**The App** is the one type through which an application is built, called and stopped. It also loads a stream, gives a digest of a state, and offers every look and act of Management. What lies beneath it is not offered.
 
 ***Shreds*** *(planned)*, the small aggregate that records shreds (Sealing), is added by the App if a component marks a field, in the store that the platform gives it, unless the platform names where it is `[proposed]`. Distributed, the platform always names it, and it is one of the aggregates followed. It is kept for as long as a store holds sensitive values `[proposed]`.
 
@@ -117,23 +117,25 @@ A transport connects, carries, and turns messages to and from bytes. The bus dec
 ## Reading events
 Anyone may read whom the platform lets: a client, a subscriber that wants the past, an operator's tool. The coordinator of an aggregate answers for its own streams and no others, since only it knows the upcaster. It gives one stream: whole; from a sequence, up to another if one is named; from a time, always to the latest event; or as it was at a point. The events come in the form that they have now, with sensitive values closed. It may begin with a snapshot. At an event that cannot be put in its present form it ends, with an error that names the event. A list of an aggregate's streams gives the last sequence of each, leaves out deleted ones, and reads no event.
 
-## Health *(planned)*
+## Health
 A process answers two questions of whatever supervises it, by gRPC's standard health service. It asks for a restart only if that helps; one asked for in vain would come for ever.
 
 | | *Restart me* | *Send me no calls* |
 |---|---|---|
-| A store is lost until a restart; a write of our own never ends | yes | no |
+| A store is lost until a restart | yes | no |
+| A write of our own never ends *(planned)* | yes | no |
 | Not yet started; stopping | no | yes |
-| The business logic of none of its components can be reached `[proposed]` | no | yes |
-| Stores, one or all, are full, away, damaged, busy, or held by another process; some components, or the key store, cannot be used, so only calls that need those fail; an upcaster is away; a handler is behind, suspended or disconnected, or has dead letters | no | no |
+| The business logic of none of its components can be reached `[proposed]` *(planned)* | no | yes |
+| Stores, one or all, are full, away, damaged, busy, or held by another process | no | no |
+| Some components, or the key store, cannot be used, so only calls that need those fail; an upcaster is away; a handler is behind, suspended or disconnected, or has dead letters *(planned)* | no | no |
 
-**A store never makes a process unready.** It answers "try again", alerts, and the work that waits is tried again with growing pauses (Store). It is unready while the logic of all its components is gone, since angzarr sees by itself when that comes back, and needs no call for it. Sensitive values are fetched even then, so a deployment routes the management port to a process that is not ready too `[proposed]`.
+**A store never makes a process unready.** It answers "try again", alerts, and the work that waits is tried again with growing pauses (Store). It is unready while the logic of all its components is gone *(planned)*, since angzarr sees by itself when that comes back, and needs no call for it. Sensitive values are fetched even then, so a deployment routes the management port to a process that is not ready too `[proposed]` *(planned)*.
 
 ## Decisions
 | Chosen | Refused | Why |
 |---|---|---|
 | A component or store server that is away does not stop the start | The application waits or fails | One part in trouble must not stop the others. The cost: only alerts show it, and a wrong address looks like a slow server. |
-| Ready whatever its stores do *(planned)* | Not ready while one of them, or all, cannot be used | Only one copy runs, so nobody else would answer. The caller gets a clear "try again" and not a lost connection, and the calls themselves show when the store is back. The cost: only alerts show the trouble. |
+| Ready whatever its stores do | Not ready while one of them, or all, cannot be used | Only one copy runs, so nobody else would answer. The caller gets a clear "try again" and not a lost connection, and the calls themselves show when the store is back. The cost: only alerts show the trouble. |
 | A read or a subscription is of streams | Everything of one correlation, across streams | It would need an index written with every event, and has no true order. A projector can build that view. The cost: whoever follows a flow across streams needs one, or the log. |
 | A child is launched again without limit `[proposed]` *(planned)* | Give up after some tries | It would stay down after the cause has passed. The cost: alerts until someone acts. |
 | A ready-made program with one form of file *(planned)* | A binding of angzarr inside each language | One program serves every language. The cost: it is built for each operating system and processor, and there are at least two processes. |

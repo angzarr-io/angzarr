@@ -167,7 +167,7 @@ may still be given, and a lookup answered; afterwards nothing. An answer that is
 for messages already taken.
 
 **Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It is sent
-last, once every other message of the answer has been answered, and has its id and correlation like any message. A delete that
+last, once every other message of the answer has been answered and any refusal among them has been handled, and has its id and correlation like any message. A delete that
 states a sequence, or names handlers to wait for, is the handler's error. The logic is not told what became of it. *No such
 stream* and *deleted before* count as done. A build that cannot delete does not send it, and only logs that, which is easily
 overlooked. If only the target's build cannot, or the target cannot be reached, the event goes on the DLQ, and its stream waits (Bus).

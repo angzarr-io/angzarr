@@ -149,10 +149,10 @@ or when an operator has it brought up to date.
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
 every aggregate it follows, and alerts. All other handlers go on. The platform can set another number. It does not matter whether the handler or
 the target of its message failed, so a healthy policy may go down because of its target. What does not
-count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled.
+count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled. One that was deleted does not count, even if the delete is what the handler failed on `[proposed]`.
 
 It is a suspension like an operator's: it outlives a restart, and only an operator's resume ends it. If
-the cause is still there, the handler goes down again. Only streams stopped since the resume count then `[proposed]`, since the old dead letters are still there. A few dead letters more than the number may be left by calls that were
+the cause is still there, the handler goes down again. Only streams stopped since the resume count then, since the old dead letters are still there. A few dead letters more than the number may be left by calls that were
 already running.
 
 ### The DLQ
@@ -195,13 +195,14 @@ A call may name handlers of any kind and wait for their results.
    holds nothing up.
 2. The events are written. The coordinator takes up that stream next, ahead of streams that nobody waits for. An earlier
    event that had failed is given first, as always.
-3. Each handler's result goes to the caller, also if the event was handled before the coordinator came to the caller. It
+3. Each handler's result goes to the caller. It tells what the handler decided, before its messages to other streams are answered;
+   it comes also if the event was handled before the coordinator came to the caller. It
    holds the entry, if the handler keeps one; the messages sent, as the handler decided them, each with what its target
    recorded, or how it refused, if that is known yet; and whether a reactor found its act already done. Sensitive values in it are closed (not shown); who wants
    them looks them up `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If
-the stream is deleted meanwhile, the caller is told that. The wait covers a message that a handler sends
+the stream is deleted meanwhile, the caller gets that as the handler's failure, with the reason of a deleted stream `[proposed]`. The wait covers a message that a handler sends
 back to the same stream, and what the named handlers make of that. It does not cover a message to another stream. A
 time limit ends the wait. A repeated call whose events were already handled is told so, without the earlier result.
 Between processes it is the same, and no broker is part of it.

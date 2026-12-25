@@ -149,7 +149,7 @@ application shows, such as one name used by two separately built components, is 
 
 Refused are, among others: a nested message in a component's declaration that is none of the fixed words; in a
 command, fact or event, one that is none of them and that no field uses; an event that commands of two aggregates emit; and
-a handler that follows an event that nobody emits. If that event's aggregate is generated elsewhere, there is only a warning.
+a handler that follows an event that nobody emits. If that event's aggregate is generated elsewhere, there is only a warning *(planned)*.
 
 A declaration that works, but is seldom meant, is generated with a warning *(planned)*: a command that can never be refused (is it a
 fact?), a ring of handlers that feed each other, or an aggregate that takes and records nothing. A ring may be meant, as

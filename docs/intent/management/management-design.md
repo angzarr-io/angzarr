@@ -24,7 +24,7 @@ there too.
 |---|---|
 | **The DLQ** | Every dead letter, or those of one handler or one stream. The bus answers this itself (Bus, *The DLQ*). |
 | **How a handler stands** | What is suspended, whether the bus did it, and since when; whether it is disconnected. |
-| **What a delete would take** | For one stream: the dead letters. |
+| **What a delete would take** *(planned)* | For one stream: the dead letters. |
 | **Is it shredded, is it deleted** *(planned)* | Yes or no, for subjects or streams (Sealing). |
 | **A stream's events** | What any reader is given (Platform and transports). It ends at an event that cannot be read, so an operator sees neither that event nor the later ones. |
 
@@ -83,8 +83,7 @@ operator can bring up to date first the coordinators in the stream of shreds, an
 or the stream is deleted. No operator can have it skipped for one handler. Blanking the event, for everybody, is planned (Store).
 
 **Asked again.** What is already done is not done twice, so a call that was cut off can be repeated. An operator who names something unknown is told
-so, and nothing changes. Each act, done or not, leaves one line in the log. It carries the call's correlation, so that it can be matched with the log
-of whoever checked the caller.
+so, and nothing changes. Each act, done or not, leaves one line in the log.
 
 ## How a call arrives
 **Embedded**, the platform makes the calls in its own process. **Distributed** *(planned)*, one **admin application** stands before all components. It passes a call on to the
@@ -101,7 +100,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 | A replay is always in order | An operator replays an event out of order, with a warning | A handler never has to expect it. |
 | Nobody can have a handler skip an event | An operator skips it for good | The event stays in the history, so whatever loads that history meets it again; and he would decide without knowing what the handler then lacks. Logic that copes with the event, or an upcaster, does it for every stream at once. The cost: the stream waits until the corrected release. |
 | An operator has a retired handler forgotten *(planned)* | Remove what belongs to a name that is missing at a start | A handler left out by mistake, or run elsewhere, must not lose its place. The cost: old records stay until someone asks. |
-| Before a delete, a look shows what it would take `[proposed]` | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
+| Before a delete, a look shows what it would take `[proposed]` *(planned)* | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on
 - **Bus**: *The DLQ*, tries, suspensions (`BUS-STUCK-001` to `-006`); waiting (`BUS-CALL-001`, `-002`); a lost connection (`BUS-RUN-003`).
