@@ -53,10 +53,6 @@ pub const WRITER: &str = "writer-secret";
 pub const READER: &str = "reader-secret";
 /// A token with the writer's allowlist that owns only stream 7.
 pub const SEVEN: &str = "seven-secret";
-/// A token with the writer's allowlist that owns every stream but stream 8:
-/// its gate refuses that one stream, and asked of a cover that names no
-/// stream (no root), refuses nothing.
-pub const NOT_EIGHT: &str = "not-eight-secret";
 
 /// The counter's command half: every accepted input appends one event to
 /// its stream, unless the stream holds its id already, which is a
@@ -355,8 +351,6 @@ impl Gate for Tokens {
                 ))
             } else if credential.secret_matches(SEVEN.as_bytes()) {
                 Some(Principal::new("seven", sends))
-            } else if credential.secret_matches(NOT_EIGHT.as_bytes()) {
-                Some(Principal::new("not-eight", sends))
             } else {
                 None
             }
@@ -372,7 +366,6 @@ impl Gate for Tokens {
         }
         match *identity {
             "seven" => root == Some(vec![7; 16]),
-            "not-eight" => root != Some(vec![8; 16]),
             _ => true,
         }
     }

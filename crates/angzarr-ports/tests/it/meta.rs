@@ -35,9 +35,9 @@ use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
     DeadLetterStore, EditionKnown, Editions, EventStore, Export, ExportRow, Follower, Head, Import,
     ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError,
-    StreamRef, Touched, Unlanded, Uuid, Waiting, Watch, Write, Written,
+    OutboxEntry, Position, PositionKey, PositionStore, Processed, ReactorState, ReadStore,
+    ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore, StateWrite, StoreError, StreamRef,
+    Touched, Unlanded, Uuid, Waiting, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -304,14 +304,6 @@ enum Bug {
     // ---- core's reads
     /// `read_until_time` excludes events recorded at `until`.
     UntilTimeExclusive,
-    /// `read_by_correlation` ignores its aggregate.
-    CorrelationIgnoresAggregate,
-    /// `read_by_correlation` ignores its edition.
-    CorrelationIgnoresEdition,
-    /// `read_by_correlation` in an edition finds a stream only by a
-    /// correlated event in main's rows or its own, missing one whose
-    /// correlated events lie in a parent edition's rows.
-    CorrelationMissesAncestors,
     /// `list_streams` orders by root first.
     ListStreamsByRoot,
     /// `list_streams` lists every aggregate's streams, whatever aggregate it is
@@ -2096,70 +2088,6 @@ impl ReadUntilTime for Broken {
             until.nanos -= 1;
         }
         self.inner.read_until_time(stream, &until).await
-    }
-}
-
-impl ReadByCorrelation for Broken {
-    async fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> Result<Vec<EventBook>, StoreError> {
-        let aggregate = if self.is(Bug::CorrelationIgnoresAggregate) {
-            None
-        } else {
-            aggregate
-        };
-        let edition = if self.is(Bug::CorrelationIgnoresEdition) {
-            None
-        } else {
-            edition
-        };
-        let books = self
-            .inner
-            .read_by_correlation(aggregate, edition, correlation_id)
-            .await?;
-        if !self.is(Bug::CorrelationMissesAncestors) {
-            return Ok(books);
-        }
-        let mut found = Vec::new();
-        for book in books {
-            if self.in_main_or_own(&book).await? {
-                found.push(book);
-            }
-        }
-        Ok(found)
-    }
-}
-
-impl Broken {
-    /// Whether one of `book`'s pages is in its stream's main rows or its
-    /// own (at or above its own fork): what a store that looks for a
-    /// correlation there alone would find.
-    async fn in_main_or_own(&self, book: &EventBook) -> Result<bool, StoreError> {
-        let cover = book.cover.clone().expect("a cover");
-        let root = angzarr_proto::uuid::Uuid::try_from(cover.root.as_ref().expect("a root"))
-            .expect("a root of 16 bytes");
-        let stream = StreamRef {
-            aggregate: &cover.aggregate,
-            root,
-            edition: cover.edition.as_deref(),
-        };
-        let main = StreamRef {
-            edition: None,
-            ..stream
-        };
-        let mains = self.inner.read(main, 0, None).await?.pages;
-        let timeline = self.inner.read(stream, 0, None).await?.pages;
-        let own_from = timeline
-            .iter()
-            .rposition(angzarr_ports::is_fork)
-            .map_or(0, |at| timeline[at].plain_sequence());
-        Ok(book
-            .pages
-            .iter()
-            .any(|page| mains.contains(page) || page.plain_sequence() >= own_from))
     }
 }
 
@@ -3983,12 +3911,6 @@ fn the_core_read_checks_catch_a_wrong_bound_filter_or_order() {
         UntilTimeExclusive
     );
     catches!(
-        read_by_correlation_gives_one_book_per_stream,
-        broken,
-        CorrelationIgnoresAggregate,
-        CorrelationIgnoresEdition,
-    );
-    catches!(
         list_streams_is_every_aggregates_covers_in_order,
         broken,
         ListStreamsByRoot
@@ -4152,7 +4074,6 @@ fn an_honest_broken_store_passes_every_check() {
         a_read_unit_reads_a_forked_stream_through_to_main,
         a_change_token_changes_when_its_own_store_commits,
         read_until_time_is_the_prefix_recorded_by_then,
-        read_by_correlation_gives_one_book_per_stream,
         list_streams_is_every_aggregates_covers_in_order,
         list_streams_for_an_aggregate_is_that_aggregates_covers,
         list_streams_answers_each_streams_head,
@@ -5530,18 +5451,4 @@ fn the_suites_table_names_every_section() {
         missing.is_empty(),
         "sections the module does not name: {missing:?}"
     );
-}
-
-/// Why: a correlation read in an edition forked from an edition is
-/// checked to find a correlated event in the parent's rows, which a store
-/// looking in main's rows and the edition's own alone misses.
-#[test]
-fn the_correlation_ancestor_check_catches_a_store_that_looks_in_main_and_its_own_rows() {
-    catches!(
-        read_by_correlation_walks_an_editions_ancestors,
-        broken,
-        CorrelationMissesAncestors,
-        CorrelationIgnoresEdition,
-    );
-    passes!(broken; read_by_correlation_walks_an_editions_ancestors);
 }

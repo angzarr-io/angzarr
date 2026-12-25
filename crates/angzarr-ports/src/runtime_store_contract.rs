@@ -36,10 +36,9 @@ pub const CHECKS: &[&str] = &[
     "a_suspension_put_twice_is_in_place_once",
     "a_stream_suspension_holds_its_stream_in_its_edition_alone",
     "an_aggregate_suspension_holds_every_stream_of_it",
-    "a_suspension_for_every_handler_holds_each_handler",
     "a_resume_lifts_exactly_the_suspension_it_names",
     "a_resume_of_a_suspension_not_in_place_is_refused_naming_it",
-    "a_components_suspensions_are_its_own_and_every_handlers_in_order",
+    "a_components_suspensions_are_its_own_in_order",
     "a_store_keeping_runtime_state_offers_it",
     "a_suspension_through_one_handle_holds_on_another",
     "an_export_carries_every_suspension_after_the_streams_in_order",
@@ -85,7 +84,7 @@ async fn listed<S: RuntimeStore>(store: &S, component: &str) -> Vec<Suspension> 
 /// unchanged." Put twice, it is one suspension: one resume lifts it.
 pub async fn a_suspension_put_twice_is_in_place_once<S: RuntimeStore>(store: S) {
     let s = main_stream("order", 1);
-    let one = Suspension::of_stream(s).for_component("summary");
+    let one = Suspension::of_stream(s, "summary");
     assert!(
         !held(&store, "summary", s).await,
         "nothing is suspended yet"
@@ -115,7 +114,7 @@ where
     let main = main_stream("order", 1);
     let forked = in_edition("order", 2, "what-if");
     for stream in [main, forked] {
-        let suspension = Suspension::of_stream(stream).for_component("summary");
+        let suspension = Suspension::of_stream(stream, "summary");
         suspend(&store, &suspension).await;
         assert!(held(&store, "summary", stream).await, "{stream:?}, named");
         assert!(!held(&store, "audit", stream).await, "another handler");
@@ -137,11 +136,7 @@ where
 /// SuspendAggregate holds every stream of the domain, and no other
 /// aggregate's.
 pub async fn an_aggregate_suspension_holds_every_stream_of_it<S: RuntimeStore>(store: S) {
-    suspend(
-        &store,
-        &Suspension::of_aggregate("order").for_component("audit"),
-    )
-    .await;
+    suspend(&store, &Suspension::of_aggregate("order", "audit")).await;
     for (stream, what) in [
         (main_stream("order", 1), "a root"),
         (main_stream("order", 2), "another root"),
@@ -159,45 +154,25 @@ pub async fn an_aggregate_suspension_holds_every_stream_of_it<S: RuntimeStore>(s
     );
 }
 
-/// With no component, a suspension holds every event handler reading the
-/// scope: one command freezes a domain for all its readers.
-pub async fn a_suspension_for_every_handler_holds_each_handler<S: RuntimeStore>(store: S) {
-    let s = main_stream("order", 1);
-    suspend(&store, &Suspension::of_stream(s)).await;
-    suspend(&store, &Suspension::of_aggregate("cart")).await;
-    for handler in ["summary", "order-to-inventory"] {
-        assert!(held(&store, handler, s).await, "{handler} on the root");
-        assert!(
-            held(&store, handler, main_stream("cart", 4)).await,
-            "{handler} on the aggregate"
-        );
-        assert!(
-            !held(&store, handler, main_stream("order", 2)).await,
-            "{handler} on another root"
-        );
-    }
-}
-
 /// ResumeSuspension "lifts exactly the suspension it names ... and
 /// nothing else: a stream another suspension covers stays suspended".
 pub async fn a_resume_lifts_exactly_the_suspension_it_names<S: RuntimeStore>(store: S) {
     let s = main_stream("order", 1);
-    let named = Suspension::of_stream(s).for_component("summary");
-    let every = Suspension::of_stream(s);
-    let aggregate = Suspension::of_aggregate("order").for_component("summary");
-    let forked = Suspension::of_stream(in_edition("order", 1, "what-if")).for_component("summary");
-    for suspension in [&named, &every, &aggregate, &forked] {
+    let named = Suspension::of_stream(s, "summary");
+    let other = Suspension::of_stream(s, "audit");
+    let aggregate = Suspension::of_aggregate("order", "summary");
+    let forked = Suspension::of_stream(in_edition("order", 1, "what-if"), "summary");
+    for suspension in [&named, &other, &aggregate, &forked] {
         suspend(&store, suspension).await;
     }
     assert_eq!(store.resume_suspension(&named).await, Ok(()));
-    let mut left = vec![aggregate.clone(), every.clone(), forked.clone()];
+    let mut left = vec![aggregate.clone(), forked.clone()];
     left.sort();
     assert_eq!(listed(&store, "summary").await, left, "the others stay");
     assert!(
-        held(&store, "summary", s).await,
-        "still covered by the others"
+        held(&store, "audit", s).await,
+        "another handler's on the same stream stays"
     );
-    assert_eq!(store.resume_suspension(&every).await, Ok(()));
     assert!(
         held(&store, "summary", s).await,
         "the aggregate's still covers the root"
@@ -221,19 +196,18 @@ where
     S: RuntimeStore,
 {
     let s = main_stream("order", 1);
-    let named = Suspension::of_stream(s).for_component("summary");
+    let named = Suspension::of_stream(s, "summary");
     assert_eq!(
         store.resume_suspension(&named).await,
         Err(named.not_found()),
         "none is in place"
     );
-    let aggregate = Suspension::of_aggregate("order");
+    let aggregate = Suspension::of_aggregate("order", "summary");
     suspend(&store, &aggregate).await;
     for absent in [
         named.clone(),
-        Suspension::of_stream(s),
-        Suspension::of_aggregate("order").for_component("summary"),
-        Suspension::of_stream(in_edition("order", 1, "what-if")),
+        Suspension::of_aggregate("order", "audit"),
+        Suspension::of_stream(in_edition("order", 1, "what-if"), "summary"),
     ] {
         assert_eq!(
             store.resume_suspension(&absent).await,
@@ -245,24 +219,21 @@ where
     assert!(held(&store, "summary", s).await, "still suspended");
 }
 
-/// A component's suspensions are those naming it and those for every
-/// handler, never another component's, in their order: what its
-/// readiness reports as SUSPENDED.
-pub async fn a_components_suspensions_are_its_own_and_every_handlers_in_order<S>(store: S)
+/// A component's suspensions are those naming it, never another
+/// component's, in their order: what its readiness reports as SUSPENDED.
+pub async fn a_components_suspensions_are_its_own_in_order<S>(store: S)
 where
     S: RuntimeStore,
 {
     let mine = [
-        Suspension::of_stream(main_stream("payment", 2)).for_component("summary"),
-        Suspension::of_stream(in_edition("order", 1, "what-if")).for_component("summary"),
-        Suspension::of_stream(main_stream("order", 9)),
-        Suspension::of_aggregate("order").for_component("summary"),
-        Suspension::of_stream(main_stream("order", 1)).for_component("summary"),
-        Suspension::of_aggregate("order"),
+        Suspension::of_stream(main_stream("payment", 2), "summary"),
+        Suspension::of_stream(in_edition("order", 1, "what-if"), "summary"),
+        Suspension::of_aggregate("order", "summary"),
+        Suspension::of_stream(main_stream("order", 1), "summary"),
     ];
     let theirs = [
-        Suspension::of_aggregate("order").for_component("audit"),
-        Suspension::of_stream(main_stream("order", 1)).for_component("audit"),
+        Suspension::of_aggregate("order", "audit"),
+        Suspension::of_stream(main_stream("order", 1), "audit"),
     ];
     for suspension in mine.iter().chain(&theirs) {
         suspend(&store, suspension).await;
@@ -270,14 +241,7 @@ where
     let mut want = mine.to_vec();
     want.sort();
     assert_eq!(listed(&store, "summary").await, want);
-    assert_eq!(
-        listed(&store, "billing").await,
-        [
-            Suspension::of_aggregate("order"),
-            Suspension::of_stream(main_stream("order", 9)),
-        ],
-        "a component named by none has every handler's alone"
-    );
+    assert_eq!(listed(&store, "billing").await, [], "named by none");
 }
 
 /// A runtime holds the store as a plain [`Store`]: it finds the
@@ -288,7 +252,7 @@ where
     S: EventStore + RuntimeStore,
 {
     let s = main_stream("order", 1);
-    let suspension = Suspension::of_stream(s).for_component("summary");
+    let suspension = Suspension::of_stream(s, "summary");
     let offered = store
         .runtime_store()
         .expect("a store keeping runtime state offers it");
@@ -307,7 +271,7 @@ where
 /// place holds on another, and what one lifts is lifted for the other.
 pub async fn a_suspension_through_one_handle_holds_on_another<S: RuntimeStore>((a, b): (S, S)) {
     let s = main_stream("order", 1);
-    let suspension = Suspension::of_aggregate("order").for_component("summary");
+    let suspension = Suspension::of_aggregate("order", "summary");
     suspend(&a, &suspension).await;
     assert!(held(&b, "summary", s).await, "the other handle sees it");
     assert_eq!(
@@ -328,10 +292,10 @@ where
     let pages = [page(0, 1)];
     super::append(&store, s, 0, &pages).await.unwrap();
     let mut suspensions = [
-        Suspension::of_stream(in_edition("order", 1, "what-if")),
-        Suspension::of_stream(main_stream("order", 1)).for_component("summary"),
-        Suspension::of_aggregate("payment"),
-        Suspension::of_aggregate("order").for_component("audit"),
+        Suspension::of_stream(in_edition("order", 1, "what-if"), "summary"),
+        Suspension::of_stream(main_stream("order", 1), "summary"),
+        Suspension::of_aggregate("payment", "summary"),
+        Suspension::of_aggregate("order", "audit"),
     ];
     for suspension in &suspensions {
         suspend(&store, suspension).await;
@@ -351,9 +315,9 @@ where
     let s = main_stream("order", 1);
     let forked = in_edition("order", 2, "what-if");
     let suspensions = [
-        Suspension::of_stream(forked).for_component("summary"),
-        Suspension::of_stream(s).for_component("summary"),
-        Suspension::of_aggregate("payment"),
+        Suspension::of_stream(forked, "summary"),
+        Suspension::of_stream(s, "summary"),
+        Suspension::of_aggregate("payment", "summary"),
     ];
     let mut rows = page_rows(s, &[page(0, 1)]);
     rows.extend(suspensions.iter().cloned().map(ImportRow::Suspension));
@@ -365,8 +329,8 @@ where
     assert!(held(&store, "summary", s).await, "the stream's");
     assert!(held(&store, "summary", forked).await, "an edition's");
     assert!(
-        held(&store, "audit", main_stream("payment", 3)).await,
-        "every handler's"
+        held(&store, "summary", main_stream("payment", 3)).await,
+        "an aggregate's"
     );
     let mut want = suspensions.to_vec();
     want.sort();
@@ -379,7 +343,7 @@ pub async fn an_import_into_a_store_holding_only_a_suspension_is_refused<S>(stor
 where
     S: Store + Import + RuntimeStore,
 {
-    suspend(&store, &Suspension::of_aggregate("order")).await;
+    suspend(&store, &Suspension::of_aggregate("order", "summary")).await;
     let s = main_stream("ledger", 9);
     assert_eq!(
         store.import(&page_rows(s, &[page(0, 1)])).await,
@@ -405,7 +369,7 @@ where
         .unwrap();
     append(&store, other, 0, &[page(0, 1)]).await.unwrap();
     fork(&store, forked).await;
-    let of = |stream| Suspension::of_stream(stream).for_component("summary");
+    let of = |stream| Suspension::of_stream(stream, "summary");
     for stream in [main, forked] {
         suspend(&store, &of(stream)).await;
     }
@@ -429,10 +393,9 @@ macro_rules! runtime_store_contract {
             a_suspension_put_twice_is_in_place_once,
             a_stream_suspension_holds_its_stream_in_its_edition_alone,
             an_aggregate_suspension_holds_every_stream_of_it,
-            a_suspension_for_every_handler_holds_each_handler,
             a_resume_lifts_exactly_the_suspension_it_names,
             a_resume_of_a_suspension_not_in_place_is_refused_naming_it,
-            a_components_suspensions_are_its_own_and_every_handlers_in_order,
+            a_components_suspensions_are_its_own_in_order,
             a_store_keeping_runtime_state_offers_it,
         );
     };

@@ -311,16 +311,6 @@ pub(crate) fn of_command(stream: StreamRef<'_>, command_id: Uuid) -> SelectState
     )
 }
 
-/// Rows `(sequence, page, wire)` of the correlation `correlation_id`.
-pub(crate) fn of_correlation(stream: StreamRef<'_>, correlation_id: Uuid) -> SelectStatement {
-    let correlated =
-        Cond::all().add(Expr::col(Events::CorrelationId).eq(correlation_id.as_bytes().to_vec()));
-    in_edition(
-        stream,
-        timeline(stream, correlated).order_by(Events::Sequence, Order::Asc),
-    )
-}
-
 /// Rows `(sequence, page, wire)` recorded at or before `until`.
 pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement {
     let before = Cond::all().add(Expr::col(Events::RecordedAt).lte(instant_column(until)));
@@ -464,28 +454,6 @@ pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -
         .order_by((listed.clone(), Events::Edition), Order::Asc)
         .order_by((listed, Events::Root), Order::Asc)
         .limit(1)
-        .to_owned()
-}
-
-/// Rows `(domain, root)` with a row of correlation `correlation_id` in any
-/// edition, of `aggregate` when there is one: the candidates a correlation
-/// read reads each through its timeline ([`of_correlation`]). Any edition,
-/// since a stream read in an edition reads its ancestors' rows below its
-/// fork (decision 14.142): a correlated row in a parent edition is the
-/// edition's too, and the timeline's read drops what is not.
-pub(crate) fn correlated_streams(correlation_id: Uuid, aggregate: Option<&str>) -> SelectStatement {
-    let aggregate = aggregate.map(str::to_string);
-    Query::select()
-        .distinct()
-        .columns([Events::Domain, Events::Root])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::CorrelationId).eq(correlation_id.as_bytes().to_vec()))
-        .cond_where(
-            Cond::any()
-                .add(Expr::val(aggregate.clone()).is_null())
-                .add(Expr::col(Events::Domain).eq(aggregate)),
-        )
-        .order_by_columns(ascending([Events::Domain, Events::Root]))
         .to_owned()
 }
 
@@ -1283,7 +1251,7 @@ const RUNTIME_STATE: [RuntimeState; 5] = [
 
 /// `suspension`'s row: its aggregate, its stream's edition (`''` for main)
 /// and root (its bytes), `''` and `x''` for the whole aggregate, and its
-/// component (`''` for every handler).
+/// component.
 fn suspension_row(suspension: &Suspension) -> (String, String, Vec<u8>, String) {
     let (edition, root) = (suspension.stream())
         .map(|stream| {
@@ -1291,8 +1259,12 @@ fn suspension_row(suspension: &Suspension) -> (String, String, Vec<u8>, String) 
             (edition, stream.root.as_bytes().to_vec())
         })
         .unwrap_or_default();
-    let component = suspension.component.clone().unwrap_or_default();
-    (suspension.aggregate.clone(), edition, root, component)
+    (
+        suspension.aggregate.clone(),
+        edition,
+        root,
+        suspension.component.clone(),
+    )
 }
 
 /// Whether a `runtime_state` row is a suspension.
@@ -1354,10 +1326,10 @@ fn suspension_rows(condition: Condition) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, component)`: `component`'s suspensions and every
-/// handler's, in their order.
+/// Rows `(domain, edition, root, component)`: `component`'s suspensions,
+/// in their order.
 pub(crate) fn suspensions_of(component: &str) -> SelectStatement {
-    suspension_rows(suspensions().add(Expr::col(RuntimeState::Component).is_in([component, ""])))
+    suspension_rows(suspensions().add(Expr::col(RuntimeState::Component).eq(component)))
 }
 
 /// Rows `(domain, edition, root, component)`: every suspension, in their order. An
@@ -1366,8 +1338,8 @@ pub(crate) fn export_suspensions() -> SelectStatement {
     suspension_rows(suspensions())
 }
 
-/// One row if a suspension holds `component` on `stream`: its component's
-/// or every handler's, of the stream itself or of its whole aggregate.
+/// One row if a suspension holds `component` on `stream`: its component's,
+/// of the stream itself or of its whole aggregate.
 pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStatement {
     let itself = Cond::all()
         .add(Expr::col(RuntimeState::Edition).eq(stream.edition.unwrap_or_default()))
@@ -1378,7 +1350,7 @@ pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStateme
         .from(RuntimeState::Table)
         .cond_where(
             suspensions()
-                .add(Expr::col(RuntimeState::Component).is_in([component, ""]))
+                .add(Expr::col(RuntimeState::Component).eq(component))
                 .add(Expr::col(RuntimeState::Domain).eq(stream.aggregate))
                 .add(Cond::any().add(itself).add(aggregate)),
         )

@@ -232,7 +232,7 @@ pub(crate) fn replay(
 
 /// A suspension's stored row: its aggregate, its stream's edition (`''` for
 /// main) and root (sixteen bytes), or neither for the whole aggregate, and
-/// its component (`''` for every handler). A root of another length, or
+/// its component. A root of another length, or
 /// none in an edition, is [`bad_root`].
 pub(crate) fn suspension(
     aggregate: String,
@@ -250,6 +250,6 @@ pub(crate) fn suspension(
     Ok(Suspension {
         aggregate,
         stream,
-        component: Some(component).filter(|c| !c.is_empty()),
+        component,
     })
 }

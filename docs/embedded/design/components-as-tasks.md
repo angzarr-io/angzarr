@@ -178,9 +178,8 @@ remove.
 - **D1. The task boundary is the coordinator tier.**
   - Each component's coordinator role is its own task with its own inbox. It
     owns that component's positions, outbox and dispatcher; it is reached
-    through the coordinator-tier service trait
-    (`CommandHandlerCoordinatorService`, `PolicyCoordinatorService.Execute`,
-    `ProjectorCoordinatorService.HandleSync/HandleAsync`), and it calls the
+    through the bus, and an aggregate's also through the coordinator-tier
+    service trait (`CommandHandlerCoordinatorService`); it calls the
     business logic through the component-tier trait (`ProjectorService.Project`
     and so on).
   - A host-run projector is a component-tier implementation registered with
@@ -399,8 +398,7 @@ form), the dual-client harness in angzarr-embedded-serve:
 | `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
 | `component.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `instances` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
 | `local_pool.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract |
-| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite of `ProjectorCoordinatorService` through `Local` and through the generated gRPC client over loopback, against one implementation: answers, errors (code, key and args), a panic and the caller's deadline, passed or told to the service, are equal |
-| angzarr-embedded-serve `dual_client.test.rs::command_service_suite_passes_over_the_local_and_the_grpc_client` | the same of `CommandHandlerCoordinatorService`, a refusal among its answers |
+| angzarr-embedded-serve `dual_client.test.rs::command_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite of `CommandHandlerCoordinatorService` through `Local` and through the generated gRPC client over loopback, against one implementation: answers, a refusal among them, errors (code, key and args), a panic and the caller's deadline, passed or told to the service, are equal |
 
 The shared fixture is angzarr-bus's `component_fixture.test.rs`: `Gated` (a
 `Step` whose requests wait on gates the test opens, recording started,
@@ -512,8 +510,8 @@ finished and dropped, and whose books come to what the test scripts),
 
 - **The proto crates:** for each service, its trait, its gRPC client and its
   gRPC server (D2), written by the build script beside the messages.
-- **angzarr-embedded:** `Local<..>` implements the two coordinator services
-  (`CommandHandlerCoordinatorService`, `ProjectorCoordinatorService`) over
+- **angzarr-embedded:** `Local<..>` implements the coordinator service
+  (`CommandHandlerCoordinatorService`) over
   angzarr-bus's `LocalClient` (S2): the request is an enum of the service's
   calls, keyed by its book's cover. It is angzarr-embedded's because it
   needs S2's machinery and the traits, and angzarr-embedded depends on both.
@@ -540,15 +538,7 @@ In place:
 Remains:
 
 - **The projector task:** one projector coordinator task per registered
-  projector, implementing `ProjectorCoordinatorService`:
-  - `HandleSync(EventBook)` drives that stream's lane in the hub: it fills
-    any gap from the store, calls `ProjectorService.Project` on the
-    registered implementation, moves the mark and answers the `Projection`.
-    A sync call is a direct call to each named projector, which fetches what
-    it misses itself; it never waits on bus marks;
-  - `HandleAsync` enqueues;
-  - bus delivery and sync calls share the lane, so a re-delivery below the
-    mark is dropped by the hub's dedup;
+  projector, handed its events by the bus alone:
   - the registry's inline projector list becomes the registration of a
     projector task: `Registry::described_projector` takes any
     component-tier implementation (D1), and the child's
@@ -557,11 +547,9 @@ Remains:
 - **The kernel and the App:**
   - the kernel's in-call projector path (`Kernel::project_waited`,
     `project_named`, `project_book`) goes;
-  - a sync call's named projectors are called through
-    `Local`, as a `ProjectorCoordinatorService`;
+  - a sync call's named projectors take the call's events from the bus;
   - `Failure::Projection` goes;
-- **Bounds:** the hub keeps the credit (N instances). A full projector inbox
-  on HandleSync is the caller's `COMPONENT_BUSY`.
+- **Bounds:** the hub keeps the credit (N instances).
 - **Acceptance tests (sketches):**
   - `a_sync_call_reaches_a_host_registered_projector_and_moves_its_position`;
   - `the_bus_redelivery_of_sync_projected_events_is_dropped_below_the_mark`;
@@ -577,8 +565,7 @@ Remains:
 
 ### S5. Policies on tasks; Handle answers its own stream (remains)
 
-- **The policy task:** one per policy, implementing
-  `PolicyCoordinatorService.Execute`.
+- **The policy task:** one per policy.
   - It is fed by its hub subscription and uses the `react_served` and
     `relay_served` outbox path for every policy.
   - Its outputs are relayed through the target aggregate task's local

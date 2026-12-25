@@ -119,7 +119,7 @@ pub struct TestGate {
 
 impl TestGate {
     /// Two tokens: `tok-fact` (a fact-only agent owning root 1) and `tok-both`
-    /// (facts and commands, roots 1 and 2, reads events and correlated).
+    /// (facts and commands, roots 1 and 2, reads events).
     pub fn new() -> TestGate {
         let entry = |token, name, roots: Vec<u8>, allowlist| Entry {
             token,
@@ -145,8 +145,7 @@ impl TestGate {
                     Allowlist::none()
                         .send(BodyKind::Fact, FACT)
                         .send(BodyKind::Command, COMMAND)
-                        .read(ReadOp::Events)
-                        .read(ReadOp::Correlated),
+                        .read(ReadOp::Events),
                 ),
             ],
             identified: AtomicUsize::new(0),

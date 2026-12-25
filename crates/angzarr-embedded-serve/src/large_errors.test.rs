@@ -8,14 +8,19 @@
 use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::BoxFuture;
-use angzarr_embedded::v1::{EventBook, Projection};
+use angzarr_embedded::v1::{CommandBook, ReferenceBook};
 use angzarr_embedded_host::TokioTime;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::{CodedError, Deadline};
-use angzarr_proto_transport_distributed::v1::projector_coordinator_service_client::ProjectorCoordinatorServiceClient;
-use angzarr_proto_transport_distributed::v1::projector_coordinator_service_grpc::{Client, Server};
-use angzarr_proto_transport_distributed::v1::projector_coordinator_service_server::ProjectorCoordinatorServiceServer;
-use angzarr_proto_transport_distributed::v1::ProjectorCoordinatorService;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc::{
+    Client, Server,
+};
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
+use angzarr_proto_transport_distributed::v1::{
+    Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
+    HandleSyncRequest, RecordSyncRequest,
+};
 use tonic::transport::Endpoint;
 
 /// The least header limit a gRPC client has by default.
@@ -24,24 +29,40 @@ const LEAST: u32 = 8 * 1024;
 /// What a cut value ends with.
 const CUT: &str = "[...]";
 
-/// A coordinator every call of which fails with its error.
+/// A coordinator whose every fact fails with its error.
 struct Fails(CodedError);
 
-impl ProjectorCoordinatorService for Fails {
-    fn handle_sync<'a>(
+impl CommandHandlerCoordinatorService for Fails {
+    fn record<'a>(
         &'a self,
-        _: &'a EventBook,
+        _: &'a ReferenceBook,
         _: Deadline,
-    ) -> BoxFuture<'a, Result<Projection, CodedError>> {
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
         Box::pin(std::future::ready(Err(self.0.clone())))
     }
 
-    fn handle_async<'a>(
+    fn handle<'a>(
         &'a self,
-        _: &'a EventBook,
+        _: &'a CommandBook,
         _: Deadline,
-    ) -> BoxFuture<'a, Result<(), CodedError>> {
-        Box::pin(std::future::ready(Err(self.0.clone())))
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        unreachable!("only facts are recorded")
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        _: &'a HandleSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
+        unreachable!("only facts are recorded")
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        _: &'a RecordSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
+        unreachable!("only facts are recorded")
     }
 }
 
@@ -49,7 +70,8 @@ impl ProjectorCoordinatorService for Fails {
 async fn answered(error: &CodedError) -> [CodedError; 2] {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let service = ProjectorCoordinatorServiceServer::new(Server(Arc::new(Fails(error.clone()))));
+    let service =
+        CommandHandlerCoordinatorServiceServer::new(Server(Arc::new(Fails(error.clone()))));
     tokio::spawn(
         tonic::transport::Server::builder()
             .add_service(service)
@@ -59,10 +81,10 @@ async fn answered(error: &CodedError) -> [CodedError; 2] {
     let strict = endpoint.clone().http2_max_header_list_size(LEAST);
     let [first, second] = [endpoint, strict].map(|endpoint| async move {
         let channel = endpoint.connect().await.unwrap();
-        let client = ProjectorCoordinatorServiceClient::new(channel);
+        let client = CommandHandlerCoordinatorServiceClient::new(channel);
         let client = Client::new("ledger", client, Arc::new(TokioTime::new()));
-        let book = EventBook::default();
-        (client.handle_sync(&book, Deadline::NONE).await).expect_err("it fails")
+        let book = ReferenceBook::default();
+        (client.record(&book, Deadline::NONE).await).expect_err("it fails")
     });
     [first.await, second.await]
 }

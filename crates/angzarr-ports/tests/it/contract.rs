@@ -111,10 +111,6 @@
 //!   `read_snapshot`, at the unit's moment, reading editions as the store
 //!   does; an unknown edition is refused.
 //! - **RULED(E) `read_until_time`** answers a `Slice`.
-//! - **RULED(F, E3) `read_by_correlation`'s books** carry `next_sequence`
-//!   = the stream's head and no snapshot; in an edition, each stream as
-//!   `read` reads it there: created streams with their history, uncreated
-//!   ones as main's.
 //! - **RULED(G) `ListStreams`** is opt-in, required of any backend serving
 //!   angzarr's `QueryService`.
 //! - **RULED `Processed`** is opt-in: one handler's record, its positions
@@ -162,8 +158,6 @@
 //!   `export*` sections. It answers a `Vec` at once, as the ports take no
 //!   stream type (no dependency beyond prost): a store too large for that
 //!   needs a paged form.
-//! - **FLAG(E3') `read_by_correlation` in an edition** answers an uncreated
-//!   stream's pages under the edition's cover.
 //!
 //! # Migrations and backups (the owner's review, 2026-10-31)
 //!
@@ -338,11 +332,6 @@ mod follow_import {
 mod until_time {
     use super::*;
     angzarr_ports::store_contract!(until_time, #[tokio::test], MemoryStore::new());
-}
-
-mod correlation {
-    use super::*;
-    angzarr_ports::store_contract!(correlation, #[tokio::test], MemoryStore::new());
 }
 
 mod list_streams {

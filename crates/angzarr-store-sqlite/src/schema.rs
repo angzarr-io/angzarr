@@ -129,7 +129,7 @@ pub(crate) enum FeedParkMarks {
 }
 
 /// The runtime's operational state (migrations 0013 and 0020): a row per
-/// record, its kind first. A suspension's row: `''` for every handler,
+/// record, its kind first. A suspension's row:
 /// edition `''` for main, and `x''` for the whole aggregate, its edition
 /// `''`.
 #[derive(Iden, Clone, Copy)]

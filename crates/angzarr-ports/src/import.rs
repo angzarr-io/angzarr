@@ -221,8 +221,7 @@ impl Gathered {
             }
             ImportRow::Suspension(suspension) => {
                 if !self.suspensions.insert(suspension.clone()) {
-                    let component = suspension.component.as_deref().unwrap_or_default();
-                    return twice(&suspension.scope(), "suspension", component);
+                    return twice(&suspension.scope(), "suspension", &suspension.component);
                 }
             }
         }

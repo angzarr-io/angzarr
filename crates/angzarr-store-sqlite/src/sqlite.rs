@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{
-    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
+    Cover, EditionSummary, EventMeta, EventPage, EventRef, Sequence, Snapshot,
 };
 use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
 use angzarr_ports::import::ImportPlan;
@@ -40,9 +40,9 @@ use angzarr_ports::{
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow,
     FeedParkMark, Follower, Head, Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId,
     ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position, PositionKey, PositionStore,
-    Processed, ReactorState, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef,
-    Suspension, Touched, Unlanded, Uuid, Waiting, Watch, WireStamp, Write, Written,
+    Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
+    RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Suspension, Touched,
+    Unlanded, Uuid, Waiting, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -2207,50 +2207,6 @@ impl ReadUntilTime for SqliteStore {
                     last_recorded_at: head.last_recorded_at,
                     pages,
                 })
-            })
-            .await
-    }
-}
-
-impl ReadByCorrelation for SqliteStore {
-    /// Every stream holding an event of the correlation in main or in the
-    /// edition, each read as `read` reads it in the edition, in one read
-    /// transaction: those with pages of it, one book each.
-    async fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> Result<Vec<EventBook>, StoreError> {
-        self.conn
-            .moment(async |moment| {
-                let candidates = moment
-                    .rows(statements::correlated_streams(correlation_id, aggregate))
-                    .await?;
-                let mut books = Vec::new();
-                for row in candidates {
-                    let stream_aggregate: String = row.try_get(0).map_err(unavailable)?;
-                    let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-                    let stream = StreamRef {
-                        aggregate: &stream_aggregate,
-                        edition,
-                        root: rows::stream_root(&root)?,
-                    };
-                    let pages = moment
-                        .pages(stream, statements::of_correlation(stream, correlation_id))
-                        .await?;
-                    if pages.is_empty() {
-                        continue;
-                    }
-                    let head = moment.head(stream).await?;
-                    books.push(EventBook {
-                        cover: Some(stream.to_cover()),
-                        pages,
-                        snapshot: None,
-                        next_sequence: Some(Sequence::at(head.next_sequence)),
-                    });
-                }
-                Ok(books)
             })
             .await
     }

@@ -75,7 +75,7 @@ async fn raw(path: &Path) -> SqliteConnection {
 async fn a_suspension_is_kept_across_a_reopen() {
     let path = database();
     let s = main_stream("order", 1);
-    let suspension = Suspension::of_stream(s).for_component("summary");
+    let suspension = Suspension::of_stream(s, "summary");
     let store = open(&path).await.unwrap();
     store.suspend(&suspension).await.unwrap();
     drop(store);
@@ -93,7 +93,7 @@ async fn a_suspension_is_kept_across_a_reopen() {
 
 /// Why: migration 0020's comment is what an operator reading the file
 /// goes by: a suspension's row is its kind, aggregate, edition ('' for
-/// main), root (x'' for the whole aggregate) and component ('' for every handler), and nothing of it is
+/// main), root (x'' for the whole aggregate) and component, and nothing of it is
 /// written to the events.
 #[tokio::test]
 async fn a_suspension_is_a_runtime_state_row_and_no_event() {
@@ -105,12 +105,12 @@ async fn a_suspension_is_a_runtime_state_row_and_no_event() {
         StreamRef::in_edition("order", "what-if", root),
     ] {
         store
-            .suspend(&Suspension::of_stream(stream).for_component("summary"))
+            .suspend(&Suspension::of_stream(stream, "summary"))
             .await
             .unwrap();
     }
     store
-        .suspend(&Suspension::of_aggregate("payment"))
+        .suspend(&Suspension::of_aggregate("payment", "summary"))
         .await
         .unwrap();
     let mut conn = raw(&path).await;
@@ -129,7 +129,7 @@ async fn a_suspension_is_a_runtime_state_row_and_no_event() {
         [
             row("order", "", root.as_bytes(), "summary"),
             row("order", "what-if", root.as_bytes(), "summary"),
-            row("payment", "", &[], ""),
+            row("payment", "", &[], "summary"),
         ]
     );
     let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")

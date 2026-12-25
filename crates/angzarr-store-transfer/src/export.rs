@@ -56,18 +56,29 @@ pub fn check_ledger(
     build: &[Migration],
     ledger: &[AppliedMigration],
 ) -> Result<Vec<u64>, ExportError> {
+    if let Some((applied, build)) = differing(build, ledger) {
+        return Err(ExportError::LedgerNotTheBuilds { applied, build });
+    }
+    Ok(ledger.iter().map(|r| r.version).collect())
+}
+
+/// The versions of `ledger` and of `build`, as a refusal lists them, unless
+/// the ledger is exactly the build's ([`check_ledger`]).
+pub(crate) fn differing(
+    build: &[Migration],
+    ledger: &[AppliedMigration],
+) -> Option<(String, String)> {
     let same = build.len() == ledger.len()
         && build
             .iter()
             .zip(ledger)
             .all(|(m, row)| m.version == row.version && m.checksum == row.checksum && row.success);
-    if !same {
-        return Err(ExportError::LedgerNotTheBuilds {
-            applied: listed(ledger.iter().map(|r| r.version)),
-            build: listed(build.iter().map(|m| m.version)),
-        });
-    }
-    Ok(ledger.iter().map(|r| r.version).collect())
+    (!same).then(|| {
+        (
+            listed(ledger.iter().map(|r| r.version)),
+            listed(build.iter().map(|m| m.version)),
+        )
+    })
 }
 
 /// Export `store` to `out`: the header, every row of its [`Export`] as a
@@ -81,20 +92,6 @@ where
 {
     let ledger = check_ledger(&store.migrations(), &store.applied().await?)?;
     let rows = store.export().await?;
-    write_file(&rows, store.backend(), ledger, pool, out)
-}
-
-/// `rows` written as a file of this build's version, from `store` (its
-/// backend) at `ledger`: the header, each row as a record, the end. Every
-/// row is checked first, and nothing is written unless all pass. What
-/// [`export`] writes, and [`upgrade`](crate::upgrade) too.
-pub(crate) fn write_file<W: Write>(
-    rows: &[ExportRow],
-    store: &str,
-    ledger: Vec<u64>,
-    pool: &DescriptorPool,
-    out: &mut W,
-) -> Result<End, ExportError> {
     let pending = rows
         .iter()
         .filter(|row| matches!(row, ExportRow::Outbox(_)))
@@ -108,12 +105,12 @@ pub(crate) fn write_file<W: Write>(
     let header = Record::Header(Header {
         format: FORMAT.to_string(),
         schema_version: SCHEMA_VERSION,
-        store: store.to_string(),
+        store: store.backend().to_string(),
         ledger,
     });
     let mut records = vec![header];
     let mut counts = Counts::default();
-    for row in rows {
+    for row in &rows {
         records.push(writer.record(row)?);
         counts.add(row, &writer)?;
     }
@@ -185,7 +182,7 @@ fn row_at(row: &ExportRow) -> RowAt {
             return RowAt {
                 kind: "suspension",
                 stream: stream_text(&suspension.scope()),
-                place: suspension.component.clone().unwrap_or_default(),
+                place: suspension.component.clone(),
             }
         }
         ExportRow::Outbox(entry) => {

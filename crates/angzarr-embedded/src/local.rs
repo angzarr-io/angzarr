@@ -7,9 +7,8 @@
 //! component moves out of the process by a change of client. The two answer
 //! alike: the same messages, the same errors, the same deadline.
 //!
-//! There is one for each coordinator service whose calls cross between
-//! components: an aggregate's (`Local<dyn CommandHandlerCoordinatorService>`)
-//! and a projector's (`Local<dyn ProjectorCoordinatorService>`). Inside a
+//! The coordinator service whose calls cross between components is an
+//! aggregate's (`Local<dyn CommandHandlerCoordinatorService>`). Inside a
 //! component its step answers a call by asking the service it holds
 //! ([`Called::ask`]). No call of a component's own business code goes
 //! through one: that would be a second queue.
@@ -19,11 +18,11 @@
 
 use angzarr_bus::component::LocalClient;
 use angzarr_ports::{BoxFuture, MaybeSend};
-use angzarr_proto::v1::{CommandBook, Cover, EventBook, Projection, ReferenceBook};
+use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
     Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
-    HandleSyncRequest, ProjectorCoordinatorService, RecordSyncRequest,
+    HandleSyncRequest, RecordSyncRequest,
 };
 
 /// A coordinator service whose calls a component's lanes carry: its calls
@@ -133,21 +132,11 @@ service! {
         on |sync: &'a RecordSyncRequest| sync.fact.as_ref().and_then(fact_stream);
 }
 
-service! {
-    ProjectorCoordinatorService, ProjectorCall, ProjectorAnswer;
-    HandleSync handle_sync(EventBook) -> Projection, on event_stream;
-    HandleAsync handle_async(EventBook) -> (), on event_stream;
-}
-
 fn command_stream(book: &CommandBook) -> Option<&Cover> {
     book.cover.as_ref()
 }
 
 fn fact_stream(book: &ReferenceBook) -> Option<&Cover> {
-    book.cover.as_ref()
-}
-
-fn event_stream(book: &EventBook) -> Option<&Cover> {
     book.cover.as_ref()
 }
 

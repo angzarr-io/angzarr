@@ -28,8 +28,8 @@ fn plain(at: Option<Sequence>) -> u64 {
     at.map_or(0, |at| at.sequence)
 }
 
-/// The wire query as the reads engine's: which pages of the stream, from
-/// which correlation. An unset selection is every page.
+/// The wire query as the reads engine's: which pages of the stream. An
+/// unset selection is every page.
 fn read_query(query: Query) -> ReadQuery {
     let select = match query.selection {
         None => Select::All,
@@ -51,7 +51,6 @@ fn read_query(query: Query) -> ReadQuery {
     ReadQuery {
         cover: query.cover.unwrap_or_default(),
         select,
-        correlation: query.correlation_id,
     }
 }
 
@@ -72,11 +71,16 @@ where
     type GetEventsStream = Books;
 
     /// The books of the query the caller may read
-    /// ([`Session::events`](angzarr_coordinator::Session::events)).
+    /// ([`Session::events`](angzarr_coordinator::Session::events)). One by
+    /// correlation is UNIMPLEMENTED, never answered unfiltered.
     async fn get_events(&self, request: Request<Query>) -> Result<Response<Books>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
-        let query = read_query(request.into_inner());
+        let query = request.into_inner();
+        if query.correlation_id.is_some() {
+            return Err(unimplemented("get_events_correlation"));
+        }
+        let query = read_query(query);
         let books = session.events(&query).await;
         let books = books.map_err(|refused| status_of(&refused))?;
         Ok(Response::new(Box::pin(tokio_stream::iter(

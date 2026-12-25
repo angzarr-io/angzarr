@@ -22,12 +22,7 @@ fn an_allowlist_is_closed_by_default() {
         none.permits(&command("d", 1, COMMAND, 1)),
         Err(Denied::BodyKindNotAllowed { kind: "command" })
     );
-    for op in [
-        ReadOp::Events,
-        ReadOp::Correlated,
-        ReadOp::ListStreams,
-        ReadOp::Subscribe,
-    ] {
+    for op in [ReadOp::Events, ReadOp::ListStreams, ReadOp::Subscribe] {
         assert_eq!(
             none.permits_read(op),
             Err(Denied::SelectionNotAllowed {
@@ -114,7 +109,7 @@ fn an_empty_type_url_is_never_allowed() {
 fn a_read_op_is_permitted_only_when_listed() {
     let list = allowlist();
     assert_eq!(list.permits_read(ReadOp::Events), Ok(()));
-    for op in [ReadOp::Correlated, ReadOp::ListStreams, ReadOp::Subscribe] {
+    for op in [ReadOp::ListStreams, ReadOp::Subscribe] {
         assert_eq!(
             list.permits_read(op),
             Err(Denied::SelectionNotAllowed {
@@ -122,16 +117,8 @@ fn a_read_op_is_permitted_only_when_listed() {
             })
         );
     }
-    let all = list
-        .read(ReadOp::Correlated)
-        .read(ReadOp::ListStreams)
-        .read(ReadOp::Subscribe);
-    for op in [
-        ReadOp::Events,
-        ReadOp::Correlated,
-        ReadOp::ListStreams,
-        ReadOp::Subscribe,
-    ] {
+    let all = list.read(ReadOp::ListStreams).read(ReadOp::Subscribe);
+    for op in [ReadOp::Events, ReadOp::ListStreams, ReadOp::Subscribe] {
         assert_eq!(all.permits_read(op), Ok(()));
     }
 }
@@ -156,7 +143,6 @@ fn body_kinds_and_read_ops_have_arg_names() {
     assert_eq!(BodyKind::Command.as_str(), "command");
     assert_eq!(BodyKind::Fact.as_str(), "fact");
     assert_eq!(ReadOp::Events.as_str(), "events");
-    assert_eq!(ReadOp::Correlated.as_str(), "correlated");
     assert_eq!(ReadOp::ListStreams.as_str(), "list_streams");
     assert_eq!(ReadOp::Subscribe.as_str(), "subscribe");
 }

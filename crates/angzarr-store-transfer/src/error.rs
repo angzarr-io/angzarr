@@ -5,7 +5,6 @@ use std::fmt;
 
 use angzarr_ports::StoreError;
 use coded_diagnostic::{code, Arg, Diagnostic};
-use tidemark::MigrateError;
 
 /// Which stored row a refusal is about: its kind, its stream and where on
 /// the stream (a page's sequence, a position's handler, a letter's
@@ -213,21 +212,19 @@ pub(crate) fn samples() -> Vec<ExportError> {
     ]
 }
 
-/// Why an import, a check or an upgrade refuses. Nothing lands, and
-/// nothing is written, when one does. A line is the file's, from 1 (the
-/// header).
+/// Why an import or a check refuses. Nothing lands when one does. A line is
+/// the file's, from 1 (the header).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImportError {
     /// The input could not be read: the I/O error's kind and text.
     Read { kind: String, ext_err_txt: String },
     /// The first line is no header of this format.
     NotAnExport { line: u64 },
-    /// The file's version is not one this build reads (newer, older than
-    /// its oldest, or no integer), told from the header (line 1) before
-    /// any record is parsed; or a step failed (line 0).
-    Migrate { line: u64, cause: MigrateError },
-    /// A line that is no JSON, or no record of the file's version: the
-    /// parser's text.
+    /// The file's version, as its header writes it (`null` with none), is not
+    /// `current`, the one this build reads: told before any record is parsed.
+    OtherVersion { found: String, current: u32 },
+    /// A line that is no JSON, or no record: the parser's
+    /// text.
     Unparsable { line: u64, ext_err_txt: String },
     /// An `Any` whose type the descriptors cannot resolve.
     UnresolvedType { line: u64, type_url: String },
@@ -251,8 +248,6 @@ pub enum ImportError {
     Store(StoreError),
     /// The descriptors lack a message the format holds.
     MissingDescriptor { message: String },
-    /// The upgraded file could not be written.
-    Rewrite(ExportError),
 }
 
 impl fmt::Display for ImportError {
@@ -274,7 +269,7 @@ impl Diagnostic for ImportError {
         match self {
             ImportError::Read { .. } => code!("import-read"),
             ImportError::NotAnExport { .. } => code!("import-not-an-export"),
-            ImportError::Migrate { .. } => code!("import-version"),
+            ImportError::OtherVersion { .. } => code!("import-other-version"),
             ImportError::Unparsable { .. } => code!("import-unparsable"),
             ImportError::UnresolvedType { .. } => code!("import-unresolved-type"),
             ImportError::Undecodable { .. } => code!("import-undecodable"),
@@ -283,7 +278,6 @@ impl Diagnostic for ImportError {
             ImportError::LedgerNotTheBuilds { .. } => code!("import-ledger-not-the-builds"),
             ImportError::Store(_) => code!("import-store"),
             ImportError::MissingDescriptor { .. } => code!("import-missing-descriptor"),
-            ImportError::Rewrite(_) => code!("import-rewrite"),
         }
     }
 
@@ -294,9 +288,10 @@ impl Diagnostic for ImportError {
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
             ],
             ImportError::NotAnExport { line } => vec![("line", Arg::from(*line))],
-            ImportError::Migrate { line, cause } => {
-                vec![("line", Arg::from(*line)), ("cause", Arg::nested(cause))]
-            }
+            ImportError::OtherVersion { found, current } => vec![
+                ("found", Arg::from(found.as_str())),
+                ("current", Arg::from(u64::from(*current))),
+            ],
             ImportError::Unparsable { line, ext_err_txt } => vec![
                 ("line", Arg::from(*line)),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
@@ -327,7 +322,6 @@ impl Diagnostic for ImportError {
             ImportError::MissingDescriptor { message } => {
                 vec![("message", Arg::from(message.as_str()))]
             }
-            ImportError::Rewrite(e) => vec![("cause", Arg::nested(e))],
         }
     }
 }
@@ -341,12 +335,9 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
             ext_err_txt: "failed to fill whole buffer".to_string(),
         },
         ImportError::NotAnExport { line: 1 },
-        ImportError::Migrate {
-            line: 1,
-            cause: MigrateError::TooNew {
-                found: 4,
-                current: 3,
-            },
+        ImportError::OtherVersion {
+            found: "7".to_string(),
+            current: 8,
         },
         ImportError::Unparsable {
             line: 2,
@@ -376,9 +367,5 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
         ImportError::MissingDescriptor {
             message: "io.angzarr.v1.Cover".to_string(),
         },
-        ImportError::Rewrite(ExportError::Write {
-            kind: "BrokenPipe".to_string(),
-            ext_err_txt: "Broken pipe (os error 32)".to_string(),
-        }),
     ]
 }
