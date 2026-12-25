@@ -281,7 +281,7 @@ impl Kernel {
     }
 
     /// Refused unless the registry runs an event handler as `component`.
-    pub(super) fn handler_named(&self, component: &str) -> Result<(), CatchUpError> {
+    pub(crate) fn handler_named(&self, component: &str) -> Result<(), CatchUpError> {
         if component.is_empty() {
             return Err(CatchUpError::RequestInvalid { field: "component" });
         }
@@ -299,7 +299,7 @@ impl Kernel {
 
     /// The source aggregates `component` reads, only `aggregate` when
     /// named; refused for one it does not read.
-    fn sources_read(
+    pub(crate) fn sources_read(
         &self,
         component: &str,
         aggregate: Option<&str>,
@@ -456,7 +456,7 @@ pub fn catch_up_unopened(
 
 /// A named stream's cover checked: an aggregate, a root of 16 bytes, and no
 /// edition ([`Cover::unknown_edition`]).
-fn valid_stream(cover: &Cover) -> Result<(), CatchUpError> {
+pub(crate) fn valid_stream(cover: &Cover) -> Result<(), CatchUpError> {
     if cover.aggregate.is_empty() {
         return Err(CatchUpError::RequestInvalid {
             field: "stream.aggregate",

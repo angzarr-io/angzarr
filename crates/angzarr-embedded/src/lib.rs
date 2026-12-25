@@ -283,6 +283,7 @@ pub use store::{
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
+pub use suspension::resume_unopened;
 pub use sync::{DeadlinePassed, HandledSync, DEFAULT_SYNC_DEADLINE};
 pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};

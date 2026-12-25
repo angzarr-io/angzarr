@@ -17,8 +17,8 @@
 //!   upcasters, as the kernel's readers' are, serving each
 //!   aggregate as far as the [`Exposure`] it is given says: the App's.
 //! - [`serve_admin`]: what an operator calls, `ReadinessAdminService`,
-//!   `DeadLetterQueueService` and `StreamAdminService`, on a server of its
-//!   own: no gate stands before them.
+//!   `DeadLetterQueueService`, `StreamAdminService` and
+//!   `SuspensionAdminService`, on a server of its own: no gate stands before them.
 //! - [`coded`]: a kernel failure as the edge answers it.
 //! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
 //!   command-handler, event-query and event-stream services

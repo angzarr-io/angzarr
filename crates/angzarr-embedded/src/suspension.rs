@@ -18,6 +18,7 @@
 //! - **[`Kernel::resume`]** ends it, and nothing else does, a restart and a
 //!   corrected release included. It hands the handler nothing: each stream goes
 //!   on from its position with its next event, or when an operator asks for it.
+//!   [`Kernel::resume_suspension`] is it as an operator's request names it.
 //!
 //! A store that keeps no operational state
 //! ([`EventStore::runtime_store`](crate::EventStore::runtime_store)) suspends no
@@ -25,7 +26,15 @@
 
 use angzarr_ports::{EventStore, StoreError, StreamRef, Suspension};
 
+use angzarr_coordinator_base::{DiagnosticToWire as _, Refusal as _};
+use angzarr_proto::v1::{reason_args as args, AngzarrReason, Cover};
+use angzarr_proto::CodedError;
+use angzarr_proto_transport_distributed::v1::ResumeSuspensionRequest;
+
+use super::error::cover_text;
+use super::handle::catch_up::{valid_stream, CatchUpError};
 use super::handle::Kernel;
+use super::log;
 
 /// Whether handler `name` is suspended on `stream`, as `store` says now.
 pub(crate) async fn holds<S: EventStore>(
@@ -42,7 +51,8 @@ pub(crate) async fn holds<S: EventStore>(
 impl Kernel {
     /// Lift `suspension`, exactly the one it names, from the handler it names:
     /// [`Suspension::of_handler`] for one that angzarr suspended. See the
-    /// module.
+    /// module. An operator's act, told in one line of the log
+    /// (`crate::log::ACTS`).
     ///
     /// # Errors
     ///
@@ -53,10 +63,116 @@ impl Kernel {
         store: &S,
         suspension: &Suspension,
     ) -> Result<(), StoreError> {
-        match store.runtime_store() {
+        let lifted = match store.runtime_store() {
             Some(kept) => kept.resume_suspension(suspension).await,
             None => Err(suspension.not_found()),
+        };
+        let asked = asked_for(&suspension.component, &suspension.scope());
+        let mut act = log::Act::asked(log::RESUME, asked);
+        match &lifted {
+            Ok(()) => act.one("resumed"),
+            Err(error) => act.failed(&error.coded().key),
         }
+        lifted
+    }
+
+    /// [`Kernel::resume`] as `SuspensionAdminService.ResumeSuspension` asks for
+    /// it: of the stream that `request` names, or else of the aggregate, or with
+    /// neither of the whole handler.
+    ///
+    /// # Errors
+    ///
+    /// Nothing is lifted: a component that this runtime does not run, or that
+    /// is no event handler; an aggregate that the handler does not read
+    /// (`ANGZARR_REASON_SUSPENSION_SCOPE_UNREAD`); a field that is wrong
+    /// (`ANGZARR_REASON_SUSPENSION_REQUEST_INVALID`); and as [`Kernel::resume`].
+    pub async fn resume_suspension<S: EventStore>(
+        &self,
+        store: &S,
+        request: &ResumeSuspensionRequest,
+    ) -> Result<(), CodedError> {
+        match self.named(request) {
+            Ok(suspension) => {
+                let lifted = self.resume(store, &suspension).await;
+                lifted.map_err(|error| error.coded())
+            }
+            Err(refused) => Err(not_asked(request, refused)),
+        }
+    }
+
+    /// The suspension that `request` names.
+    fn named(&self, request: &ResumeSuspensionRequest) -> Result<Suspension, CodedError> {
+        let component = &request.component;
+        let checked = || {
+            self.handler_named(component)?;
+            let aggregate = match &request.stream {
+                Some(stream) => {
+                    valid_stream(stream)?;
+                    stream.aggregate.as_str()
+                }
+                None => request.aggregate.as_str(),
+            };
+            let aggregate = (!aggregate.is_empty()).then_some(aggregate);
+            self.sources_read(component, aggregate)
+        };
+        checked().map_err(of_a_resume)?;
+        match &request.stream {
+            Some(stream) => {
+                let stream = StreamRef::try_from(stream).map_err(|error| error.coded())?;
+                Ok(Suspension::of_stream(stream, component))
+            }
+            None => Ok(Suspension::of_aggregate(&request.aggregate, component)),
+        }
+    }
+}
+
+/// The resume that `request` asks for, refused before a kernel was asked,
+/// `cause` the store's that could not be opened: logged as every act is.
+pub fn resume_unopened(request: &ResumeSuspensionRequest, cause: StoreError) -> CodedError {
+    not_asked(request, cause.coded())
+}
+
+/// `refused`, why nothing was looked for, logged.
+fn not_asked(request: &ResumeSuspensionRequest, refused: CodedError) -> CodedError {
+    let whole = Cover {
+        aggregate: request.aggregate.clone(),
+        ..Cover::default()
+    };
+    let scope = request.stream.as_ref().unwrap_or(&whole);
+    let asked = asked_for(&request.component, scope);
+    log::Act::asked(log::RESUME, asked).failed(&refused.key);
+    refused
+}
+
+/// What the log says a resume of `component` on `scope` was asked for.
+fn asked_for(component: &str, scope: &Cover) -> String {
+    match (&scope.root, scope.aggregate.as_str()) {
+        (None, "") => component.to_string(),
+        (None, aggregate) => format!("{component} on every stream of {aggregate}"),
+        (Some(_), _) => format!("{component} on {}", cover_text(scope)),
+    }
+}
+
+/// `error`, of a handler or a stream looked for as a catch-up looks for them,
+/// under the keys of a suspension.
+fn of_a_resume(error: CatchUpError) -> CodedError {
+    let arg = |name: &str, value: String| (name.to_string(), value);
+    match error {
+        CatchUpError::RequestInvalid { field } => CodedError::spec(
+            AngzarrReason::SuspensionRequestInvalid,
+            [arg(args::FIELD, field.to_string())],
+        ),
+        CatchUpError::ScopeUnread {
+            component,
+            aggregate,
+        } => CodedError::spec(
+            AngzarrReason::SuspensionScopeUnread,
+            [
+                arg(args::COMPONENT, component),
+                arg(args::AGGREGATE, aggregate),
+            ],
+        ),
+        error => CodedError::from_diagnostic(error.status(), &error.to_wire()),
     }
 }
 

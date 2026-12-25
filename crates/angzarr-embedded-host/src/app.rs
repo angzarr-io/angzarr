@@ -86,15 +86,16 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook};
 use angzarr_embedded::{
     catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
-    CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError,
-    Observed, PutBack, Registry, Sampled, Settings, StateCache, StoreError, StreamRef, Suspension,
+    resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel,
+    KernelError, Observed, PutBack, Registry, Sampled, Settings, StateCache, StoreError, StreamRef,
+    Suspension,
 };
 use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::{
-    DeleteStreamResponse, ListDeadLettersRequest, ListDeadLettersResponse,
+    DeleteStreamResponse, ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest,
 };
 use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
@@ -312,6 +313,22 @@ impl<R: Stores> App<R> {
     pub async fn resume(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
         let open = self.open_in(key).await?;
         open.kernel.resume(&*open.store, suspension).await
+    }
+
+    /// [`App::resume`] as an operator's request names the suspension
+    /// ([`Kernel::resume_suspension`]).
+    ///
+    /// # Errors
+    ///
+    /// The kernel's, and the store's that could not be opened.
+    pub async fn resume_suspension(
+        &self,
+        key: &R::Key,
+        request: &ResumeSuspensionRequest,
+    ) -> Result<(), CodedError> {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| resume_unopened(request, cause))?;
+        open.kernel.resume_suspension(&*open.store, request).await
     }
 
     /// Where the application's streams are kept.
