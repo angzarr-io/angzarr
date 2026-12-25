@@ -532,8 +532,9 @@ fn the_next_serve_reads_a_stopped_feed_again() {
 }
 
 /// WHY: a fact its destination fails to record (unreachable, a lost race) is
-/// tried again under the retry policy; its tries spent, it is still recorded
-/// nowhere, so its feed stops there as for any fact that failed, and the
+/// tried again under the retry policy, the kernel's alone: tried again by the
+/// ingester too, its business logic would be called nine times. Its tries
+/// spent, it is still recorded nowhere, so its feed stops there as for any fact that failed, and the
 /// record after it is not read past it.
 #[test]
 fn a_fact_its_destination_cannot_record_is_retried_then_stops_its_feed() {
@@ -555,9 +556,53 @@ fn a_fact_its_destination_cannot_record_is_retried_then_stops_its_feed() {
     assert!(recorded(&store).is_empty());
     let db = db.lock().unwrap();
     let pi_3 = crate::pack(&account::fact::PaymentReceived { cents: 300 });
-    assert!(db.refused.len() > 1, "tried again: {:?}", db.refused);
+    assert_eq!(db.refused.len(), 3, "three times in all: {:?}", db.refused);
     assert!(db.refused.iter().all(|asked| *asked == pi_3), "pi_4 never");
     assert_eq!(db.held, Some(2));
+}
+
+/// A time whose waits never end, the first of them stopping the serve.
+struct StoppedWhileWaiting(Arc<Mutex<Db>>);
+
+impl crate::Time for StoppedWhileWaiting {
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
+    }
+
+    fn sleep(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
+        self.0.lock().unwrap().stop.as_ref().unwrap().fire();
+        Box::pin(std::future::pending())
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// WHY: a stop has to end in time while a fact waits to be tried again: it is
+/// tried no more, nothing is reported failed, and the feed stays before it,
+/// for the next serve to read it again.
+#[test]
+fn a_stop_ends_the_wait_of_a_fact_that_is_to_be_tried_again() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = Arc::new(with_account_down(&db));
+    let (handle, stop) = angzarr_bus::stop();
+    db.lock().unwrap().stop = Some(handle);
+    let settings = Settings::new(registry).time_with(Arc::new(StoppedWhileWaiting(db.clone())));
+    let kernel = Kernel::new(settings);
+    let reports = Mutex::new(Vec::new());
+    let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
+
+    let ended = (Ingest::new(&store, &kernel).serve(INGESTER, stop, report)).ready();
+
+    assert_eq!(ended, Ok(()));
+    assert!(reports.lock().unwrap().is_empty());
+    assert_eq!(db.lock().unwrap().refused.len(), 1);
+    assert_eq!(db.lock().unwrap().held, Some(2));
 }
 
 /// WHY: an ingester's sends are the whole set of facts it may record
