@@ -82,7 +82,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
-    CommandBook, Cover, EventBook, EventPage, EventRef, ReferenceBook, Sequence, TargetMoved,
+    CommandBook, Cover, EventBook, EventPage, EventRef, ReferenceBook, Sequence, TargetMoved, Uuid,
 };
 use angzarr_router::cpb;
 
@@ -102,8 +102,8 @@ use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
 use super::failures::RuntimeMemory;
 use super::log;
 use super::policy::{
-    addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, refusal_request,
-    Order,
+    addressed, answered, by_cause, cause_not_in_book, moved_answered, page_of, refusal_answered,
+    refusal_request, Order,
 };
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
@@ -1290,7 +1290,8 @@ impl<'k> Run<'k> {
             Err(Unsent::Failed(error, moves)) => return Err(at_target((error, moves))),
             Err(Unsent::Back(returned, delivered)) => (returned, delivered),
         };
-        self.handle_refusal(policy, event, (&returned, &delivered))
+        let chain = order.chain.as_ref();
+        self.handle_refusal(policy, event, (&returned, &delivered, chain))
             .await
             .map_err(|(error, moves)| ((Vec::new(), error), moves))
     }
@@ -1521,10 +1522,12 @@ impl<'k> Run<'k> {
     }
 
     /// `policy`'s HandleRefusal of `delivered` (decision 46 #5, the one
-    /// refusal path), sent for `event` and sent
+    /// refusal path), sent for `event`, going on with `chain`
+    /// ([`Order::chain`]), and sent
     /// back with `returned`: its outputs, checked and addressed
     /// ([`addressed`]) and stamped as React's, their ids the
-    /// refused command's (decision 14.145; [`refusal_answered`]). A retryable
+    /// refused command's (decision 14.145; [`refusal_answered`]), or those of
+    /// the chain where its target moved ([`moved_answered`]). A retryable
     /// failure is run again first ([`Run::retrying`]). Its failure is the
     /// policy's own, as React's is ([`Run::own_failure`]), and so is an
     /// answer its checks refuse (its cause not in the handed book among
@@ -1533,7 +1536,7 @@ impl<'k> Run<'k> {
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
-        (returned, delivered): (&SentBack, &Identified),
+        (returned, delivered, chain): (&SentBack, &Identified, Option<&Uuid>),
     ) -> Result<Vec<Order>, (StepError, Moves)> {
         let request = refusal_request(returned, event, delivered.to_command());
         let call = || policy.handle_refusal(&request);
@@ -1541,7 +1544,7 @@ impl<'k> Run<'k> {
         let handler = (policy.component(), event);
         let answer = answered.map_err(|error| self.own_failure(handler, error))?;
         let orders = self
-            .refusal_orders(policy, event, delivered, answer)
+            .refusal_orders(policy, event, (returned, delivered, chain), answer)
             .map_err(|error| self.own_bug(handler, KernelError::Router(error)))?;
         match self.malformed(&orders) {
             None => Ok(orders),
@@ -1561,12 +1564,13 @@ impl<'k> Run<'k> {
     /// orders: each output checked and addressed
     /// ([`addressed`]), its trigger the page of `event` that
     /// caused the refused command, stamped with ids from the refused
-    /// command ([`refusal_answered`]).
+    /// command ([`refusal_answered`]), or from the first of its chain where its
+    /// target moved ([`moved_answered`]).
     fn refusal_orders(
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
-        delivered: &Identified,
+        (returned, delivered, chain): (&SentBack, &Identified, Option<&Uuid>),
         answer: cpb::HandleRefusalResponse,
     ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
         let trigger = delivered.causation().cloned().unwrap_or_default();
@@ -1588,13 +1592,11 @@ impl<'k> Run<'k> {
             .find(|page| page.sequence == trigger.sequence)
             .and_then(|page| page.meta.clone())
             .unwrap_or_default();
-        let refused = delivered.command_id();
-        Ok(refusal_answered(
-            policy.name(),
-            refused,
-            (&trigger, &meta),
-            addressed,
-        ))
+        let (id, trigger) = (delivered.command_id(), (&trigger, &meta));
+        Ok(match returned {
+            SentBack::Refusal(_) => refusal_answered(policy.name(), id, trigger, addressed),
+            SentBack::Moved(_) => moved_answered(policy.name(), (id, chain), trigger, addressed),
+        })
     }
 
     /// `command` as a step of its own, as [`Run::attempt`] runs it, run

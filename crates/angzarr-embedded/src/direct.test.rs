@@ -679,6 +679,109 @@ async fn a_target_that_moved_is_told_of_each_time_and_exhausts_no_stack() {
     assert_eq!(world.stands(1), at_rest(1));
 }
 
+/// What a refusal callback was told of a target that moved: the sequence the
+/// command expected, and the one the target is at.
+fn told(refused: &RefusedCommand) -> (u64, u64) {
+    let Some(crate::v1::refused_command::Answer::Moved(moved)) = &refused.answer else {
+        panic!("a target that moved, and not {refused:?}");
+    };
+    let at = |at: &Option<Sequence>| at.as_ref().expect("a sequence").sequence;
+    (at(&moved.expected), at(&moved.actual))
+}
+
+/// `output`, expecting its target at `sequence`.
+fn expecting(sequence: u64, output: cpb::Output) -> cpb::Output {
+    cpb::Output {
+        expected_sequence: Some(Sequence::at(sequence)),
+        ..output
+    }
+}
+
+/// The policy's answers to a target that moved: what `again` makes of the
+/// sequence it is at. `meanwhile` runs before the first is given.
+fn following(
+    reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
+    meanwhile: impl Fn() + Send + Sync + 'static,
+    again: impl Fn(u64) -> Vec<cpb::Output> + Send + Sync + 'static,
+) -> Rule {
+    let first = std::sync::Once::new();
+    Rule::new((POLICY, "order"), reacts).refused(move |refused| {
+        let (_, actual) = told(refused);
+        first.call_once(&meanwhile);
+        again(actual)
+    })
+}
+
+/// A world whose target can be moved from within a policy's answer.
+struct Moving(Arc<std::sync::OnceLock<World>>);
+
+impl Moving {
+    fn new() -> Moving {
+        Moving(Arc::default())
+    }
+
+    /// What records `value` in stock 7, wherever it is called.
+    fn moves(&self, value: u64) -> impl Fn() + Send + Sync + 'static {
+        let world = Arc::clone(&self.0);
+        move || {
+            let world = world.get().expect("the world");
+            world.records("stock", 7, value).ready();
+        }
+    }
+
+    fn holds(&self, world: World) -> &World {
+        self.0.get_or_init(|| world)
+    }
+}
+
+/// Why (C-1495, ruling 437): the target moves twice while its hold is sent, and
+/// the event is handed again because of another message. In the second round
+/// the target has moved once more, by the hold itself: the policy is told so
+/// one step sooner than in the first. If each answer took its id from the
+/// command that last came back, that hold would be under an id nobody has
+/// seen, and the wallet would hold the money twice.
+#[tokio::test(start_paused = true)]
+async fn a_command_sent_again_after_its_target_moved_is_recorded_once_over_two_rounds() {
+    let moving = Moving::new();
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    let rule = following(
+        move |_, _| vec![hold(0), notes("stock", 8, 10)],
+        moving.moves(2),
+        move |actual| vec![hold(actual)],
+    );
+    let world = moving.holds(World::of([rule]));
+    world.records("stock", 7, 1).await;
+    world.desk.answers(&cover("stock", 8), [Does::Away]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10, 10], "two rounds");
+    assert_eq!(world.recorded("stock", 7), [1, 2, 10], "held once");
+    assert_eq!(world.recorded("stock", 8), [10]);
+    assert_eq!(world.stands(1), at_rest(1));
+}
+
+/// Why (ruling 437, C-1495): an answer to a moved target may hold more than one
+/// command, and the second can find its target moved too. Taking the id of the
+/// first would make it a repeat of that one, which its stream already has: it
+/// would be dropped, and nobody told.
+#[tokio::test(start_paused = true)]
+async fn each_command_of_an_answer_to_a_moved_target_keeps_an_id_of_its_own() {
+    let hold = |sequence, value| expecting(sequence, does("stock", 7, value));
+    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9, 10)]);
+    let rule = rule.refused(move |refused| match told(refused) {
+        // The first moves the target on, so the second finds it moved.
+        (9, at) => vec![hold(at, 10), hold(at, 20)],
+        (_, at) => vec![hold(at, 20)],
+    });
+    let world = World::of([rule]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 7), [10, 20]);
+    assert_eq!(world.stands(1), at_rest(1));
+}
+
 // ------------------------------------------------------------ there and back
 
 /// How often a message goes on to the other aggregate.

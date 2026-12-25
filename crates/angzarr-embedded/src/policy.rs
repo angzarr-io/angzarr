@@ -609,6 +609,9 @@ pub struct Order {
     pub(crate) input: Input,
     pub(crate) trigger: EventRef,
     pub(crate) component: String,
+    /// The first command of the chain that this one goes on with, where it is
+    /// what its sender answered to a target that had moved ([`moved_answered`]).
+    pub(crate) chain: Option<Uuid>,
 }
 
 impl Order {
@@ -787,6 +790,7 @@ fn stamped(
                 input,
                 trigger: trigger.clone(),
                 component: policy.to_string(),
+                chain: None,
             }
         })
         .collect()
@@ -807,6 +811,34 @@ pub(crate) fn refusal_answered(
 ) -> Vec<Order> {
     let id = |index| super::ids::refusal_output_id(refused, component, index).ok();
     stamped(component, (trigger, trigger_meta), outputs, id)
+}
+
+/// [`refusal_answered`], for a command whose target had moved past the
+/// sequence it expected: `moved` is its id, `chain` its [`Order::chain`]. How
+/// often a target moves differs each time the event is handed, so the ids do
+/// not depend on it (C-1495): they come from the first command of the chain.
+/// The first output is the command sent again, and keeps one id through the
+/// chain. Each other one begins a chain of its own.
+pub(crate) fn moved_answered(
+    component: &str,
+    (moved, chain): (&Uuid, Option<&Uuid>),
+    (trigger, trigger_meta): (&EventRef, &EventMeta),
+    outputs: Vec<(Cover, OutputBody)>,
+) -> Vec<Order> {
+    let first = chain.unwrap_or(moved);
+    let id = |index| match (index, chain) {
+        (0, Some(_)) => Some(moved.clone()),
+        _ => super::ids::refusal_output_id(first, component, index).ok(),
+    };
+    let orders = stamped(component, (trigger, trigger_meta), outputs, id);
+    let chained = (0..).zip(orders).map(|(index, order)| Order {
+        chain: match index {
+            0 => Some(first.clone()),
+            _ => id(index),
+        },
+        ..order
+    });
+    chained.collect()
 }
 
 /// The aggregate and full name of each event of each of `P`'s sources.
