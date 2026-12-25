@@ -214,6 +214,152 @@ async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked()
     assert_eq!(world.letters(), []);
 }
 
+/// How the order is deleted while its handler works on its event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Overtaken {
+    /// The handler's coordinator hears of it before the handler answers.
+    Heard,
+    /// It does not: the handler answers in the same moment.
+    Unheard,
+}
+
+/// The order's event 10 handled by the rule that `made` makes of it, a policy or a
+/// `reactor`, the order deleted meanwhile, `how`: the world, and where the
+/// handler stood on the order each time it was asked.
+async fn overtaken(
+    (how, reactor): (Overtaken, bool),
+    made: impl FnOnce(Rule) -> Rule,
+    answers: impl Fn() -> Vec<cpb::Output> + Send + Sync + 'static,
+) -> (World, Vec<u64>) {
+    let order = cover("order", 1);
+    let store = Arc::new(std::sync::OnceLock::<Arc<FaultyStore<MemoryStore>>>::new());
+    let stood = Arc::new(Mutex::new(Vec::new()));
+    let (held_by, stands, own) = (Arc::clone(&store), Arc::clone(&stood), order.clone());
+    let delete = |store: &FaultyStore<MemoryStore>, order: &Cover| {
+        let meta = EventMeta::default();
+        let purged = store.purge(sref(order), 1, &meta);
+        purged.ready().expect("deleted");
+    };
+    let rule = Rule::new((POLICY, "order"), move |value, _| {
+        let store = held_by.get().expect("the world's");
+        let at = crate::toys::position(store.inner(), POLICY, &own);
+        stands.lock().unwrap().push(at);
+        if value == GONE {
+            return Vec::new();
+        }
+        if how == Overtaken::Unheard {
+            delete(store, &own);
+        }
+        answers()
+    });
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let rule = match how {
+        Overtaken::Heard => rule.working_until(&gate),
+        Overtaken::Unheard => rule,
+    };
+    let rule = made(match reactor {
+        true => rule.deleting().reactor(),
+        false => rule.deleting(),
+    });
+    let world = World::of([rule]);
+    let _first = store.set(Arc::clone(&world.store));
+    world.records("stock", 8, 5).await;
+    let refused = cover("stock", 6);
+    world.desk.answers(&refused, [Does::Refuses]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    if how == Overtaken::Heard {
+        // The clock moves once every task waits: the handler is at the event,
+        // and then its coordinator has heard of the delete.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(world.asked(POLICY), [10], "at work");
+        delete(&world.store, &order);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        gate.notify_one();
+    }
+    live.quiet().await;
+    assert_eq!(
+        world.asked(POLICY),
+        [10, GONE],
+        "then the delete, once each"
+    );
+    assert_eq!(world.stands_at(1), 2, "past the delete");
+    assert_eq!(world.letters(), []);
+    assert!(is_gone(&world, &order), "nothing begins it again");
+    let stood = stood.lock().unwrap().clone();
+    (world, stood)
+}
+
+/// Why (C-1464, rulings 465 and 466): the event did happen, and only the handler
+/// knows what it leads to elsewhere, so that is sent. What is kept for the handler
+/// on the deleted stream is not: it would say that an event was handled which is
+/// not there. The answer to the delete can undo the rest.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_an_event_deleted_meanwhile_is_sent_and_nothing_of_it_saved() {
+    for reactor in [false, true] {
+        let answers = || {
+            vec![
+                does("stock", 7, 1),
+                notes("stock", 9, 2),
+                deletes(cover("stock", 8)),
+            ]
+        };
+        let (world, stood) = overtaken((Overtaken::Heard, reactor), |rule| rule, answers).await;
+        assert_eq!(world.recorded("stock", 7), [1]);
+        assert_eq!(world.recorded("stock", 9), [2]);
+        assert_eq!(world.recorded("stock", 8), [5], "no delete goes");
+        assert_eq!(stood, [0, 0], "nothing saved, reactor: {reactor}");
+    }
+}
+
+/// Why (C-2298, ruling 465): only the handler knows what a refusal means, and what
+/// it answers may be for other streams. The fact for the deleted one records
+/// nothing and is no failure: a letter could never be handled.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
+    for reactor in [false, true] {
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        let told = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&told);
+        let made = move |rule: Rule| {
+            rule.refused(move |_| {
+                *count.lock().unwrap() += 1;
+                vec![notes("order", 1, 98), notes("stock", 9, 99)]
+            })
+        };
+        let answers = || vec![does("stock", 6, 1)];
+        let (world, stood) = overtaken((Overtaken::Heard, reactor), made, answers).await;
+        assert_eq!(*told.lock().unwrap(), 1);
+        assert_eq!(world.recorded("stock", 9), [99]);
+        assert_eq!(stood, [0, 0], "nothing saved, reactor: {reactor}");
+        assert_eq!(logged.of(crate::log::FACT).len(), 1);
+    }
+}
+
+/// Why: the coordinator may learn of the delete from the answer itself: a fact for
+/// the stream is not taken, or a delete is held back. It knows then as much as if it
+/// had been told, and saves nothing. Of any other answer it knows nothing: the event
+/// counts as handled, and the delete follows.
+#[tokio::test(start_paused = true)]
+async fn a_delete_that_the_answer_itself_meets_is_known_of() {
+    type Answers = fn() -> Vec<cpb::Output>;
+    let rows: [(Answers, u64); 4] = [
+        (|| vec![notes("order", 1, 98)], 0),
+        (|| vec![does("order", 1, 98)], 0),
+        (|| vec![deletes(cover("stock", 8))], 0),
+        (|| vec![does("stock", 7, 1)], 1),
+    ];
+    for reactor in [false, true] {
+        for (row, (answers, then)) in rows.iter().enumerate() {
+            let how = (Overtaken::Unheard, reactor);
+            let (world, stood) = overtaken(how, |rule| rule, *answers).await;
+            assert_eq!(stood, [0, *then], "row {row}, reactor: {reactor}");
+            assert_eq!(world.recorded("stock", 8), [5]);
+        }
+    }
+}
+
 /// Why: a store that cannot say whether the event is still there has not said
 /// that it is. Nothing is deleted on a guess.
 #[tokio::test(start_paused = true)]

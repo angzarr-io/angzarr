@@ -248,6 +248,8 @@ pub(super) struct Rule {
     fails: Shared<VecDeque<Fails>>,
     /// How its refusal callback does.
     fails_told: Shared<VecDeque<Fails>>,
+    /// Its next answer is not given before this is let go.
+    until: Shared<Option<Arc<tokio::sync::Notify>>>,
     /// Registered as a reactor, a verdict before each effect.
     reactor: bool,
     /// How often its verdict was asked.
@@ -291,6 +293,7 @@ impl Rule {
             asked: Shared::default(),
             fails: Shared::default(),
             fails_told: Shared::default(),
+            until: Shared::default(),
             reactor: false,
             verdicts: Shared::default(),
         }
@@ -306,6 +309,19 @@ impl Rule {
     pub(super) fn failing_told(self, fails: impl IntoIterator<Item = Fails>) -> Rule {
         self.fails_told.lock().unwrap().extend(fails);
         self
+    }
+
+    /// It, at work on its first event until `gate` is let go.
+    pub(super) fn working_until(self, gate: &Arc<tokio::sync::Notify>) -> Rule {
+        *self.until.lock().unwrap() = Some(Arc::clone(gate));
+        self
+    }
+
+    async fn worked(&self) {
+        let until = self.until.lock().unwrap().take();
+        if let Some(gate) = until {
+            gate.notified().await;
+        }
     }
 
     /// It, as a reactor whose verdict is always to deliver.
@@ -374,6 +390,7 @@ impl PolicyService for Rule {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
             let outputs = self.reacts_to(req.events.as_ref())?;
+            self.worked().await;
             Ok(cpb::ReactResponse { outputs })
         })
     }
@@ -396,6 +413,7 @@ impl cpb::ReactorService for Rule {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
         Box::pin(async move {
             let outputs = self.reacts_to(req.trigger.as_ref())?;
+            self.worked().await;
             let state = None;
             Ok(cpb::ReactorResponse { outputs, state })
         })

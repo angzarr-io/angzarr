@@ -471,6 +471,30 @@ fn a_stream_deleted_under_a_step_leaves_no_letter_and_ends_at_its_tombstone() {
     }
 }
 
+/// Why (C-1464): what is kept for the handler on a stream goes with the stream.
+/// A position saved for an event that the hub knows to be deleted would say that it
+/// was handled; the handler goes on from the delete.
+#[test]
+fn a_step_whose_stream_the_hub_heard_deleted_saves_nothing() {
+    let mut world = World::one_a_call();
+    let (open, gate) = oneshot::channel();
+    let (goes_on, at_the_delete) = oneshot::channel();
+    world.ledger.next_on(1, Does::Waits(gate));
+    world.ledger.next_on(1, Does::Waits(at_the_delete));
+    let _hub = standing(&world, 5);
+    world.disk.commit(1, 2);
+    world.run();
+    world.disk.delete(1);
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [[5], [7]]);
+    assert_eq!(world.disk.position(1), 5, "nothing saved");
+    goes_on.send(()).expect("it waits");
+    world.run();
+    assert_eq!(world.disk.position(1), 8);
+}
+
 /// Why: the streams share the memory and nothing else. One that is held keeps
 /// its events, and the others are given theirs.
 #[test]
