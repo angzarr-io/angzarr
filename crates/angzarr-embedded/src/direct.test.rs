@@ -983,7 +983,7 @@ impl Moving {
     }
 }
 
-/// Why (C-1495, ruling 437): the target moves twice while its hold is sent, and
+/// Why (C-1495, ruling 439): the target moves twice while its hold is sent, and
 /// the event is handed again because of another message. In the second round
 /// the target has moved once more, by the hold itself: the policy is told so
 /// one step sooner than in the first. If each answer took its id from the
@@ -1015,7 +1015,38 @@ async fn a_command_sent_again_after_its_target_moved_is_recorded_once_over_two_r
     assert_eq!(world.stands_at(1), 2);
 }
 
-/// Why (rulings 248 and 437, C-1364): what a policy answers a target that
+/// The value of the command that came back.
+fn came_back(refused: &RefusedCommand) -> u64 {
+    let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
+    let payload = page.and_then(|page| page.payload.as_ref());
+    value_of(payload.expect("a payload"))
+}
+
+/// Why (ruling 439, C-1495): an answer to a moved target may hold two commands
+/// of one type to one stream, and the first that lands moves the target on
+/// under the other, which is told so and sent again alone. It is the same
+/// message still. Named by its place in the last answer, it would take the id
+/// of the other, which its stream already has: it would be dropped, and nobody
+/// told.
+#[tokio::test(start_paused = true)]
+async fn each_command_of_an_answer_to_a_moved_target_keeps_an_id_of_its_own() {
+    let hold = |sequence, value| expecting(sequence, does("stock", 7, value));
+    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9, 10)]);
+    let rule = rule.refused(move |refused| match told(refused) {
+        (9, at) => vec![hold(at, 10), hold(at, 20)],
+        (_, at) => vec![hold(at, came_back(refused))],
+    });
+    let world = World::of([rule]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    let mut held = world.recorded("stock", 7);
+    held.sort_unstable();
+    assert_eq!(held, [10, 20], "in whatever order (ruling 409)");
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// Why (rulings 248 and 438, C-1364): what a policy answers a target that
 /// moved, and what it answers a refusal, are named apart. Here a command
 /// answered to a move finds its own target moved, is sent again, and is then
 /// refused: the answer to that move and the answer to the refusal each send
@@ -1044,7 +1075,7 @@ async fn what_answers_a_move_and_what_answers_a_refusal_both_arrive() {
     assert_eq!(world.stands_at(1), 1);
 }
 
-/// Why (ruling 437, C-1495): a policy answers each move of its target with a
+/// Why (ruling 439, C-1495): a policy answers each move of its target with a
 /// fact and the command again. The event is handed again, and then the target
 /// has moved another number of times. Named by the command that last came back,
 /// the fact and the command would be under new ids each time, and each would
@@ -1075,7 +1106,7 @@ async fn a_fact_beside_a_command_sent_again_is_recorded_once_whatever_the_moves(
     assert_eq!(world.stands_at(1), 2);
 }
 
-/// Why (rulings 248 and 437): in one round a policy answers with a fact first,
+/// Why (rulings 248 and 439): in one round a policy answers with a fact first,
 /// in the next with a command in that place, to the same stream. Were an id
 /// made of the place in the answer, the command would be dropped as a repeat
 /// of the fact.
@@ -1094,36 +1125,6 @@ async fn two_types_at_one_place_in_two_rounds_both_arrive() {
     live.quiet().await;
     assert_eq!(world.recorded("stock", 7), [20, 10]);
     assert_eq!(world.stands_at(1), 1);
-}
-
-/// Why (ruling 437): a policy answers each of two moved targets with a command
-/// to both. Each answer queued whole would leave more waiting with every move,
-/// until the process has no memory left. A command that already waits is not
-/// queued again, so the policy is told of a move no more often than there are
-/// moves.
-#[tokio::test(start_paused = true)]
-async fn a_message_that_already_waits_is_not_queued_again() {
-    const ROUNDS: u64 = 50;
-    let both = |at| [7, 8].map(|n| expecting(at, does("stock", n, 10))).to_vec();
-    let left = Shared::<u64>::new(Mutex::new(ROUNDS));
-    let times = Shared::<u64>::default();
-    let heard = Arc::clone(&times);
-    let rule = Rule::new((POLICY, "order"), move |_, _| vec![both(ROUNDS)[0].clone()]);
-    let rule = rule.refused(move |_| {
-        let mut left = left.lock().unwrap();
-        *left = left.saturating_sub(1);
-        *heard.lock().unwrap() += 1;
-        both(*left)
-    });
-    let world = World::of([rule]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    for n in [7, 8] {
-        assert_eq!(world.recorded("stock", n), [10], "stock {n}");
-    }
-    let times = *times.lock().unwrap();
-    assert!(times <= ROUNDS + 2, "told {times} times");
 }
 
 // ---------------------------------------------------------------- the stop

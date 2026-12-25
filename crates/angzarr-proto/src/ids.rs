@@ -289,11 +289,11 @@ pub enum SentBack {
 
 /// The id of the message `output` that the refusal callback of the event
 /// handler named `component` answers for a command that came back as `back`
-/// says (decision 14.145; identity-and-streams.md §3.3). `command` is the
-/// refused command, or, for a target that moved, the first command of the
-/// chain: the one that was not itself an answer to a move. How often a target
-/// moves differs each time an event is handed, so a message answered in every
-/// round keeps one id through them all (C-1495). It is
+/// says (decision 14.145; identity-and-streams.md §3.3). `command` is that
+/// command. Of an answer to a target that moved, the first message of the
+/// command's own type to its own stream is the command sent again: it has the
+/// command's id, not one of these, and `output`'s place is counted without it
+/// (ruling 439). It is
 /// UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings of the
 /// command's id (canonical lowercase text), `component` and `output`'s four,
 /// and, for a target that moved, `moved`. Six or seven netstrings where a

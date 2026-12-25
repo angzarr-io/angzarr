@@ -52,7 +52,7 @@ use angzarr_router::EventMetaExt as _;
 
 use super::aggregate::Aggregate;
 use super::catalog::Catalog;
-use super::check::{check, Arm, Checked, Input, Malformed};
+use super::check::{check, Arm, Checked, Identified, Input, Malformed};
 use super::hatch::policy_of;
 use super::markup::{DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
@@ -642,9 +642,6 @@ pub trait Policy: Send + Sync + 'static {
 pub struct Order {
     pub(crate) input: Input,
     pub(crate) trigger: EventRef,
-    /// The first command of the chain it is in, where it is of what its sender
-    /// answered to a target that had moved ([`moved_answered`]).
-    pub(crate) chain: Option<Uuid>,
 }
 
 impl Order {
@@ -745,7 +742,6 @@ fn stamped(
             Order {
                 input,
                 trigger: trigger.clone(),
-                chain: None,
             }
         })
         .collect()
@@ -799,27 +795,37 @@ pub(crate) fn refusal_answered(
     stamped(component, (trigger, trigger_meta), outputs, id)
 }
 
-/// [`refusal_answered`], for a command whose target had moved past the
-/// sequence it expected: `first` is the first command of its chain, the one
-/// that was not itself of an answer to a move. How often a target moves
-/// differs each time the event is handed, so no id depends on it (C-1495):
-/// every one comes from the first command, and every output, whatever its
-/// place, stays in the chain. So a command sent again, and a fact beside it,
-/// has one id in every round.
+/// [`refusal_answered`], for the command `moved` whose target had moved past
+/// the sequence it expected (ruling 439). The target recorded nothing of it, so
+/// one sent again is the same message: the first output of its type to its
+/// stream has its id. Every other output's comes from it, as an answer to a
+/// refusal's does, in a name space of its own, its rank counted without that
+/// first. How often a target moves differs each time the event is handed, and
+/// no id depends on it (C-1495).
 pub(crate) fn moved_answered(
     component: &str,
-    first: &Uuid,
+    moved: &Identified,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
-    let id =
-        |placed: Placed<'_>| callback_output_id(first, SentBack::Moved, component, placed).ok();
-    let orders = stamped(component, (trigger, trigger_meta), outputs, id);
-    let chained = orders.into_iter().map(|order| Order {
-        chain: Some(first.clone()),
-        ..order
-    });
-    chained.collect()
+    let of_moved = (
+        moved.aggregate(),
+        moved.root(),
+        type_name(&moved.payload().type_url),
+    );
+    let beside = |placed: Placed<'_>| {
+        callback_output_id(moved.command_id(), SentBack::Moved, component, placed).ok()
+    };
+    let id = |placed: Placed<'_>| {
+        if (placed.aggregate, placed.root, placed.type_name) != of_moved {
+            return beside(placed);
+        }
+        match placed.place.checked_sub(1) {
+            None => Some(moved.command_id().clone()),
+            Some(place) => beside(Placed { place, ..placed }),
+        }
+    };
+    stamped(component, (trigger, trigger_meta), outputs, id)
 }
 
 /// The aggregate and full name of each event a policy is handed of each of
