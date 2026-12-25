@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
-use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
 use angzarr_ports::import::ImportPlan;
 use angzarr_ports::tombstone;
@@ -1292,7 +1292,12 @@ impl angzarr_ports::Purge for SqliteStore {
     /// file at that instant keeps the log from being emptied: the purge
     /// answers all the same, and the next one of any stream, one with
     /// nothing to remove included, or the store's close, finishes it.
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         self.conn
             .erased(async |ex| {
                 let last = ex.last(stream).await?;
@@ -1312,7 +1317,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 let deleted = if actual <= from {
                     0
                 } else {
-                    let closed = [tombstone::page(actual)];
+                    let closed = [tombstone::page(actual, meta.clone())];
                     ex.execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
                         .await?;
                     ex.execute(statements::delete_events_between::<SqliteDialect>(
@@ -1345,7 +1350,12 @@ impl angzarr_ports::Purge for SqliteStore {
 /// statements that remove history are not compiled in.
 #[cfg(not(feature = "purge"))]
 impl angzarr_ports::Purge for SqliteStore {
-    async fn purge(&self, _stream: StreamRef<'_>, _expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        _stream: StreamRef<'_>,
+        _expected: u64,
+        _meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
     }
 }

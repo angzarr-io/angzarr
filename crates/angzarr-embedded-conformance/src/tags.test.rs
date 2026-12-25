@@ -272,7 +272,7 @@ const PENDING_END: Tag = Tag {
 /// what a delete reached read back.
 const PENDING_PURGE: Tag = Tag {
     name: "pending_purge",
-    why: "piece D1: no request deletes a stream, a person's or an answer's; a purge, the application's own call, tells the stream's handlers and spends the root, but its mark names no request, no cause and no correlation",
+    why: "piece D1: no request deletes a stream, a person's or an answer's; a purge, the application's own call, tells the stream's handlers and spends the root, but no request of theirs is served",
 };
 
 /// The listing of an aggregate's streams without its deleted ones.

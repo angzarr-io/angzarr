@@ -242,7 +242,11 @@ fn a_purged_stream_goes_on_from_its_tombstone() {
     world.disk.commit(1, 200);
     world.disk.put(1, 3);
     let _hub = world.start(1);
-    now(world.disk.plain().purge(key(1).at(), 200)).expect("purged");
+    now(world
+        .disk
+        .plain()
+        .purge(key(1).at(), 200, &Default::default()))
+    .expect("purged");
     world.disk.commit(1, 1);
     world.run();
     assert_eq!(world.ledger.books_of(1), [events(200, 202)]);

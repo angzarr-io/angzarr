@@ -27,7 +27,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EventPage, Snapshot};
+use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use prost::Message;
 use prost_types::Timestamp;
 
@@ -435,7 +435,7 @@ impl Data {
     /// Each collection is changed only if it holds a row of `k`, so a purge
     /// copies no collection it leaves as it was.
     #[cfg(feature = "purge")]
-    fn purge(&mut self, k: &Key) -> u64 {
+    fn purge(&mut self, k: &Key, meta: &EventMeta) -> u64 {
         if self.snapshots.contains_key(k) {
             Arc::make_mut(&mut self.snapshots).remove(k);
         }
@@ -458,7 +458,7 @@ impl Data {
         let streams = Arc::make_mut(&mut self.streams);
         let log = Arc::make_mut(streams.get_mut(k).expect("held above"));
         let removed = log.empty_after_tombstone();
-        log.push(tombstone::page(head));
+        log.push(tombstone::page(head, meta.clone()));
         removed
     }
 }
@@ -577,9 +577,19 @@ impl State {
 
     /// Purge stream `k` (see `Data::purge`), its commands with it.
     #[cfg(feature = "purge")]
-    fn purge(&mut self, k: &Key) -> u64 {
-        self.commands.remove(k);
-        let removed = Arc::make_mut(&mut self.data).purge(k);
+    fn purge(&mut self, k: &Key, meta: &EventMeta) -> u64 {
+        let removed = Arc::make_mut(&mut self.data).purge(k, meta);
+        // What is left of the stream is its tombstones.
+        let mut by_id: BTreeMap<Uuid, Vec<usize>> = BTreeMap::new();
+        for page in self.data.log(k).iter() {
+            if let Some(id) = cause(page) {
+                by_id
+                    .entry(id)
+                    .or_default()
+                    .push(page.plain_sequence() as usize);
+            }
+        }
+        self.commands.insert(k.clone(), by_id);
         // A purge that removed no event lands nothing a follower reads.
         if removed > 0 {
             let purged = cover(k);
@@ -800,14 +810,19 @@ impl PositionStore for MemoryStore {
 impl crate::Purge for MemoryStore {
     /// Under the store's lock, so the head checked is the head purged
     /// (14.43).
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         let k = key(stream);
         let mut state = self.lock();
         let head = state.data.log(&k).len() as u64;
         if head != expected {
             return Err(StoreError::conflict(stream, expected, head));
         }
-        let deleted = state.purge(&k);
+        let deleted = state.purge(&k, meta);
         self.committed(state);
         Ok(deleted)
     }
@@ -818,7 +833,12 @@ impl crate::Purge for MemoryStore {
 /// removes history is not compiled in.
 #[cfg(not(feature = "purge"))]
 impl crate::Purge for MemoryStore {
-    async fn purge(&self, _stream: StreamRef<'_>, _expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        _stream: StreamRef<'_>,
+        _expected: u64,
+        _meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
     }
 }

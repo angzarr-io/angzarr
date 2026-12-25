@@ -169,7 +169,10 @@ async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
-    store.purge(sref(&stream), 2).ready().unwrap();
+    store
+        .purge(sref(&stream), 2, &Default::default())
+        .ready()
+        .unwrap();
     let (seen, viewing) = Seen::registered();
     handed(&store, &kernel(&viewing)).await;
     assert_eq!(seen.of(&stream), [2]);
@@ -210,7 +213,7 @@ async fn a_delete_a_policy_says_nothing_of_is_its_dead_letter() {
     assert!(handed(&store, &kernel).await.is_empty());
     assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 2);
     let stream = cover("account", 1);
-    let page = [crate::angzarr_ports::tombstone::page(2)];
+    let page = [crate::angzarr_ports::tombstone::page(2, Default::default())];
     store
         .write(Write::append(
             sref(&stream).aggregate,
@@ -410,11 +413,11 @@ async fn a_served_policy_is_handed_a_delete_and_an_end_and_no_meta_event() {
                 kind: Some(crate::v1::meta_event::Kind::Ended(Default::default())),
             },
         )),
-        ..angzarr_ports::tombstone::page(1)
+        ..angzarr_ports::tombstone::page(1, Default::default())
     };
     let pages = [
         (crate::toys::meta_event_page(1), 0),
-        (angzarr_ports::tombstone::page(1), 1),
+        (angzarr_ports::tombstone::page(1, Default::default()), 1),
         (ended, 1),
     ];
     for (page, times) in pages {

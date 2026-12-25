@@ -680,61 +680,6 @@ impl Kernel {
         }
     }
 
-    /// **Enabled by the `purge` feature, visible in every build.** Without
-    /// the feature, purge is not enabled: the call answers
-    /// [`Failure::Kernel`] holding [`StoreError::PurgeNotEnabled`] at once,
-    /// reaching neither the store nor a projector, and removes nothing; the
-    /// code that removes history is not compiled in. Build with the `purge`
-    /// feature to purge; what follows is a purge where it is enabled.
-    ///
-    /// Purge `stream` of the events after its last tombstone, guarded by
-    /// the head the caller read (`expected`, as [`Purge::purge`] takes it):
-    /// how many events were removed. The tombstone the purge appended is
-    /// an event of the stream as any other, handed to the stream's
-    /// readers. A purge that removed none appended no tombstone; a
-    /// refused one (a stale `expected`) changed nothing and is the call's
-    /// [`Failure::Kernel`].
-    ///
-    /// [`Purge::purge`]: angzarr_ports::Purge::purge
-    pub async fn purge<S: Store + angzarr_ports::Purge>(
-        &self,
-        store: &S,
-        stream: StreamRef<'_>,
-        expected: u64,
-        sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>> {
-        self.purge_as_built(store, stream, expected, sampled).await
-    }
-
-    /// [`Kernel::purge`] where purge is enabled: the store's purge.
-    #[cfg(feature = "purge")]
-    async fn purge_as_built<S: Store + angzarr_ports::Purge>(
-        &self,
-        store: &S,
-        stream: StreamRef<'_>,
-        expected: u64,
-        _sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>> {
-        angzarr_ports::Purge::purge(store, stream, expected)
-            .await
-            .map_err(|e| Failure::Kernel(KernelError::Store(e)))
-    }
-
-    /// [`Kernel::purge`] where purge is not enabled: refused at once, the
-    /// store and the projectors untouched.
-    #[cfg(not(feature = "purge"))]
-    async fn purge_as_built<S: Store + angzarr_ports::Purge>(
-        &self,
-        _store: &S,
-        _stream: StreamRef<'_>,
-        _expected: u64,
-        _sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>> {
-        Err(Failure::Kernel(KernelError::Store(
-            StoreError::PurgeNotEnabled,
-        )))
-    }
-
     /// The projectors `waited` names, if any, waited for on each of `books`,
     /// what the call committed, a duplicate's own events first: their failure
     /// is in `waited`, the call's own. One that is not running has not
@@ -1327,6 +1272,10 @@ impl<'k> Run<'k> {
 fn handlers_own(error: angzarr_router::error::CodedError) -> KernelError {
     KernelError::Router(route::from_handler(error))
 }
+
+// A stream's delete.
+#[path = "deletes.rs"]
+pub(crate) mod deletes;
 
 // The steps of policies.
 #[path = "served.rs"]

@@ -920,7 +920,11 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         let world = World::of([rule.refused(|_| panic!("it is not told"))]);
         let stock = cover("stock", 7);
         world.records("stock", 7, 1).await;
-        world.store.purge(sref(&stock), 1).await.expect("deleted");
+        world
+            .store
+            .purge(sref(&stock), 1, &Default::default())
+            .await
+            .expect("deleted");
         let left = pages(world.store.inner(), &stock);
         let live = world.started().await;
         let logged = crate::testing::Logged::new();

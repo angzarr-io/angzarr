@@ -654,10 +654,16 @@ where
             .unwrap();
     }
     suspends(&store, "summary", &stops(1, 2)).await;
-    store.purge(main_stream("order", 1), 1).await.unwrap();
+    store
+        .purge(main_stream("order", 1), 1, &super::deleting())
+        .await
+        .unwrap();
     assert!(!suspends(&store, "summary", &stops(2, 2)).await, "1 of 2");
     assert!(suspends(&store, "summary", &stops(3, 2)).await, "2 of 2");
-    store.purge(main_stream("order", 2), 1).await.unwrap();
+    store
+        .purge(main_stream("order", 2), 1, &super::deleting())
+        .await
+        .unwrap();
     assert!(held(&store, "summary", main_stream("order", 3)).await);
 }
 

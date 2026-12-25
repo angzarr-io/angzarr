@@ -190,7 +190,7 @@ fn an_end_with_no_reaction_written_fails_unimplemented() {
     let ends = [
         (
             pb::StreamDeleted::full_name(),
-            angzarr_ports::tombstone::page(3),
+            angzarr_ports::tombstone::page(3, Default::default()),
         ),
         (pb::StreamEnded::full_name(), ended),
     ];

@@ -101,7 +101,10 @@ mod dedup {
         );
         let stream = cover("account", 1);
         let head = slice(&store, &stream).next_sequence;
-        store.purge(sref(&stream), head).ready().unwrap();
+        store
+            .purge(sref(&stream), head, &Default::default())
+            .ready()
+            .unwrap();
         let left = slice(&store, &stream);
 
         let sent = |book| {

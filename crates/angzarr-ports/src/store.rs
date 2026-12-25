@@ -24,7 +24,7 @@ use std::sync::Arc;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
     dead_letter_failure, AngzarrDeadLetter, ComponentKind, Cover, DeadLetterFailure, Diagnostic,
-    EventBook, EventPage, Sequence, Snapshot,
+    EventBook, EventMeta, EventPage, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 use prost_types::Timestamp;
@@ -525,12 +525,14 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 ///
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes
-/// nothing).
+/// nothing). The tombstone carries `meta`, the delete's own, and its command
+/// id is found on the stream, as any event's is.
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
+        meta: &EventMeta,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
@@ -540,8 +542,9 @@ impl<T: Purge + ?Sized> Purge for Arc<T> {
         &self,
         stream: StreamRef<'_>,
         expected: u64,
+        meta: &EventMeta,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).purge(stream, expected)
+        (**self).purge(stream, expected, meta)
     }
 }
 

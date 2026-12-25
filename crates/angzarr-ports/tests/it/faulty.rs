@@ -140,9 +140,15 @@ async fn a_new_script_replaces_the_faults_still_due() {
 async fn a_purge_takes_the_next_fault_and_counts_as_an_attempt() {
     let store = holding(2).await;
     store.fail([Fault::Unavailable, Fault::LandsThenFails]);
-    assert_eq!(store.purge(stream(), 2).await, Err(injected()));
+    assert_eq!(
+        store.purge(stream(), 2, &Default::default()).await,
+        Err(injected())
+    );
     assert_eq!(length(store.inner(), stream()).await, 2);
-    assert_eq!(store.purge(stream(), 2).await, Err(injected()));
+    assert_eq!(
+        store.purge(stream(), 2, &Default::default()).await,
+        Err(injected())
+    );
     assert_eq!(length(store.inner(), stream()).await, 3, "the tombstone");
     assert_eq!(store.attempts(), 2);
 }
@@ -156,7 +162,7 @@ async fn a_purge_takes_the_next_fault_and_counts_as_an_attempt() {
 async fn a_purge_where_it_is_not_enabled_answers_the_refusal_underneath() {
     let store = holding(2).await;
     assert_eq!(
-        store.purge(stream(), 2).await,
+        store.purge(stream(), 2, &Default::default()).await,
         Err(StoreError::PurgeNotEnabled)
     );
     assert_eq!(length(store.inner(), stream()).await, 2, "nothing removed");
@@ -169,10 +175,10 @@ async fn a_purge_conflict_names_the_purged_stream() {
     let store = holding(2).await;
     store.fail([Fault::Conflict]);
     assert_eq!(
-        store.purge(stream(), 2).await,
+        store.purge(stream(), 2, &Default::default()).await,
         Err(StoreError::conflict(stream(), 2, 3))
     );
-    assert_eq!(store.purge(stream(), 2).await, Ok(2));
+    assert_eq!(store.purge(stream(), 2, &Default::default()).await, Ok(2));
 }
 
 #[tokio::test]
@@ -265,7 +271,10 @@ async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
         match call {
             At::Read => drop(store.read(stream(), 0, None).await.unwrap()),
             At::Write => append(&store, stream(), 1).await.unwrap(),
-            _ => assert_eq!(store.purge(stream(), 1).await, purged(1)),
+            _ => assert_eq!(
+                store.purge(stream(), 1, &Default::default()).await,
+                purged(1)
+            ),
         }
         assert_eq!(runs.load(Ordering::SeqCst), 1, "{call:?}");
         assert!(store.ran(At::Any));
@@ -323,7 +332,7 @@ async fn an_interleaving_at_one_kind_of_call_waits_out_the_others() {
     append(&store, stream(), 1).await.unwrap();
     store.read(stream(), 0, None).await.unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 0);
-    store.purge(stream(), 2).await.unwrap();
+    store.purge(stream(), 2, &Default::default()).await.unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert!(!store.ran(At::UnitRead));
     let mut unit = store.begin_read().await.unwrap();
@@ -680,7 +689,10 @@ async fn a_medium_that_refuses_fails_every_write_and_the_probe_until_it_takes_th
     store.refuse_writes(Some(full.clone()));
     assert_eq!(append(&store, stream(), 1).await, Err(full.clone()));
     assert_eq!(store.probe().await, Err(full.clone()));
-    assert_eq!(store.purge(stream(), 1).await, Err(full));
+    assert_eq!(
+        store.purge(stream(), 1, &Default::default()).await,
+        Err(full)
+    );
     assert_eq!(length(store.inner(), stream()).await, 1);
 
     store.refuse_writes(None);

@@ -280,7 +280,7 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
     use angzarr_ports::tombstone;
     let mut req = request(None);
     req.history = Some(pb::EventBook {
-        pages: vec![tombstone::page(4)],
+        pages: vec![tombstone::page(4, Default::default())],
         next_sequence: Some(pb::Sequence::at(5)),
         ..Default::default()
     });
@@ -290,7 +290,7 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
 
     req.history = Some(pb::EventBook {
         pages: vec![
-            tombstone::page(4),
+            tombstone::page(4, Default::default()),
             pb::EventPage {
                 sequence: Some(pb::Sequence::at(5)),
                 ..Default::default()
@@ -306,7 +306,7 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
             sequence: Some(pb::Sequence::at(3)),
             ..Default::default()
         }),
-        pages: vec![tombstone::page(4)],
+        pages: vec![tombstone::page(4, Default::default())],
         next_sequence: Some(pb::Sequence::at(5)),
         ..Default::default()
     });
@@ -326,7 +326,7 @@ fn a_snapshot_counts_only_when_newer_than_the_latest_tombstone() {
             sequence: Some(pb::Sequence::at(snapshot_at)),
             ..Default::default()
         }),
-        pages: vec![angzarr_ports::tombstone::page(4)],
+        pages: vec![angzarr_ports::tombstone::page(4, Default::default())],
         next_sequence: Some(pb::Sequence::at(6)),
         ..Default::default()
     };

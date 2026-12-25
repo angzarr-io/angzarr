@@ -246,7 +246,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     3,
                 ))
                 .expect("it handled them");
-                w.append_pages(&cover, &[tombstone::page(c.arg(2))]);
+                w.append_pages(&cover, &[tombstone::page(c.arg(2), Default::default())]);
                 w.hears_of(&[cover]).await;
             })
         },

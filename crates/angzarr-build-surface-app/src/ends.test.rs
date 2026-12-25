@@ -160,7 +160,10 @@ impl OfPolicy {
     async fn is(&self, over: Over) {
         match over {
             Over::Deleted => {
-                self.store.purge(self.stream(), 1).await.unwrap();
+                self.store
+                    .purge(self.stream(), 1, &Default::default())
+                    .await
+                    .unwrap();
             }
             Over::Ended => {
                 let kind = Some(meta_event::Kind::Ended(Default::default()));

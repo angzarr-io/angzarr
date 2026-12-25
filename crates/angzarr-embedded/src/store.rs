@@ -33,6 +33,8 @@
 //! **Editions**: a stream's key has a place for an edition's name, and no
 //! input or read that names one reaches a store ([`check`](super::check)).
 
+#[cfg(feature = "purge")]
+use angzarr_proto::v1::EventMeta;
 use angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot, Uuid};
 
 use std::collections::HashMap;
@@ -239,6 +241,28 @@ impl<S: Store> StorePort<'_, S> {
         self.store
             .read(StreamRef::try_from(stream)?, from, None)
             .await
+    }
+
+    /// [`Purge::purge`] of `stream`, and what a commit leads to: the state kept
+    /// of it is forgotten, and the mark it left published.
+    #[cfg(feature = "purge")]
+    pub(crate) async fn purge(
+        &mut self,
+        stream: &Cover,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError>
+    where
+        S: Purge,
+    {
+        let at = StreamRef::try_from(stream)?;
+        let removed = self.store.purge(at, expected, meta).await?;
+        self.forget_state(stream);
+        if removed > 0 {
+            let mark = angzarr_ports::tombstone::page(expected, meta.clone());
+            self.published(stream, &[mark]).await;
+        }
+        Ok(removed)
     }
 
     /// `stream`'s head: its next sequence.

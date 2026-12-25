@@ -14,18 +14,20 @@
 //!
 //! The tombstone is an ordinary [`EventPage`] whose body is the event arm,
 //! an `Any` of [`StreamDeleted`] (the spec's `io.angzarr.v1.StreamDeleted`,
-//! decision 14.68) under [`StreamDeleted::type_url`]. It is empty and carries
-//! no `meta`: a purge has no cause, clock or rules of its own.
+//! decision 14.68) under [`StreamDeleted::type_url`]. It is empty; its `meta`
+//! is the delete's own, as any event's is its write's: what caused it, the
+//! correlation, and when. It names no rules version, for no business logic
+//! decided it.
 
 pub use angzarr_proto::v1::StreamDeleted;
-use angzarr_proto::v1::{event_page, EventPage, Sequence};
+use angzarr_proto::v1::{event_page, EventMeta, EventPage, Sequence};
 use angzarr_proto::Any;
 use prost::Name;
 
-/// The tombstone at `sequence`.
-pub fn page(sequence: u64) -> EventPage {
+/// The tombstone at `sequence`, of a delete that `meta` tells of.
+pub fn page(sequence: u64, meta: EventMeta) -> EventPage {
     EventPage {
-        meta: None,
+        meta: Some(meta),
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(
             Any::from_msg(&StreamDeleted {}).unwrap_or_default(),

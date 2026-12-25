@@ -714,7 +714,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_is_handed_its_tom
             .unwrap();
     }
     let stream = StreamRef::try_from(&purged).unwrap();
-    store.purge(stream, 2).await.unwrap();
+    store.purge(stream, 2, &Default::default()).await.unwrap();
     let mut registry = toys::registry();
     registry.handler_projector(&["account"], Quiet).unwrap();
     let reports = toys::Reports::new();
