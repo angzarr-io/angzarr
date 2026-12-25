@@ -416,12 +416,6 @@ const PENDING_PUT_BACK: Tag = Tag {
     why: "the piece about putting back: a dead letter put back brings its handler up to the stream's newest event, where it is to hand over the failed event alone",
 };
 
-/// The events a handler is given from the bus, the store read for a gap alone.
-const PENDING_EVENTS_FROM_THE_BUS: Tag = Tag {
-    name: "pending_events_from_the_bus",
-    why: "the piece about how events reach handlers: a handler's events are read from the store, not handed on as they arrive",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -450,9 +444,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2111", PENDING_OBJECTS_IN_PROCESS),
     // catch_up.feature
     ("C-0994", UNBOUND),
-    ("C-2295", PENDING_EVENTS_FROM_THE_BUS),
-    ("C-2296", PENDING_EVENTS_FROM_THE_BUS),
-    ("C-2297", PENDING_EVENTS_FROM_THE_BUS),
+    ("C-2295", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-2296", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-2297", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1476", PENDING_BROKER_FEED),

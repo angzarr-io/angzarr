@@ -934,10 +934,12 @@ A policy, a reactor and a projector each run on tasks of their own
 which decides what the handler is given, in what order, and what waits. The
 host gives the tasks a place to run (`Spawn`) and the time (`Time`).
 
-- **Told by commits.** The hub is told which stream has events and how far; it
-  reads them from the store, from the handler's position, and never looks
-  through the store for work. A start takes up only the streams the handler
-  has marked.
+- **Told by commits, with their events.** The hub is told which stream has
+  events, how far, and is given them. It hands them from the handler's position
+  on, and reads from the store only the ones missing before them: what was
+  committed while nobody was told, what it had no room for in memory, and what
+  waited behind a dead letter. The position and a suspension are read at every
+  turn. It never looks through the store for work, nor for anything at a start.
 - **One event of a stream in flight**, always, so a stream is handled in
   order; no order crosses streams, and as many streams at once as the handler
   has instances.

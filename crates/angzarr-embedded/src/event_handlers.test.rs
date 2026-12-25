@@ -2,10 +2,12 @@
 //! and what it does not, what a start leaves alone, and what a stop
 //! leaves. The clock is tokio's, stopped: it moves only when every task waits.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_bus::{Outcome, Report};
+use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
 use super::{EventHandlers, OnTasks, Telling};
@@ -96,6 +98,80 @@ pub(crate) fn busy(of: &Scripted) -> Arc<tokio::sync::Notify> {
     let gate = Arc::new(tokio::sync::Notify::new());
     of.0.lock().unwrap().busy = Some(Arc::clone(&gate));
     gate
+}
+
+// ------------------------------------------------ where its events come from
+
+/// How often the handlers over `store` read a stream from now on, up to ten
+/// times.
+fn reads(store: &FaultyStore<Arc<MemoryStore>>) -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    for nth in 1..=10 {
+        let count = Arc::clone(&count);
+        store.before_nth(At::Read, nth, move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    count
+}
+
+/// Why (C-2295, ruling 442): were the store asked for every event by every
+/// handler, more of either would swamp it. What was committed while the program
+/// ran is given as it was committed; what nobody was told of is read, an event a
+/// call, and the one that came after it is not.
+#[tokio::test(start_paused = true)]
+async fn the_store_is_read_for_the_events_a_handler_missed_and_no_others() {
+    for (missed, busy_with_the_first) in [(0, false), (0, true), (2, false)] {
+        let view = Scripted::default();
+        let world = World::projecting(&view);
+        for n in 1..=missed {
+            world.commit(n).await;
+        }
+        let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+        let handlers = world.running_over(&store).await;
+        let read = reads(&store);
+        let gate = busy_with_the_first.then(|| busy(&view));
+        for n in missed + 1..=3 {
+            world.commit(n).await;
+        }
+        if let Some(gate) = gate {
+            let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+            assert!(waited.is_err(), "it is at the first");
+            view.0.lock().unwrap().busy = None;
+            gate.notify_one();
+        }
+        handlers.quiet().await;
+        assert_eq!(view.handed(), [0, 1, 2], "missed: {missed}");
+        assert_eq!(read.load(Ordering::SeqCst) as u128, missed);
+    }
+}
+
+/// Why (C-2296): an event that fails for good can stand for weeks. What waited
+/// behind it is not kept that long: the stream's next event has it read, in its
+/// order, after the one that failed.
+#[tokio::test(start_paused = true)]
+async fn what_waited_behind_a_failed_event_is_read_once_the_next_one_comes() {
+    let view = Scripted::failing([bug()]);
+    let world = World::projecting(&view);
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&store).await;
+    let read = reads(&store);
+    let gate = busy(&view);
+    for n in 1..=3 {
+        world.commit(n).await;
+    }
+    let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+    assert!(waited.is_err(), "it is at the first");
+    view.0.lock().unwrap().busy = None;
+    gate.notify_one();
+    handlers.quiet().await;
+    assert_eq!((view.handed(), world.letters().len()), (vec![0], 1));
+    assert_eq!(read.load(Ordering::SeqCst), 0);
+
+    world.commit(4).await;
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 0, 1, 2, 3]);
+    assert_eq!(read.load(Ordering::SeqCst), 3, "all but the last");
 }
 
 // ------------------------------------------------ what waits for a handler
